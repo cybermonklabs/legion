@@ -12,10 +12,10 @@ import (
 //go:generate python3 testdata/gen-unicode-tables.py --out unicode_tables.go
 
 // The text checks read text as Python does: by code point, not by byte (codePoints), with the
-// printable and white space characters of Python 3.13's Unicode 15.1 (unicode_tables.go, which
-// the script named above writes), not Go's newer ones. A string may hold a lone surrogate, which
-// JSON can spell and Go's UTF-8 cannot: it is kept as the three bytes WTF-8 gives it, and
-// codePoints reads it back.
+// printable characters of Python 3.13's Unicode 15.1 (unicode_tables.go, which the script named
+// above writes), not Go's newer ones, and Python's white space (pySpace). A string may hold a lone
+// surrogate, which JSON can spell and Go's UTF-8 cannot: it is kept as the three bytes WTF-8 gives
+// it, and codePoints reads it back.
 
 const (
 	// definitionTextMaxChars is the longest a line of plain text may be.
@@ -68,9 +68,11 @@ func surrogate(char rune) string {
 	return string([]byte{0xE0 | byte(char>>12), 0x80 | byte(char>>6)&0x3F, 0x80 | byte(char)&0x3F})
 }
 
-// pySpace is Python's str.isspace() of one character, which str.split() and str.strip() read.
+// pySpace is Python's str.isspace() of one character, which str.split() and str.strip() read: Go's
+// white space and the four information separators U+001C to U+001F, as specform/ste's isSpace
+// states it (TestPySpaceIsPythonsWhiteSpaceAtEveryCodePoint).
 func pySpace(char rune) bool {
-	return unicode.Is(spaceTable, char)
+	return unicode.IsSpace(char) || char >= 0x1c && char <= 0x1f
 }
 
 // words is Python's len(text.split()).
@@ -108,6 +110,13 @@ func plainText(value any) bool {
 	return ok && !blank(text) && printable(text) && chars(text) <= definitionTextMaxChars
 }
 
+// lineText is one line of printable text, which may be empty, of at most definitionTextMaxChars
+// characters: an axis's label or unit, which may be "".
+func lineText(value any) bool {
+	text, ok := value.(string)
+	return ok && printable(text) && chars(text) <= definitionTextMaxChars
+}
+
 // plainTextOf is plainText of at most most characters.
 func plainTextOf(value any, most int) bool {
 	return plainText(value) && chars(value.(string)) <= most
@@ -142,21 +151,19 @@ func paragraphsOf(value any, most, total int) bool {
 	return count <= total
 }
 
-// plainList is a list of 1 to most distinct lines of plain text: the shape of every list of
+// plainList is a list of least to most distinct lines of plain text: the shape of every list of
 // names a declaration gives.
 func plainList(value any, least, most int) bool {
 	list, ok := value.([]any)
 	if !ok || len(list) < least || len(list) > most {
 		return false
 	}
-	seen := map[string]bool{}
 	for _, item := range list {
-		if !plainText(item) || seen[item.(string)] {
+		if !plainText(item) {
 			return false
 		}
-		seen[item.(string)] = true
 	}
-	return true
+	return distinctNames(list)
 }
 
 // distinctNames is Python's len(set(names)) != len(names) turned round, for a list of strings.

@@ -338,7 +338,7 @@ func (in *Intake) recordWhole(ctx context.Context, owed owedRead, read *wholeRea
 	project := owed.setting.Project
 	good := read.failure == nil
 	if good && read.admission != nil && read.admission.ServesRecord() {
-		registered, err := in.admissions.Registered(ctx, project)
+		registered, err := in.admissions.Registered(ctx, in.pool, project)
 		if err != nil {
 			return false, 0, err
 		}

@@ -2,6 +2,7 @@ package charts
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"slices"
@@ -42,10 +43,10 @@ var (
 		"row_columns": {"bar", "lanes"}, "plot_header": {"bar"},
 		"not_started_outline": append(slices.Clone(plotKinds), "grid", "lanes"),
 	}
-	displayFieldNames = sortedKeys(displayKinds)
+	displayFieldNames = slices.Sorted(maps.Keys(displayKinds))
 	states            = []string{"proved", "partial", "attention", "context", "not-started"}
 	statesText        = strings.Join(states[:len(states)-1], ", ") + " or " + states[len(states)-1]
-	// facetFields are the display fields a facet table takes.
+	// facetFieldNames are the display fields a facet table takes.
 	facetFieldNames = []string{"facet", "order", "legend", "states", "stack_order", "row_subtitles", "width", "not_started_outline"}
 	rowColumnFields = []string{"label", "series", "field", "decimals", "empty_label", "unit_in_label"}
 	// What a chart with y_options, y2 or row_columns does not take, and why.
@@ -85,21 +86,6 @@ var (
 	y2ScaleMin, y2ScaleMax = 1e-12, 1e12
 	y2RangeMin, y2RangeMax = 1e-12, 1e15
 )
-
-func sortedKeys(fields map[string][]string) []string {
-	names := make([]string, 0, len(fields))
-	for name := range fields {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
-}
-
-// wholeDecimals is a count of decimals a declaration may give its numbers: an int from 0 to 3.
-func wholeDecimals(value any) bool {
-	whole, ok := value.(*big.Int)
-	return ok && whole.Sign() >= 0 && whole.Cmp(big.NewInt(decimalsMax)) <= 0
-}
 
 // intBetween is Python's type(value) is int and low <= value <= high.
 func intBetween(value any, low, high int64) bool {
@@ -169,10 +155,7 @@ func displayFields(chart *object, path, kind string, form xform) []string {
 	}
 	if present["states"] {
 		groups, ok := asObject(chart.get("states"))
-		named := ok && groups.size() >= 1 && groups.size() <= statesMax
-		for _, name := range objectOr(chart.get("states")).keys {
-			named = named && plainText(name)
-		}
+		named := ok && groups.size() >= 1 && groups.size() <= statesMax && allPlain(groups.keys)
 		if !named {
 			add(fmt.Sprintf("%s.states must map 1 to %d single-line group names to a state", path, statesMax))
 		} else {
@@ -199,7 +182,7 @@ func displayFields(chart *object, path, kind string, form xform) []string {
 	if present["layout"] && (kind == "bar" || kind == "interval") {
 		if !is(layout, "grouped") {
 			add(fmt.Sprintf("%s.layout must be grouped on %s", path, kind))
-		} else if !is(chart.get("group"), "col") {
+		} else if !is(chart.get("group"), GroupCol) {
 			mark := "point"
 			if kind == "bar" {
 				mark = "bar"
@@ -356,7 +339,7 @@ func displayFields(chart *object, path, kind string, form xform) []string {
 			add(path + ".color must be row_group: each row's line takes the colour of its row group")
 		case form == formCategory:
 			add(path + ".color is not supported with x.steps" + steps)
-		case !is(chart.get("group"), "row"):
+		case !is(chart.get("group"), GroupRow):
 			add(path + ".color needs group row: it colours each row's line by the row group of its readings")
 		}
 	}
@@ -694,7 +677,7 @@ func rowColumnsFields(chart *object, path, kind string) []string {
 		}
 		// A number column prints its numbers with its decimals; a note has none.
 		if column.has("decimals") {
-			if !wholeDecimals(column.get("decimals")) {
+			if !intBetween(column.get("decimals"), 0, decimalsMax) {
 				messages = append(messages, fmt.Sprintf("%s.decimals must be a whole number from 0 to %d: the decimals each "+
 					"of its cells prints with", at, decimalsMax))
 			} else if is(field, "note") {
@@ -749,7 +732,7 @@ func facetFields(chart *object, path string) []string {
 	if !is(chart.get("facet"), "row") {
 		return []string{path + ".facet must be row: each row of the readings draws as one row of the facet table"}
 	}
-	if !is(chart.get("group"), "col") {
+	if !is(chart.get("group"), GroupCol) {
 		return []string{path + ".facet needs group col: each row of the facet table draws one bar for each col"}
 	}
 	var messages []string
@@ -946,7 +929,7 @@ func ringsFields(chart *object, path string) []string {
 	for _, field := range rings.unknown("groups", "label") {
 		messages = append(messages, path+".rings."+field+" is unknown")
 	}
-	if !isOneOf(chart.get("group"), "col", "row_group", "row") {
+	if !isOneOf(chart.get("group"), GroupCol, GroupRowGroup, GroupRow) {
 		messages = append(messages, path+".rings needs group: it names the groups whose points draw hollow")
 	}
 	if !plainList(rings.get("groups"), 1, orderMax) {
@@ -974,6 +957,10 @@ func mediansFields(chart *object, path string, stepped bool) []string {
 	// join: a thin line through each median row's marks across x, for every row (true) or the
 	// rows it lists; band: the overall row's range shaded across x (true), or each listed row's.
 	rowsNamed := listOr(medians.get("rows"))
+	// rowNames is the names of rowsNamed, which a list of join or band names: every name such a
+	// list holds is a string, which equals only the same string, so a set of rowsNamed's strings
+	// answers each name at once, where contains would read the whole list for each.
+	var rowNames map[string]bool
 	for _, field := range []string{"join", "band"} {
 		if _, isBool := medians.get(field).(bool); !medians.has(field) || isBool {
 			continue
@@ -988,8 +975,16 @@ func mediansFields(chart *object, path string, stepped bool) []string {
 			messages = append(messages, fmt.Sprintf("%s.medians.%s must be true, false or a list of distinct names of medians.rows", path, field))
 			continue
 		}
+		if rowNames == nil {
+			rowNames = make(map[string]bool, len(rowsNamed))
+			for _, row := range rowsNamed {
+				if row, isText := row.(string); isText {
+					rowNames[row] = true
+				}
+			}
+		}
 		for _, name := range named {
-			if !contains(rowsNamed, name) {
+			if !rowNames[name.(string)] {
 				messages = append(messages, fmt.Sprintf("%s.medians.%s names %s, which is not one of medians.rows", path, field, name))
 			}
 		}
@@ -1009,7 +1004,7 @@ func mediansFields(chart *object, path string, stepped bool) []string {
 					"labelled bar at its step", path, field))
 			}
 		}
-	} else if !is(chart.get("group"), "row") {
+	} else if !is(chart.get("group"), GroupRow) {
 		messages = append(messages, path+".medians needs group row: a median is a row of its own, one line over the sets")
 	}
 	if chart.has("summary") {

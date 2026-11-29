@@ -1,6 +1,7 @@
 package evals
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -20,6 +21,20 @@ import (
 // A refusal names it (delivery.RefusedWindow.Bound), and the test checks the bound each refusal
 // names against it.
 const windowBound = delivery.MaxPullRequestsPerWindow
+
+// mergePastTheBound writes, in one statement, windowBound+1 pull requests of repo, numbered from
+// numberedFrom+1, merged a second apart from a second after after: one more than the bound of a
+// window's read holds, where they all merge in one window. The caller stops the pull requests'
+// change log around it where no change should name them.
+func mergePastTheBound(t *testing.T, r *refresherRig, what, repo string, numberedFrom int, after time.Time) {
+	t.Helper()
+	r.exec(t, what, `
+		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at)
+		select $1::text, $2::int + n, 'feat: a widget', 'https://github.com/' || $1::text || '/pull/' || ($2::int + n), 'octocat',
+			merged - interval '1 hour', merged
+		from generate_series(1, $3::int) n, lateral (select $4::timestamptz + n * interval '1 second' as merged) moment
+	`, repo, numberedFrom, windowBound+1, after)
+}
 
 // TestAWindowPastTheBoundCostsItsOwnDayAlone: a window of a delivery day's read that holds more pull
 // requests than the bound of a window's read is refused, and the refusal costs its own day alone
@@ -75,16 +90,8 @@ func TestAWindowPastTheBoundCostsItsOwnDayAlone(t *testing.T) {
 	// The pull requests past the bound, each window's in one statement, logging no change: no
 	// change names them, and the days the page reads are the ones the changes below name.
 	r.exec(t, "stop logging the pull requests' changes", `alter table delivery_pull_requests disable trigger delivery_pull_requests_changed`)
-	merge := func(what, repo string, numberedFrom int, after time.Time) {
-		r.exec(t, what, `
-			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at)
-			select $1::text, $2::int + n, 'feat: a widget', 'https://github.com/' || $1::text || '/pull/' || ($2::int + n), 'octocat',
-				merged - interval '1 hour', merged
-			from generate_series(1, $3::int) n, lateral (select $4::timestamptz + n * interval '1 second' as merged) moment
-		`, repo, numberedFrom, windowBound+1, after)
-	}
-	merge("merge one pull request more than the bound on the middle day", "acme/merge-train", 0, middle)
-	merge("merge one pull request more than the bound of the deploy repository before the history", firstRun.Repo, 1_000_000, fixture.From.AddDate(0, 0, -1))
+	mergePastTheBound(t, r, "merge one pull request more than the bound on the middle day", "acme/merge-train", 0, middle)
+	mergePastTheBound(t, r, "merge one pull request more than the bound of the deploy repository before the history", firstRun.Repo, 1_000_000, fixture.From.AddDate(0, 0, -1))
 	r.exec(t, "log the pull requests' changes again", `alter table delivery_pull_requests enable trigger delivery_pull_requests_changed`)
 
 	values := func() map[string]DayRow {
@@ -214,4 +221,102 @@ func TestAWindowPastTheBoundCostsItsOwnDayAlone(t *testing.T) {
 	}
 	t.Logf("the pass wrote %d delivery days; %d rows of the evals the refusals drop stood on %s and %s before it and none after, and %d rows that count something stand as they stood; it warned %v",
 		len(written), len(droppedOn(before, first))+len(droppedOn(before, middle)), first.Format(time.DateOnly), middle.Format(time.DateOnly), len(kept), warned)
+}
+
+// TestAReadTimeReadOfADayPastTheBoundAnswersWhatItsStoredRowsAnswer (dispatch://INFRA-2918, D7a):
+// over six days of delivery history walked whole, windowBound+1 more pull requests merge on the
+// fourth day (mergePastTheBound), and a change of one of that day's own pull requests has the
+// refresher write the day again, its own window refused (TestAWindowPastTheBoundCostsItsOwnDayAlone).
+// The read-time path over the six days (ComputeAtRead) then states each eval that counts pull
+// requests as the stored rows state it (SeriesValuesOf over DayWindowIn, in one snapshot): the
+// fourth day refused alone, with no row of those evals, and each later day whole. Red where the
+// read-time path reads the six days' pull requests in one window of one bound
+// (delivery.ListPullRequestsInWindow): the fourth day then counts the bound's oldest pull requests,
+// and the days after it none.
+func TestAReadTimeReadOfADayPastTheBoundAnswersWhatItsStoredRowsAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	fixture := deliverytest.Seed(t, pool, deliveryseed.Spec{Days: 6})
+	r.settle(t)
+	window := Range{From: measures.Midnight(fixture.From), To: measures.Midnight(fixture.To)}
+	middle := window.From.AddDate(0, 0, 3)
+	mergedOn := func(day time.Time) int {
+		return slices.IndexFunc(fixture.PullRequests, func(pr delivery.DeliveryPullRequest) bool {
+			return pr.MergedAt != nil && measures.Midnight(*pr.MergedAt).Equal(day)
+		})
+	}
+	at := mergedOn(middle)
+	if at < 0 || mergedOn(middle.AddDate(0, 0, 1)) < 0 {
+		t.Fatalf("the history merges no pull request on %s or on the day after it, and the check needs both", middle.Format(time.DateOnly))
+	}
+	touched := fixture.PullRequests[at]
+	r.exec(t, "stop logging the pull requests' changes", `alter table delivery_pull_requests disable trigger delivery_pull_requests_changed`)
+	mergePastTheBound(t, r, "merge one pull request more than the bound on the fourth day", "acme/merge-train", 0, middle)
+	r.exec(t, "log the pull requests' changes again", `alter table delivery_pull_requests enable trigger delivery_pull_requests_changed`)
+	r.exec(t, fmt.Sprintf("log a change of %s#%d", touched.Repo, touched.Number), `select delivery_change_log('pull_request', null, $1, $2, $3, $3)`,
+		touched.Repo, strconv.Itoa(touched.Number), *touched.MergedAt)
+	r.pass(t)
+	for key, row := range r.dayRows(t) {
+		if row.Day.Equal(middle) && atReadFamilies[strings.TrimPrefix(row.EvalID, row.ProjectKey+"/")] == atReadPullRequests && row.N > 0 {
+			t.Fatalf("the stored row %s of the fourth day counts %d after the pass, want none: the refresher did not refuse the day, so the check proves nothing", key, row.N)
+		}
+	}
+
+	entries, err := readEntries(ctx, pool, fixture.Project, nil)
+	if err != nil {
+		t.Fatalf("read the evals of %s: %v", fixture.Project, err)
+	}
+	entries = slices.DeleteFunc(entries, func(entry Entry) bool { return !CountsPullRequests(entry.Definition) })
+	if len(entries) == 0 {
+		t.Fatalf("%s holds no eval that counts pull requests", fixture.Project)
+	}
+	tx, err := r.registry.BeginSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("begin the reads: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	deployRepos, err := DeployReposIn(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the deploy repositories: %v", err)
+	}
+	firsts, err := FirstDaysIn(ctx, tx, entries, deployRepos)
+	if err != nil {
+		t.Fatalf("read the first days: %v", err)
+	}
+	stored, err := DayWindowIn(ctx, tx, []string{fixture.Project}, entries, deployRepos, nil, window, nil)
+	if err != nil {
+		t.Fatalf("read the stored rows: %v", err)
+	}
+	built, err := ComputeAtRead(ctx, tx, AtRead{Entries: entries, DeployRepos: deployRepos, Window: window, Now: r.now, Attributor: r.registry.attributor})
+	if err != nil {
+		t.Fatalf("build the rows at read time: %v", err)
+	}
+	values := func(rows []WindowRow) map[string]string {
+		byEval := map[string][]WindowRow{}
+		for _, row := range rows {
+			byEval[row.EvalID] = append(byEval[row.EvalID], row)
+		}
+		stated := map[string]string{}
+		for _, entry := range entries {
+			id := entry.Definition.EvalID
+			encoded, err := json.Marshal(SeriesValuesOf(entry, byEval[id], firsts[id], window, nil, ListDays))
+			if err != nil {
+				t.Fatalf("encode the values of %s: %v", id, err)
+			}
+			stated[id] = string(encoded)
+		}
+		return stated
+	}
+	want, got := values(stored), values(built)
+	for _, entry := range entries {
+		id := entry.Definition.EvalID
+		if got[id] != want[id] {
+			t.Errorf("%s at read time states\n\t%s\nwhere its stored rows state\n\t%s", id, got[id], want[id])
+		}
+	}
+	if !t.Failed() {
+		t.Logf("%d evals that count pull requests stated over %s to %s alike, at read time and from the stored rows, with the fourth day refused", len(entries),
+			window.From.Format(time.DateOnly), window.To.Format(time.DateOnly))
+	}
 }

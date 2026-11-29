@@ -25,6 +25,13 @@ const (
 // final numbers.
 var runColumnFields = []string{"setting", "tag", "final"}
 
+// textColumnFields are the fields of a text table's column, and sparkColumnFields those of a
+// spark column, which draws its own series in each row.
+var (
+	textColumnFields  = []string{"col", "label", "bar", "field", "mark", "width", "value_states", "lead"}
+	sparkColumnFields = append([]string{"spark"}, textColumnFields...)
+)
+
 // runsFields checks a run view: the columns it shows at first, the name it draws over time and
 // the title of its x axis.
 func runsFields(chart *object, path string) []string {
@@ -137,7 +144,7 @@ func textFields(chart *object, path string) []string {
 						"in each row", at, field))
 				}
 			}
-			for _, field := range column.unknown("spark", "label", "col", "bar", "field", "mark", "width", "value_states", "lead") {
+			for _, field := range column.unknown(sparkColumnFields...) {
 				messages = append(messages, at+"."+field+" is unknown")
 			}
 			spark := column.get("spark")
@@ -154,7 +161,7 @@ func textFields(chart *object, path string) []string {
 			}
 			continue
 		}
-		for _, field := range column.unknown("col", "label", "bar", "field", "mark", "width", "value_states", "lead") {
+		for _, field := range column.unknown(textColumnFields...) {
 			messages = append(messages, at+"."+field+" is unknown")
 		}
 		if column.has("value_states") {
@@ -283,9 +290,9 @@ func lanesFields(chart *object, path string) []string {
 		name string
 		axis *object
 	}{{"x", across}, {"y", axis}} {
-		label := given.axis.get("label")
-		if text, ok := label.(string); label != nil && (!ok || text != "" && !printable(text) || chars(text) > definitionTextMaxChars) {
-			messages = append(messages, path+"."+given.name+".label must be single-line plain text of at most 2000 characters")
+		if label := given.axis.get("label"); label != nil && !lineText(label) {
+			messages = append(messages, fmt.Sprintf("%s.%s.label must be single-line plain text of at most %d characters", path, given.name,
+				definitionTextMaxChars))
 		}
 	}
 	for _, field := range []string{"group_label", "row_label", "end_heading"} {
@@ -454,7 +461,7 @@ func architectureFields(chart *object, path string) []string {
 		messages = append(messages, fmt.Sprintf("%s.numbered must be a whole number from 0 to %d: how many of the heaviest parts "+
 			"draw a numbered badge", path, architectureNumberedMax))
 	}
-	if chart.has("decimals") && !wholeDecimals(chart.get("decimals")) {
+	if chart.has("decimals") && !intBetween(chart.get("decimals"), 0, decimalsMax) {
 		messages = append(messages, fmt.Sprintf("%s.decimals must be a whole number from 0 to %d: the decimals each value of the "+
 			"diagram prints with", path, decimalsMax))
 	}

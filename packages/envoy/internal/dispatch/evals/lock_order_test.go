@@ -401,11 +401,20 @@ func TestARegisterWriteThatUnlistsASeriesBesideTheZeroFillUnlistsEveryRow(t *tes
 // (its reading's day and the three zero rows through the fill's today) without deadlocking.
 func TestTheFillOfANewDayWaitsForAFirstReadingItCannotSeeYet(t *testing.T) {
 	t.Parallel()
-	for _, documented := range []bool{false, true} {
-		t.Run(fmt.Sprintf("evals-md stored %t", documented), func(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		documented, summed bool
+		eval               string
+		want               int
+	}{
+		{name: "evals-md stored false", eval: "the new last-folded eval", want: 1},
+		{name: "evals-md stored true", documented: true, eval: "the new last-folded eval", want: 1},
+		{name: "registered sum", summed: true, eval: "the sum-folded eval", want: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
-			if documented {
+			if tc.documented {
 				r.write(t, "earlier", alice, row(t, map[string]any{"series": "minutes", "row_kind": "run", "row_key": "a", "value": 1, "measured_at": at(4, 9, 0)}))
 			}
 			var clock time.Time
@@ -414,6 +423,9 @@ func TestTheFillOfANewDayWaitsForAFirstReadingItCannotSeeYet(t *testing.T) {
 			}
 			read, next := measures.Midnight(clock).AddDate(0, 0, -2), measures.Midnight(clock).AddDate(0, 0, 1)
 			const slug = "new-day"
+			if tc.summed {
+				r.registerFolded(t, slug, AggSum, "minutes")
+			}
 			holder := pauseInserts(t, r, "eval_days", "new.built_by = 'registering'")
 			writeErr, fillErr := race(t, holder,
 				func(ctx context.Context) error {
@@ -430,43 +442,12 @@ func TestTheFillOfANewDayWaitsForAFirstReadingItCannotSeeYet(t *testing.T) {
 				return
 			}
 			if rows := r.count(t, `select count(*) from eval_days where eval_id = $1 and series = 'minutes' and repo = '' and day between $2 and $3`,
-				EvalID(r.project, slug), read, next); rows != 1 {
-				t.Errorf("the new last-folded eval holds %d rows from its reading's day %s through the fill's today %s, want 1 (no zero rows)",
-					rows, read.Format(time.DateOnly), next.Format(time.DateOnly))
+				EvalID(r.project, slug), read, next); rows != tc.want {
+				t.Errorf("%s holds %d rows from its reading's day %s through the fill's today %s, want %d",
+					tc.eval, rows, read.Format(time.DateOnly), next.Format(time.DateOnly), tc.want)
 			}
 		})
 	}
-	t.Run("registered sum", func(t *testing.T) {
-		t.Parallel()
-		r := newRig(t)
-		var clock time.Time
-		if err := r.database.Pool.QueryRow(t.Context(), `select now()`).Scan(&clock); err != nil {
-			t.Fatalf("read the database's clock: %v", err)
-		}
-		read, next := measures.Midnight(clock).AddDate(0, 0, -2), measures.Midnight(clock).AddDate(0, 0, 1)
-		const slug = "new-day"
-		r.registerFolded(t, slug, AggSum, "minutes")
-		holder := pauseInserts(t, r, "eval_days", "new.built_by = 'registering'")
-		writeErr, fillErr := race(t, holder,
-			func(ctx context.Context) error {
-				_, err := r.registry.WriteReadings(ctx, Batch{Project: r.project, Slug: slug, Caller: alice, BuiltBy: "registering",
-					Rows: []json.RawMessage{row(t, map[string]any{"series": "minutes", "row_kind": "run", "row_key": "b", "value": 2, "measured_at": read.Add(9 * time.Hour)})}})
-				return err
-			},
-			func(ctx context.Context) error {
-				return r.registry.newRefresh("next-day", next.Add(time.Minute), walkBatch).fillLogged(ctx, r.project)
-			})
-		requireNoDeadlock(t, "the first reading", writeErr)
-		requireNoDeadlock(t, "the fill of the next day", fillErr)
-		if t.Failed() {
-			return
-		}
-		if rows := r.count(t, `select count(*) from eval_days where eval_id = $1 and series = 'minutes' and repo = '' and day between $2 and $3`,
-			EvalID(r.project, slug), read, next); rows != 4 {
-			t.Errorf("the sum-folded eval holds %d rows from its reading's day %s through the fill's today %s, want one of each of the 4 days",
-				rows, read.Format(time.DateOnly), next.Format(time.DateOnly))
-		}
-	})
 }
 
 // TestAFirstReadingAndARegisterWriteWithDocTextNeverDeadlock: a register write that replaces an

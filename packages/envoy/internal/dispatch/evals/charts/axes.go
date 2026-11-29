@@ -316,9 +316,8 @@ func axisFields(axis *object, at, name, kind string, form xform, chart *object, 
 	if _, ok := axis.get("log").(bool); axis.has("log") && !ok {
 		messages = append(messages, at+".log must be a boolean")
 	}
-	if label, ok := axis.get("label").(string); axis.has("label") && (!ok || label != "" && !printable(label) ||
-		chars(label) > definitionTextMaxChars) {
-		messages = append(messages, at+".label must be single-line plain text of at most 2000 characters")
+	if axis.has("label") && !lineText(axis.get("label")) {
+		messages = append(messages, fmt.Sprintf("%s.label must be single-line plain text of at most %d characters", at, definitionTextMaxChars))
 	}
 	if axis.has("ticks") {
 		messages = append(messages, ticksFields(axis.get("ticks"), at, name, kind, form, chart.get("layout"))...)

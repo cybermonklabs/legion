@@ -131,7 +131,7 @@ func ReadStoredFiguresIn(ctx context.Context, q delivery.Querier, projects []str
 		if !slices.Contains(servedProjects, definition.ProjectKey) {
 			servedProjects = append(servedProjects, definition.ProjectKey)
 		}
-		if _, headline := listedAndHeadline(entry); len(dayArrays(definition, headline, arrays)) > 0 {
+		if _, headline := listedAndHeadline(entry); slices.ContainsFunc(headline, func(series Series) bool { return answersDays(definition, series, arrays) }) {
 			headlined = append(headlined, definition.EvalID)
 		}
 	}

@@ -410,6 +410,9 @@ func dayEnd(parts []measures.DayPart, from int) int {
 func valuesOf(definition Definition, listed []Series, windowed map[string]Statistics, via map[string]int, compared map[string]Statistics,
 	daily, compareDaily []dayFold, firsts map[string]time.Time, window Range, compare *Range, days Days) []SeriesValues {
 	values := make([]SeriesValues, len(listed))
+	// dayTexts and compareTexts are the days of daily and of compareDaily as a DayPoint names them,
+	// formatted once for every series whose per-day arrays the read answers, nil until one does.
+	var dayTexts, compareTexts []string
 	for index, series := range listed {
 		first, held := firsts[series.Series]
 		value := SeriesValues{Series: series, Window: windowed[series.Series], ViaRepository: via[series.Series], Days: []DayPoint{}}
@@ -428,9 +431,12 @@ func valuesOf(definition Definition, listed []Series, windowed map[string]Statis
 			value.CompareDays = []DayPoint{}
 		}
 		if answersDays(definition, series, days) {
-			value.Days = dayPoints(value.Days, series.Series, daily)
+			if dayTexts == nil {
+				dayTexts, compareTexts = dayTextsOf(daily), dayTextsOf(compareDaily)
+			}
+			value.Days = dayPoints(make([]DayPoint, 0, len(daily)), series.Series, daily, dayTexts)
 			if compare != nil {
-				value.CompareDays = dayPoints(value.CompareDays, series.Series, compareDaily)
+				value.CompareDays = dayPoints(make([]DayPoint, 0, len(compareDaily)), series.Series, compareDaily, compareTexts)
 			}
 		}
 		values[index] = value
@@ -482,14 +488,24 @@ func withValue(stats Statistics, figure *float64) Statistics {
 }
 
 // dayPoints is points with each day of daily that holds a fold of series appended, in daily's
-// order: one range's per-day array of a headline series.
-func dayPoints(points []DayPoint, series string, daily []dayFold) []DayPoint {
-	for _, day := range daily {
+// order, each named by its text of texts (dayTextsOf): one range's per-day array of a headline
+// series.
+func dayPoints(points []DayPoint, series string, daily []dayFold, texts []string) []DayPoint {
+	for index, day := range daily {
 		if stats, found := day.folded[series]; found {
-			points = append(points, DayPoint{Day: day.day.Format(time.DateOnly), Statistics: stats})
+			points = append(points, DayPoint{Day: texts[index], Statistics: stats})
 		}
 	}
 	return points
+}
+
+// dayTextsOf is each day of daily as a DayPoint names it, YYYY-MM-DD.
+func dayTextsOf(daily []dayFold) []string {
+	texts := make([]string, len(daily))
+	for index, day := range daily {
+		texts[index] = day.day.Format(time.DateOnly)
+	}
+	return texts
 }
 
 // noData is stats with every statistic null: a range the series has no data for.

@@ -400,10 +400,11 @@ func (d deliveryRead) zeros(project string) []DayRow {
 // read refused (delivery.DaysDeploys.Refused: the window of their earlier rows, or the day's own
 // deploy runs or apply runs) and ciRefused the day its CI runs' read refused
 // (delivery.CIDay.Refused), nil where none did; or, of an events repository (IsEventsRepo), its
-// project's posted deploys (posted), which a day's rows read whole (postedDayAs). A read-time
-// computation's day (ComputeAtRead) carries its repository's deploys over the whole read
-// (shipping), which ship the day's pull requests in place of its own apply runs, and holds those
-// only where it reads the day's deploys, whose shipped sets read them.
+// project's posted deploys (posted), which a day's rows read whole (postedDayAs). A day carries its
+// repository's deploys over the whole read (shipping: ComputeAtRead's, and readDeliveryDays' of
+// each day whose own runs the read answered), which ship the day's pull requests in place of its
+// own apply runs; a read-time computation's day holds those only where it reads the day's deploys,
+// whose shipped sets read them.
 type repoReads struct {
 	settings           delivery.DeliverySettings
 	since              time.Time
@@ -415,15 +416,16 @@ type repoReads struct {
 	posted             postedRecord
 }
 
-// readShipping is one repository's deploys among the apply runs a read-time computation read from
-// its first day on (ComputeAtRead), judged once under the repository's rule
+// readShipping is one repository's deploys among the apply runs a read of several days read from
+// its first day on (ComputeAtRead, readDeliveryDays), judged once under the repository's rule
 // (delivery.ProductionApplies) and indexed (delivery.ShippingIndex), with those runs by id: what a
 // day's rows read of its apply runs to ship its pull requests (dayAs). A pull request merged on a
 // day ships by a deploy GitHub created after its merge, so on or after that day, and each run's
 // verdict is its own, so the index over every run from the first day answers a day's pull request
 // as that day's own apply runs (delivery.ApplyRows.Since) do. Judging those again on each day, over
 // every run created from that day on, made the narrowed eval read of 84 days with a compare range
-// grow with its days times its runs (dispatch://INFRA-2918, T33).
+// grow with its days times its runs (dispatch://INFRA-2918, T33), and a page or a walk of the
+// refresher alike.
 type readShipping struct {
 	index delivery.ShippingIndex
 	runs  map[int64]delivery.DeliveryRun
@@ -553,6 +555,13 @@ func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []t
 	}
 
 	built := make([]deliveryRead, len(days))
+	// shipping is each repository's deploys among the apply runs its days take their part of
+	// (readShipping), judged and indexed once for every day of the read, as ComputeAtRead judges
+	// its own: from applyRows where it holds them, else from the read's own (DaysDeploys.Applies),
+	// nil until a day takes them. The index over the runs from the read's first day on ships a day's
+	// pull requests as the day's own apply runs (ApplyRows.Since) do (readShipping). A day whose own
+	// runs the read refused reads its apply runs alone (ReadWindowRuns), which dayAs judges itself.
+	shipping := make([]*readShipping, len(reads))
 	for d, day := range days {
 		dayReads := make([]repoReads, len(reads))
 		for i, one := range reads {
@@ -566,8 +575,16 @@ func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []t
 			switch walked := applyRows[one.settings.DeployRepo]; {
 			case walked != nil:
 				applies, err = walked.Since(day)
+				if shipping[i] == nil {
+					shipping[i] = newReadShipping(*walked, one.settings)
+				}
+				dayReads[i].shipping = shipping[i]
 			case refusal == nil:
 				applies, err = one.deploys.Applies.Since(day)
+				if shipping[i] == nil {
+					shipping[i] = newReadShipping(one.deploys.Applies, one.settings)
+				}
+				dayReads[i].shipping = shipping[i]
 			case refusal.Rows == "":
 				var runs delivery.RunsWithJobs
 				runs, _, err = delivery.ReadWindowRuns(ctx, pool, one.settings, day, day.AddDate(0, 0, 1), false, false)
@@ -595,7 +612,8 @@ func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []t
 // (repoReads.refused) and refused day of its CI runs' read (repoReads.ciRefused) from that
 // repository's read (DeliveryDay.refuse, refuseCI), before firstShipped picks each pull request's
 // first deploy. The refresher's read of its days (readDeliveryDays) and the read-time path of the
-// delivery and CI evals (ComputeAtRead), which refuses no window, both build their days through it.
+// delivery and CI evals (ComputeAtRead), which refuses a day's own window alone, both build their
+// days through it.
 func deliveryReadOf(day time.Time, repos []keptRepo, prs []delivery.DeliveryPullRequest, own *delivery.RefusedWindow, reads []repoReads,
 	attribute attribution) deliveryRead {
 	read := deliveryRead{Day: day, rules: keptRules(repos), days: make([]DeliveryDay, 0, len(repos)+1)}

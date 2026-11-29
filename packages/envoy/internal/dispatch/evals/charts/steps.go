@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // The groups a step line is drawn in (Step.Group): one line for each col of the series, the
@@ -43,16 +44,21 @@ func Steps(declared json.RawMessage) ([]Step, error) {
 			continue
 		}
 		group := GroupCol
-		if is(chart.get("group"), GroupRow) || is(chart.get("group"), GroupRowGroup) {
-			group = chart.get("group").(string)
+		switch {
+		case is(chart.get("group"), GroupRow):
+			group = GroupRow
+		case is(chart.get("group"), GroupRowGroup):
+			group = GroupRowGroup
 		}
 		for _, axis := range append([]any{chart.get("y")}, listOr(chart.get("y_options"))...) {
 			axis, ok := asObject(axis)
 			if !ok {
 				continue
 			}
+			// The series is cut from the declaration's text (parser.string), so a step keeps a copy
+			// of its own and holds no reference to the whole declaration.
 			if series, named := axis.get("series").(string); named && !slices.Contains(steps, Step{Series: series, Group: group}) {
-				steps = append(steps, Step{Series: series, Group: group})
+				steps = append(steps, Step{Series: strings.Clone(series), Group: group})
 			}
 		}
 	}

@@ -1089,6 +1089,9 @@ func TestNilClientAnswersErrNoAppKey(t *testing.T) {
 	if token, statuses, err := client.RepositoryTokenWithStatuses(context.Background(), "legion", "arch"); token != "" || statuses || !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("nil client RepositoryTokenWithStatuses: got (%q, %v, %v), want no token, no statuses and ErrNoAppKey", token, statuses, err)
 	}
+	if repos, err := client.ListInstallationRepositoriesByID(context.Background(), 9); repos != nil || !errors.Is(err, ErrNoAppKey) {
+		t.Fatalf("nil client ListInstallationRepositoriesByID: got (%v, %v), want no repositories and ErrNoAppKey", repos, err)
+	}
 }
 
 func TestNewRejectsMalformedKey(t *testing.T) {

@@ -619,9 +619,8 @@ var admissionEval = catalogueEntry{
 // signal holds admission, and the switch of admission by signals, the last two with no unit.
 func admissionSeries() []Series {
 	series := []Series{primary(headline(seriesAdmissionCap, capUnit, AggLast))}
-	for _, of := range []signalOf{{signal: "idle"}, {signal: "queue"}, {signal: "provider", part: "headroom"}, {signal: "kills"}, {signal: "approvals"}} {
-		value := signalValueSeries[of]
-		series = append(series, control(headline(value.series, value.unit, AggLast)))
+	for _, values := range signalValueSeries {
+		series = append(series, control(headline(values.series, values.unit, AggLast)))
 	}
 	return append(series, control(headline(seriesAdmissionHolds, "", AggLast)), control(headline(seriesAdmissionSwitch, "", AggLast)))
 }

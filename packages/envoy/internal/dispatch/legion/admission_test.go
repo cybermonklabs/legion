@@ -5,8 +5,9 @@ package legion_test
 // do, a daemon stand-in's state documents and messages on the state lane, with the writer
 // dispatch/evals builds (evals.AdmissionWriter), which is why they are outside package legion
 // (export_test.go). The intake registers the eval at the first state that serves either record of
-// the daemon (admission_registration_test.go); a test whose states serve neither registers it by
-// hand, through the register write, in its setup.
+// the daemon (admission_registration_test.go); the two tests that register it by hand, through the
+// register write, in their setup do so for the intake's gate to find the eval held
+// (legion.Admissions.Registered) at their first state that serves a record.
 
 import (
 	"cmp"
@@ -354,6 +355,19 @@ func (r *admissionRig) skippedLines() []string {
 	return lines
 }
 
+// unknownLines is the row key of each record of evals.AdmissionUnknownLine the rig's intakes
+// logged, in order.
+func (r *admissionRig) unknownLines() []string {
+	var lines []string
+	for _, record := range r.LogRecords(evals.AdmissionUnknownLine) {
+		if record["level"] == "WARN" && record["project"] == infra {
+			lines = append(lines, fmt.Sprint(record["row_key"]))
+		}
+	}
+	slices.Sort(lines)
+	return lines
+}
+
 // TestAnAdmissionEventWritesOneReadingForEachCapEntry: an admission event that carries the two
 // entries of INFRA-5616's golden writes one cap_change reading of each, keyed `<stateId>:<id>`, at
 // its setAt, of its capAfter (a clear's too, whose entry carries no cap), with the cap before, the
@@ -514,17 +528,7 @@ func TestAFailedReadingsWriteRollsTheBatchBackAndTheRetryAppliesItOnce(t *testin
 	rig.Retry(20*time.Millisecond, 100*time.Millisecond)
 	rig.Start()
 	rig.AwaitStartingRead(infra)
-	if _, err := rig.Database().Pool.Exec(t.Context(), `
-		create function refuse_admission_readings() returns trigger language plpgsql as $$
-		begin
-			raise exception 'the test refuses every admission reading';
-		end;
-		$$;
-		create trigger refuse_admission_readings before insert on eval_readings
-			for each statement execute function refuse_admission_readings();
-	`); err != nil {
-		t.Fatalf("refuse the readings: %v", err)
-	}
+	refuseAdmissionReadings(t, rig.Database())
 	rig.Publish(infra, legion.PhaseEvent(11, "INFRA-1", "implementing"), legion.AdmissionEvent(12, map[string]any{"cap": 5, "capChanges": goldenCaps(t)}))
 	retried := func() int {
 		count := 0
@@ -544,9 +548,7 @@ func TestAFailedReadingsWriteRollsTheBatchBackAndTheRetryAppliesItOnce(t *testin
 	}
 	rig.requireReadings("while the readings write fails")
 
-	if _, err := rig.Database().Pool.Exec(t.Context(), `drop trigger refuse_admission_readings on eval_readings`); err != nil {
-		t.Fatalf("take the readings again: %v", err)
-	}
+	takeAdmissionReadings(t, rig.Database())
 	rig.Settled()
 	rig.requireLastSeq(12)
 	if phase := rig.Current(infra)["INFRA-1/phase"]; phase != `"implementing"` {
@@ -651,14 +653,7 @@ func TestAFailedWholeReadWritesNoReading(t *testing.T) {
 	}
 	daemon.Serves(failed)
 	rig.readWhole(daemon.URL, legion.ReadReasonRetry)
-	var ok bool
-	var failure *string
-	if err := rig.Database().Pool.QueryRow(t.Context(), `
-		select ok, error from legion_reads where project = $1 and kind = 'read' order by id desc limit 1
-	`, infra).Scan(&ok, &failure); err != nil {
-		t.Fatalf("read INFRA's newest whole read: %v", err)
-	}
-	if ok || failure == nil || !strings.Contains(*failure, legion.ErrNoDispatchURL.Error()) {
+	if ok, failure := newestRead(t, rig.Database(), infra); ok || failure == nil || !strings.Contains(*failure, legion.ErrNoDispatchURL.Error()) {
 		t.Fatalf("INFRA's newest whole read is ok %t with the error %v, want it failed for %q", ok, failure, legion.ErrNoDispatchURL)
 	}
 	if admission := rig.Current(infra)["/admission"]; !strings.Contains(admission, `"cap": 6`) {
@@ -745,14 +740,7 @@ func TestAnUnknownSignalEntryIsLoggedAndSkipped(t *testing.T) {
 	}}))
 	rig.Settled()
 	rig.requireReadings("a state with two unknown entries", goldenSignalReadings(t)[3])
-	var unknown []string
-	for _, record := range rig.LogRecords(evals.AdmissionUnknownLine) {
-		if record["level"] == "WARN" && record["project"] == infra {
-			unknown = append(unknown, fmt.Sprint(record["row_key"]))
-		}
-	}
-	slices.Sort(unknown)
-	if want := []string{key(7), key(8)}; !slices.Equal(unknown, want) {
+	if unknown, want := rig.unknownLines(), []string{key(7), key(8)}; !slices.Equal(unknown, want) {
 		t.Errorf("the writer logged the unknown entries %v, want %v", unknown, want)
 	}
 	rig.requireLastSeq(11)

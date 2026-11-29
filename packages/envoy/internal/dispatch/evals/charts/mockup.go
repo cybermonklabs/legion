@@ -54,7 +54,7 @@ func mockupFields(value any, path string, chart *object) []string {
 			if !plainText(axis.get("label")) {
 				messages = append(messages, at+".label must be nonempty single-line plain text")
 			}
-			if unit, ok := axis.get("unit").(string); !ok || unit != "" && !printable(unit) || chars(unit) > definitionTextMaxChars {
+			if !lineText(axis.get("unit")) {
 				messages = append(messages, at+".unit must be single-line plain text (it may be empty)")
 			}
 		}
@@ -67,6 +67,10 @@ func mockupFields(value any, path string, chart *object) []string {
 	var series []string
 	counts := map[string]int{}
 	intervals := 0
+	var axis pointAxis
+	if readings {
+		axis = pointAxisOf(chart)
+	}
 	for index, item := range points {
 		at := fmt.Sprintf("%s.points[%d]", path, index)
 		point, ok := asObject(item)
@@ -83,7 +87,7 @@ func mockupFields(value any, path string, chart *object) []string {
 			messages = append(messages, at+".series must be nonempty single-line plain text")
 		}
 		if readings {
-			messages = append(messages, mockupPointFields(point, at, chart)...)
+			messages = append(messages, mockupPointFields(point, at, axis)...)
 			if point.has("ci_low") || point.has("ci_high") {
 				intervals++
 			}
@@ -127,43 +131,106 @@ func mockupFields(value any, path string, chart *object) []string {
 	return messages
 }
 
-// mockupPointFields checks one mock-up point in the form of a reading: series (its line, bar
-// group, part or lane), x as the chart's x axis takes it (on a grid row and col in its place), y,
-// and optionally n (above 0 and at least y) and ci_low with ci_high (both or neither, around y).
-func mockupPointFields(point *object, at string, chart *object) []string {
+// pointAxis is what each mock-up point in the form of a reading is checked against
+// (mockupPointFields), read from the chart once for all of its points: the fields a point takes;
+// whether the chart is a grid, which places a point by its row and col; and on any other kind the
+// form of the chart's x (a lane chart's is measured time, as an xy's over time is) and its steps,
+// nil where x has none.
+type pointAxis struct {
+	grid   bool
+	fields []string
+	form   xform
+	steps  *stepSet
+}
+
+// pointAxisOf is the pointAxis of chart, a chart of a reading kind.
+func pointAxisOf(chart *object) pointAxis {
 	kind := chart.get("kind")
-	across := objectOr(chart.get("x"))
-	place := []string{"x"}
 	if is(kind, "grid") {
-		place = []string{"row", "col"}
+		return pointAxis{grid: true, fields: []string{"series", "y", "n", "ci_low", "ci_high", "row", "col"}}
 	}
+	axis := pointAxis{fields: []string{"series", "y", "n", "ci_low", "ci_high", "x"}, form: formTime}
+	across := objectOr(chart.get("x"))
+	if !is(kind, "lanes") {
+		axis.form = xForm(kind.(string), across, chart.get("stack"))
+	}
+	if steps, stepped := across.get("steps").([]any); stepped {
+		axis.steps = newStepSet(steps)
+	}
+	return axis
+}
+
+// stepSet is a chart's x.steps as a point's x is looked up in them, which is Python's `x in
+// steps` (contains) at one lookup a point: each step that is a string by its text, and each that
+// is a number by its value (numberKey), so a step equals every x of its value, an int, a float or
+// a bool.
+type stepSet struct {
+	texts, numbers map[string]bool
+}
+
+func newStepSet(steps []any) *stepSet {
+	set := &stepSet{texts: map[string]bool{}, numbers: map[string]bool{}}
+	for _, step := range steps {
+		if numeric(step) {
+			set.numbers[numberKey(step)] = true
+		} else if text, ok := step.(string); ok {
+			set.texts[text] = true
+		}
+	}
+	return set
+}
+
+// holds is contains(steps, x): a string equals the same string alone, and a number every number of
+// its value; nothing else equals a step.
+func (s *stepSet) holds(x any) bool {
+	if numeric(x) {
+		return s.numbers[numberKey(x)]
+	}
+	text, ok := x.(string)
+	return ok && s.texts[text]
+}
+
+// numberKey is a number as compare orders it: its infinity, or its exact value, so two numbers
+// have one key exactly where compare answers 0.
+func numberKey(value any) string {
+	switch infinity(value) {
+	case 1:
+		return "inf"
+	case -1:
+		return "-inf"
+	}
+	return exact(value).RatString()
+}
+
+// mockupPointFields checks one mock-up point in the form of a reading against axis: series (its
+// line, bar group, part or lane), x as the chart's x axis takes it (on a grid row and col in its
+// place), y, and optionally n (above 0 and at least y) and ci_low with ci_high (both or neither,
+// around y).
+func mockupPointFields(point *object, at string, axis pointAxis) []string {
 	var messages []string
-	for _, field := range point.unknown(append([]string{"series", "y", "n", "ci_low", "ci_high"}, place...)...) {
+	for _, field := range point.unknown(axis.fields...) {
 		messages = append(messages, at+"."+field+" is unknown")
 	}
-	if is(kind, "grid") {
-		for _, field := range place {
+	if axis.grid {
+		for _, field := range []string{"row", "col"} {
 			if !plainText(point.get(field)) {
 				messages = append(messages, at+"."+field+" must be nonempty single-line plain text: a grid point names its row and col")
 			}
 		}
 	} else {
-		// A lane chart's x is measured time, as an xy's over time is.
-		form := formTime
-		if !is(kind, "lanes") {
-			form = xForm(kind.(string), across, chart.get("stack"))
-		}
 		x := point.get("x")
-		steps, stepped := across.get("steps").([]any)
 		_, isDate := utcDate(x)
 		_, isTime := utcTime(x)
-		_, isValue := xValue(form, x)
+		isValue := isDate || isTime
+		if axis.form != formTime {
+			_, isValue = xValue(axis.form, x)
+		}
 		switch {
-		case form != formTime && (isDate || isTime):
-			messages = append(messages, at+".x is a UTC date, but this chart's x is not time: it must be "+xValues[form])
+		case axis.form != formTime && (isDate || isTime):
+			messages = append(messages, at+".x is a UTC date, but this chart's x is not time: it must be "+xValues[axis.form])
 		case !isValue:
-			messages = append(messages, at+".x must be "+xValues[form])
-		case stepped && !contains(steps, x):
+			messages = append(messages, at+".x must be "+xValues[axis.form])
+		case axis.steps != nil && !axis.steps.holds(x):
 			messages = append(messages, at+".x must be one of x.steps: each point stands at one step")
 		}
 	}

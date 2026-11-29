@@ -189,7 +189,7 @@ const (
 
 // A database step that fails is tried again in place, after applyFirstRetry and twice as long
 // after each failure after it, up to applyLastRetry, for as long as the handling lasts, unless the
-// database refused it for good (refusedForGood). NewIntake gives each intake these two as its
+// database refused it for good (RefusedForGood). NewIntake gives each intake these two as its
 // firstRetry and lastRetry, which a test shrinks on its own intake.
 const (
 	applyFirstRetry = time.Second
@@ -273,8 +273,10 @@ type Intake struct {
 type Admissions struct {
 	// Lock takes the lock of project's admission eval for the rest of tx.
 	Lock func(ctx context.Context, tx pgx.Tx, project string) error
-	// Registered answers whether a row of project's admission eval exists.
-	Registered func(ctx context.Context, project string) (bool, error)
+	// Registered answers whether a row of project's admission eval exists, read in q: applyBatch's
+	// open transaction, which the check then holds no second connection of the pool beside, or the
+	// pool, which recordWhole reads before its transaction opens.
+	Registered func(ctx context.Context, q delivery.Querier, project string) (bool, error)
 	// Register registers project's admission eval through the register write, in a transaction of
 	// its own. A registration the register write refuses is logged on logger, the calling intake's
 	// (Intake.logger), and answered nil, the state's readings then skipped as readings of an eval

@@ -228,7 +228,7 @@ func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 		h.mu.Unlock()
 		if len(changes) > 0 && slog.Default().Enabled(ctx, slog.LevelDebug) {
 			slog.Debug("dispatch: delivery live hub read changes", "after", cursor.Seq, "through", changes[len(changes)-1].Seq,
-				"changes", len(changes), "marks", marks, "marked_unix_us", logUnixMicros(now))
+				"changes", len(changes), "marks", marks, "marked_unix_us", evals.UnixMicros(now))
 		}
 		if len(changes) < deliveryLivePage {
 			return nil

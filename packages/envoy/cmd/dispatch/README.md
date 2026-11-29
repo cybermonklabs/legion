@@ -2066,10 +2066,10 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   The refresher's walks fold the days of their batch at its end.
   A readings write whose days and series pass what one transaction folds in about 250 ms (`evals.inlineFoldDaySeries`, 5,000 day-and-series pairs, measured on the farm at the largest eval the limits allow) folds only the first paint of each cut its rows reach and marks those cuts stale for its eval in the same transaction, and the refresher's refold folds the rest (below).
   A settings rewrite also marks the cuts its changed and deleted rows reach, including the cuts of every project that reads an affected owner key, and folds their first paints where the marks name only computed evals.
-  Both writers also fold the day figures back to the earliest day any range in the first paint contains.
+  Those first paints, like every first paint (below), fold the day figures back to the earliest day any range in the first paint contains.
 
 - The refresher refolds each stale cut, the project's own rows (`''`) or a repository's, for the evals its mark names.
-  The first paint (`evals.firstPaintOf`) covers the offered windows ending today, tomorrow or the day after, their compare ranges, the compare ranges a read one window back of 84 or 85 days uses, and the day rows of the 172 days those windows hold.
+  The first paint (`evals.firstPaintOf`) covers the offered windows ending today, tomorrow or the day after, their compare ranges, the compare ranges a read one window back of 84 or 85 days uses, and the day rows of the 257 days those windows and compare ranges hold, since a read of the stored figures reads the day rows of its compare range as well as its window's.
   A commit or batch that folds the first paint records the last end day the figures were folded through (`ready_through`).
   The refresher folds any first paint still owed in its own batch before the rest of the refold (`evals.refoldStaleCuts`).
   This includes cuts that a settings rewrite marked again but left owed because a standing mark also named a logged eval.
@@ -6447,7 +6447,7 @@ Each item below names a path with its method and identity, then its purpose.
   Beside them, `facet_counts` and `color_counts` over the whole window on every page; `waiting`, the project's pull requests waiting at the window's start, on the page that reaches that start and `null` on every other; `issue_titles`, `session_titles`, `session_pr_counts`, `components` and `session_groups` on the first page and `null` on every other; `window` and `freshness`.
   It carries no measures: the eval routes answer those.
   The `/ws/live` `project-timeline` view (project, window, query: the search, the facets and `limit`, 1 up to the most rows a window holds, and no `offset`) carries the same body for its limit of rows from the newest; a page grows it by subscribing the same `sub` again with a higher `limit` and a resume holding its rows, and is sent only the rows it lacks.
-  `400 INVALID_PROJECT` for a key that is not a project key, `400 INVALID_QUERY` for a malformed query, `404 PROJECT_NOT_FOUND`, `404 DELIVERY_NOT_CONFIGURED` without a `delivery_settings` row.
+  `400 INVALID_PROJECT` for a key that is not a project key, `400 INVALID_QUERY` for a malformed query, `404 PROJECT_NOT_FOUND`, `404 DELIVERY_NOT_CONFIGURED` when no project has delivery on.
 
 - `/api/v1/projects/{key}/deploy-runs/{id}?repo=` (GET; cookie, trusted header, or bearer)
 

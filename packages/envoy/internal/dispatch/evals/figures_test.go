@@ -1693,9 +1693,10 @@ func TestTheReadOfOneCutsDeployRepositoriesReadsItsRowsAlone(t *testing.T) {
 	t.Logf("the read of the cut of acme/main read %.0f rows of eval_days, its own:\n%s", readRows, explaintest.Outline(t, analyzed))
 }
 
-// evalDaysIndexes is every index of eval_days (migration 20261117100006), by which a plan test tells
-// a scan of eval_days from one of another table: a bitmap index scan names no relation.
-var evalDaysIndexes = []string{"eval_days_pkey", "eval_days_window", "eval_days_stamps"}
+// evalDaysIndexes is every index of eval_days (migrations 20261117100006 and 20261128172605), by
+// which a plan test tells a scan of eval_days from one of another table: a bitmap index scan names
+// no relation.
+var evalDaysIndexes = []string{"eval_days_pkey", "eval_days_window", "eval_days_stamps", "eval_days_job_rows"}
 
 // evalDaysRowsRead is how many rows of eval_days an analyzed plan read: each node's rows of the
 // relation and the rows its filter removed, over every loop of it.
@@ -1894,7 +1895,7 @@ func TestTheMovedDaysAreFoundThroughEachKeyAndCutTheProjectReadsThem(t *testing.
 		if read := keysRead(t, pool, project); !maps.Equal(read, reads) {
 			t.Fatalf("%s: %s reads the keys %v, want %v", what, project, read, reads)
 		}
-		moved, err := movedFigureDays(ctx, pool, scope, entries, spans)
+		moved, _, err := movedFigureDays(ctx, pool, scope, entries, spans)
 		if err != nil {
 			t.Fatalf("%s: read the moved days of %s: %v", what, project, err)
 		}
@@ -1926,7 +1927,7 @@ func TestTheMovedDaysAreFoundThroughEachKeyAndCutTheProjectReadsThem(t *testing.
 	}
 	defer tx.Rollback(ctx)
 	recorded := &explaintest.RecordedTx{Tx: tx}
-	moved, err := movedFigureDays(ctx, recorded, scope, many, manySpans)
+	moved, _, err := movedFigureDays(ctx, recorded, scope, many, manySpans)
 	if err != nil {
 		t.Fatalf("read the moved days over %d spans: %v", len(manySpans), err)
 	}
@@ -2031,7 +2032,7 @@ func TestTheStampsOfAFoldAreReadByProbesOfTheDaysItsSpansNameAndNoOtherRow(t *te
 	}
 	defer tx.Rollback(ctx)
 	recorded := &explaintest.RecordedTx{Tx: tx}
-	moved, err := movedFigureDays(ctx, recorded, scope, entries, spans)
+	moved, _, err := movedFigureDays(ctx, recorded, scope, entries, spans)
 	if err != nil {
 		t.Fatalf("read the moved days of %s: %v", project, err)
 	}
@@ -2173,11 +2174,11 @@ func TestPRCIsJobRowsAreReadThroughTheirIndexAlone(t *testing.T) {
 	}
 	reads := []jobRead{
 		{"the stamps of the moved day's job rows (movedFigureDays)", func(tx *explaintest.RecordedTx) error {
-			_, err := movedFigureDays(ctx, tx, scope, entries, map[string]daySpan{evalID: {first: probed, last: probed}})
+			_, _, err := movedFigureDays(ctx, tx, scope, entries, map[string]daySpan{evalID: {first: probed, last: probed}})
 			return err
 		}, jobRows(probed, probed)},
 		{"the job rows of the ranges that hold the moved day (readFoldGroups)", func(tx *explaintest.RecordedTx) error {
-			_, err := readFoldGroups(ctx, tx, scope, entries, map[string]daySpan{evalID: {first: probed, last: probed}}, map[string][]string{evalID: {"", "acme/main"}})
+			_, err := readFoldGroups(ctx, tx, scope, entries, map[string]daySpan{evalID: {first: probed, last: probed}}, map[string][]string{evalID: {"", "acme/main"}}, nil)
 			return err
 		}, jobRows(probed.AddDate(0, 0, 1-figureSpan), scope.through.AddDate(0, 0, -1))},
 		{"one cut's job rows (readCutJobRows)", func(tx *explaintest.RecordedTx) error {
@@ -2203,7 +2204,7 @@ func TestPRCIsJobRowsAreReadThroughTheirIndexAlone(t *testing.T) {
 			subject := read.name + " under " + mode
 			index.RequireIndexKeyed(t, plan, "eval_days_job_rows", subject, explaintest.CondRequired)
 			for _, scan := range explaintest.IndexScans(t, plan) {
-				if !slices.Contains(evalDaysIndexes, scan.Index) && scan.Index != "eval_days_job_rows" {
+				if !slices.Contains(evalDaysIndexes, scan.Index) {
 					continue
 				}
 				if scan.Index != "eval_days_job_rows" {
@@ -2453,7 +2454,7 @@ func TestADaysRowsAreFoldedInOneOrderWhateverOrderTheReadAnswers(t *testing.T) {
 // (figurePlan.foldAndWrite), answered as writeFigures takes it, in no order. The checks compare its
 // rows on many workers to its rows on one, and a write's statements to its rows on one.
 func foldMovedDays(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, moved map[figureGroupKey]map[time.Time]bool, workers int) (figureWrites, error) {
-	plan, err := readFigurePlan(ctx, q, scope, entries, moved)
+	plan, err := readFigurePlan(ctx, q, scope, entries, moved, nil)
 	if err != nil {
 		return figureWrites{}, err
 	}
@@ -3414,7 +3415,7 @@ func TestARefoldSendsTheWholeFoldsRowsInKeyOrderOnceEachInBoundedStatements(t *t
 	for evalID := range byID {
 		spans[evalID] = daySpan{first: deliveries.From.AddDate(0, 0, -1), last: scope.through}
 	}
-	moved, err := movedFigureDays(ctx, r.database.Pool, scope, byID, spans)
+	moved, _, err := movedFigureDays(ctx, r.database.Pool, scope, byID, spans)
 	if err != nil {
 		t.Fatalf("read the moved days of %s: %v", project, err)
 	}
@@ -3423,7 +3424,7 @@ func TestARefoldSendsTheWholeFoldsRowsInKeyOrderOnceEachInBoundedStatements(t *t
 		t.Fatalf("fold the figures of %s on one worker: %v", project, err)
 	}
 	whole.sortByKey()
-	plan, err := readFigurePlan(ctx, r.database.Pool, scope, byID, moved)
+	plan, err := readFigurePlan(ctx, r.database.Pool, scope, byID, moved, nil)
 	if err != nil {
 		t.Fatalf("read the ranges of %s: %v", project, err)
 	}

@@ -256,7 +256,7 @@ func publishDefaults(ctx context.Context, tx pgx.Tx, build string, projects []st
 	if err != nil {
 		return movePublished{}, err
 	}
-	if published.paints, err = foldMarkedFirstPaints(ctx, tx, figureScopeReader(ctx, tx, build), written, firstPaintOf); err != nil {
+	if published.paints, err = foldMarkedFirstPaints(ctx, tx, figureScopeReader(ctx, tx, build), written); err != nil {
 		return movePublished{}, err
 	}
 	if move != nil {
@@ -419,17 +419,15 @@ type markedPaints struct {
 // foldMarkedFirstPaints folds, in tx, the first paints of the cuts markStaleCuts marked, in key
 // order (publishDefaults, rewriteSettings). It folds each cut that owes its first paint under
 // scopeOf and whose mark names only computed evals, and records the paint with the mark
-// (foldPaintOf). paintOf selects the end days and day rows to fold: the settings rewrite also
-// folds the day rows back to the paint's reach (paintReached). It reads each project's evals
-// once, those the marks of all its owed cuts name (owedEvals), of which each cut takes those its
-// mark names (entriesNamed).
+// (foldFirstPaintOf). It reads each project's evals once, those the marks of all its owed cuts
+// name (owedEvals), of which each cut takes those its mark names (entriesNamed).
 //
 // It takes no eval lock: the transaction has locked rows by then, and the eval tables' lock
 // order puts eval locks first. Computed evals need no eval lock under the refresher's lease.
 // Where a standing mark also names a logged eval, explicitly or by naming every eval, the
 // transaction leaves that cut's paint owed. The pass's refold folds it under the logged evals'
 // locks before any other batch; a read folds the marked evals' day rows until then.
-func foldMarkedFirstPaints(ctx context.Context, tx pgx.Tx, scopeOf func(string) (*figureScope, error), marks map[staleCut]cutMark, paintOf func(time.Time) figureEnds) (markedPaints, error) {
+func foldMarkedFirstPaints(ctx context.Context, tx pgx.Tx, scopeOf func(string) (*figureScope, error), marks map[staleCut]cutMark) (markedPaints, error) {
 	began := time.Now()
 	var paints markedPaints
 	cuts := slices.SortedFunc(maps.Keys(marks), compareStaleCuts)
@@ -454,7 +452,7 @@ func foldMarkedFirstPaints(ctx context.Context, tx pgx.Tx, scopeOf func(string) 
 		if slices.ContainsFunc(entries, func(entry Entry) bool { return !entry.Definition.Computed() }) {
 			continue
 		}
-		if _, err := foldPaintOf(ctx, tx, *scope, cut, mark, entries, paintOf(scope.through)); err != nil {
+		if _, err := foldFirstPaintOf(ctx, tx, *scope, cut, mark, entries); err != nil {
 			return markedPaints{}, err
 		}
 		paints.folded++

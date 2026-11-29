@@ -587,7 +587,7 @@ func definitionTooLarge(definition Definition) error {
 		{"decision", definition.Decision}, {"failure_modes", definition.FailureModes}, {"unit", definition.Unit},
 		{"doc_block", definition.DocBlock}, {"target_judges", definition.TargetJudges}, {"owner_role", definition.OwnerRole},
 		{"person", definition.Person}, {"issue_key", definition.IssueKey}, {"replaced_by", definition.ReplacedBy},
-		{"links", definition.Links}, {fieldCharts, charts}, {"answer", definition.Answer}, {"actor", definition.WrittenBy},
+		{fieldLinks, definition.Links}, {fieldCharts, charts}, {fieldAnswer, definition.Answer}, {"actor", definition.WrittenBy},
 	})
 	if err != nil || field == "" {
 		return err
@@ -786,16 +786,18 @@ func sameDefinition(a, b Definition) bool {
 		bytes.Equal(a.Charts, b.Charts) && a.Answer == b.Answer
 }
 
+// newestChartsOf is the charts of the newest version of the eval $1 names as the store spells
+// them, `[]` where it has none: what chartsAsStored and newestCharts read.
+const newestChartsOf = `coalesce((select charts from eval_versions where eval_id = $1 order by version desc limit 1), '[]'::jsonb)`
+
 // chartsAsStored answers declared as the store spells it, jsonb's own text, which is what a read
 // of eval_versions.charts answers, and the charts of evalID's newest version, `[]` where it has
 // none: so two lists that store alike are one value, whatever spacing, key order or spelling of
 // a number the write sent them in.
 func chartsAsStored(ctx context.Context, tx pgx.Tx, evalID string, declared json.RawMessage) (stored, newest json.RawMessage, err error) {
 	var storedText, newestText []byte
-	if err := tx.QueryRow(ctx, `
-		select $2::jsonb, coalesce((select charts from eval_versions where eval_id = $1 order by version desc limit 1), '[]'::jsonb)
-	`, evalID, string(declared)).Scan(&storedText, &newestText); err != nil {
-		return nil, nil, fmt.Errorf("read the charts of %s as the store holds them: %w", evalID, err)
+	if err := tx.QueryRow(ctx, `select $2::jsonb, `+newestChartsOf, evalID, string(declared)).Scan(&storedText, &newestText); err != nil {
+		return nil, nil, chartsReadError(evalID, err)
 	}
 	return storedText, newestText, nil
 }
@@ -804,12 +806,15 @@ func chartsAsStored(ctx context.Context, tx pgx.Tx, evalID string, declared json
 // has none: the charts a version written with none of its own carries forward (definitionInsert).
 func newestCharts(ctx context.Context, tx pgx.Tx, evalID string) (json.RawMessage, error) {
 	var newest []byte
-	if err := tx.QueryRow(ctx, `
-		select coalesce((select charts from eval_versions where eval_id = $1 order by version desc limit 1), '[]'::jsonb)
-	`, evalID).Scan(&newest); err != nil {
-		return nil, fmt.Errorf("read the charts of %s as the store holds them: %w", evalID, err)
+	if err := tx.QueryRow(ctx, `select `+newestChartsOf, evalID).Scan(&newest); err != nil {
+		return nil, chartsReadError(evalID, err)
 	}
 	return newest, nil
+}
+
+// chartsReadError is the error of a read of evalID's charts as the store holds them.
+func chartsReadError(evalID string, err error) error {
+	return fmt.Errorf("read the charts of %s as the store holds them: %w", evalID, err)
 }
 
 // sameSeries reports whether two versions of a series are the same but for the version's own

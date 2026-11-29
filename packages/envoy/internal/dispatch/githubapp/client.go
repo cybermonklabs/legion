@@ -802,10 +802,10 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 // installationRepositoriesPerPage is GitHub's own page size for GET /installation/repositories.
 const installationRepositoriesPerPage = 100
 
-// maxInstallationRepositories bounds ListInstallationRepositoriesByID the same way
-// delivery.maxDeliveryWindow/MaxRunsPerWindow/MaxPullRequestsPerWindow bound their own queries:
-// an installation covering a very large org should fail loudly past this rather than build an
-// ever-growing, unbounded `repo:` qualifier list on every 5-minute reconcile pass.
+// maxInstallationRepositories bounds ListInstallationRepositoriesByID the same way api's
+// maxDeliveryWindow and delivery.MaxRunsPerWindow/MaxPullRequestsPerWindow bound their own
+// queries: an installation covering a very large org should fail loudly past this rather than
+// build an ever-growing, unbounded `repo:` qualifier list on every 5-minute reconcile pass.
 const maxInstallationRepositories = 2000
 
 // ListInstallationRepositoriesByID lists every repository ("owner/name") installation installs
@@ -822,6 +822,9 @@ const maxInstallationRepositories = 2000
 // search's own cost by the installation count for data that changes on human timescales, not
 // every five minutes.
 func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
 	return c.installationRepos.get(ctx, installationID, func(ctx context.Context) ([]string, error) {
 		token, err := c.Token(ctx, installationID)
 		if err != nil {

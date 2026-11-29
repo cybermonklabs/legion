@@ -718,7 +718,7 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 //     rows reach, naming the evals those rows moved (markMovedCuts: one mark of a cut stands for
 //     every deploy repository of it, the project's union cut, `deploy_repo` `*`, among them),
 //     folds the first paints of the marked cuts whose marks name only computed evals
-//     (foldMarkedFirstPaints, paintReached), and begins a building rebuild again
+//     (foldMarkedFirstPaints), and begins a building rebuild again
 //     (replaceRebuild). Where the rule moves the repository's source to another project, which
 //     moves the reader of its source key, the same transaction marks with them the cuts that move
 //     moves rows into or out of and folds their first paints alike (selectionMoves, read before
@@ -1318,7 +1318,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// wait for its commit wait for its fold, and no view reads beside it what the fold takes CPUs
 	// from.
 	paintCtx := withFoldWorkers(withFigureTimes(ctx, &times.figures), rewriteWorkers)
-	if times.paints, err = foldMarkedFirstPaints(paintCtx, tx, scopeOf, marks, paintReached); err != nil {
+	if times.paints, err = foldMarkedFirstPaints(paintCtx, tx, scopeOf, marks); err != nil {
 		return err
 	}
 	times.paints.took = times.lap()

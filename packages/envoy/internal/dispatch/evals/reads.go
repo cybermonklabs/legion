@@ -238,11 +238,12 @@ func EvalIn(ctx context.Context, tx pgx.Tx, evalID string) (Entry, bool, error) 
 // no eval's first day, and an eval that reads the deploy repository begins on the first day of the
 // first of its project's repositories to begin. That is one range of the table's primary key for
 // each eval, deploy repository and key, the rows of each series, each kept where the eval's
-// current definition names its series (eval_series_current, a probe of eval_series' primary key
-// that `offset 0` keeps from a join that reads the view whole), where a probe of eval_days'
-// primary key for each of them and each series read 26.8 of the Evals tab's first paint's 74.3 ms
-// of database time at 28 days at INFRA's rate (dispatch://INFRA-2918, T33). A failure measure's
-// first day is its project's failures_measured_since, or none where its failure measures are off
+// current definition names its series (eval_series_current, one probe of eval_series' primary key
+// for each eval and series, in `having`, which `offset 0` keeps from a join that reads the view
+// whole), where a probe of eval_days' primary key for each of them and each series read 26.8 of the
+// Evals tab's first paint's 74.3 ms of database time at 28 days at INFRA's rate
+// (dispatch://INFRA-2918, T33). A failure measure's first day is its project's
+// failures_measured_since, or none where its failure measures are off
 // (failureFirstDays). A repository filter still names the project's first day. Of a computed Legion
 // eval, every series its zero day builds (zeroLegionParts) has a project row on every day the eval
 // has input, so its first day is the eval's own, on or before the eval's first day in any
@@ -279,8 +280,8 @@ func FirstDaysIn(ctx context.Context, q delivery.Querier, entries []Entry, deplo
 				  and f.writer = given.writer and f.deploy_repo = given.deploy_repo
 				offset 0
 			) first
-			where exists (select from eval_series_current s where s.eval_id = given.eval_id and s.series = first.series offset 0)
 			group by given.eval_id, first.series
+			having exists (select from eval_series_current s where s.eval_id = given.eval_id and s.series = first.series offset 0)
 		`, projects, evalIDs, writers, repos)
 		if err != nil {
 			return nil, fmt.Errorf("read the first days of %d evals: %w", len(entries), err)

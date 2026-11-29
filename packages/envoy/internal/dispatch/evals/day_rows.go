@@ -147,10 +147,10 @@ func (s *Store) writeProjectDay(ctx context.Context, family dayFamily, day Proje
 // (spanWrite). Where a rebuild is building, the triggers of eval_days and eval_day_members queue
 // the days for it to build again (migration 20261117100021).
 func (s *Store) writeProjectDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool) error {
-	return s.writeDays(ctx, family, days, builtBy, figures, nil, nil)
+	return s.writeDays(ctx, family, days, builtBy, figures, nil)
 }
 
-// dayWriteTimes is when one write of day rows (writeDays) began, ended its fold of the stored
+// dayWriteTimes is when one write of day rows (writeDaysAs) began, ended its fold of the stored
 // figures (the moment it wrote its rows and members, where it folds none), and committed, before
 // its drain moved its changes into the log: what a page's debug line states of its writes
 // (pageTimes).
@@ -161,15 +161,15 @@ type dayWriteTimes struct {
 // writeDays is writeProjectDays with then, where it is not nil, written in the same transaction
 // after the rows, the members and the figures: a walk's records of the day it wrote
 // (refresh.walkWrite, recordWalkIn), so the commit that writes a day of every key a project reads
-// is the one that says the stored rows are whole through it (eval_days_serving). Where times is
-// not nil, the write records there when its steps ended (dayWriteTimes).
-func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool, then func(tx pgx.Tx) error, times *dayWriteTimes) error {
-	return s.writeDaysAs(ctx, "", family, days, builtBy, figures, then, times)
+// is the one that says the stored rows are whole through it (eval_days_serving).
+func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool, then func(tx pgx.Tx) error) error {
+	return s.writeDaysAs(ctx, "", family, days, builtBy, figures, then, nil)
 }
 
 // writeDaysAs is writeDays in a transaction that names cause as the cause of every eval_days
 // change it logs (markCause), before its first write of a day row, where cause is not empty: a
-// page's write of its own days (writePageDays).
+// page's write of its own days (writePageDays). Where times is not nil, the write records there
+// when its steps ended (dayWriteTimes).
 func (s *Store) writeDaysAs(ctx context.Context, cause string, family dayFamily, days []ProjectDay, builtBy string, figures bool,
 	then func(tx pgx.Tx) error, times *dayWriteTimes) error {
 	if len(days) == 0 {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // lastSeqOf is project's cursor's last_seq, 0 for none.
@@ -551,15 +552,15 @@ func readsLockWaiters(t *testing.T, rig *intakeRig) int {
 	return waiters
 }
 
-// rowLockWaiters counts the statements of the rig's database that wait for a row another
-// transaction has locked, as a transaction of judgeCrowded waits for a project's cursor that the
-// record of a whole read has locked (lockCursor).
+// rowLockWaiters counts the backends of the rig's database that wait for a row another
+// transaction has locked (lockwaittest.WaitingOn), as a transaction of judgeCrowded waits for a
+// project's cursor that the record of a whole read has locked (lockCursor).
 func rowLockWaiters(t *testing.T, rig *intakeRig) int {
 	t.Helper()
 	var waiters int
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-		where not l.granted and l.locktype in ('transactionid', 'tuple') and a.datname = current_database()
+		select count(*) from pg_stat_activity
+		where datname = current_database() and (`+lockwaittest.WaitingOn("transactionid")+` or `+lockwaittest.WaitingOn("tuple")+`)
 	`).Scan(&waiters); err != nil {
 		t.Fatalf("count the waits for a locked row: %v", err)
 	}

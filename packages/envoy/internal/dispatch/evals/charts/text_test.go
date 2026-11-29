@@ -59,6 +59,27 @@ func TestTheTablesAreThoseOfPythonsUnicode151(t *testing.T) {
 	}
 }
 
+// pythonSpaces are the characters for which Python 3.13's str.isspace() is true, the ranges
+// testdata/gen-unicode-tables.py wrote as unicode_tables.go's spaceTable under Python 3.13.5's
+// Unicode 15.1.0 before pySpace read Go's white space in its place.
+var pythonSpaces = [][2]rune{{0x09, 0x0D}, {0x1C, 0x20}, {0x85, 0x85}, {0xA0, 0xA0}, {0x1680, 0x1680}, {0x2000, 0x200A},
+	{0x2028, 0x2029}, {0x202F, 0x202F}, {0x205F, 0x205F}, {0x3000, 0x3000}}
+
+// TestPySpaceIsPythonsWhiteSpaceAtEveryCodePoint holds pySpace, Go's white space and the four
+// information separators, to Python's str.isspace() at every code point from U+0000 to U+10FFFF,
+// surrogates among them.
+func TestPySpaceIsPythonsWhiteSpaceAtEveryCodePoint(t *testing.T) {
+	for char := rune(0); char <= unicode.MaxRune; char++ {
+		python := false
+		for _, run := range pythonSpaces {
+			python = python || run[0] <= char && char <= run[1]
+		}
+		if got := pySpace(char); got != python {
+			t.Errorf("U+%04X: pySpace answers %t, and Python's str.isspace() %t", char, got, python)
+		}
+	}
+}
+
 // TestALoneSurrogateIsOneCharacterThatIsNotPrintable checks the WTF-8 spelling of a lone surrogate:
 // one character to chars, none printable, and the character it is when written back as JSON.
 func TestALoneSurrogateIsOneCharacterThatIsNotPrintable(t *testing.T) {
@@ -67,7 +88,7 @@ func TestALoneSurrogateIsOneCharacterThatIsNotPrintable(t *testing.T) {
 		if got := chars(text); got != 3 {
 			t.Errorf("U+%04X: chars holds %d, want 3", char, got)
 		}
-		if printable(text) || !printable("ab") {
+		if printable(text) {
 			t.Errorf("U+%04X: a text of a lone surrogate is printable", char)
 		}
 		var read []rune
@@ -80,6 +101,9 @@ func TestALoneSurrogateIsOneCharacterThatIsNotPrintable(t *testing.T) {
 		if got, want := dumps(text), `"a\u`+map[rune]string{0xD800: "d800", 0xDBFF: "dbff", 0xDC00: "dc00", 0xDFFF: "dfff"}[char]+`b"`; got != want {
 			t.Errorf("U+%04X: dumps writes %s, want %s", char, got, want)
 		}
+	}
+	if !printable("ab") {
+		t.Error("the text ab, of no lone surrogate, is not printable")
 	}
 	if got := chars("\U0001F600é\x00"); got != 3 {
 		t.Errorf("chars of an emoji, a letter and a NUL holds %d, want 3", got)

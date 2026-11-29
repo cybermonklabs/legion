@@ -30,7 +30,7 @@ func TestJSONIsReadAsPythonReadsIt(t *testing.T) {
 			t.Errorf("%s reads %v (%T), want the float %v", text, read(text), read(text), want)
 		}
 	}
-	if got := read(`[1e400, -1e400]`).([]any); !finiteOrInfinite(got[0], 1) || !finiteOrInfinite(got[1], -1) {
+	if got := read(`[1e400, -1e400]`).([]any); !infinite(got[0], 1) || !infinite(got[1], -1) {
 		t.Errorf("1e400 and -1e400 read %v", got)
 	}
 	if got := read(" \t\r\n[ true , false ,null ,{ } ,[ ] ]\n").([]any); len(got) != 5 || got[0] != true || got[1] != false || got[2] != nil {
@@ -59,9 +59,10 @@ func TestJSONIsReadAsPythonReadsIt(t *testing.T) {
 	read(strings.Repeat(`{"a": `, maxDepth) + "1" + strings.Repeat("}", maxDepth))
 }
 
-func finiteOrInfinite(value any, sign int) bool {
-	infinite, ok := value.(float64)
-	return ok && infinity(infinite) == sign
+// infinite reports whether value is the float infinity of sign.
+func infinite(value any, sign int) bool {
+	float, ok := value.(float64)
+	return ok && infinity(float) == sign
 }
 
 // TestJSONThatPythonDoesNotReadIsAnError checks the bytes that decode refuses: what is no JSON,
@@ -89,13 +90,13 @@ func TestJSONThatPythonDoesNotReadIsAnError(t *testing.T) {
 		}
 	}
 	for name, text := range map[string]string{
-		"an integer of 4300 digits":                 digits(4300),
-		"a negative integer of 4300 digits":         "-" + digits(4300),
-		"a float of 5000 digits and a fraction":     digits(5000) + ".5",
-		"a float of 5000 digits and an exponent":    digits(5000) + "e1",
-		"a string of 5000 digits":                   `"` + digits(5000) + `"`,
-		"a zero before a fraction":                  "0.5",
-		"an integer of 4300 digits that start in 0": "0",
+		"an integer of 4300 digits":              digits(4300),
+		"a negative integer of 4300 digits":      "-" + digits(4300),
+		"a float of 5000 digits and a fraction":  digits(5000) + ".5",
+		"a float of 5000 digits and an exponent": digits(5000) + "e1",
+		"a string of 5000 digits":                `"` + digits(5000) + `"`,
+		"a zero before a fraction":               "0.5",
+		"a zero alone":                           "0",
 	} {
 		if _, err := decode([]byte(text)); err != nil {
 			t.Errorf("%s: %v", name, err)

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -62,7 +63,7 @@ const (
 
 // capUnit is the unit of the cap's readings: the cap counts the issues at work, each of which holds
 // a slot.
-const capUnit = "issues"
+const capUnit = unitIssues
 
 // limitCleared is the absent reason of a reading of a limit a person cleared, whose entry carries
 // no value and no absent reason: the line of the limit ends at it.
@@ -120,10 +121,11 @@ type admissionWriter struct {
 	logged  *loggedEntries
 }
 
-// registered answers whether a row of project's admission eval exists: a version of it.
-func (w admissionWriter) registered(ctx context.Context, project string) (bool, error) {
+// registered answers whether a row of project's admission eval exists: a version of it, read in q,
+// the intake's open transaction or the pool.
+func (w admissionWriter) registered(ctx context.Context, q delivery.Querier, project string) (bool, error) {
 	var held bool
-	if err := w.store.database.Pool.QueryRow(ctx, `select exists (select from eval_versions where eval_id = $1)`,
+	if err := q.QueryRow(ctx, `select exists (select from eval_versions where eval_id = $1)`,
 		EvalID(project, slugAdmission)).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether %s holds its admission eval: %w", project, err)
 	}
@@ -230,25 +232,26 @@ func (l *loggedEntries) first(key loggedEntry) bool {
 }
 
 // write writes, in tx and under the eval's lock tx holds, the readings of state: one for each entry
-// of the daemon's records its admission blocks carry (admissionEntries), and then the cap the
+// of the daemon's records its admission blocks carry (admissionChangesOf), and then the cap the
 // newest block reports (observedCap), only where the eval holds no admission-cap reading or that
 // cap differs from the newest one, once the entries are written (root R39's two cases, read as
 // dispatch://INFRA-2918's plan reads them: the first is a project with no admission-cap reading). A
 // reading is written only where no reading of the eval holds its row kind and row key
 // (heldRowKeys), so a state applied again, by a replay or by a whole read of a state a batch
-// applied, adds no row. A project that holds no row of the eval and whose state serves neither
-// record gets no reading and no log line; one whose state serves either has each reading skipped
-// and logged on logger as one of an eval no row holds (writeEntries). It answers the move of the
-// readings' change rows into the delivery change log, nil where it wrote none, and an error only for
-// a write a retry may fix.
+// applied, adds no row; and only those are built (admissionChanges.entries), since every state
+// carries the daemon's whole record, almost all of which is written already. A project that holds
+// no row of the eval and whose state serves neither record gets no reading and no log line; one
+// whose state serves either has each reading skipped and logged on logger as one of an eval no row
+// holds (writeEntries). It answers the move of the readings' change rows into the delivery change
+// log, nil where it wrote none, and an error only for a write a retry may fix.
 func (w admissionWriter) write(ctx context.Context, tx pgx.Tx, logger *slog.Logger, state legion.AdmissionState) (func(context.Context), error) {
 	if len(state.Blocks) == 0 {
 		return nil, nil
 	}
 	evalID := EvalID(state.Project, slugAdmission)
-	entries := admissionEntries(state, w.logged, logger)
+	changes := admissionChangesOf(state, w.logged, logger)
 	reported := state.Blocks[len(state.Blocks)-1].Cap
-	if len(entries) == 0 && reported == nil {
+	if len(changes.caps)+len(changes.signals) == 0 && reported == nil {
 		return nil, nil
 	}
 	if !state.ServesRecord() {
@@ -262,11 +265,12 @@ func (w admissionWriter) write(ctx context.Context, tx pgx.Tx, logger *slog.Logg
 		entry := observedCap(state, *reported)
 		observed = &entry
 	}
-	held, err := heldRowKeys(ctx, tx, evalID, entries, observed)
+	keys := changes.keys(state.StateID)
+	held, err := heldRowKeys(ctx, tx, evalID, keys, observed)
 	if err != nil {
 		return nil, err
 	}
-	entries = slices.DeleteFunc(entries, func(entry admissionEntry) bool { return held[entry.key()] })
+	entries := changes.entries(state.StateID, keys, held)
 	drain, err := w.writeEntries(ctx, tx, logger, state.Project, entries)
 	if err != nil || observed == nil || held[observed.key()] {
 		return drain, err
@@ -351,14 +355,21 @@ func admissionRowKey(stateID string, id int64) string {
 	return stateID + ":" + strconv.FormatInt(id, 10)
 }
 
-// admissionEntries is the one list of entries the admission blocks of state give
+// admissionChanges is the entries of the daemon's two records that the admission blocks of a state
+// carry (admissionChangesOf), each taken once by its id, so by its row key, from the first block
+// that carries it, in the order of their ids: each of `capChanges`, and each of `signalChanges`
+// whose signal, part and what the writer knows (signalSeries).
+type admissionChanges struct {
+	caps    []legion.CapChange
+	signals []legion.SignalChange
+}
+
+// admissionChangesOf is the one list of entries the admission blocks of state give
 // (dispatch://INFRA-2918's build ledger, item 65): a cap_change entry for each entry of
-// `capChanges` (capEntry), and a signal_change entry for each entry of `signalChanges`
-// (signalEntry), each taken once by its id, so by its row key, from the first block that carries
-// it; the cap's in the order of their ids, then the signals'. An entry of a signal, part or what
-// this build does not know is logged on logger (AdmissionUnknownLine), once in logged's process for
-// its row key (loggedEntries), and left out.
-func admissionEntries(state legion.AdmissionState, logged *loggedEntries, logger *slog.Logger) []admissionEntry {
+// `capChanges`, and a signal_change entry for each entry of `signalChanges`. An entry of a signal,
+// part or what this build does not know is logged on logger (AdmissionUnknownLine), once in
+// logged's process for its row key (loggedEntries), and left out.
+func admissionChangesOf(state legion.AdmissionState, logged *loggedEntries, logger *slog.Logger) admissionChanges {
 	caps, signals := map[int64]legion.CapChange{}, map[int64]legion.SignalChange{}
 	for _, block := range state.Blocks {
 		for _, change := range block.CapChanges.Entries {
@@ -372,21 +383,53 @@ func admissionEntries(state legion.AdmissionState, logged *loggedEntries, logger
 			}
 		}
 	}
-	entries := make([]admissionEntry, 0, len(caps)+len(signals))
+	changes := admissionChanges{caps: make([]legion.CapChange, 0, len(caps)), signals: make([]legion.SignalChange, 0, len(signals))}
 	for _, id := range slices.Sorted(maps.Keys(caps)) {
-		entries = append(entries, capEntry(state.StateID, caps[id]))
+		changes.caps = append(changes.caps, caps[id])
 	}
 	for _, id := range slices.Sorted(maps.Keys(signals)) {
 		change := signals[id]
-		entry, known := signalEntry(state.StateID, change)
-		if !known {
-			if logged.first(loggedEntry{project: state.Project, rowKind: entry.RowKind, rowKey: entry.RowKey}) {
-				logger.Warn(AdmissionUnknownLine, "project", state.Project, "row_key", entry.RowKey,
+		if _, _, _, known := signalSeries(change); !known {
+			rowKey := admissionRowKey(state.StateID, change.ID)
+			if logged.first(loggedEntry{project: state.Project, rowKind: rowKindSignalChange, rowKey: rowKey}) {
+				logger.Warn(AdmissionUnknownLine, "project", state.Project, "row_key", rowKey,
 					"signal", textOrNone(change.Signal), "part", textOrNone(change.Part), "what", change.What)
 			}
 			continue
 		}
-		entries = append(entries, entry)
+		changes.signals = append(changes.signals, change)
+	}
+	return changes
+}
+
+// keys is the row kind and row key of each of the changes' entries (admissionEntry.key): the cap's,
+// then the signals'.
+func (c admissionChanges) keys(stateID string) [][2]string {
+	keys := make([][2]string, 0, len(c.caps)+len(c.signals))
+	for _, change := range c.caps {
+		keys = append(keys, [2]string{rowKindCapChange, admissionRowKey(stateID, change.ID)})
+	}
+	for _, change := range c.signals {
+		keys = append(keys, [2]string{rowKindSignalChange, admissionRowKey(stateID, change.ID)})
+	}
+	return keys
+}
+
+// entries is the entry of each of the changes whose key, of keys (admissionChanges.keys), held
+// does not hold: a cap_change entry of each cap's (capEntry), then a signal_change entry of each
+// signal's (signalEntry).
+func (c admissionChanges) entries(stateID string, keys [][2]string, held map[[2]string]bool) []admissionEntry {
+	var entries []admissionEntry
+	for index, change := range c.caps {
+		if !held[keys[index]] {
+			entries = append(entries, capEntry(stateID, change))
+		}
+	}
+	for index, change := range c.signals {
+		if !held[keys[len(c.caps)+index]] {
+			entry, _ := signalEntry(stateID, change)
+			entries = append(entries, entry)
+		}
 	}
 	return entries
 }
@@ -436,17 +479,32 @@ func (of signalOf) column() string {
 	return of.signal + "." + of.part
 }
 
-// signalValueSeries is the series and unit of the value and limit of each signal the writer knows
-// (root R39's Design part 'The admission eval'; the daemon's record at dispatch://INFRA-5899's
-// version 14, after dispatch://INFRA-3199's version 52, which leaves `provider` the part
-// `headroom` alone).
-var signalValueSeries = map[signalOf]struct{ series, unit string }{
-	{signal: "idle"}:                       {seriesAdmissionIdle, "share"},
-	{signal: "queue"}:                      {seriesAdmissionQueue, "hours"},
-	{signal: "provider", part: "headroom"}: {seriesAdmissionHeadroom, "share of limit"},
-	{signal: "kills"}:                      {seriesAdmissionKills, "count"},
-	{signal: "approvals"}:                  {seriesAdmissionApprovals, "count"},
+// signalValueSeries is each signal the writer knows, in the order the eval lists their series
+// (admissionSeries), with the series and unit of its value and limit (root R39's Design part 'The
+// admission eval'; the daemon's record at dispatch://INFRA-5899's version 14, after
+// dispatch://INFRA-3199's version 52, which leaves `provider` the part `headroom` alone).
+var signalValueSeries = []signalValues{
+	{of: signalOf{signal: "idle"}, series: seriesAdmissionIdle, unit: "share"},
+	{of: signalOf{signal: "queue"}, series: seriesAdmissionQueue, unit: "hours"},
+	{of: signalOf{signal: "provider", part: "headroom"}, series: seriesAdmissionHeadroom, unit: "share of limit"},
+	{of: signalOf{signal: "kills"}, series: seriesAdmissionKills, unit: "count"},
+	{of: signalOf{signal: "approvals"}, series: seriesAdmissionApprovals, unit: "count"},
 }
+
+// signalValues is a signal and the series and unit of its value and limit.
+type signalValues struct {
+	of           signalOf
+	series, unit string
+}
+
+// signalValuesOf is signalValueSeries by signal, as a signal entry is looked up (signalSeries).
+var signalValuesOf = func() map[signalOf]signalValues {
+	byOf := make(map[signalOf]signalValues, len(signalValueSeries))
+	for _, values := range signalValueSeries {
+		byOf[values.of] = values
+	}
+	return byOf
+}()
 
 // signalSeries is the series, `col` and unit of the reading of change: a value or a limit in its
 // signal's series (signalValueSeries) under the `col` `value` or `limit`, in the signal's unit; a
@@ -467,7 +525,7 @@ func signalSeries(change legion.SignalChange) (series, col, unit string, known b
 	if change.Part != nil {
 		of.part = *change.Part
 	}
-	values, known := signalValueSeries[of]
+	values, known := signalValuesOf[of]
 	switch {
 	case !known:
 		return "", "", "", false
@@ -552,22 +610,23 @@ func evalHeld(ctx context.Context, tx pgx.Tx, evalID string) (bool, error) {
 	return held, nil
 }
 
-// heldRowKeys is each row kind and row key of entries, and of observed where it is set, that a
-// reading of evalID holds already, read in tx under the eval's lock (eval_readings_row).
-func heldRowKeys(ctx context.Context, tx pgx.Tx, evalID string, entries []admissionEntry, observed *admissionEntry) (map[[2]string]bool, error) {
-	kinds, keys := make([]string, 0, len(entries)+1), make([]string, 0, len(entries)+1)
-	for _, entry := range entries {
-		kinds, keys = append(kinds, entry.RowKind), append(keys, entry.RowKey)
+// heldRowKeys is each of keys, row kinds and row keys, and the row kind and row key of observed
+// where it is set, that a reading of evalID holds already, read in tx under the eval's lock
+// (eval_readings_row).
+func heldRowKeys(ctx context.Context, tx pgx.Tx, evalID string, keys [][2]string, observed *admissionEntry) (map[[2]string]bool, error) {
+	kinds, rowKeys := make([]string, 0, len(keys)+1), make([]string, 0, len(keys)+1)
+	for _, key := range keys {
+		kinds, rowKeys = append(kinds, key[0]), append(rowKeys, key[1])
 	}
 	if observed != nil {
-		kinds, keys = append(kinds, observed.RowKind), append(keys, observed.RowKey)
+		kinds, rowKeys = append(kinds, observed.RowKind), append(rowKeys, observed.RowKey)
 	}
 	rows, err := tx.Query(ctx, `
 		select r.row_kind, r.row_key from eval_readings r
 		join unnest($2::text[], $3::text[]) as given(row_kind, row_key)
 			on r.row_kind = given.row_kind and r.row_key = given.row_key
 		where r.eval_id = $1
-	`, evalID, kinds, keys)
+	`, evalID, kinds, rowKeys)
 	if err != nil {
 		return nil, fmt.Errorf("read which readings of %s are written already: %w", evalID, err)
 	}
@@ -583,14 +642,22 @@ func heldRowKeys(ctx context.Context, tx pgx.Tx, evalID string, entries []admiss
 }
 
 // newestCap is the value of evalID's newest standing admission-cap reading, read in tx, nil for a
-// reading with no value, and found false where the eval holds none.
+// reading with no value, and found false where the eval holds none: the newest of the newest
+// reading of each col, each col and each col's newest one descent of eval_readings_series
+// (stepCols' loose index scan over the cols), whatever the count of readings. The index orders the
+// readings of each col apart, so the newest of the series by time alone would read and sort every
+// standing reading of it, at each state the intake applies.
 func newestCap(ctx context.Context, tx pgx.Tx, evalID string) (*float64, bool, error) {
 	var value *float64
-	err := tx.QueryRow(ctx, `
-		select value from eval_readings
-		where eval_id = $1 and series = $2 and superseded_at is null
-		order by measured_at desc, id desc limit 1
-	`, evalID, seriesAdmissionCap).Scan(&value)
+	err := tx.QueryRow(ctx, stepCols+`
+		select newest.value from cols c
+		cross join lateral (
+			select r.value, r.measured_at, r.id from eval_readings r
+			where r.eval_id = c.eval_id and r.series = c.series and r.col = c.col and r.superseded_at is null
+			order by r.measured_at desc, r.id desc limit 1) newest
+		where c.col is not null
+		order by newest.measured_at desc, newest.id desc limit 1
+	`, []string{evalID}, []string{seriesAdmissionCap}).Scan(&value)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}

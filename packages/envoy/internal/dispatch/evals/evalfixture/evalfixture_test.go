@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -316,6 +318,46 @@ var thisHeadsMigrations = []int64{
 	20261123002037, 20261123010254, 20261123020640, 20261123024730, 20261123041500, 20261123041501,
 	20261123042253, 20261126090000, 20261126125956, 20261127022136, 20261127130304, 20261128172605,
 	20261128172606, 20261129025714,
+}
+
+// TestThisHeadsMigrationsAreEachOneThisTreeHolds holds thisHeadsMigrations to the files of the
+// store's migrations: each version is one migration of store/migrations, listed once, so a
+// version of no file, which openBase would record as applied and the runner then never runs,
+// fails here rather than leaving every assertion of the base's schema to pass. The other way
+// round, a migration this head adds that the list leaves out, no test of this tree can find:
+// which migrations are main's is a fact of the merge base, which the tree holds no record of (a
+// checkout's history may be shallow, and a test runs no git in its workspace, docs/testing.md), so
+// the list is read again as its comment says at each merge of main.
+func TestThisHeadsMigrationsAreEachOneThisTreeHolds(t *testing.T) {
+	files, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
+	if err != nil {
+		t.Fatalf("read the store's migrations: %v", err)
+	}
+	held := map[int64]bool{}
+	for _, file := range files {
+		if !strings.HasSuffix(file.Name(), ".up.sql") {
+			continue
+		}
+		prefix, _, _ := strings.Cut(file.Name(), "_")
+		version, err := strconv.ParseInt(prefix, 10, 64)
+		if err != nil {
+			t.Fatalf("the migration %s names no version: %v", file.Name(), err)
+		}
+		held[version] = true
+	}
+	if len(held) == 0 {
+		t.Fatal("the store holds no migration, so the check compares nothing")
+	}
+	listed := map[int64]bool{}
+	for _, version := range thisHeadsMigrations {
+		if listed[version] {
+			t.Errorf("thisHeadsMigrations lists %d twice", version)
+		}
+		listed[version] = true
+		if !held[version] {
+			t.Errorf("thisHeadsMigrations lists %d, which is no migration of store/migrations", version)
+		}
+	}
 }
 
 // openBase is a database of the base's schema, main's at the commit this head merges: this tree's

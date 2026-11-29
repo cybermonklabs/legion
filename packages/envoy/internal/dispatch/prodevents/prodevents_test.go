@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -167,12 +166,11 @@ func TestAFailureAndTheDropOfItsDeployWaitForEachOther(t *testing.T) {
 				t.Fatalf("%s: it ended (%v) without waiting on a lock", what, err)
 			default:
 			}
-			var waiting bool
-			if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-				where datname = current_database() and `+lockwaittest.Waiting+` and query like '%production_events%')`).Scan(&waiting); err != nil {
+			waiting, err := storetest.CountLockWaits(ctx, database, "%production_events%")
+			if err != nil {
 				t.Fatalf("%s: read the lock waits: %v", what, err)
 			}
-			return waiting, waiting
+			return waiting > 0, waiting > 0
 		})
 	}
 

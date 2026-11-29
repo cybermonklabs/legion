@@ -74,7 +74,7 @@ type intakeRig struct {
 // admission_registration_test.go's, outside the package (export_test.go).
 var noAdmissions = Admissions{
 	Lock:       func(context.Context, pgx.Tx, string) error { return nil },
-	Registered: func(context.Context, string) (bool, error) { return true, nil },
+	Registered: func(context.Context, delivery.Querier, string) (bool, error) { return true, nil },
 	Write: func(context.Context, pgx.Tx, *slog.Logger, AdmissionState) (func(context.Context), error) {
 		return nil, nil
 	},

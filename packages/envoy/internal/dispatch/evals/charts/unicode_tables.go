@@ -724,21 +724,3 @@ var printableTable = &unicode.RangeTable{
 	},
 	LatinOffset: 2,
 }
-
-// spaceTable holds the characters for which Python's str.isspace() is true, which are the ones
-// that str.split(), str.strip() and a regular expression's \s and \S read as white space.
-var spaceTable = &unicode.RangeTable{
-	R16: []unicode.Range16{
-		{Lo: 0x0009, Hi: 0x000d, Stride: 1},
-		{Lo: 0x001c, Hi: 0x0020, Stride: 1},
-		{Lo: 0x0085, Hi: 0x0085, Stride: 1},
-		{Lo: 0x00a0, Hi: 0x00a0, Stride: 1},
-		{Lo: 0x1680, Hi: 0x1680, Stride: 1},
-		{Lo: 0x2000, Hi: 0x200a, Stride: 1},
-		{Lo: 0x2028, Hi: 0x2029, Stride: 1},
-		{Lo: 0x202f, Hi: 0x202f, Stride: 1},
-		{Lo: 0x205f, Hi: 0x205f, Stride: 1},
-		{Lo: 0x3000, Hi: 0x3000, Stride: 1},
-	},
-	LatinOffset: 4,
-}

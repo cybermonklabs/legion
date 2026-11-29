@@ -686,17 +686,20 @@ func TestABootWaitsForTheFirstPaintsTheProcessHoldingTheLeaseFolds(t *testing.T)
 // same just after the next midnight, a day later against the compare range its page kept, 7 days
 // to today against the week before, and one window back, where a compare range of 84 or 85 days of
 // those reads ends, the bench's 84 days against the 84 before, the live view's 85 against the 85
-// before, and 85 days with no compare range; with no first paint and no refold, none; with the
-// first paint alone, no window ending a day before the earliest a first paint names, no compare
-// range no first paint names, and no window two windows back; each of those once the refold,
-// newest end day first, has come down past its compare range's end and its window's first day, and
-// none of them before; a first paint of an earlier day none of the later day's windows; and an eval
-// no mark names every read. Red where the first paint holds the windows ending through-1 and
-// through alone, which leaves the bench's first paint to the fold of the day rows; where it holds
-// no range or day of a read one window back, which leaves those reads to the fold of the day rows
-// until the refold has come down past them; where a read of the past is served before the refold
-// has folded its ranges and days; and where a first paint of an earlier day answers the windows of
-// a later one.
+// before, and 85 days with no compare range, whose compare ranges' days the first paint folds too;
+// with no first paint and no refold, none; with the first paint alone, no window ending a day
+// before the earliest a first paint names, no compare range no first paint names, and no window two
+// windows back with a compare range, though one with none, whose days and range the first paint
+// folds; each of those once the refold, newest end day first, has come down past its compare
+// range's end and first day and its window's first day, and none of them before, a read of a
+// compare range whose end the refold has passed and whose first day it has not among them; a first
+// paint of an earlier day none of the later day's windows; and an eval no mark names every read.
+// Red where the first paint holds the windows ending through-1 and through alone, which leaves the
+// bench's first paint to the fold of the day rows; where it holds no range or day of a read one
+// window back, its compare range's days among them, which leaves those reads to the fold of the
+// day rows until the refold has come down past them; where a read of the past is served before the
+// refold has folded its ranges and days, its compare range's days among them; and where a first
+// paint of an earlier day answers the windows of a later one.
 func TestAReadOfAStaleCutReadsOnlyTheStoredRowsItsGenerationFoldedAgain(t *testing.T) {
 	t.Parallel()
 	today := refresherToday
@@ -733,8 +736,10 @@ func TestAReadOfAStaleCutReadsOnlyTheStoredRowsItsGenerationFoldedAgain(t *testi
 		{"84 days one window back, the refold past both", painted(through, new(day(-168))), "", rangeOf(84, day(-83)), new(rangeOf(84, day(-167))), true},
 		{"84 days two windows back", painted(through, nil), "", rangeOf(84, day(-167)), new(rangeOf(84, day(-251))), false},
 		{"84 days two windows back, the refold past its window alone", painted(through, new(day(-184))), "", rangeOf(84, day(-167)), new(rangeOf(84, day(-251))), false},
-		{"84 days two windows back, the refold past both", painted(through, new(day(-252))), "", rangeOf(84, day(-167)), new(rangeOf(84, day(-251))), true},
-		{"85 days two windows back, with no compare range", painted(through, nil), "", rangeOf(85, day(-167)), nil, false},
+		{"84 days two windows back, the refold past its compare range's end and its window's first day", painted(through, new(day(-252))), "", rangeOf(84, day(-167)), new(rangeOf(84, day(-251))), false},
+		{"84 days two windows back, the refold past its compare range's first day", painted(through, new(day(-336))), "", rangeOf(84, day(-167)), new(rangeOf(84, day(-251))), true},
+		{"85 days two windows back, with no compare range, its days and range in the first paint", painted(through, nil), "", rangeOf(85, day(-167)), nil, true},
+		{"85 days three windows back, with no compare range", painted(through, nil), "", rangeOf(85, day(-252)), nil, false},
 		{"85 days two windows back, the refold past its first day", painted(through, new(day(-253))), "", rangeOf(85, day(-167)), nil, true},
 		{"the live view's first paint with yesterday's first paint", painted(through.AddDate(0, 0, -1), nil), "", rangeOf(85, day(2)), new(rangeOf(85, day(2-85))), false},
 		{"an eval no mark names", builtCut{through: through, stale: map[string]bool{"EVAL/marked": true}}, "EVAL/other", rangeOf(84, day(-83)), new(rangeOf(84, day(-167))), true},

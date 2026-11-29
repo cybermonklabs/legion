@@ -82,7 +82,7 @@ import (
 // reach and marks those cuts stale, naming its eval, for the refold below (foldWrittenPaints).
 // A settings rewrite marks the cuts its changed and deleted rows reach for the same refold
 // (markMovedCuts), naming the evals that moved, and folds the first paints of the cuts whose
-// marks name only computed evals in its commit (foldMarkedFirstPaints, paintReached).
+// marks name only computed evals in its commit (foldMarkedFirstPaints).
 //
 // A move of a project's default repository moves no day row, and moves what some of its cuts
 // fold: the old and the new default's (the rows stored under legionfacts.DefaultRepo), and, of
@@ -696,16 +696,12 @@ func daysSpan(rows []WindowRow, from, to time.Time) (int, int) {
 	return first, last
 }
 
-// partsIn is the group's parts of the days [from, to), which a fold of those days reads.
+// partsIn is the group's parts, in day order, of the days [from, to), which a fold of those days
+// reads.
 func (g *figureGroup) partsIn(from, to time.Time) []measures.DayPart {
-	return partsOfDays(g.parts, from, to)
-}
-
-// partsOfDays is parts, in day order, of the days [from, to).
-func partsOfDays(parts []measures.DayPart, from, to time.Time) []measures.DayPart {
-	first := sort.Search(len(parts), func(k int) bool { return !parts[k].Day.Before(from) })
-	last := sort.Search(len(parts), func(k int) bool { return !parts[k].Day.Before(to) })
-	return parts[first:last]
+	first := sort.Search(len(g.parts), func(k int) bool { return !g.parts[k].Day.Before(from) })
+	last := sort.Search(len(g.parts), func(k int) bool { return !g.parts[k].Day.Before(to) })
+	return g.parts[first:last]
 }
 
 // rangeOf is the n days ending at end, exclusive.
@@ -769,14 +765,22 @@ func (g *figureGroup) jobEntries(from, to int, stored []byte) map[string]Statist
 				moved = append(moved, parts[index])
 			}
 		}
+		if len(moved) == 0 {
+			return kept
+		}
 		parts = moved
 	}
 	entries := jobFigures(parts, prints)
 	if g.cells != nil {
 		g.cells.Add(int64(len(entries)))
 	}
-	maps.Copy(entries, kept)
-	return entries
+	if len(kept) == 0 {
+		return entries
+	}
+	// The kept jobs are most of a range's (a write moves a job or two), so the moved ones go into
+	// kept, which storedJobs made for this call alone, rather than kept into a map of the moved.
+	maps.Copy(kept, entries)
+	return kept
 }
 
 // storedJobs is the entry of each job stored, the figures of a stored range row, holds whose print
@@ -790,7 +794,7 @@ func storedJobs(stored []byte, prints map[string]uint64) map[string]Statistics {
 	if err != nil {
 		return nil
 	}
-	kept := map[string]Statistics{}
+	kept := make(map[string]Statistics, len(prints))
 	for series, stats := range figures {
 		sum, held := prints[series]
 		if held && stats != nil && stats[jobRows] != nil && *stats[jobRows] == *printValue(sum) {
@@ -1189,8 +1193,11 @@ type evalSpan struct {
 // read every listed row of every project (181 to 304 ms on the farm to answer the 75 rows of one
 // closed issue's day, dispatch://INFRA-2916, k29 at 4dbab72a), and the stored rows' read hashed the
 // spans against every stored day row of the project. The spans go in chunks of at most
-// statementBytes (statementChunks), each read by both statements.
-func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) (map[figureGroupKey]map[time.Time]bool, error) {
+// statementBytes (statementChunks), each read by both statements. It answers too the deploy
+// repositories it read (DeployReposIn), nil where no eval of spans is keyed by the deploy
+// repository, which the read of the figures the moved days fold (readFigurePlan) reads no second
+// time.
+func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) (map[figureGroupKey]map[time.Time]bool, *DeployRepos, error) {
 	var named, jobSpans []evalSpan
 	hasKeyed := false
 	for _, evalID := range spannedEvals(spans) {
@@ -1210,13 +1217,13 @@ func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope,
 	}
 	moved := map[figureGroupKey]map[time.Time]bool{}
 	if len(named) == 0 {
-		return moved, nil
+		return moved, nil, nil
 	}
 	var deployRepos *DeployRepos
 	if hasKeyed {
 		var err error
 		if deployRepos, err = DeployReposIn(ctx, q); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	type dayKey struct {
@@ -1256,7 +1263,7 @@ func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope,
 	for chunk := range statementChunks(named, paramBytes(4, scope.project), size) {
 		evalIDs, firsts, lasts, err := readStamps(chunk, "d.listed")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rows, err := q.Query(ctx, `
 			select f.eval_id, f.deploy_repo, f.repo, f.day, f.fold_key, f.rows_stamp
@@ -1269,19 +1276,19 @@ func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope,
 			) f
 		`, scope.project, evalIDs, firsts, lasts)
 		if err != nil {
-			return nil, fmt.Errorf("read the stored day figures of %s: %w", scope.project, err)
+			return nil, nil, fmt.Errorf("read the stored day figures of %s: %w", scope.project, err)
 		}
 		if _, err := pgx.ForEachRow(rows, []any{&key.group.eval, &key.group.deployRepo, &key.group.repo, &key.day, &day.key, &day.stamp}, func() error {
 			key.day = key.day.UTC()
 			stored[key] = day
 			return nil
 		}); err != nil {
-			return nil, fmt.Errorf("read the stored day figures of %s: %w", scope.project, err)
+			return nil, nil, fmt.Errorf("read the stored day figures of %s: %w", scope.project, err)
 		}
 	}
 	for chunk := range statementChunks(jobSpans, paramBytes(4, scope.project), size) {
 		if _, _, _, err := readStamps(chunk, jobRowsOf("d")); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	keys := map[string]int64{}
@@ -1304,7 +1311,7 @@ func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope,
 			note(at)
 		}
 	}
-	return moved, nil
+	return moved, deployRepos, nil
 }
 
 // stampsQuery is movedFigureDays' read of the stamps of the day rows rows names (`d.listed`, or
@@ -1479,9 +1486,12 @@ type dayTarget struct {
 // moved evals' rows of the moved cuts over every day those ranges span (readFoldGroups, movedCuts),
 // each range and day to fold once, however many moved days it holds (add), and the stored row of
 // each range of an eval whose ranges fold its jobs, under its fold key (readStoredJobRanges).
-func readFigurePlan(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, moved map[figureGroupKey]map[time.Time]bool) (figurePlan, error) {
+// deployRepos is the project's deploy repositories as movedFigureDays read them in q, nil where it
+// read none (readFoldGroups).
+func readFigurePlan(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, moved map[figureGroupKey]map[time.Time]bool,
+	deployRepos *DeployRepos) (figurePlan, error) {
 	var plan figurePlan
-	groups, err := readFoldGroups(ctx, q, scope, entries, movedSpans(moved), movedCuts(moved))
+	groups, err := readFoldGroups(ctx, q, scope, entries, movedSpans(moved), movedCuts(moved), deployRepos)
 	if err != nil {
 		return figurePlan{}, err
 	}
@@ -1498,15 +1508,39 @@ func readFigurePlan(ctx context.Context, q delivery.Querier, scope figureScope, 
 // readStoredJobRanges reads, in q, the stored row of each of p's ranges of an eval whose ranges
 // fold its jobs (foldsJobs) that project holds under the fold key the range folds under, one probe
 // of eval_range_figures' primary key for each, in statements of at most statementBytes
-// (rangeDeletes' arrays), and sets it on the range (rangeTarget.stored).
+// (rangeDeletes' arrays), and sets it on the range (rangeTarget.stored). The two ranges of a group
+// two cuts share (twinUnionCuts) are folded once for both (sharedRangeFigure), from the stored row
+// of either, whose entries of the jobs whose rows stand fold as the rows do (jobEntries): it reads
+// one of the two, the repository's own cut's where the plan holds both, and sets it on both.
 func (p *figurePlan) readStoredJobRanges(ctx context.Context, q delivery.Querier, project string) error {
-	targets := map[rangeFigureKey]*rangeTarget{}
+	// own is, of each range of a shared group, the key of the range of the same group, length and
+	// end day that the plan holds of the repository's own cut, whose stored row stands for both.
+	type shared struct {
+		group *figureGroup
+		days  int
+		end   time.Time
+	}
+	own := map[shared]rangeFigureKey{}
+	for index := range p.ranges {
+		if target := &p.ranges[index]; target.group.twin != nil && target.deployRepo != unionDeployRepo && foldsJobs(target.group.entry.Definition) {
+			own[shared{group: target.group, days: target.days, end: target.end}] = target.rangeFigureKey
+		}
+	}
+	targets := map[rangeFigureKey][]*rangeTarget{}
 	var keys []rangeFigureKey
 	for index := range p.ranges {
-		if target := &p.ranges[index]; foldsJobs(target.group.entry.Definition) {
-			targets[target.rangeFigureKey] = target
-			keys = append(keys, target.rangeFigureKey)
+		target := &p.ranges[index]
+		if !foldsJobs(target.group.entry.Definition) {
+			continue
 		}
+		read := target.rangeFigureKey
+		if key, held := own[shared{group: target.group, days: target.days, end: target.end}]; held {
+			read = key
+		}
+		if _, listed := targets[read]; !listed {
+			keys = append(keys, read)
+		}
+		targets[read] = append(targets[read], target)
 	}
 	for args := range rangeDeletes(project, keys) {
 		rows, err := q.Query(ctx, `
@@ -1523,8 +1557,10 @@ func (p *figurePlan) readStoredJobRanges(ctx context.Context, q delivery.Querier
 		var figures []byte
 		if _, err := pgx.ForEachRow(rows, []any{&key.repo, &key.days, &key.end, &key.eval, &key.deployRepo, &foldKey, &figures}, func() error {
 			key.end = key.end.UTC()
-			if target := targets[key]; target != nil && target.key == foldKey {
-				target.stored = figures
+			for _, target := range targets[key] {
+				if target.key == foldKey {
+					target.stored = figures
+				}
 			}
 			figures = nil
 			return nil
@@ -1556,8 +1592,11 @@ func (p *figurePlan) readStoredJobRanges(ctx context.Context, q delivery.Querier
 // the other repositories' cuts of the Legion evals was a quarter of the rows, and half of the
 // groups, of a facts write's fold on a bench seed (dispatch://INFRA-2918, T33). The evals go in
 // statements of at most statementBytes (statementChunks), each with the pairs (eval, cut) whose
-// rows it reads and the pairs (eval, series) whose samples its folds read (readsSamples).
-func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans map[string]daySpan, cuts map[string][]string) (map[figureGroupKey]*figureGroup, error) {
+// rows it reads and the pairs (eval, series) whose samples its folds read (readsSamples). Of an
+// eval keyed by the deploy repository it reads the project's deploy repositories (DeployReposIn)
+// where known, the ones a read in q read already, is nil, and takes known where it is not.
+func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans map[string]daySpan, cuts map[string][]string,
+	known *DeployRepos) (map[figureGroupKey]*figureGroup, error) {
 	type given struct {
 		entry       Entry
 		first, last time.Time
@@ -1585,13 +1624,21 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 		}
 	}
 	var deployRepos *DeployRepos
-	if hasKeyed {
+	switch {
+	case hasKeyed && known != nil:
+		deployRepos = known
+	case hasKeyed:
 		var err error
 		if deployRepos, err = DeployReposIn(ctx, q); err != nil {
 			return nil, err
 		}
 	}
-	multiDeploy := len(deployRepos.Of(scope.project)) > 1
+	only := deployRepos.Of(scope.project)
+	multiDeploy := len(only) > 1
+	// Where the project records one deploy repository, its union cut's rows are that repository's,
+	// row for row, and the union cut shares that repository's group (twinUnionCuts), so no row is
+	// copied into a group of the union's own, which the twin would only take the place of.
+	twinned := len(only) == 1
 	byGroup := map[figureGroupKey][]WindowRow{}
 	// readRows reads the rows of one statement of chunk (foldGroupsQuery) into byGroup, args after
 	// the spans' arrays and the cuts' pairs.
@@ -1620,7 +1667,7 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 			row.Range, row.EvalID, row.UpdatedAt = RangeWindow, key.eval, row.UpdatedAt.UTC()
 			utcPart(part)
 			byGroup[key] = append(byGroup[key], row)
-			if deployRepos.hasRepo(scope.project, key.deployRepo) && KeyedByDeployRepo(entries[key.eval].Definition) {
+			if !twinned && deployRepos.hasRepo(scope.project, key.deployRepo) && KeyedByDeployRepo(entries[key.eval].Definition) {
 				union := key
 				union.deployRepo = unionDeployRepo
 				unionRow := row
@@ -1691,34 +1738,33 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 			groups[key].cells = cells
 		}
 	}
-	twinUnionCuts(deployRepos.Of(scope.project), groups)
+	twinUnionCuts(only, groups)
 	return groups, nil
 }
 
-// twinUnionCuts gives each union cut of groups (`deploy_repo` `*`, unionDeployRepo), where the
-// project records one deploy repository (only, DeployRepos.Of), the group of that repository's
-// cut of the same eval and repository, whose rows its own are, row for row and in one order: every
-// row of the eval's deploy repository the project records is the union's (readFoldGroups), with no
-// deploy repository of its own where the project records one, and no other row is. The two cuts'
-// ranges and days are then each folded once and stored for both (twinFolds), where each was folded
-// twice: half the 7,512 ranges a pass of 28 production jobs' writes folds on a seed at a quarter of
-// INFRA's rate, whose pass's CPU went from 660 to 380 ms on a pod's two CPUs
-// (dispatch://INFRA-2918, T33). The stored rows are those the folds of the two groups apart write,
-// byte for byte.
+// twinUnionCuts gives, where the project records one deploy repository (only, DeployRepos.Of), the
+// union cut (`deploy_repo` `*`, unionDeployRepo) of each eval and repository the group of that
+// repository's cut of groups, whose rows its own would be, row for row and in one order: every row
+// of the eval's deploy repository the project records is the union's, with no deploy repository of
+// its own where the project records one, and no other row is, so readFoldGroups copies no row into
+// a group of the union's own there. The two cuts' ranges and days are then each folded once and
+// stored for both (twinFolds), where each was folded twice: half the 7,512 ranges a pass of 28
+// production jobs' writes folds on a seed at a quarter of INFRA's rate, whose pass's CPU went from
+// 660 to 380 ms on a pod's two CPUs (dispatch://INFRA-2918, T33). The stored rows are those the
+// folds of the two groups apart write, byte for byte.
 func twinUnionCuts(only []string, groups map[figureGroupKey]*figureGroup) {
 	if len(only) != 1 {
 		return
 	}
-	for key, union := range groups {
-		if key.deployRepo != unionDeployRepo {
+	for key, twin := range groups {
+		// A union key the loop adds may come round too, and is no key of only[0].
+		if key.deployRepo != only[0] {
 			continue
 		}
-		mate := key
-		mate.deployRepo = only[0]
-		if twin, held := groups[mate]; held && len(twin.rows) == len(union.rows) && len(twin.jobs) == len(union.jobs) {
-			twin.twin = &twinFolds{folds: map[twinKey]*twinFold{}}
-			groups[key] = twin
-		}
+		union := key
+		union.deployRepo = unionDeployRepo
+		twin.twin = &twinFolds{folds: map[twinKey]*twinFold{}}
+		groups[union] = twin
 	}
 }
 
@@ -2123,11 +2169,11 @@ func refoldFigures(ctx context.Context, tx pgx.Tx, scope figureScope, entries ma
 // refoldMoved is refoldFigures, and answers, by eval, the span of the days whose figures it folded
 // again, none where no day's rows had moved.
 func refoldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) (map[string]daySpan, error) {
-	moved, err := movedFigureDays(ctx, tx, scope, entries, spans...)
+	moved, deployRepos, err := movedFigureDays(ctx, tx, scope, entries, spans...)
 	if err != nil || len(moved) == 0 {
 		return nil, err
 	}
-	plan, err := readFigurePlan(ctx, tx, scope, entries, moved)
+	plan, err := readFigurePlan(ctx, tx, scope, entries, moved, deployRepos)
 	if err != nil {
 		return nil, err
 	}

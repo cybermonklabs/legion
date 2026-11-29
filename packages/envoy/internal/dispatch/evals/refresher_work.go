@@ -243,7 +243,7 @@ type pageTimes struct {
 	committed        time.Time
 }
 
-// dayWrite is where a write of walk's day rows records its times (writeDays): on the page's trace,
+// dayWrite is where a write of walk's day rows records its times (writeDaysAs): on the page's trace,
 // where there is one, for its first write of the delivery or the Legion rows; nil otherwise.
 func (r *refresh) dayWrite(walk string) *dayWriteTimes {
 	if r.trace == nil {
@@ -270,16 +270,17 @@ func (r *refresh) logPage() {
 	}
 	slog.Debug("dispatch: the eval day-row refresher read a page of changes",
 		"after", trace.after, "through", trace.through, "changes", trace.changes,
-		"pass_began_unix_us", unixMicros(r.report.parts.began), "read_unix_us", unixMicros(trace.read),
-		"delivery_began_unix_us", unixMicros(trace.delivery.began), "delivery_folded_unix_us", unixMicros(trace.delivery.folded),
-		"delivery_committed_unix_us", unixMicros(trace.delivery.committed),
-		"legion_began_unix_us", unixMicros(trace.legion.began), "legion_folded_unix_us", unixMicros(trace.legion.folded),
-		"legion_committed_unix_us", unixMicros(trace.legion.committed),
-		"spans", trace.spans, "page_committed_unix_us", unixMicros(trace.committed), "ended_unix_us", time.Now().UnixMicro())
+		"pass_began_unix_us", UnixMicros(r.report.parts.began), "read_unix_us", UnixMicros(trace.read),
+		"delivery_began_unix_us", UnixMicros(trace.delivery.began), "delivery_folded_unix_us", UnixMicros(trace.delivery.folded),
+		"delivery_committed_unix_us", UnixMicros(trace.delivery.committed),
+		"legion_began_unix_us", UnixMicros(trace.legion.began), "legion_folded_unix_us", UnixMicros(trace.legion.folded),
+		"legion_committed_unix_us", UnixMicros(trace.legion.committed),
+		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", time.Now().UnixMicro())
 }
 
-// unixMicros is a moment as a debug line states it: Unix microseconds, 0 for the zero time.
-func unixMicros(at time.Time) int64 {
+// UnixMicros is a moment as a debug line states it: Unix microseconds, 0 for the zero time. The
+// refresher's page line and api's delivery live hub's lines state their moments by it.
+func UnixMicros(at time.Time) int64 {
 	if at.IsZero() {
 		return 0
 	}
@@ -1570,7 +1571,7 @@ func (r *refresh) walkWrite(ctx context.Context, family dayFamily, key walkKey, 
 	}
 	if err := r.store.writeDays(ctx, family, days, r.build, false, func(tx pgx.Tx) error {
 		return r.recordWalkIn(ctx, tx, key, day.AddDate(0, 0, 1))
-	}, nil); err != nil {
+	}); err != nil {
 		return err
 	}
 	for _, one := range days {

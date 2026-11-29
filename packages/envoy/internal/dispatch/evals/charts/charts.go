@@ -208,7 +208,7 @@ func validateCharts(declared any) []string {
 				messages = append(messages, mockupFields(chart.get("mockup"), path+".mockup", chart)...)
 			} else {
 				messages = append(messages, path+fmt.Sprintf(".mockup is not allowed for %s: only %s, ", pyName(chart.get("kind")),
-					strings.Join(readingKinds, ", "))+"pending, and a module that draws reading series take one")
+					strings.Join(mockupKinds, ", "))+"and a module that draws reading series take one")
 			}
 		}
 		if kind == "number" {
@@ -371,7 +371,7 @@ func readingChartFields(chart *object, path, kind string, charts []any) []string
 			messages = append(messages, path+".stack must be row")
 		}
 	}
-	if kind == "stacked-bar" && is(chart.get("stack"), "row") && is(chart.get("group"), "row_group") {
+	if kind == "stacked-bar" && is(chart.get("stack"), "row") && is(chart.get("group"), GroupRowGroup) {
 		messages = append(messages, path+".group must be col or null with stack row: each segment is a col")
 	}
 	if chart.has("summary") {
@@ -389,9 +389,9 @@ func readingChartFields(chart *object, path, kind string, charts []any) []string
 		messages = append(messages, panelsFields(chart, path, kind)...)
 	}
 	// group row draws one line for each row of an xy.
-	if group := chart.get("group"); group != nil && !isOneOf(group, "col", "row_group", "row") {
+	if group := chart.get("group"); group != nil && !isOneOf(group, GroupCol, GroupRowGroup, GroupRow) {
 		messages = append(messages, path+".group must be col, row_group, row, or null")
-	} else if is(group, "row") && kind != "xy" {
+	} else if is(group, GroupRow) && kind != "xy" {
 		messages = append(messages, path+".group row is only supported for xy: it draws one line for each row")
 	}
 	// With a y on each panel, or with y_options, the chart has no y of its own.
@@ -431,7 +431,7 @@ func readingChartFields(chart *object, path, kind string, charts []any) []string
 			messages = append(messages, path+".x.log must be false for this kind: its x axis is not numeric")
 		}
 	}
-	if (kind == "bar" || kind == "interval") && is(chart.get("group"), "row_group") {
+	if (kind == "bar" || kind == "interval") && is(chart.get("group"), GroupRowGroup) {
 		messages = append(messages, path+".group must be col or null for this kind")
 	}
 	if kind == "grid" {

@@ -2121,12 +2121,7 @@ func TestAReadingsWriteOwesNoZeroRowOfALastSeries(t *testing.T) {
 	}
 	today := measures.Midnight(clock)
 	const slug = "queue-depth"
-	if _, err := r.registry.Register(ctx, Registration{
-		Project: r.project, Slug: slug, Caller: alice, Kind: Set(KindExperiment),
-		Series: []SeriesChange{{Series: "minutes", SeriesComputationChange: SeriesComputationChange{Agg: Set(AggSum)}}},
-	}); err != nil {
-		t.Fatalf("register %s: %v", slug, err)
-	}
+	r.registerFolded(t, slug, AggSum, "minutes")
 	first := today.AddDate(0, 0, -12)
 	r.write(t, slug, alice,
 		row(t, map[string]any{"series": "minutes", "row_kind": "run", "row_key": "a", "value": 3, "measured_at": first.Add(9 * time.Hour)}),

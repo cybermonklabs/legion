@@ -1,11 +1,11 @@
-"""Write unicode_tables.go: the characters that Python 3.13 (Unicode 15.1) reads as printable and as
-whitespace.
+"""Write unicode_tables.go: the characters that Python 3.13 (Unicode 15.1) reads as printable.
 
-The platform's checks ask str.isprintable(), str.split() and str.strip() of the text a declaration
-holds, and Python answers by the Unicode version it ships. Go's unicode package ships a newer one,
-so a character assigned after 15.1 is printable to Go and not to Python. This script reads Python's
-own answers, one character at a time, and writes them as Go range tables, so the port refuses
-what the platform refuses.
+The platform's checks ask str.isprintable() of the text a declaration holds, and Python answers by
+the Unicode version it ships. Go's unicode package ships a newer one, so a character assigned after
+15.1 is printable to Go and not to Python. This script reads Python's own answers, one character at
+a time, and writes them as a Go range table, so the port refuses what the platform refuses.
+Python's white space needs no table: it is Go's and the four information separators (charts'
+pySpace).
 
     python3 testdata/gen-unicode-tables.py --out unicode_tables.go
 
@@ -74,9 +74,6 @@ def main():
         f"{unicodedata.unidata_version}); DO NOT EDIT.\n\npackage charts\n\nimport \"unicode\"",
         table("printableTable", "// printableTable holds the characters for which Python's str.isprintable() is true.",
               ranges(str.isprintable)),
-        table("spaceTable", "// spaceTable holds the characters for which Python's str.isspace() is true, which are the "
-              "ones\n// that str.split(), str.strip() and a regular expression's \\s and \\S read as white space.",
-              ranges(str.isspace)),
     ])
     Path(args.out).write_text(text + "\n", encoding="utf-8")
 

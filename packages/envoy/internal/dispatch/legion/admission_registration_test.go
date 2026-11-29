@@ -11,7 +11,6 @@ package legion_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -599,21 +598,11 @@ func TestARepeatedStateLogsItsSkippedEntriesOnce(t *testing.T) {
 	rig.Publish(infra, legion.AdmissionEvent(11, record))
 	rig.Publish(infra, legion.AdmissionEvent(12, record))
 	rig.Settled()
-	unknownLines := func() []string {
-		var lines []string
-		for _, line := range rig.LogRecords(evals.AdmissionUnknownLine) {
-			if line["level"] == "WARN" && line["project"] == infra {
-				lines = append(lines, fmt.Sprint(line["row_key"]))
-			}
-		}
-		slices.Sort(lines)
-		return lines
-	}
 	refusedLine := func(id int) string { return "cap_change " + key(id) + " " + evals.CodeMeasuredAtOutOfRange }
 	if skipped, want := rig.skippedLines(), []string{refusedLine(3)}; !slices.Equal(skipped, want) {
 		t.Errorf("after two states of one record the writer logged the skipped readings %v, want %v", skipped, want)
 	}
-	if logged, want := unknownLines(), []string{key(8)}; !slices.Equal(logged, want) {
+	if logged, want := rig.unknownLines(), []string{key(8)}; !slices.Equal(logged, want) {
 		t.Errorf("after two states of one record the writer logged the unknown entries %v, want %v", logged, want)
 	}
 
@@ -624,7 +613,7 @@ func TestARepeatedStateLogsItsSkippedEntriesOnce(t *testing.T) {
 	if skipped, want := rig.skippedLines(), []string{refusedLine(3), refusedLine(4)}; !slices.Equal(skipped, want) {
 		t.Errorf("after a state that adds a refused entry the writer logged the skipped readings %v, want %v", skipped, want)
 	}
-	if logged, want := unknownLines(), []string{key(8), key(9)}; !slices.Equal(logged, want) {
+	if logged, want := rig.unknownLines(), []string{key(8), key(9)}; !slices.Equal(logged, want) {
 		t.Errorf("after a state that adds an unknown entry the writer logged the unknown entries %v, want %v", logged, want)
 	}
 	rig.requireReadings("three states whose records each skip entries", goldenCapReadings(t)...)

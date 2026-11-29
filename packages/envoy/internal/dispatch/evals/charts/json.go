@@ -149,7 +149,7 @@ func (p *parser) object() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		fields.set(key.(string), item)
+		fields.set(key, item)
 		p.skipSpace()
 		switch {
 		case p.at < len(p.text) && p.text[p.at] == ',':
@@ -165,9 +165,24 @@ func (p *parser) object() (any, error) {
 
 // string reads a string from its opening quote. A lone surrogate escape is kept as its WTF-8
 // bytes (surrogate); a high surrogate escape followed by a low one is the one character they spell.
-func (p *parser) string() (any, error) {
+// A string with no escape is cut from the text, which decode copied from its bytes, with no copy
+// of its own.
+func (p *parser) string() (string, error) {
 	p.at++
+	start := p.at
+	for p.at < len(p.text) {
+		char := p.text[p.at]
+		if char == '"' {
+			p.at++
+			return p.text[start : p.at-1], nil
+		}
+		if char < 0x20 || char == '\\' {
+			break
+		}
+		p.at++
+	}
 	var out strings.Builder
+	out.WriteString(p.text[start:p.at])
 	for p.at < len(p.text) {
 		char := p.text[p.at]
 		switch {
@@ -175,7 +190,7 @@ func (p *parser) string() (any, error) {
 			p.at++
 			return out.String(), nil
 		case char < 0x20:
-			return nil, p.fail("a control character in a string")
+			return "", p.fail("a control character in a string")
 		case char != '\\':
 			out.WriteByte(char)
 			p.at++
@@ -190,16 +205,16 @@ func (p *parser) string() (any, error) {
 			continue
 		}
 		if p.text[p.at+1] != 'u' {
-			return nil, p.fail("an unknown escape")
+			return "", p.fail("an unknown escape")
 		}
 		code, ok := p.hex(p.at + 2)
 		if !ok {
-			return nil, p.fail("an invalid \\u escape")
+			return "", p.fail("an invalid \\u escape")
 		}
 		p.at += 6
 		if 0xD800 <= code && code <= 0xDBFF && strings.HasPrefix(p.text[p.at:], `\u`) {
 			if low, ok := p.hex(p.at + 2); !ok {
-				return nil, p.fail("an invalid \\u escape")
+				return "", p.fail("an invalid \\u escape")
 			} else if 0xDC00 <= low && low <= 0xDFFF {
 				code = 0x10000 + (code-0xD800)<<10 + (low - 0xDC00)
 				p.at += 6
@@ -211,7 +226,7 @@ func (p *parser) string() (any, error) {
 			out.WriteRune(code)
 		}
 	}
-	return nil, p.fail("a string that does not end")
+	return "", p.fail("a string that does not end")
 }
 
 var simpleEscapes = map[byte]byte{'"': '"', '\\': '\\', '/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}

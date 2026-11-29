@@ -602,7 +602,7 @@ func MarkRebuild(ctx context.Context, tx pgx.Tx) error {
 }
 
 // writePageDays writes days, a page's own days of family that move no other day (writeNamed), in
-// one transaction with their stored figures folded (writeDays), that transaction marked a page's
+// one transaction with their stored figures folded (writeDaysAs), that transaction marked a page's
 // write (delivery.EvalDaysWrittenByPage, markCause) before its first write of a day row; where
 // times is not nil, it records there when the write's steps ended. The Delivery page's live hub
 // recomputes a view such a change marks at once, but no sooner than a pace after the view's last
@@ -754,7 +754,7 @@ type keptMove struct {
 // a day the stored rows are whole through (or no walk or rebuild has served the family's rows yet),
 // and withPage is not set (the page's commit publishes no default move beside them), it writes
 // every day in one transaction of their own, marked a page's write (writePageDays, through
-// writeDays, which records the write's times on the page's trace: dayWrite), by the stored first
+// writeDaysAs, which records the write's times on the page's trace: dayWrite), by the stored first
 // input days, with its zero rows where the stored rows are whole through it (servingNext), and
 // answers nil: one commit, which logs one change of each eval the days moved. Where withPage is
 // set with no span to build, it answers a span write of the named days alone, so the page's commit

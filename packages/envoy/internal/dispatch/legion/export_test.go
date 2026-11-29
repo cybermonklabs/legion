@@ -155,21 +155,30 @@ func PhaseEvent(seq int, issue, phase string) map[string]any {
 // state lane carries it, on an intake of pool that runs admissions, outside any durable: its batch
 // (applyBatch), in the one transaction a delivery on the project's runner makes.
 func ApplyMessage(ctx context.Context, pool *store.Pool, admissions Admissions, payload []byte) error {
-	message, err := decodeStateMessage(&contracts.Envelope{Payload: string(payload)}, nil)
+	attempt, err := attemptOf(payload)
 	if err != nil {
 		return err
 	}
-	_, _, err = newIntake(pool, admissions, nil).applyBatch(ctx, &messageAttempt{message: message, bytes: len(payload)})
+	_, _, err = newIntake(pool, admissions, nil).applyBatch(ctx, attempt)
 	return err
 }
 
 // JudgeCrowded is ApplyMessage for a message past stateMaxWaiting, judged beside the project's
 // runner (judgeCrowded).
 func JudgeCrowded(ctx context.Context, pool *store.Pool, admissions Admissions, payload []byte) error {
-	message, err := decodeStateMessage(&contracts.Envelope{Payload: string(payload)}, nil)
+	attempt, err := attemptOf(payload)
 	if err != nil {
 		return err
 	}
-	_, err = newIntake(pool, admissions, nil).judgeCrowded(ctx, &messageAttempt{message: message, bytes: len(payload)})
+	_, err = newIntake(pool, admissions, nil).judgeCrowded(ctx, attempt)
 	return err
+}
+
+// attemptOf is the attempt at the state message payload that ApplyMessage and JudgeCrowded make.
+func attemptOf(payload []byte) (*messageAttempt, error) {
+	message, err := decodeStateMessage(&contracts.Envelope{Payload: string(payload)}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &messageAttempt{message: message, bytes: len(payload)}, nil
 }

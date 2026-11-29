@@ -22,10 +22,7 @@ const evalChartsAnswerVersion = 20261123024730
 // eval_versions_charts_array.
 func TestTheChartsMigrationGivesEveryVersionNoChartsAndNoAnswer(t *testing.T) {
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, evalChartsAnswerVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", evalChartsAnswerVersion-1, err)
-	}
+	store := openMigratedTestStore(t, evalChartsAnswerVersion-1)
 	// The insert of the release before: every column it names, and neither of the new two.
 	const releaseBeforeInsert = `
 		insert into eval_versions (eval_id, version, project_key, slug, name, kind, source, written_via, written_by)

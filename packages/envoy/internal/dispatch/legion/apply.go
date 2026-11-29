@@ -132,7 +132,7 @@ func deliveryOf(msg *natsgo.Msg) (seq int64, delivered uint64) {
 // (answerRead), which takes the message or leaves it unapplied as judge says, and the message goes
 // back to the stream where it holds the owed read (messageAttempt.back). A read that startBlocked
 // blocks ends the attempt as that rule says (outcomeEarlierBuild). A batch the database refuses
-// for good (refusedForGood) is not tried again: it calls for one whole read of the project
+// for good (RefusedForGood) is not tried again: it calls for one whole read of the project
 // (readRefused), and deliver logs the refusal.
 func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	if attempt.refusal != nil {
@@ -461,7 +461,7 @@ func (in *Intake) applyBatchOnce(ctx context.Context, attempt *messageAttempt, g
 	}
 	admission := admissionOf(message, events)
 	if gate && admission.ServesRecord() {
-		registered, err := in.admissions.Registered(ctx, project)
+		registered, err := in.admissions.Registered(ctx, tx, project)
 		if err != nil {
 			return outcomeDone, nil, err
 		}

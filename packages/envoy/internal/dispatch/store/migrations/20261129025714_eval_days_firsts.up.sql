@@ -147,32 +147,29 @@ end $$;
 
 -- eval_days_firsts_moved is the update half: of the rows of repo '' a statement updated, each
 -- (key, day) it replaced and no longer holds is a row deleted (eval_days_firsts_raise), and each it
--- wrote and did not hold a row inserted (eval_days_firsts_lower). An update that moves no key, no
--- repository and no day, as every upsert's update half and every update but the boot's rename
--- pass's, names none and locks nothing. It locks the stored rows of both halves' keys in one pass,
--- in the byte order of their keys, before either half, so the statement takes them in one order.
+-- wrote and did not hold a row inserted (eval_days_firsts_lower). It reads each half from the
+-- transition tables once, into arrays, since it fires on every upsert's update half. An update that
+-- moves no key, no repository and no day, as every upsert's update half and every update but the
+-- boot's rename pass's, names none and returns there, locking nothing. Otherwise it locks the
+-- stored rows of both halves' keys in one pass, in the byte order of their keys, before either
+-- half, so the statement takes them in one order.
 create function eval_days_firsts_moved() returns trigger language plpgsql as $$
+declare
+  g_projects text[];
+  g_evals text[];
+  g_writers text[];
+  g_deploys text[];
+  g_series text[];
+  g_days date[];
+  c_projects text[];
+  c_evals text[];
+  c_writers text[];
+  c_deploys text[];
+  c_series text[];
+  c_days date[];
 begin
-  perform 1
-  from eval_days_firsts f
-  where (f.project_key, f.eval_id, f.writer, f.deploy_repo, f.series) in (
-    select r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series
-    from replaced r
-    where r.repo = '' and not exists (
-      select from written w
-      where w.repo = '' and (w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, w.day)
-        = (r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day))
-    union
-    select w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series
-    from written w
-    where w.repo = '' and not exists (
-      select from replaced r
-      where r.repo = '' and (r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day)
-        = (w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, w.day)))
-  order by f.project_key collate "C", f.eval_id collate "C", f.writer collate "C", f.deploy_repo collate "C", f.series collate "C"
-  for update of f;
-  perform eval_days_firsts_raise(array_agg(g.project_key), array_agg(g.eval_id), array_agg(g.writer), array_agg(g.deploy_repo),
-    array_agg(g.series), array_agg(g.day))
+  select array_agg(g.project_key), array_agg(g.eval_id), array_agg(g.writer), array_agg(g.deploy_repo), array_agg(g.series), array_agg(g.day)
+    into g_projects, g_evals, g_writers, g_deploys, g_series, g_days
   from (
     select distinct r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day
     from replaced r
@@ -180,10 +177,9 @@ begin
       select from written w
       where w.repo = '' and (w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, w.day)
         = (r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day))
-  ) g
-  having count(*) > 0;
-  perform eval_days_firsts_lower(array_agg(c.project_key), array_agg(c.eval_id), array_agg(c.writer), array_agg(c.deploy_repo),
-    array_agg(c.series), array_agg(c.day))
+  ) g;
+  select array_agg(c.project_key), array_agg(c.eval_id), array_agg(c.writer), array_agg(c.deploy_repo), array_agg(c.series), array_agg(c.day)
+    into c_projects, c_evals, c_writers, c_deploys, c_series, c_days
   from (
     select w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, min(w.day) as day
     from written w
@@ -192,8 +188,24 @@ begin
       where r.repo = '' and (r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day)
         = (w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, w.day))
     group by w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series
-  ) c
-  having count(*) > 0;
+  ) c;
+  if g_projects is null and c_projects is null then
+    return null;
+  end if;
+  perform 1
+  from eval_days_firsts f
+  where (f.project_key, f.eval_id, f.writer, f.deploy_repo, f.series) in (
+    select * from unnest(g_projects, g_evals, g_writers, g_deploys, g_series)
+    union
+    select * from unnest(c_projects, c_evals, c_writers, c_deploys, c_series))
+  order by f.project_key collate "C", f.eval_id collate "C", f.writer collate "C", f.deploy_repo collate "C", f.series collate "C"
+  for update of f;
+  if g_projects is not null then
+    perform eval_days_firsts_raise(g_projects, g_evals, g_writers, g_deploys, g_series, g_days);
+  end if;
+  if c_projects is not null then
+    perform eval_days_firsts_lower(c_projects, c_evals, c_writers, c_deploys, c_series, c_days);
+  end if;
   return null;
 end $$;
 

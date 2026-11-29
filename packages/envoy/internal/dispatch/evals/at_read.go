@@ -139,8 +139,11 @@ type Narrowing func(ctx context.Context, q delivery.Querier, input NarrowInput) 
 
 // ComputeAtRead builds, reading in q (one read's snapshot, BeginSnapshot), the rows of read's
 // evals on each day of its window and its compare range, as DayWindowIn answers the stored rows
-// of those days: for each day, the day's pull requests (one read of each span of consecutive days,
-// split by the day each merged), and, where an eval needs them, each repository's deploys and CI
+// of those days: for each day, the day's pull requests, every day's in one statement, each day
+// bounded on its own (delivery.ListPullRequestsOnDays, as the refresher's read of its days reads
+// them), so a day past the bound is refused alone and holds what the stored rows of a refused day
+// hold: no row of the evals the refusal drops, and no zero row of them (deliveryRead.zeros); and,
+// where an eval needs them, each repository's deploys and CI
 // runs of the day, read as the refresher's read of its days reads them (readDeliveryDays), with
 // each repository the rows stand built for, under the rule recorded with its rows
 // (eval_days_rules, keptOf); each repository's apply runs read once from the first day on
@@ -212,9 +215,9 @@ func ComputeAtRead(ctx context.Context, q delivery.Querier, read AtRead) ([]Wind
 	if err != nil || len(recorded) == 0 {
 		return rows, err
 	}
-	prs, err := atReadPullRequestsOf(ctx, q, days)
+	prs, refused, err := delivery.ListPullRequestsOnDays(ctx, q, days)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the pull requests of %s: %w", daysOf(days), err)
 	}
 
 	// The evals keyed by the deploy repository read each repository the rows stand built for;
@@ -358,14 +361,14 @@ func ComputeAtRead(ctx context.Context, q delivery.Querier, read AtRead) ([]Wind
 	withRepo := len(read.Repos) > 0
 	multiDeploy := slices.ContainsFunc(projects, func(project string) bool { return len(read.DeployRepos.Of(project)) > 1 })
 	for i, day := range days {
-		built := deliveryReadOf(day, kept, prs[i], nil, reads[i], attribute)
+		built := deliveryReadOf(day, kept, prs[i], refused[i], reads[i], attribute)
 		for _, project := range projects {
 			for _, owner := range owners[project] {
 				first := firsts[owner.project]
 				own := built.Rows(owner.project)
 				own.Rows = dropUnshipped(own.Rows, first, day)
 				if next != nil && day.Before(*next) {
-					own = own.WithZeros(zerosFrom(ZeroDeliveryDay(owner.project, day, rules).Rows, first, day))
+					own = own.WithZeros(zerosFrom(built.zeros(owner.project), first, day))
 				}
 				for _, row := range own.Rows {
 					id := asReader(owner.project, project, row.EvalID)
@@ -433,15 +436,19 @@ func failureRowsAtRead(ctx context.Context, q delivery.Querier, attributor *deli
 	if err != nil {
 		return nil, err
 	}
-	every, err := ProjectsIn(ctx, q)
-	if err != nil {
-		return nil, err
-	}
 	var on []failureProject
 	for _, one := range settings {
 		if project, measured := failureProjectOf(one); measured && slices.Contains(projects, project.project) {
 			on = append(on, project)
 		}
+	}
+	// No project the read names measures failures: no record is read, so no row is built.
+	if len(on) == 0 {
+		return nil, nil
+	}
+	every, err := ProjectsIn(ctx, q)
+	if err != nil {
+		return nil, err
 	}
 	read, err := readFailureRecords(ctx, q, attributor, on, every, nil, nil)
 	if err != nil {
@@ -479,34 +486,6 @@ func atReadDays(ranges []Range) []time.Time {
 	}
 	slices.SortFunc(days, time.Time.Compare)
 	return slices.CompactFunc(days, time.Time.Equal)
-}
-
-// atReadPullRequestsOf reads in q the pull requests merged on each of days (consecutive UTC days,
-// oldest first), by day, each day's in ListPullRequestsInWindow's order: one read of each span of
-// consecutive days, split by the day each merged, which answers what a read of each day answers.
-func atReadPullRequestsOf(ctx context.Context, q delivery.Querier, days []time.Time) ([][]delivery.DeliveryPullRequest, error) {
-	byDay := make([][]delivery.DeliveryPullRequest, len(days))
-	for start := 0; start < len(days); {
-		end := start + 1
-		for end < len(days) && days[end].Equal(days[end-1].AddDate(0, 0, 1)) {
-			end++
-		}
-		from, to := days[start], days[end-1].AddDate(0, 0, 1)
-		read, err := delivery.ListPullRequestsInWindow(ctx, q, from, to)
-		if err != nil {
-			return nil, fmt.Errorf("read the pull requests merged from %s to %s: %w", from.Format(time.DateOnly), to.Format(time.DateOnly), err)
-		}
-		at := start
-		for _, pr := range read {
-			merged := measures.Midnight(*pr.MergedAt)
-			for !days[at].Equal(merged) {
-				at++
-			}
-			byDay[at] = append(byDay[at], pr)
-		}
-		start = end
-	}
-	return byDay, nil
 }
 
 // narrowedPullRequests is prs, each day's pull requests, with only those narrow keeps, which it is

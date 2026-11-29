@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 )
 
 // work starts the recomputes of g's dirty views and the expired ones, and keeps the freshness
@@ -305,20 +306,12 @@ func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64,
 		"view", spec.kind, "evals_kind", spec.query.Get("kind"), "offset", spec.query.Get("offset"), "narrowed", spec.narrowed,
 		"slug", spec.slug, "sort", spec.query.Get("sort"),
 		"preset", spec.preset, "lane", lane, "cause", cause, "seq", seq, "sent", sent, "failed", failed,
-		"marked", trace.marked, "immediate", trace.immediate, "paced", trace.paced, "first_marked_unix_us", logUnixMicros(trace.firstMarked),
-		"last_marked_unix_us", logUnixMicros(trace.lastMarked), "due_unix_us", logUnixMicros(trace.due),
-		"picked_unix_us", logUnixMicros(trace.picked),
-		"began_unix_us", logUnixMicros(began), "head_ms", logMillis(trace.head), "read_ms", logMillis(trace.read),
+		"marked", trace.marked, "immediate", trace.immediate, "paced", trace.paced, "first_marked_unix_us", evals.UnixMicros(trace.firstMarked),
+		"last_marked_unix_us", evals.UnixMicros(trace.lastMarked), "due_unix_us", evals.UnixMicros(trace.due),
+		"picked_unix_us", evals.UnixMicros(trace.picked),
+		"began_unix_us", evals.UnixMicros(began), "head_ms", logMillis(trace.head), "read_ms", logMillis(trace.read),
 		"snapshot_ms", logMillis(trace.list.snapshot), "fold_ms", logMillis(trace.list.fold), "freshness_ms", logMillis(trace.list.freshness),
-		"encode_ms", logMillis(trace.encode), "ended_unix_us", logUnixMicros(trace.ended))
-}
-
-// logUnixMicros is a moment as a debug line states it: Unix microseconds, 0 for the zero time.
-func logUnixMicros(at time.Time) int64 {
-	if at.IsZero() {
-		return 0
-	}
-	return at.UnixMicro()
+		"encode_ms", logMillis(trace.encode), "ended_unix_us", evals.UnixMicros(trace.ended))
 }
 
 // logMillis is a span as a debug line states it: milliseconds, to the microsecond.

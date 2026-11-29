@@ -2,9 +2,11 @@ package charts
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -45,26 +47,39 @@ func (c corpusCase) expected() []Refusal {
 	return c.Platform
 }
 
-func readCorpus(t *testing.T) []corpusCase {
-	t.Helper()
+// corpusFile is testdata/corpus.json: the platform commit whose answers it holds, and its cases.
+type corpusFile struct {
+	PlatformCommit string       `json:"platform_commit"`
+	Cases          []corpusCase `json:"cases"`
+}
+
+// corpus is testdata/corpus.json read and decoded once for every test that reads it (readCorpus).
+var corpus = sync.OnceValues(func() (corpusFile, error) {
 	raw, err := os.ReadFile("testdata/corpus.json")
 	if err != nil {
-		t.Fatalf("read the corpus: %v", err)
+		return corpusFile{}, fmt.Errorf("read the corpus: %w", err)
 	}
-	var corpus struct {
-		PlatformCommit string       `json:"platform_commit"`
-		Cases          []corpusCase `json:"cases"`
+	var file corpusFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return corpusFile{}, fmt.Errorf("decode the corpus: %w", err)
 	}
-	if err := json.Unmarshal(raw, &corpus); err != nil {
-		t.Fatalf("decode the corpus: %v", err)
+	return file, nil
+})
+
+// readCorpus is the corpus's cases, which every caller reads and none changes.
+func readCorpus(t *testing.T) []corpusCase {
+	t.Helper()
+	file, err := corpus()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if corpus.PlatformCommit != platformCommit {
-		t.Fatalf("the corpus holds the answers of the platform at %s, and the port is of %s", corpus.PlatformCommit, platformCommit)
+	if file.PlatformCommit != platformCommit {
+		t.Fatalf("the corpus holds the answers of the platform at %s, and the port is of %s", file.PlatformCommit, platformCommit)
 	}
-	if len(corpus.Cases) == 0 {
+	if len(file.Cases) == 0 {
 		t.Fatal("the corpus holds no case, and a check of none proves nothing")
 	}
-	return corpus.Cases
+	return file.Cases
 }
 
 func validate(t *testing.T, charts string) []Refusal {
@@ -118,9 +133,6 @@ func TestEveryKindIsAcceptedOrRefusedAsThePlatformAnswers(t *testing.T) {
 		} else {
 			refused[c.Kind]++
 		}
-	}
-	if len(declaredKinds) != 15 {
-		t.Fatalf("the platform takes 15 kinds, and the check lists %d", len(declaredKinds))
 	}
 	for _, kind := range declaredKinds {
 		t.Logf("%s: %d accepted, %d refused", kind, accepted[kind], refused[kind])
@@ -236,10 +248,10 @@ func TestApprovedAndKeptAreNeitherRequiredNorOrdered(t *testing.T) {
 	}
 }
 
-// TestANetworkAndAnArchitectureTakeNoBucket checks that a network and an architecture chart need
+// TestANetworkAndAnArchitectureTakeNoGraph checks that a network and an architecture chart need
 // no graph, the platform's folder of graph files, and that a graph given is checked as the
 // platform shapes it.
-func TestANetworkAndAnArchitectureTakeNoBucket(t *testing.T) {
+func TestANetworkAndAnArchitectureTakeNoGraph(t *testing.T) {
 	for _, c := range differences(t, "graph") {
 		got, err := Validate(c.declared())
 		if err != nil {

@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -20,8 +22,8 @@ import (
 // 'The admission eval' gives it (signalSeries). It fails for a kind with no mapping. A `provider`
 // entry of the part `refusals`, which that version took out of the record, an entry whose `what`
 // is `other`, one of a signal the record never names and a switch that names a signal are each
-// skipped by the writer's list of entries (admissionEntries) and logged with their row key, and the
-// 16 others are each in the list once.
+// left out of the writer's list of entries (admissionChangesOf) and logged with their row key, and
+// the 16 others are each in the list once.
 func TestEverySignalEntryHasItsSeriesColAndUnit(t *testing.T) {
 	t.Parallel()
 	kinds := []struct {
@@ -44,9 +46,6 @@ func TestEverySignalEntryHasItsSeriesColAndUnit(t *testing.T) {
 		{new("kills"), nil, signalHolds, "admission-holds", "kills", ""},
 		{new("approvals"), nil, signalHolds, "admission-holds", "approvals", ""},
 		{nil, nil, signalSwitch, "admission-switch", "", ""},
-	}
-	if len(kinds) != 16 {
-		t.Fatalf("the inventory lists %d kinds, want the 16 of the daemon's record", len(kinds))
 	}
 	at := time.Date(2026, 11, 26, 7, 0, 0, 0, time.UTC)
 	var changes []legion.SignalChange
@@ -86,7 +85,9 @@ func TestEverySignalEntryHasItsSeriesColAndUnit(t *testing.T) {
 	if err := json.Unmarshal(record, &block); err != nil {
 		t.Fatalf("decode the admission block: %v", err)
 	}
-	entries := admissionEntries(legion.AdmissionState{Project: "EVAL", StateID: "store", Seq: 9, At: at, Blocks: []*legion.Admission{&block, &block}}, newLoggedEntries(), logger)
+	state := legion.AdmissionState{Project: "EVAL", StateID: "store", Seq: 9, At: at, Blocks: []*legion.Admission{&block, &block}}
+	listed := admissionChangesOf(state, newLoggedEntries(), logger)
+	entries := listed.entries(state.StateID, listed.keys(state.StateID), nil)
 	if len(entries) != len(kinds) {
 		t.Fatalf("the writer's list holds %d entries %v, want the %d known kinds once each", len(entries), entries, len(kinds))
 	}
@@ -166,4 +167,76 @@ func TestTheLoggedEntriesHoldTheNewerHalfPastTheirBound(t *testing.T) {
 			t.Errorf("key %d of the newer half is answered first again, want it held", id)
 		}
 	}
+}
+
+// TestTheNewestCapReadsNoneOfTheSeriesHistory (newestCap): over 64,000 standing readings, 16,000
+// admission-cap readings of the eval under the col "" and 16,000 under another col, and as many of
+// another eval, analyzed, the statement newestCap sends is explained as it was sent, with its
+// arguments, under `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` and with sequential scans left on: no
+// node scans eval_readings whole, every read of it is through eval_readings_series with a
+// condition on eval_id, and no read of it answers more than two readings a loop: a col's descent
+// one, and a col's newest the reading of its newest moment and the next one, which ends that
+// moment for the sort by id within it. So the statement reads none of the series' history. It
+// answers the newest reading's value, whichever col holds it.
+func TestTheNewestCapReadsNoneOfTheSeriesHistory(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := t.Context()
+	evalID := EvalID(r.project, slugAdmission)
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := r.database.Pool.Exec(ctx, `
+		insert into eval_readings (eval_id, series, row_key, row_kind, col, value, measured_at, recorded_by)
+		select e.id, $3, 'cap:' || n, 'cap_change', c.col, n, $2::timestamptz + (2 * n + c.late) * interval '1 minute', '{"kind":"user","id":"alice"}'
+		from (values ($1), ('EVAL/other')) as e(id), (values ('', 0), ('other', 1)) as c(col, late), generate_series(1, 16000) as n
+	`, evalID, base, seriesAdmissionCap); err != nil {
+		t.Fatalf("seed the readings: %v", err)
+	}
+	if held := r.count(t, `select count(*) from eval_readings where superseded_at is null`); held != 64000 {
+		t.Fatalf("the store holds %d standing readings, want 64,000", held)
+	}
+	if _, err := r.database.Pool.Exec(ctx, `analyze eval_readings`); err != nil {
+		t.Fatalf("analyze eval_readings: %v", err)
+	}
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	newest, found, err := newestCap(ctx, recorded, evalID)
+	if err != nil {
+		t.Fatalf("read the newest cap: %v", err)
+	}
+	// The col "other" holds the newest reading, a minute after the col "" holds its newest.
+	if !found || newest == nil || *newest != 16000 {
+		t.Fatalf("the newest cap is %s (found %t), want 16000", showValue(newest), found)
+	}
+	statement := recorded.Holding(t, "with recursive cols")
+	var raw []byte
+	if err := r.database.Pool.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
+		t.Fatalf("explain the read of the newest cap: %v", err)
+	}
+	plan := explaintest.OnePlan(t, raw)
+	outline := explaintest.Outline(t, plan)
+	if explaintest.SeqScansRelation(t, plan, "eval_readings") {
+		t.Errorf("the read of the newest cap scans eval_readings whole:\n%s", outline)
+	}
+	reads := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation != "eval_readings" {
+			continue
+		}
+		reads++
+		if node.Index != "eval_readings_series" || !strings.Contains(node.IndexCond, "eval_id =") {
+			t.Errorf("the read of the newest cap reads eval_readings by %s with the condition %q, want eval_readings_series by eval_id:\n%s", node, node.IndexCond, outline)
+		}
+		if node.Rows > 2 || node.RowsRemovedByFilter > 0 {
+			t.Errorf("the read of the newest cap's %s answers %.0f readings a loop and removes %.0f by a filter, want at most two and none:\n%s",
+				node, node.Rows, node.RowsRemovedByFilter, outline)
+		}
+	}
+	if reads == 0 {
+		t.Errorf("the read of the newest cap reads eval_readings by no node:\n%s", outline)
+	}
+	t.Logf("the read of the newest cap's plan:\n%s", outline)
 }

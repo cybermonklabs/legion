@@ -252,7 +252,7 @@ func (r *refresh) refoldChanged(ctx context.Context, project string, spans ...ma
 		return err
 	}
 	byID := entriesByID(entries)
-	moved, err := movedFigureDays(ctx, pool, scope, byID, spans...)
+	moved, _, err := movedFigureDays(ctx, pool, scope, byID, spans...)
 	if err != nil || len(moved) == 0 {
 		return err
 	}
@@ -809,26 +809,26 @@ func (b builtCut) unionServes(window Range, compare *Range) bool {
 
 // refolded reports whether every stored row a read of window and compare reads of an eval the
 // cut's mark names (ReadStoredFiguresIn: the range of the window, that of the compare range, and
-// the day row of each day of the window) is one the mark's generation has folded again: a row of
-// its first paint, or one of the end days its refold has done, each after next, and the days from
-// next on, refoldCut folding the day before each end day it folds. A first paint of the cut reads
-// rows of its first paint alone; a read of a window and a compare range of the past reads them once
-// the refold, newest end day first, has passed the compare range's end and the window's first day.
-// Every other stored row of those evals may still hold the fold of the rows before the move, or a
-// fold under the fold key before the new version.
+// the day row of each day of the window and of the compare range) is one the mark's generation has
+// folded again: a row of its first paint, or one of the end days its refold has done, each after
+// next, and the days from next on, refoldCut folding the day before each end day it folds. A first
+// paint of the cut reads rows of its first paint alone; a read of a window and a compare range of
+// the past reads them once the refold, newest end day first, has passed the end and the first day
+// of each. Every other stored row of those evals may still hold the fold of the rows before the
+// move, or a fold under the fold key before the new version.
 func (b builtCut) refolded(window Range, compare *Range) bool {
 	ended := func(end time.Time) bool {
 		return b.paint != nil && b.paint.holds(end) || b.next != nil && end.After(*b.next)
 	}
-	if !ended(window.To) || compare != nil && !ended(compare.To) {
-		return false
+	// A range's days lie in the first paint's, or from next on, or from the first paint's first day
+	// on where the first paint's days run on into those from next on.
+	daysFolded := func(r Range) bool {
+		inPaint := b.paint != nil && !r.From.Before(b.paint.days.From)
+		return inPaint && !r.To.After(b.paint.days.To) ||
+			b.next != nil && !r.From.Before(*b.next) ||
+			inPaint && b.next != nil && !b.next.After(b.paint.days.To)
 	}
-	// The window's days lie in the first paint's, or from next on, or from the first paint's first
-	// day on where the first paint's days run on into those from next on.
-	inPaint := b.paint != nil && !window.From.Before(b.paint.days.From)
-	return inPaint && !window.To.After(b.paint.days.To) ||
-		b.next != nil && !window.From.Before(*b.next) ||
-		inPaint && b.next != nil && !b.next.After(b.paint.days.To)
+	return ended(window.To) && daysFolded(window) && (compare == nil || ended(compare.To) && daysFolded(*compare))
 }
 
 // figuresThrough reads in q, for each of projects whose stored figures are built, the last end day
@@ -1011,7 +1011,7 @@ func markEvalCuts(ctx context.Context, tx pgx.Tx, project, evalID string, repos 
 // whose days pass what a write folds in its own transaction (inlineFoldDaySeries, WriteReadings),
 // in tx, under the eval's lock the write holds: it marks stale each cut of scope's project that
 // the rows it wrote of repos fold into, naming the eval (markEvalCuts), and, of each cut whose
-// mark names the eval alone, folds the first paint (firstPaintOf) with the day rows of every day
+// mark names the eval alone, folds the first paint (firstPaintOf), whose day rows are every day
 // its ranges hold, from its reach on (paintReach), and records it with the mark (foldPaintOf). So
 // a first paint of the cut reads its stored figures from the write's commit on, and every other
 // read of the eval in the cut folds its day rows (builtCut.serves) until the refresher's refold,
@@ -1029,7 +1029,7 @@ func foldWrittenPaints(ctx context.Context, tx pgx.Tx, scope figureScope, entry 
 	if err != nil {
 		return err
 	}
-	paint := paintReached(scope.through)
+	paint := firstPaintOf(scope.through)
 	for _, cut := range slices.SortedFunc(maps.Keys(marks), compareStaleCuts) {
 		if mark := marks[cut]; slices.Equal(mark.evals, []string{evalID}) {
 			if _, err := foldPaintOf(ctx, tx, scope, cut, mark, []Entry{entry}, paint); err != nil {
@@ -1113,11 +1113,12 @@ func refoldBatchDays(days int, took, budget time.Duration, most int) int {
 // preset and the live view's 85 days), the compare ranges of the reads one window back, of 84 or 85
 // days, whose window ends where such a compare range of the current window ends, and so on an end
 // day above; the bench's k16 fallback reads one of them beside the reads of the current window.
-// Its days are every day such a window holds, from twice figureSpan days before its first window
-// end day, the first day of the earliest 85-day window one window back, through the day before
-// through: a read reads the day rows of its window, the per-day arrays, with its ranges
-// (ReadStoredFiguresIn). At FigureLengths' eight lengths it is 24 end days of 8 ranges each and 172
-// days, where the cut's whole refold folds every end day of the cut's history.
+// Its days are every day such a window and its compare range hold, from three times figureSpan
+// days before its first window end day, the first day of the earliest 85-day compare range of an
+// 85-day window one window back, through the day before through: a read reads the day rows of its
+// window and of its compare range, the per-day arrays, with its ranges (ReadStoredFiguresIn). At
+// FigureLengths' eight lengths it is 24 end days of 8 ranges each and 257 days, where the cut's
+// whole refold folds every end day of the cut's history.
 func firstPaintOf(through time.Time) figureEnds {
 	longest := []int{figureSpan - 1, figureSpan}
 	var ends []time.Time
@@ -1135,7 +1136,7 @@ func firstPaintOf(through time.Time) figureEnds {
 	}
 	slices.SortFunc(ends, time.Time.Compare)
 	ends = slices.CompactFunc(ends, time.Time.Equal)
-	days := Range{From: through.AddDate(0, 0, -FigureLead-2*figureSpan), To: through}
+	days := Range{From: through.AddDate(0, 0, -FigureLead-3*figureSpan), To: through}
 	return figureEnds{first: ends[0], last: ends[len(ends)-1], picked: ends, days: days}
 }
 
@@ -1173,21 +1174,13 @@ func (m cutMark) owesFirstPaint(scope figureScope) bool {
 
 // paintReach is the first day a stored range of the first paint p holds (firstPaintOf): figureSpan
 // days before its first end day, the first day of the longest range that ends on it. Its day rows
-// begin later, on the first day of its earliest window (p.days).
+// begin there too (p.days): that range is the earliest compare range of an 85-day window one window
+// back. The figures' read of a write's change that folds a first paint of its cuts in its commit
+// (refoldChanged: a readings write past inlineFoldDaySeries, foldWrittenPaints, and a rewrite of a
+// settings change, rewriteSettings) so leaves every day before the reach to the refold
+// (leaveToRefolds) and finds every day from it on folded, so it folds none of them again.
 func paintReach(p figureEnds) time.Time {
 	return p.first.AddDate(0, 0, -figureSpan)
-}
-
-// paintReached is the first paint of through (firstPaintOf) with the day rows of every day a stored
-// range of it holds folded too, from its reach on (paintReach), as a write of day rows folds it
-// that leaves the rest of a cut's figures to the refold: a readings write past inlineFoldDaySeries
-// (foldWrittenPaints) and a rewrite of a settings change (rewriteSettings). The figures' read of
-// such a write's change (refoldChanged) leaves every day before the reach to the refold
-// (leaveToRefolds) and finds every day from it on folded, so it folds none of them again.
-func paintReached(through time.Time) figureEnds {
-	paint := firstPaintOf(through)
-	paint.days.From = paintReach(paint)
-	return paint
 }
 
 // refoldsFirst reports whether the refold of m's generation, of an eval m names, folds again every
@@ -1331,9 +1324,8 @@ func foldFirstPaintOf(ctx context.Context, tx pgx.Tx, scope figureScope, cut sta
 	return foldPaintOf(ctx, tx, scope, cut, mark, entries, firstPaintOf(scope.through))
 }
 
-// foldPaintOf is foldFirstPaintOf with paint, the first paint of scope.through or one that folds
-// the day rows of more days beside it (paintReached: foldWrittenPaints, and the first paints of
-// the cuts a rewrite of a settings change marks, foldMarkedFirstPaints), in place of firstPaintOf's.
+// foldPaintOf is foldFirstPaintOf with paint, the first paint of scope.through (firstPaintOf), for a
+// caller that folds the first paints of several cuts of one scope (foldWrittenPaints).
 func foldPaintOf(ctx context.Context, tx pgx.Tx, scope figureScope, cut staleCut, mark cutMark, entries []Entry, paint figureEnds) (FirstPaint, error) {
 	if err := buildFigureEnds(ctx, tx, scope, entriesByID(entries), &cut.repo, mark.evals == nil, paint); err != nil {
 		return FirstPaint{}, err

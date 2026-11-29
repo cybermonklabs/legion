@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -298,7 +299,6 @@ func TestADeleteOfAFirstDayRowWaitsForAnInsertThatReliesOnTheStoredDay(t *testin
 	`, r.project, evalID); err != nil {
 		t.Fatalf("insert the row of the day after the first: %v", err)
 	}
-	insertPID := inserter.Conn().PgConn().PID()
 
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -311,18 +311,9 @@ func TestADeleteOfAFirstDayRowWaitsForAnInsertThatReliesOnTheStoredDay(t *testin
 		conn.Release()
 		deleted <- err
 	}()
-	testwait.Until(t, "the delete to wait for the insert's lock of the stored first day", func() (bool, bool) {
-		select {
-		case err := <-deleted:
-			t.Fatalf("the delete of the first-day row ended (%v) beside the open insert, want it to wait for the insert", err)
-		default:
-		}
-		var waits bool
-		if err := pool.QueryRow(ctx, `select $2 = any(pg_blocking_pids($1))`, deletePID, insertPID).Scan(&waits); err != nil {
-			t.Fatalf("read the delete's waits: %v", err)
-		}
-		return waits, waits
-	})
+	if err, early := storetest.WaitForQueuedBehind(t, inserter, deletePID, deleted); early {
+		t.Fatalf("the delete of the first-day row ended (%v) beside the open insert, want it to wait for the insert", err)
+	}
 	if err := inserter.Commit(ctx); err != nil {
 		t.Fatalf("commit the insert: %v", err)
 	}

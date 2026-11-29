@@ -197,7 +197,7 @@ func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
 	}
 	arms = append(arms, `select `+columns+`, d.depth + 1
 		from `+term+` d
-		cross join lateral (select * from issues c where c.parent_key = d.key and c.priority is null offset 0) c
+		cross join lateral (select * from issues c where c.parent_key = d.key and `+issueRowNoPriority+` offset 0) c
 		where d.depth < `+issueDepthCapSQL)
 	return term + ` as (
 		` + strings.Join(arms, `
