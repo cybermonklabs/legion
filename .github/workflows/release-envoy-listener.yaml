@@ -327,7 +327,7 @@ jobs:
       packages: write
     outputs:
       digest: ${{ steps.index.outputs.digest }}
-      merge_window_digest: ${{ steps.merge-window-index.outputs.digest }}
+      merge_window_digest: ${{ steps.index.outputs.merge_window_digest }}
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -346,7 +346,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       # The index digest comes from imagetools' metadata file, never from the tag, which another run
       # may move. The inspect logs the index's platforms and attestation manifests.
-      - name: Create the image index
+      - name: Create the image indexes
         id: index
         env:
           # Derived by targets from $GITHUB_REPOSITORY, not written here: the index this job tags
@@ -355,59 +355,34 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           shopt -s nullglob
-          files=("$RUNNER_TEMP"/digests/*)
-          if [ "${#files[@]}" -ne 2 ]; then
-            echo "::error::expected 2 digests from the docker legs, found ${#files[@]}"
-            exit 1
-          fi
-          sources=()
-          for file in "${files[@]}"; do
-            hex=${file##*/}
-            if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::a docker leg handed over $(printf '%q' "$hex"), which is not a sha256 digest"
+          publish_index() {
+            local image=$1 artifact=$2 metadata=$3 output=$4
+            local file hex digest
+            local -a files=("$RUNNER_TEMP/$artifact"/*) sources=()
+            if [ "${#files[@]}" -ne 2 ]; then
+              echo "::error::$image expected 2 digests from the docker legs, found ${#files[@]}"
               exit 1
             fi
-            sources+=("$IMAGE@sha256:$hex")
-          done
-          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
-            --tag "$IMAGE:$SHA" "${sources[@]}"
-          digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
-          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::imagetools create reported $(printf '%q' "$digest"), which is not a sha256 digest"
-            exit 1
-          fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          docker buildx imagetools inspect "$IMAGE@$digest"
-      - name: Create the merge window worker image index
-        id: merge-window-index
-        env:
-          IMAGE: ${{ needs.targets.outputs.envoy_image }}-merge-window
-          SHA: ${{ github.sha }}
-        run: |
-          shopt -s nullglob
-          files=("$RUNNER_TEMP"/merge-window-digests/*)
-          if [ "${#files[@]}" -ne 2 ]; then
-            echo "::error::expected 2 worker digests from the docker legs, found ${#files[@]}"
-            exit 1
-          fi
-          sources=()
-          for file in "${files[@]}"; do
-            hex=${file##*/}
-            if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
-              echo '::error::a docker leg handed over an invalid worker sha256 digest'
+            for file in "${files[@]}"; do
+              hex=${file##*/}
+              if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+                echo "::error::$image got an invalid sha256 digest from a docker leg"
+                exit 1
+              fi
+              sources+=("$image@sha256:$hex")
+            done
+            docker buildx imagetools create --metadata-file "$RUNNER_TEMP/$metadata" \
+              --tag "$image:$SHA" "${sources[@]}"
+            digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/$metadata")
+            if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::imagetools create reported an invalid sha256 digest for $image"
               exit 1
             fi
-            sources+=("$IMAGE@sha256:$hex")
-          done
-          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/worker-index-metadata.json" \
-            --tag "$IMAGE:$SHA" "${sources[@]}"
-          digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/worker-index-metadata.json")
-          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo '::error::imagetools create reported no worker sha256 digest'
-            exit 1
-          fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          docker buildx imagetools inspect "$IMAGE@$digest"
+            printf '%s=%s\n' "$output" "$digest" >> "$GITHUB_OUTPUT"
+            docker buildx imagetools inspect "$image@$digest"
+          }
+          publish_index "$IMAGE" digests index-metadata.json digest
+          publish_index "$IMAGE-merge-window" merge-window-digests worker-index-metadata.json merge_window_digest
 
   # GitHub's attestation of the index. A consumer accepts only a certificate naming this file on
   # main, so the job stays here: in a called workflow, every consumer's check would refuse it.
