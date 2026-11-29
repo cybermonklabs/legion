@@ -141,7 +141,6 @@ interface FeedEvent {
 const DOCUMENT_ASK_EVENTS: Readonly<Record<string, true>> = {
   "ask.anchor_refreshed": true,
   "ask.answered": true,
-  "ask.asked_of": true,
   "ask.edited": true,
   "ask.handed_back": true,
   "ask.opened": true,

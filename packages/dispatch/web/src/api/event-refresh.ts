@@ -314,7 +314,6 @@ function eventDocument(event: DispatchEvent): string | undefined {
     case "ask.opened":
     case "ask.edited":
     case "ask.handed_back":
-    case "ask.asked_of":
     case "ask.answered":
     case "ask.resolved":
     case "ask.anchor_refreshed":
@@ -874,8 +873,9 @@ function priorityWriteTargets(
  * - `version`: a new version of a document decides which `:::ask{#id}` blocks its latest version
  *   declares, and so can change that document's map.
  * - `ask`: an ask settling into a block, leaving one or moving - every ask event but a
- *   follower's arrival or departure, which moves no block - can change the map of its document
- *   and of each document whose copied block carries it.
+ *   follower's arrival or departure and a hand-on to another person (`ask.asked_of`), which move
+ *   no block - can change the map of its document and of each document whose copied block
+ *   carries it.
  * - `access`: a change of who may see a project can change every map the reader holds, and which
  *   document a source's text belongs to for that reader.
  * - `none`: every other event moves no question block.
@@ -892,7 +892,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "artifact.version": "version",
   "ask.anchor_refreshed": "ask",
   "ask.answered": "ask",
-  "ask.asked_of": "ask",
+  "ask.asked_of": "none",
   "ask.edited": "ask",
   "ask.follower_added": "none",
   "ask.follower_removed": "none",

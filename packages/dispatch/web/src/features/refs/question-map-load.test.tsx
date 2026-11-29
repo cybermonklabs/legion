@@ -510,3 +510,28 @@ test("an ask that settles into a block of another issue's document reads no ques
     page.close();
   }
 });
+
+// A hand-on of the block ask of D to another person (ask.asked_of) moves whose list the ask sits
+// in and no block, so the page reads no question map, D's among them.
+test("a hand-on of a block ask reads no question map", async () => {
+  const page = await openPage();
+  try {
+    await deliver(
+      page,
+      eventOf(
+        "ask.asked_of",
+        { issue: "CORE-1" },
+        {
+          anchor: null,
+          asked_of: "bob",
+          block_artifact: { id: "doc-d" },
+          block_id: "q2",
+          id: SOURCE_ASK,
+        }
+      )
+    );
+    expectCalls(page, []);
+  } finally {
+    page.close();
+  }
+});

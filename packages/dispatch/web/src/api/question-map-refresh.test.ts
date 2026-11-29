@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DISPATCH_EVENT_TYPES } from "@legion/contracts";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
-import { QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
+import { eventRefreshTargets, QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
 import type { RefreshTarget } from "./query-refresh";
 import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
 
@@ -113,13 +113,12 @@ test("an ask event in a block of a document reads that document's map and each m
   expect(acceptsMapHolding(holders, [])).toBe(false);
 });
 
-// Every ask event carries the ask's own payload, its block's document among it, so each of them
-// reads that document's map and the maps that hold the ask, never every document's.
+// Every ask event of the ask rule carries the ask's own payload, its block's document among it, so
+// each of them reads that document's map and the maps that hold the ask, never every document's.
 test("each ask event of the ask rule in a block of a document reads that document's map, not every document's", () => {
   for (const type of [
     "ask.anchor_refreshed",
     "ask.answered",
-    "ask.asked_of",
     "ask.edited",
     "ask.handed_back",
     "ask.opened",
@@ -133,6 +132,24 @@ test("each ask event of the ask rule in a block of a document reads that documen
       { exact: false, queryKey: ["references", "questions", "artifact"], tested: true },
     ]);
   }
+});
+
+// A hand-on of an ask to another person (ask.asked_of) moves whose list the ask sits in and no
+// block: it reads no question map, and no read of the document its block is in.
+test("a hand-on of a block ask reads no question map and no read of its document", () => {
+  const handOn = eventOf("ask.asked_of", {
+    asked_of: "bob",
+    block_artifact: { id: "doc-d" },
+    block_id: "q2",
+    id: "ask-1",
+  });
+  expect(QUESTION_MAP_RULES["ask.asked_of"]).toBe("none");
+  expect(questionMapTargets(handOn)).toEqual([]);
+  const documentReads = eventRefreshTargets(handOn, "alice").filter(
+    ({ queryKey }) =>
+      queryKey.includes("doc-d") || (queryKey[0] === "references" && queryKey[1] === "questions")
+  );
+  expect(documentReads.map(shapeOf)).toEqual([]);
 });
 
 test("an ask event anchored to a document reads that document's map", () => {
@@ -168,11 +185,10 @@ test("an ask event that names no block and no document reads only the maps that 
   expect(acceptsMapHolding(holders, ["ask-2"])).toBe(false);
 });
 
-test("every ask event that can move a block takes the ask rule, and a follower's does not", () => {
+test("every ask event that can move a block takes the ask rule, and a follower's or a hand-on's does not", () => {
   for (const type of [
     "ask.anchor_refreshed",
     "ask.answered",
-    "ask.asked_of",
     "ask.edited",
     "ask.handed_back",
     "ask.opened",
@@ -182,6 +198,7 @@ test("every ask event that can move a block takes the ask rule, and a follower's
   }
   expect(QUESTION_MAP_RULES["ask.follower_added"]).toBe("none");
   expect(QUESTION_MAP_RULES["ask.follower_removed"]).toBe("none");
+  expect(QUESTION_MAP_RULES["ask.asked_of"]).toBe("none");
 });
 
 test("a change of project access reads every question-map read again, each source's among them", () => {
