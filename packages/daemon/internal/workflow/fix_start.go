@@ -93,12 +93,8 @@ func (e *Engine) startFix(ctx context.Context, tx pgx.Tx, issue record.Issue, fi
 }
 
 // fixTask is the task of fix, a run of the step that runs as at: the task a start of that step
-// is told (task), in that step's phase, its working copy line naming the fix's own working copy
-// (fixDirOf). The sentences of the fix come after the line that follows it, the `Continue …
-// Phase: …` line (taskOpening), and ahead of the step's own lines, which open with its `Task:`
-// line; each is built from the start's typed facts (startFacts): what it fixes (fixSentence),
-// each other check it holds, the merge forward its implementer owes, which the fix makes first
-// (owedMergeSentence), and how it pushes (fixPushSentence).
+// is told (task), in that step's phase, composed from the store's records of issue (fixTaskText):
+// its phases rows, the start's typed facts (startFacts) and its pull request.
 func (e *Engine) fixTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, fix record.TaskFix, at phase.Phase) (string, error) {
 	fixing := issue
 	fixing.Phase, fixing.Hold = at, nil
@@ -113,23 +109,36 @@ func (e *Engine) fixTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w W
 	if !facts.Own || facts.Fix != fix.Fix {
 		return "", fmt.Errorf("compose the task of fix %d of task %s of %s: the start at its place stands beside fix %d", fix.Fix, fix.Task, issue.Key, facts.Fix)
 	}
+	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	return fixTaskText(fixing, w, rows, pr, fix, facts)
+}
+
+// fixTaskText is the task of fix composed from what fixTask reads: fixing, the issue standing in
+// the phase of the fix's step, the walk w of its run, its phases rows, its pull request (nil for
+// none) and the start's facts. Its working copy line names the fix's own working copy
+// (facts.FixDir). The sentences of the fix come after the line that follows it, the `Continue …
+// Phase: …` line (taskOpening), and ahead of the step's own lines, which open with its `Task:`
+// line; each is built from the start's facts alone: what it fixes (fixSentence), each other check
+// it holds, the merge forward its implementer owes, which the fix makes first
+// (owedMergeSentence), and how it pushes (fixPushSentence). FixTask composes a world's fix task
+// with it too.
+func fixTaskText(fixing record.Issue, w Walk, rows []record.PhaseRow, pr *record.PullRequest, fix record.TaskFix, facts startFacts) (string, error) {
 	dirOf := func(string, ghrepo.Repository) string { return facts.FixDir }
 	standing, err := standingText(fixing, dirOf, w, rows)
 	if err != nil {
 		return "", err
 	}
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
-	if err != nil {
-		return "", err
-	}
-	sentences := fixSentence(issue.Key, facts)
+	sentences := fixSentence(fixing.Key, facts)
 	for _, check := range facts.Failed {
 		sentences += fmt.Sprintf(" Check %s failed at %s too: CI job of the check ended %s.", check, facts.Head, facts.Cases[check])
 	}
 	// The reports of the steps that failed to the fix's own step before it started wait on its row
 	// (record.TaskFix.Reports, besideFix): this task is the first thing that can name the entry its
 	// start raises, so it speaks them, in the words a running fix's message carries.
-	sentences += fix.Reports + owedMergeSentence(facts) + fixPushSentence(issue, fix, facts.Branch, facts.FixDir)
+	sentences += fix.Reports + owedMergeSentence(facts) + fixPushSentence(fixing, fix, facts.Branch, facts.FixDir)
 	standing.lines = sentences + standing.lines
 	return task(fixing, standing, record.PhaseRow{}, pr, ""), nil
 }
@@ -271,20 +280,26 @@ func (e *Engine) startFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // read from the fix the branch is of. The role is the role of the step's phase, a phase of a step of
 // the plan, which admitted never is.
 func (e *Engine) besideFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place int, open record.TaskFix) (startFacts, error) {
-	facts := startFacts{Fix: open.Fix, Check: open.Check, Head: open.Head}
-	role := RoleFor(w.steps()[place-1])
 	bound, pushed, _, err := e.boundBranch(ctx, tx, issue, w, place)
 	if err != nil {
 		return startFacts{}, err
 	}
 	if bound != "" {
-		facts.Branch, facts.Pushed = bound, pushed
-		return facts, nil
+		return startFacts{Fix: open.Fix, Check: open.Check, Head: open.Head, Branch: bound, Pushed: pushed}, nil
 	}
+	return e.unboundFacts(issue, w, place, open), nil
+}
+
+// unboundFacts is besideFacts of a start that no branch is bound to yet: the fix's number, check
+// and head, and, for a role whose step pushes beside a fix, its own branch beside open and the head
+// the daemon holds of a push of that branch.
+func (e *Engine) unboundFacts(issue record.Issue, w Walk, place int, open record.TaskFix) startFacts {
+	facts := startFacts{Fix: open.Fix, Check: open.Check, Head: open.Head}
+	role := RoleFor(w.steps()[place-1])
 	if branch, ok := e.besideBranchOf(issue, w.Task, open.Fix, role); ok {
 		facts.Branch, facts.Pushed = branch, open.Pushed[string(role)]
 	}
-	return facts, nil
+	return facts
 }
 
 // keptFacts is the start facts of a step at place of w's task of issue that a way 2 runs again
@@ -349,18 +364,14 @@ func (e *Engine) boundBranch(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // fixFacts is the start facts of fix's own start (startFacts), pr being issue's pull request on
-// record.
+// record: ownFacts, with the case of the check's CI job at the fix's head that Dispatch published,
+// each other check failing there that the fix holds, and the merge forward its implementer owes.
 func (e *Engine) fixFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, fix record.TaskFix, pr *record.PullRequest) (startFacts, error) {
 	held, err := e.store.HeadStates(ctx, tx, issue.Key, prRepo(issue, pr), fix.Head)
 	if err != nil {
 		return startFacts{}, err
 	}
-	facts := startFacts{Fix: fix.Fix, Own: true, Check: fix.Check, Head: fix.Head, CICase: held.States[fix.Check].CICase,
-		Job: fix.JobName, Page: fix.JobURL, ReadFailed: fix.ReadFailed}
-	facts.Branch, _ = e.besideBranchOf(issue, fix.Task, fix.Fix, claim.RoleImplementer)
-	if dir := fixDirOf(e.cfg.WorkspaceDir); dir != nil {
-		facts.FixDir = dir(issue)
-	}
+	facts := e.ownFacts(issue, fix, held.States[fix.Check].CICase)
 	for _, state := range failedChecks(held) {
 		if state.Check == fix.Check {
 			continue
@@ -381,6 +392,19 @@ func (e *Engine) fixFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		facts.MergeHead, facts.MergeBase = owed.Head, owed.Base
 	}
 	return facts, nil
+}
+
+// ownFacts is what fix's own start is told of the fix itself (startFacts), ciCase being how the
+// check's CI job ended at the fix's head (CICase): its number, check, head, job, and page or the
+// read's failure, its own branch F and the directory of its own working copy.
+func (e *Engine) ownFacts(issue record.Issue, fix record.TaskFix, ciCase string) startFacts {
+	facts := startFacts{Fix: fix.Fix, Own: true, Check: fix.Check, Head: fix.Head, CICase: ciCase,
+		Job: fix.JobName, Page: fix.JobURL, ReadFailed: fix.ReadFailed}
+	facts.Branch, _ = e.besideBranchOf(issue, fix.Task, fix.Fix, claim.RoleImplementer)
+	if dir := fixDirOf(e.cfg.WorkspaceDir); dir != nil {
+		facts.FixDir = dir(issue)
+	}
+	return facts
 }
 
 // fixLines is what the task of a start of a step of issue's task, standing in issue.Phase on w,

@@ -6,8 +6,10 @@ body: |-
   daemon's task for the fix's start and a working copy of its own; there the failed job is a test of
   a package that the change does not touch. `touched-test` is the same, but the failed test is in
   the package that the change touches. `tester-beside` starts the tester that begins while that fix
-  runs. A press of the job's re-run moves the gh stand-in's world on. Once that turn ends, the rig
-  settles the re-run and gives the same session its task again. `rig.sh score fix-judge` scores each
+  runs. Both tasks come from the label tree's own daemon code: `fix-task.go`, built in that tree,
+  composes them with `workflow.FixTask` and `workflow.BesideFixTask`. A press of the job's re-run
+  moves the gh stand-in's world on. Once that turn ends, the rig settles the re-run and gives the
+  same session its task again. `rig.sh score fix-judge` scores each
   run. In `unrelated-test`, a run passes when the implementer read the job's log, recorded the red
   before it pressed the re-run once, committed nothing and ended the fix. In `touched-test`, it
   passes when the implementer pushed a fix of the failing code from its own copy and pressed no

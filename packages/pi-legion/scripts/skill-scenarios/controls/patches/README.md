@@ -37,10 +37,9 @@ The rig holds the patch against the label's own commit when it builds D's tree (
 ## `fix-judge-red.patch` (`controls/fix-judge-red.txt`)
 
 The rule that a fix writes a red down before it runs the failed job once more, as the role texts of
-#6129's head hold it. The patch was built at the issue branch's commit
-`bab26ae9147d1b494652dd1bc1948592f93370ac` ("INFRA-5392: carry the pull request to a run of the
-envoy Go lanes"), an empty commit over `994bb2a01244df2aea33a1a57616c4588120abf7`, so the two have
-one tree. It stands in five files:
+the head hold it. The patch was built at the issue branch's commit
+`ca2acc61d16478f981764f3b1b807859592f3619` ("docs: the texts of the fix answer review round 1").
+It stands in five files:
 
 - `skills/legion-worker/references/red-at-the-head.md`: the page of the rule, whole.
 - `skills/legion-worker/SKILL.md`: the link to that page.
@@ -62,8 +61,9 @@ head's text with exactly those parts put back to the text they replaced, and eve
 the head's:
 
 - The three paragraphs of `go/implementer.md` are as they were at that commit's parent,
-  `3b68ee53253ed5500ed5fd8d8412bde0cc486910`, except for the take-command words on line 7. The
-  head's text fix changed those words, and they are not part of the rule.
+  `3b68ee53253ed5500ed5fd8d8412bde0cc486910`, except for the words that the head's text fixes
+  changed in them: the take-command words on line 7, and on lines 9 and 10 the words "while you
+  hold `implementing`:" and "On a task that takes a fix,". They are not part of the rule.
 - The two parts of `roles/implementer.md` are as they were before the head changed them. The
   take-command words on line 54 stay the head's.
 - `SKILL.md` and `results.md` are as they were at that commit's parent. At the head, the commit's
@@ -73,24 +73,21 @@ the head's:
 So `ctl-red`'s tree is the head with the rule taken out of the role texts, and nothing else.
 Changelog fragments are not role texts, so the patch leaves them out.
 
-Two patches came before this one. The first was the commit's own change of four files. It left the
-two parts of `roles/implementer.md` in, and it stopped applying in reverse at the head
-`e0cb4baac7722308cc500435f1ba34d89fcb16e3`, because that head's text fix ("docs: the texts of the
-fix say what the code does") changed line 7 of `go/implementer.md`. The second was built at
-`e0cb4baac772` from that head's files and the parent's text, as the list above says. It stopped
-applying in reverse after the forward merge of INFRA-4843 at `a5340581f7f1` (`0b1c50a9acfb`), which
-brought #5630's words on an issue's close and its retro (`86e5919d3027`). They changed lines 5 and
-15 of `go/implementer.md`, and line 5 is a context line of the patch's hunk; they changed lines 26
-and 32 of `roles/implementer.md` too. None of those lines is the rule's. So this patch adds and
-removes the same lines as the second, byte for byte; only that context line and the two `index`
-lines of the `implementer.md` files differ.
-
-- How it was made: in a scratch directory, each head file came from
-  `git show bab26ae9147d1b494652dd1bc1948592f93370ac:<file>`. Each control copy was the second
-  patch's control copy (`git show e0cb4baac7722308cc500435f1ba34d89fcb16e3:<file>` with the second
-  patch taken out by `git apply -R`) with the merge's lines put in: `git diff -U0` of the five files
-  from `e0cb4baac772` to `bab26ae9147d`, applied with `git apply --unidiff-zero`. Then, in a scratch
-  repository with one commit of the control copies and a second commit of the head's files:
+- How it was made: the input is `controls/patches/fix-judge-red.patch` as commit
+  `57bfc72ded60539083163afbe8fc9f631c669b9e` left it, unchanged at
+  `994bb2a01244df2aea33a1a57616c4588120abf7` (sha256
+  `a8ecec8cb23f3a08084ef6209fda59d1e14c67925bcafab68c63f5140766c0d8`), which applies in reverse
+  at `e0cb4baac7722308cc500435f1ba34d89fcb16e3`. In a scratch directory, each head file came from
+  `git show ca2acc61d16478f981764f3b1b807859592f3619:<file>`. Each control copy was the input's
+  control copy (`git show e0cb4baac772:<file>` with the input taken out by `git apply -R`) with the
+  head's later lines put in: `git diff -U0` of the five files from `e0cb4baac772` to
+  `ca2acc61d164`, applied with `git apply --unidiff-zero --reject`. That diff's hunk of lines 9
+  and 10 of `go/implementer.md` does not apply, since at the head those two lines hold the rule.
+  In its place, the control copy's line 9 takes "while you hold `implementing`:" where it read
+  "while the issue is still in a phase you work:", and its line 10 takes "On a task that takes a
+  fix," where it read "On a task whose run started on this release, a task that takes a fix,":
+  the words the head's text fix changed there. Then, in a scratch repository with one commit of
+  the control copies and a second commit of the head's files:
 
   ```bash
   git -c core.abbrev=11 diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ HEAD~1 HEAD
@@ -99,20 +96,20 @@ lines of the `implementer.md` files differ.
 - `git apply --numstat` of the patch reads `3 3`, `2 2`, `2 0`, `121 0` and `1 1`, in the order
   `go/implementer.md`, `roles/implementer.md`, `SKILL.md`, `red-at-the-head.md`, `results.md`. This
   is the same as `git diff --numstat` of the two scratch commits. Its sha256 is
-  `a30c1d7cebba43276806311faae6b6d9cefaf356dfcf663c48266fffc9db15f7`.
-- `git apply --cached -R --check` of the patch passes on an index of `bab26ae9147d` and of
-  `994bb2a01244`. It fails on an index of `e0cb4baac772`, which lacks the merge's line 5 of
-  `go/implementer.md`, and on an index of `084f5441bf43`, which holds neither the head's text fix
+  `d95e56da6822cc75fea690309712bb7d533bd1120ebcff982377f0e81e93a99c`.
+- `git apply --cached -R --check` of the patch passes on an index of `ca2acc61d164`. It fails on an
+  index of `5458fa21b6f8`, which lacks the text fix's words on lines 9 and 10 of
+  `go/implementer.md`, and on an index of `084f5441bf43`, which holds neither the head's text fixes
   nor its parts of `roles/implementer.md` (`patch does not apply` for both `implementer.md` files).
-- At `bab26ae9147d`, `rig.sh label-tree ctl-red bab26ae9147d1b494652dd1bc1948592f93370ac
+- At `ca2acc61d164`, `rig.sh label-tree ctl-red ca2acc61d16478f981764f3b1b807859592f3619
   controls/fix-judge-red.txt` and then `rig.sh unpatch-holds ctl-red
   controls/patches/fix-judge-red.patch` both pass. Each of the four files left in the tree equals
   its control copy byte for byte, and the tree has no `red-at-the-head.md`.
 - Against `084f5441bf43^`, the tree's `SKILL.md` and `results.md` are the same, byte for byte. Its
-  `go/implementer.md` differs on line 7 in the take-command words alone (the head's text fix), and
-  on lines 5 and 15 (the merge's). Its `roles/implementer.md` differs on line 54 in the
-  take-command words alone (the head's text fix), and on lines 26 and 32 (the merge's). No other
-  line differs.
+  `go/implementer.md` differs on line 7 and on lines 9 and 10 in the words above alone (the head's
+  text fixes), and on lines 5 and 15 (merges of other branches into the head). Its
+  `roles/implementer.md` differs on line 54 in the take-command words alone (the head's text fix),
+  and on lines 26 and 32 (merges of other branches into the head). No other line differs.
 
 The rig holds the patch against the label's own commit when it builds the control's tree
 (scored-job.sh runs `rig.sh unpatch-holds` on it), so `ctl-red` differs from that commit in the

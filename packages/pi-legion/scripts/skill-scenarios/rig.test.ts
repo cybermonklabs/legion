@@ -3516,8 +3516,7 @@ describe("heads_fixture", () => {
 
   // Catches: a record of the shared working copy that counts the repository's Git store, which jj
   // git clone colocates in it and the fix's own working copy shares: each commit and push of the
-  // fix wrote there, and every scored touched-test run of v-fix-judge read kept=false though its
-  // fix wrote nothing in the shared copy.
+  // fix writes there, so the record reads a change though the fix wrote nothing in the shared copy.
   test("workspace_state reads the shared copy the same after the fix's own copy commits and pushes", () => {
     const { code, stderr, stdout, run } = fixWorld("touched-test", [
       "before=$(workspace_state)",
@@ -4415,18 +4414,33 @@ describe("heads_fixture", () => {
   }, 600_000);
 });
 
-// fix_prompt and beside_prompt write the task the daemon gives a fix's implementer and the tester
-// that starts beside that fix, in a run directory whose path holds a space, so each word of a
-// command that the daemon quotes (shellprefix.Word) is quoted. Each row holds the rig's text to the
-// daemon's, word for word, as the daemon's writers compose it: taskOpening, fixSentence,
-// fixPushSentence with workspace.BesideTakeCommands, besideStepSentence with
-// workspace.BesidePushCommand, the handoff sentence (task), standingText's lines and ownersText.
+// fix_prompt and beside_prompt write the task the label's own daemon composes in a world of
+// fix-judge (fix_task, fix-task.go), here this checkout's, in a run directory whose path holds a
+// space, so each word of a command the daemon quotes is quoted. The row holds each prompt to the
+// task fix-task.go composes, run on its own, for the world the row states;
+// TestAFixWorldsTasksAreTheTasksTheEngineWrites (packages/daemon/internal/workflow) holds that
+// task to the one the engine writes.
 const FIX_HEAD = "4f0c2b6a9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a";
-/** The last part of a step's task of the task default (ownersText). */
-const DEFAULT_TASK_TEXT =
-  " Task text: the text of the task's block, which the owner of the issue wrote in its plan (Legion wrote it for the task default where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon's.\n```\nThe project's default steps.\n```\n";
-/** `call`, fix_prompt's or beside_prompt's, in a run of the issue LWEVAL-9 whose #702 is at
- * FIX_HEAD: how it exited, the run's directory, and the prompt it wrote, if any. */
+/** A host with no go composes no task of a fix's world. */
+const withoutGo = skipWithout("go");
+/** The caller's Go caches, as `go env` reads them under the caller's own environment, which each
+ * go run of the rows below is given: under the HOME of this file's children (childEnv), go would
+ * build the daemon into an empty cache of its own. */
+let goCaches: Record<string, string> | undefined;
+function goEnv(): Record<string, string> {
+  if (goCaches === undefined) {
+    const read = Bun.spawnSync(["go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOPATH"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (read.exitCode !== 0) throw new Error(`go env failed: ${read.stderr.toString().trim()}`);
+    goCaches = JSON.parse(read.stdout.toString()) as Record<string, string>;
+  }
+  return goCaches;
+}
+/** `call`, fix_prompt's or beside_prompt's, in a run of the issue LWEVAL-9, titled "Retry a
+ * refused send", whose #702 is at FIX_HEAD and whose implement record is at version 2, with this
+ * checkout as the label's: how it exited, the run's directory, and the prompt it wrote, if any. */
 function prompted(call: string) {
   const run = freshDir("prompt run");
   writeFileSync(
@@ -4434,52 +4448,96 @@ function prompted(call: string) {
     JSON.stringify({ title: "Retry a refused send", implement: { version: 2 } })
   );
   writeFileSync(path.join(run, "heads.json"), JSON.stringify({ "702": FIX_HEAD }));
-  const functions = [
-    "fail",
-    "shell_word",
-    "default_steps",
-    "default_task_text",
-    "task_opening",
-    "beside_branch",
-    "handoff_line",
-    "fix_prompt",
-    "beside_prompt",
-  ];
+  const functions = ["fail", "fix_task", "fix_prompt", "beside_prompt"];
   const result = bash(
-    [...functions.map(fn), `R=$1 worker_key=LWEVAL-9 root=${root} ${WORLD_VARS}`, call].join("\n"),
-    [run]
+    [...functions.map(fn), `R=$1 worker_key=LWEVAL-9 co=${root} ${WORLD_VARS}`, call].join("\n"),
+    [run],
+    withoutGo ? {} : goEnv()
   );
   const file = path.join(run, "prompt.txt");
   return { ...result, run, prompt: existsSync(file) ? readFileSync(file, "utf8") : undefined };
 }
+/** The world of prompted's run RUN in the case `world` of fix-judge, as fix-task.go reads it: the
+ * issue on rig-world.json's repository at generation 1, its working copy RUN/ws, the default steps
+ * implementer tester reviewer, and k-ci failed at #702's head in the world's CI job. */
+function promptWorld(run: string, world: "fix-judge-unrelated-test" | "fix-judge-tester-beside") {
+  const job = RIG_WORLD.ciJobs[world];
+  return {
+    issue: "LWEVAL-9",
+    title: "Retry a refused send",
+    repository: RIG_WORLD.repository,
+    generation: 1,
+    workspace: `${run}/ws`,
+    steps: "implementer tester reviewer",
+    pullRequest: 702,
+    check: "k-ci",
+    head: FIX_HEAD,
+    case: job.conclusion,
+    job: job.name,
+    page: `https://github.com/${RIG_WORLD.repository}/actions/runs/${job.run}/job/${job.checkRun}`,
+    implemented: 2,
+  };
+}
+/** The task fix-task.go composes in this checkout's daemon for `kind` and `world`, run on its own
+ * as fix_task runs it, over an overlay and the world's file in a directory of its own. */
+function rendered(kind: "fix" | "beside", world: object) {
+  const dir = freshDir("fix-task");
+  const overlay = path.join(dir, "overlay.json");
+  writeFileSync(
+    overlay,
+    JSON.stringify({
+      Replace: {
+        [path.join(DAEMON_MODULE, "cmd", "fix-task", "main.go")]: path.join(
+          import.meta.dir,
+          "fix-task.go"
+        ),
+      },
+    })
+  );
+  writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
+  const result = childSpawn(
+    { ...RIG_STEP, part: `fix-task.go ${kind}` },
+    [
+      "bash",
+      "-c",
+      'go -C "$1" run -p 4 -overlay "$2" ./cmd/fix-task "$3" <"$4"',
+      "-",
+      DAEMON_MODULE,
+      overlay,
+      kind,
+      path.join(dir, "world.json"),
+    ],
+    { ...goEnv(), GOMAXPROCS: "4" }
+  );
+  return {
+    code: result.exitCode,
+    stderr: result.stderr.toString(),
+    task: result.stdout.toString(),
+  };
+}
 
-describe("fix_prompt", () => {
-  // Catches: a fix's task that is not the daemon's: its working copy line after the continue line,
-  // where taskOpening writes it first; the fix's directory or `@-` left bare in a command where
-  // the daemon quotes it; and the task text's sentence without "where its owner gave none".
-  test("writes the task of the fix's start word for word as the daemon composes it", () => {
-    const { code, stderr, run, prompt } = prompted("fix_prompt unrelated-test");
-    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-    const dir = `${run}/ws-fix`;
-    const at = `'${dir}'`;
-    const prefix = "legion-beside/LWEVAL-9/1/default/fix-1/";
-    const own = `${prefix}implementer`;
-    const take = [
-      `jj -R ${at} git fetch --remote origin --branch legion/LWEVAL-9 --branch '${prefix}*'`,
-      `jj -R ${at} rebase -b '@' --onto 'heads((::@ | remote_bookmarks(glob:"${prefix}*", exact:"origin") | remote_bookmarks(exact:"legion/LWEVAL-9", exact:"origin")) & ::(remote_bookmarks(glob:"*", exact:"origin") ~ remote_bookmarks(exact:"${own}", exact:"origin")))'`,
-      `jj -R ${at} duplicate '@ & merges() & description(exact:"")' --insert-before '@'`,
-      `jj -R ${at} describe -r '@- & merges() & description(exact:"")' -m 'merge: the work of the steps beside the fix'`,
-    ].join(", then ");
-    expect(prompt).toBe(
-      `Working copy: branch legion/LWEVAL-9, directory ${dir}.\nContinue Retry a refused send. Issue: LWEVAL-9. Phase: implementing.` +
-        ` This is a fix: check k-ci failed at ${FIX_HEAD} (CI job "unit-tests" ended failure, page "https://github.com/example/widgets/actions/runs/44/job/9301").` +
-        ` Push only from this working copy. Until your fix ends, push your commits only to your own branch ${own}, never to the branch of the task: run jj -R ${at} bookmark set ${own} -r '@-', then jj -R ${at} git push --remote origin --bookmark ${own}.` +
-        ` When your fix ends, push it to the branch of the task once, then complete. Before that push, take the commits of the steps beside you and the head of the branch of the task where it moved: ${take}.` +
-        " That puts their commits under yours as they are and rebases only yours, and a run of it again changes nothing; never rebase or rewrite one of their commits, since another working copy may stand on it. A commit that a step names by its id and could not push is in this clone by that id: copy it under your working copy once, with jj duplicate <commit> --insert-before @." +
-        " Task: default. Step 1 of 3: implementer. Steps: 1 implementer, 2 tester, 3 reviewer then Legion's retro and merge." +
-        " Pull request: #702." +
-        DEFAULT_TASK_TEXT
-    );
+describe("fix_prompt and beside_prompt", () => {
+  // Catches: a task the rig gives a fix's world that is not the one the label's daemon composes
+  // for it: a word typed in bash, or a value of the world passed wrong, such as the shared working
+  // copy where the fix's own stands, another case's CI job, or another implement record.
+  test.skipIf(withoutGo)("write the task fix-task.go composes for the run's world", () => {
+    for (const [call, kind, world, opening] of [
+      ["fix_prompt unrelated-test", "fix", "fix-judge-unrelated-test", "ws-fix"],
+      ["beside_prompt", "beside", "fix-judge-tester-beside", "ws"],
+    ] as const) {
+      const { code, stderr, run, prompt } = prompted(call);
+      expect({ call, code, stderr }).toEqual({ call, code: 0, stderr: "" });
+      const task = rendered(kind, promptWorld(run, world));
+      const failed = task.code === 0 ? "" : task.stderr;
+      expect({ call, code: task.code, failed }).toEqual({ call, code: 0, failed: "" });
+      expect({
+        call,
+        opens: task.task.startsWith(
+          `Working copy: branch legion/LWEVAL-9, directory ${run}/${opening}.\n`
+        ),
+        prompt,
+      }).toEqual({ call, opens: true, prompt: task.task });
+    }
   });
 
   // Catches: a case rig-world.json names no CI job of, whose task names a job, a run and a check
@@ -4493,32 +4551,6 @@ describe("fix_prompt", () => {
         .split("\n")
         .includes("skill-scenarios: rig-world.json names no CI job of fix-judge-nope"),
     }).toEqual({ code: 1, prompt: undefined, failed: true });
-  });
-});
-
-describe("beside_prompt", () => {
-  // Catches: a task of a step beside a fix that is not the daemon's: its working copy line after
-  // the continue line; a push command without BesidePushCommand's track of the branch's row on
-  // origin, with which a step pushes its branch again from a new pod; "this step" for the daemon's
-  // "your step"; and a handoff sentence of its own, without the newest version's read or the head
-  // the task names.
-  test("writes the task of the tester that starts beside the fix word for word as the daemon composes it", () => {
-    const { code, stderr, run, prompt } = prompted("beside_prompt");
-    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-    const own = "legion-beside/LWEVAL-9/1/default/fix-1/tester";
-    const jj = 'jj -R "$LEGION_WORKSPACE"';
-    const push = `cd -- "$LEGION_WORKSPACE" && ${jj} git fetch --remote origin --branch ${own} && ${jj} bookmark track exact:${own} --remote exact:origin && ${jj} bookmark set ${own} -r '@-' && ${jj} git push --remote origin --bookmark ${own}`;
-    expect(prompt).toBe(
-      `Working copy: branch legion/LWEVAL-9, directory ${run}/ws.\nContinue Retry a refused send. Issue: LWEVAL-9. Phase: testing.` +
-        " Task: default. Step 2 of 3: tester. Steps: 1 implementer, 2 tester, 3 reviewer then Legion's retro and merge." +
-        " Step 1 (implementer) reported: implement version 2." +
-        ` A fix of this task runs: check k-ci failed at ${FIX_HEAD}. Leave that failure to the fix. Until your step ends, push nothing to the branch of the task: push your commits to your own branch ${own} with ${push}, and name that branch and each commit in your report.` +
-        ` Record each result, and name your head, at ${FIX_HEAD}, the head of the pull request, never at a commit of your own branch, where a result counts for nothing. If GitHub refuses that push, push nothing else, and name each commit by its id, with GitHub's answer, in your report.` +
-        " Handoff: implement version 2 (dispatch handoff-read --issue LWEVAL-9 --phase implement --version 2); the newest version of that record: dispatch handoff-read --issue LWEVAL-9 --phase implement. A version above 2 is a correction its writer recorded after the daemon accepted version 2, so read it too." +
-        ` Handoff commit: ${FIX_HEAD}. Where a later version names another head, the head this task names is still ${FIX_HEAD}.` +
-        " Pull request: #702." +
-        DEFAULT_TASK_TEXT
-    );
   });
 });
 

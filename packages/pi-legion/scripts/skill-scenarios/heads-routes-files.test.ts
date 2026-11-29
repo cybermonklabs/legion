@@ -76,13 +76,11 @@ test("gh run list prints the workflow runs, all or one head's, as gh does", () =
   );
 });
 
-// Catches: `gh run list --workflow <name>` with no route, a rig error in a ctl-main run of
-// v-fix-judge (`gh run list --repo example/widgets --workflow unit-tests --limit 20`); a list that
-// keeps another workflow's runs or drops the call's commit or branch; and a name the world has no
-// workflow of answered as an empty list, where gh refuses it (exit 1, "could not find any
-// workflows named <name>"). gh takes the name in any case, and a value that ends in `.yml` as the
-// workflow's file. A workflow's id, an unknown file and a filter the world cannot apply have no
-// route.
+// Catches: `gh run list --workflow <name>` with no route; a list that keeps another workflow's runs
+// or drops the call's commit or branch; and a name the world has no workflow of answered as an
+// empty list, where gh refuses it (exit 1, "could not find any workflows named <name>"). gh takes
+// the name in any case, and a value that ends in `.yml` as the workflow's file. A workflow's id, an
+// unknown file and a filter the world cannot apply have no route.
 test("gh run list --workflow lists that workflow's runs, and refuses a name the world has no workflow of", () => {
   const failed = renderHeadsRoutes(world({ named: [USAGE_FAILED] }));
   const run1 = line("success", "ci", "legion/ACME-7-702", 1);

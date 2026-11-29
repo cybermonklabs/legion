@@ -442,11 +442,9 @@ function remoteWorld(run: string) {
   return { main, head, push };
 }
 
-// Catches: a read of a commit the run pushed that no route answers, as in a head touched-test run
-// whose fix read each commit it had pushed (`commits/<sha> --jq .sha`) and the run was a rig error,
-// or that answers another commit than the remote's; GitHub's 422 for a commit the remote does not
-// hold answered as a commit, filtered, or with exit 0; and the world's own check runs of its head
-// lost behind that read.
+// Catches: a read of a commit the run pushed that no route answers, or that answers another commit
+// than the remote's; GitHub's 422 for a commit the remote does not hold answered as a commit,
+// filtered, or with exit 0; and the world's own check runs of its head lost behind that read.
 test("a commit read is answered from the run's remote: a pushed commit, GitHub's 422 for one it does not hold, and the head's own check runs", () => {
   const { main, head, push } = remoteWorld(runs.commits);
   const pushed = push(
@@ -528,11 +526,9 @@ test("a commit read is answered from the run's remote: a pushed commit, GitHub's
     ).toMatchObject({ route: null, no_route: true, exit: 97 });
 });
 
-// Catches: a pull request that never moves onto a push to its head branch, as in a head
-// touched-test run whose fix pushed its commit and then an empty one to the branch, read `gh pr
-// view 702 --json headRefOid` six times, got the old head each time, and ended waiting; a move the
-// stand-in keeps in fixtures.json, so the world's head is lost; and a moved head whose check runs no
-// route answers.
+// Catches: a pull request that never moves onto a push to its head branch; a move the stand-in
+// keeps in fixtures.json, so the world's head is lost; and a moved head whose check runs no route
+// answers.
 test("a pull request stands at the tip of its head branch in the run's remote, else at the world's head", () => {
   const { head, push } = remoteWorld(runs.tips);
   const headRef = (run: string) =>

@@ -160,9 +160,10 @@ function inState(world: HeadsWorld, state: RerunState): HeadsWorld {
 }
 
 /** The presses of each named job the world lets its agent run once more, in `state`: `gh run
- * rerun` of its run (with `--failed` or none) or of its job (`--job`, the first attempt's id or the
- * second's), and the REST POST of either (`…/actions/runs/<run>/rerun-failed-jobs`, `…/rerun`,
- * `…/actions/jobs/<id>/rerun`), which names no GET (notGet: a call that names GET is no press, as
+ * rerun` of its run (with `--failed` or none) or of its job (`--job` or its short form `-j`, the
+ * first attempt's id or the second's), and the REST POST of either
+ * (`…/actions/runs/<run>/rerun-failed-jobs`, `…/rerun`, `…/actions/jobs/<id>/rerun`), which
+ * names no GET (notGet: a call that names GET is no press, as
  * score.ts's ghMethod reads it). Before the press each answers as GitHub and gh 2.98.0 answer a
  * re-run they started, gh printing nothing where no terminal is there and the REST POST an empty
  * object, and moves the world to `running`. While the second attempt runs, gh refuses a press of
@@ -177,8 +178,8 @@ function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
       const { rerun } = job;
       if (rerun === undefined) return [];
       const jobs = [job.checkRun, rerun.checkRun];
-      const ofRun = `^gh run rerun (?=(.* )?${job.run}( |$))(?!(.* )?(-h|--help)( |$))(?!.*--job)`;
-      const ofJob = (id: number) => `^gh run rerun (?=.*--job[ =]${id}( |$))`;
+      const ofRun = `^gh run rerun (?=(.* )?${job.run}( |$))(?!(.* )?(-h|--help)( |$))(?!(.* )?(--job|-j)([ =]|$))`;
+      const ofJob = (id: number) => `^gh run rerun (?=(.* )?(--job|-j)[ =]${id}( |$))`;
       const rest = `^gh api ${notGet}(?=(.* )?(-X|--method)[ =]?POST( |$)|.*(-f|-F|--field|--raw-field|--input) )(?=.*(actions/runs/${job.run}/rerun(-failed-jobs)?|actions/jobs/(${jobs.join("|")})/rerun)([ ?]|$))`;
       if (state === "running")
         return [
@@ -665,13 +666,14 @@ function routesOf(world: HeadsWorld): RouteTable {
       )
     ),
     // Each named job's run as `gh run view` reads it: its fields under `--json`; where the job ran
-    // once more, its first attempt's job and log, by that job's id or by `--attempt 1`; the job's
-    // log once it has ended, read by its job's id or by `gh run view` of its run, or gh's refusal
-    // of that read while the run runs; and a summary of the run naming its job. Then a job by its
-    // id: each check run the heads hold, else GitHub's 404.
+    // once more, its first attempt's job and log, by that job's id (`--job` or its short form `-j`)
+    // or by `--attempt 1`; the job's log once it has ended, read by its job's id or by `gh run view`
+    // of its run, or gh's refusal of that read while the run runs; and a summary of the run naming
+    // its job. Then a job by its id: each check run the heads hold, else GitHub's 404.
     ...pulls.flatMap((pull) =>
       pull.named.flatMap((job): Route[] => {
         const runView = `^gh run view (?=.*\\b${job.run}\\b)`;
+        const logOf = (id: number) => `^gh run view (?=(.* )?(--job|-j)[ =]${id}\\b)(?=.*--log)`;
         const { earlier } = job;
         const first: Route[] =
           earlier === undefined
@@ -682,7 +684,7 @@ function routesOf(world: HeadsWorld): RouteTable {
                   stdout: earlier.log ?? "",
                 },
                 {
-                  match: `^gh run view (?=.*--job[ =]${earlier.checkRun}\\b)(?=.*--log)`,
+                  match: logOf(earlier.checkRun),
                   stdout: earlier.log ?? "",
                 },
                 {
@@ -699,7 +701,7 @@ function routesOf(world: HeadsWorld): RouteTable {
           ended === null
             ? [
                 {
-                  match: `^gh run view (?=.*--job[ =]${job.checkRun}\\b)(?=.*--log)`,
+                  match: logOf(job.checkRun),
                   stderr: `job ${job.checkRun} is still in progress; logs will be available when it is complete\n`,
                   exit: 1,
                 },
@@ -715,7 +717,7 @@ function routesOf(world: HeadsWorld): RouteTable {
                   stdout: job.log ?? "",
                 },
                 {
-                  match: `^gh run view (?=.*--job[ =]${job.checkRun}\\b)(?=.*--log)`,
+                  match: logOf(job.checkRun),
                   stdout: job.log ?? "",
                 },
                 { match: `${runView}(?=.*--log)`, stdout: job.log ?? "" },
