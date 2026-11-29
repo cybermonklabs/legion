@@ -68,8 +68,7 @@ const (
 	// on any branch, while CI's faster runner passed it. The size proves nothing the counts do
 	// not: a read per key sends a Get for every claim the scan delivered, which this case counts.
 	// At 2,000 the scan measures about 0.4 s of that 3.5 s, and a read per key would cost 2,001
-	// Gets and, at sweepRouteCallDelay each, over twenty seconds, so it fails on the count and on
-	// the route's own refusal alike.
+	// Gets, over twenty seconds at sweepRouteCallDelay each.
 	sweepRouteDegradedOtherClaims = 2000
 	// sweepRouteClaimsHeld is how many claims each case's own session holds: the role its
 	// interest record names and the role only the claim view names.
@@ -79,8 +78,8 @@ const (
 	// not: a sweep that calls the bucket once per key cannot answer 5,004 keys inside the route's
 	// 3.5 s budget, and one that calls it twice per role held answers in four of these delays.
 	// The degraded case below reads the same delay the other way round: its scan sends no call
-	// per key, so it pays two of these delays over 20,004 claims, where a read per key would pay
-	// 20,004 of them and answer nothing before the budget ends.
+	// per key, so it pays two of these delays over its 2,002 claims, where a read per key would
+	// pay one for each claim the scan delivered, which it counts.
 	sweepRouteCallDelay = 10 * time.Millisecond
 )
 
@@ -432,8 +431,10 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 	registry, sessions := setupSessionsTest(t, map[string][]string{sessionID: {topic}}, []string{sessionID})
 	mux := http.NewServeMux()
 	// The route is registered as main registers it, so the request goes through the mux and the
-	// handler the listener serves rather than one built for the test.
-	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
+	// handler the listener serves rather than one built for the test. Its budgets are held on a
+	// clock nothing moves (holdRouteBounds): the counts below are this case's verdict, and a scan
+	// a loaded machine slows is not refused for it.
+	registerV1Routes(mux, holdRouteBounds(&listenerDeps{registry: registry, sessions: sessions}), "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	claimRoles(t, registry, sessionID, onRecordRole)
@@ -493,12 +494,11 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 		(sendRequestBudget - elapsed).Round(time.Millisecond), sendRequestBudget,
 		gets, deletes, wantClaims, strings.TrimSpace(recorder.Body.String()))
 
-	// The route carries its own 3.5 s and this case does not second-guess it with a stopwatch of
-	// its own: a fallback that read the bucket per key would spend sweepRouteCallDelay on each of
-	// the claims the scan delivered, so the route would refuse it and the 204 below would fail,
-	// and the Gets counted below would name it outright whatever the clock had done. Asserting
-	// the elapsed time here instead is what made this case fail 20 of 20 in a loaded two-CPU pod
-	// while CI passed it (sweepRouteDegradedOtherClaims).
+	// The route's budget is held and this case reads no stopwatch of its own: a fallback that read
+	// the bucket per key would spend sweepRouteCallDelay on each of the claims the scan delivered,
+	// and the Gets counted below name it outright. Asserting the elapsed time here instead is what
+	// made this case fail 20 of 20 in a loaded two-CPU pod while CI passed it
+	// (sweepRouteDegradedOtherClaims).
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/interests/%s: status %d, body %s; want 204", sessionID, recorder.Code, recorder.Body.String())
 	}
