@@ -186,9 +186,14 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		return upload.finished() || (waiting(markingCopy) > 0 && waiting(writingAnswer) > 0)
 	})
 	release(answerHold)
-	// Both finish once both holds are let go; the give-up prints each request as it stood then.
-	testwait.Until(t, "the upload and the answer both to finish once both holds are let go (the upload, then the answer)", func() (string, bool) {
-		return fmt.Sprintf("upload: %s; answer: %s", upload, answer), upload.finished() && answer.finished()
+	// Both finish once both holds are let go. The wait reads again as each request's done closes,
+	// the upload's first, and its give-up prints each request as it stood then.
+	testwait.UntilChanged(t, "the upload and the answer both to finish once both holds are let go (the upload, then the answer)", func() (string, bool, <-chan struct{}) {
+		next := upload.done
+		if upload.finished() {
+			next = answer.done
+		}
+		return fmt.Sprintf("upload: %s; answer: %s", upload, answer), upload.finished() && answer.finished(), next
 	})
 	if upload.response.Code != http.StatusCreated || answer.response.Code != http.StatusOK {
 		t.Fatalf("upload: %s\nanswer: %s\nwant 201 and 200; the server logged:\n%s", upload, answer, logs.Lines("API handler failed"))
@@ -243,7 +248,8 @@ func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, wh
 			counts = append(counts, fmt.Sprintf("%d waiting on %s", count, like))
 			return count
 		}
-		return counts, reached(waiting)
+		held := reached(waiting)
+		return counts, held
 	})
 }
 

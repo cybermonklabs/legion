@@ -159,7 +159,7 @@ func seedAnswerSurvives(t *testing.T) answerSurvivesFixture {
 	// awaitIndexedAskBlock makes, so each wait below returns at once and checks the ask it lists.
 	awaitSettledOn(t, "alice's Inbox to list the asks of the spec's blocks transport and rollout (the block ids it lists)", func() ([]string, bool) {
 		listed := inboxAskBlockIDs(t, handler)
-		return listed, slices.Contains(listed, "transport") && slices.Contains(listed, "rollout")
+		return listed, containsAll(listed, []string{"transport", "rollout"})
 	}, documents)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "transport", answerSurvivesQuestion)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "rollout", answerSurvivesRemovedQuestion)

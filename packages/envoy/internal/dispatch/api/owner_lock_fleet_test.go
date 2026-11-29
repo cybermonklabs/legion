@@ -365,20 +365,19 @@ func TestAnEarlierBuildsWriteAfterItArrivesBesideAWriteInFlightIsKept(t *testing
 				Through  bool
 				Err      error
 				Blocking []int32
-				Patch    uint32
 			}
-			seen := testwait.Until(t, fmt.Sprintf("%s (backend %d) to go through or wait for the PATCH (the backends that block it, and the PATCH's)", arrival.name, arrivalPID),
+			seen := testwait.Until(t, fmt.Sprintf("%s (backend %d) to go through or wait for the PATCH (backend %d) (the backends that block it)", arrival.name, arrivalPID, pid),
 				func() (arrivalSeen, bool) {
 					select {
 					case err := <-arrived:
-						return arrivalSeen{Through: true, Err: err, Patch: pid}, true
+						return arrivalSeen{Through: true, Err: err}, true
 					default:
 					}
 					var blocking []int32
 					if err := fixture.database.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, arrivalPID).Scan(&blocking); err != nil {
 						t.Fatal(err)
 					}
-					return arrivalSeen{Blocking: blocking, Patch: pid}, slices.Contains(blocking, int32(pid))
+					return arrivalSeen{Blocking: blocking}, slices.Contains(blocking, int32(pid))
 				})
 			if seen.Err != nil {
 				t.Fatalf("%s: %v", arrival.name, seen.Err)

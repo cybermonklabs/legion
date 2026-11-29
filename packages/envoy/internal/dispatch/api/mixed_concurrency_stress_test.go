@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,10 +26,10 @@ func pooledDocumentHandler(t *testing.T, maxConns int32, settle time.Duration) (
 // pooledDocumentHandlerWith builds the document service the API sees from deps, with Store set to
 // the maxConns-wide pool it opens, so a test can hand the service a Clock, and lets a test wrap
 // that service, so it can hold one document call open while it arranges the rest of the pool. The
-// service's shutdown at the test's end is waited for with one bound, the test binary's deadline
-// (testwait.Receive): a shutdown a loaded machine runs slowly passes, and one that never returns
+// service shuts down at the test's end through docstest.Shutdown, under the shared wait's bound
+// (testwait.Context): a shutdown a loaded machine runs slowly passes, and one that never returns
 // fails by name. On a fake Clock that nothing moves, Shutdown's drain budget never ends by itself,
-// so that wait is its only bound there too.
+// so that bound ends the drain there.
 func pooledDocumentHandlerWith(
 	t *testing.T,
 	maxConns int32,
@@ -50,9 +51,7 @@ func pooledDocumentHandlerWith(
 		deps.Store = database
 		service = docs.New(deps)
 		t.Cleanup(func() {
-			shut := make(chan error, 1)
-			go func() { shut <- service.Shutdown(context.Background()) }()
-			if err := testwait.Receive(t, "the document service's shutdown", shut); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 		})
