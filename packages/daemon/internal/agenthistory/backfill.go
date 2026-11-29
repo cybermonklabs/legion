@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/conversation/claude"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -21,9 +20,9 @@ import (
 // were recorded, each found by the title its session gave itself (Title). A conversation is
 // recorded, as a scanned one, only when its title names an issue role and issue (never the
 // controller's), it is no subagent's, and the session itself claimed that role's token for this
-// project: an Oh My Pi session's last envoy-role-claim entry, or the claim directory a Claude Code
-// transcript lies under. Every other conversation is skipped with one log line naming its path and
-// why. A conversation already recorded is never rewritten (store.Store.ScanConversation).
+// project in its last envoy-role-claim entry. Every other conversation is skipped with one log line
+// naming its path and why. A conversation already recorded is never rewritten
+// (store.Store.ScanConversation).
 type Backfill struct {
 	// Project is the Legion project token (claim.ProjectToken) every token is built with.
 	Project string
@@ -105,58 +104,6 @@ func (b Backfill) Files(ctx context.Context, dir string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("backfill the Oh My Pi sessions under %s: %w", dir, err)
-	}
-	return nil
-}
-
-// Claude backfills from the Claude Code transcripts under root, the state directory's `claude`
-// (runtime/tmux ClaudeConfigDir): `<root>/<claim token>/projects/<cwd>/<session>.jsonl`, where the
-// claim directory is the token the transcript's title must name. A root that does not exist holds
-// nothing.
-func (b Backfill) Claude(ctx context.Context, root string) error {
-	transcripts, err := filepath.Glob(filepath.Join(root, "*", "projects", "*", "*.jsonl"))
-	if err != nil {
-		return fmt.Errorf("backfill the Claude Code transcripts under %s: %w", root, err)
-	}
-	for _, path := range transcripts {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		directory := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(path))))
-		d, err := claude.DescribeFile(path)
-		if err != nil {
-			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
-			continue
-		}
-		role, issue, why := parseTitle(d.Title)
-		if why != "" {
-			b.skip(path, why)
-			continue
-		}
-		if d.SessionID == "" {
-			b.skip(path, "it holds no conversation line naming its session")
-			continue
-		}
-		started, err := time.Parse(time.RFC3339Nano, d.Timestamp)
-		if err != nil {
-			b.skip(path, fmt.Sprintf("its first conversation line's timestamp %q is not a time", d.Timestamp))
-			continue
-		}
-		token, err := claim.NewToken(b.Project, issue, role)
-		if err != nil {
-			b.skip(path, fmt.Sprintf("its title names no role token of project %s: %v", b.Project, err))
-			continue
-		}
-		if directory != string(token) {
-			b.skip(path, fmt.Sprintf("it lies under the claim directory %s, not %s, which its title names", directory, token))
-			continue
-		}
-		if err := b.record(ctx, store.AgentConversation{
-			Session: d.SessionID, Project: b.Project, Issue: issue, Role: role, Token: token,
-			Harness: runtime.BackendClaude, Location: path, StartedAt: started,
-		}); err != nil {
-			return err
-		}
 	}
 	return nil
 }

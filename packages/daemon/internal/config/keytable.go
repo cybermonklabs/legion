@@ -315,7 +315,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: answersKey, Default: "the daemon answers nothing, and a message to an agent that is not running is refused", RequiredBy: "no",
-			Description: "The model loop that answers a question to one of the daemon's agents that is not running — a Dispatch message or mention, a reply on the thread of its ask, another agent's Envoy message — in that agent's name, from its own conversation and on the model that conversation last ran on; with the loop on, which takes at least one provider in `providers` and, under `runtime: kubernetes`, `conversation_store`'s connection as well, boot refuses to start without the real `gh` on the daemon's own host (`LEGION_GH_PATH`, else the first `gh` on `PATH`), which the loop's `gh` tool runs, and without the shared public leak check that tool's guard runs before every call: under `runtime: tmux` the machine's own (`PUBLIC_LEAK_CHECK`, `public-leak-check.sh` on `PATH` or the pointer file), and under `runtime: kubernetes` the check `leak_check` names (or `LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256`), which the daemon reads from that repository at the pin in its environment, `LEGION_LEAK_CHECK_TAG`, which the worker image sets, installs, and holds to that manifest digest. Where `leak_check` is set, the guard holds the check it runs to its manifest digest under either runtime.",
+			Description: "The model loop that answers a question to one of the daemon's agents that is not running — a Dispatch message or mention, a reply on the thread of its ask, another agent's Envoy message — in that agent's name, from its own conversation and on the model that conversation last ran on. This release's loader reads and checks the block, and warns where it would leave the loop off; no daemon code reads it yet, so the daemon answers nothing whatever the block says.",
 			Read:        reads(readAnswers, func(f *fileConfig, v *answersFile) { f.Answers = v }),
 		},
 		{
@@ -623,7 +623,7 @@ var nestedKeys = []memberGroup{
 		{Name: "plan", Default: "the arm sets nothing: its issues run as with no experiment", RequiredBy: "when another arm of the experiment names it: each arm of an experiment that sets it names how its issues are done",
 			Description: "How the issues of this arm are done: `owner` writes its plan, and `default` runs the project's default steps. Legion takes from the owner of a `default` issue only a version that changes nothing but the text of its running task `default`. An experiment that names it must draw for each issue (`unit: issue`), and `experiments.memory` may not name it."},
 	}},
-	{Path: "runtime.tmux", Members: []member{
+	{Path: tmuxKey, Members: []member{
 		{Name: "pane_env", Default: "a pane is told only what the runtime tells it", RequiredBy: "no",
 			Description: "Plain variables added to every pane's environment, by name; refused are `PATH`, a name the runtime sets itself, the git identity, a launch secret's `_FILE` pointer, a variable that places Oh My Pi's sessions, a provider key, a credential-shaped name and a URL value carrying a password, since a secret reaches a pane as a file and never as a value on tmux's command line."},
 		{Name: "pi_config_files", Default: "a pane names no overlay but its own role's", RequiredBy: "no",
@@ -631,9 +631,9 @@ var nestedKeys = []memberGroup{
 		{Name: "take_over", Default: "the tmux runtime refuses a claim another runtime recorded", RequiredBy: "no",
 			Description: "The runtime whose claims this daemon takes over from the project's store while a project moves onto this host, `kubernetes` being the one value accepted; stop every process of that runtime first."},
 		{Name: "session_store", Default: "`files`", RequiredBy: "no",
-			Description: "Where every pane's Oh My Pi keeps its sessions: `files`, on the daemon's own host, or `postgres`, as rows of the database `session_dsn_file` names, which every pane is told as `OMP_SESSION_SQL_DSN_FILE` and the answer loop reads its conversations through; Claude Code transcripts stay files under either, and any other value is refused."},
+			Description: "Where every pane's Oh My Pi is to keep its sessions: `files`, on the daemon's own host, or `postgres`, as rows of the database `session_dsn_file` names; any other value is refused. This release's loader reads and checks the key, and no daemon code reads it yet, so every pane keeps its sessions as files whatever it says."},
 		{Name: "session_dsn_file", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
-			Description: "The file holding the `postgres://` URL of that database, resolved against this file's directory, which boot reads and refuses unless it holds one; every pane can read it, so give its login no rights beyond that database, and `files` refuses the key rather than leaving it inert."},
+			Description: "The file holding the `postgres://` URL of that database, resolved against this file's directory and kept as a path; the loader does not read the file, and no daemon code reads it yet. Panes are to read it, so give its login no rights beyond that database; `files` refuses the key rather than leaving it inert."},
 	}},
 	{Path: kubernetesKey, Members: []member{
 		{Name: "namespace", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",
@@ -940,8 +940,8 @@ var nestedKeys = []memberGroup{
 			Description: "The daemon's own way into the database the conversations live in: `dsn_file` under `runtime.kubernetes.session_store: postgres` and `user` under `cloudsql-iam`, each store refusing the key it does not use; `runtime: tmux` refuses the block, since the daemon reads each conversation where its panes keep it."},
 		{Name: "bounds", Default: "every bound at its own default", RequiredBy: "no",
 			Description: "The loop's limits: per answer its time, its model calls and each call's output tokens; per `gh` or `dispatch` call its time and how much of its output the model reads; the calls of each tool per answer; conversations answered at once; and USD the project spends a UTC day."},
-		{Name: "web_search", Default: "none: the loop offers no `web_search` tool, and boot's `answers: tools` line says why", RequiredBy: "no",
-			Description: "The loop's `web_search` tool: one web search per call, which the daemon runs as one Anthropic Messages call on `model` with Anthropic's web search tool, at most 3 per answer, each call's cost its tokens at `model`'s `prices` entry plus its searches times `price_per_search`; offered only where `providers` names `anthropic`, and otherwise the boot's `answers: tools` line says why."},
+		{Name: "web_search", Default: "none: the loop offers no `web_search` tool", RequiredBy: "no",
+			Description: "The loop's `web_search` tool: one web search per call, which the daemon runs as one Anthropic Messages call on `model` with Anthropic's web search tool, at most 3 per answer, each call's cost its tokens at `model`'s `prices` entry plus its searches times `price_per_search`; offered only where `providers` names `anthropic`. This release's loader reads and checks the block, and no daemon code reads it yet."},
 	}},
 	{Path: webSearchKey, Members: []member{
 		{Name: "model", Default: "none: a block that names no model is refused", RequiredBy: "yes",
@@ -950,8 +950,8 @@ var nestedKeys = []memberGroup{
 			Description: "USD per web search the provider runs, a plain non-negative number and not per million tokens; a search that answers an error is not charged. The daemon's own sum is a search's cost, since a gateway's cost header (LiteLLM's `x-litellm-response-cost`) does not count the search fee."},
 	}},
 	{Path: answersKey + ".providers", Members: []member{
-		{Name: string(AnswerAnthropic), Default: "the loop calls no Anthropic model, so a conversation on one, a Claude Code conversation among them, is not answered on (`no_provider`)", RequiredBy: "when the block names no `openai`: the loop calls at least one provider",
-			Description: "Anthropic's Messages API, which the loop calls for a conversation on an `anthropic/…` model and for a Claude Code conversation."},
+		{Name: string(AnswerAnthropic), Default: "the loop calls no Anthropic model, so a conversation on one is not answered on (`no_provider`)", RequiredBy: "when the block names no `openai`: the loop calls at least one provider",
+			Description: "Anthropic's Messages API, which the loop calls for a conversation on an `anthropic/…` model."},
 		{Name: string(AnswerOpenAI), Default: "the loop calls no OpenAI model, so a conversation on one is not answered on (`no_provider`)", RequiredBy: "when the block names no `anthropic`: the loop calls at least one provider",
 			Description: "OpenAI's Responses API, which the loop calls for a conversation on an `openai/…` model."},
 	}},
@@ -975,7 +975,7 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: conversationStoreKey, Members: []member{
 		{Name: "dsn_file", Default: "none: under `runtime.kubernetes.session_store: postgres` the answer loop is then off, as with no `answers`, and the loader warns", RequiredBy: "when `runtime.kubernetes.session_store` is `postgres` and the answer loop is to run",
-			Description: "A file holding the `postgres://` URL of the session database, resolved against this file's directory, which boot reads and refuses unless it holds one, and through which the daemon reads and appends to the conversations; `cloudsql-iam` refuses the key rather than leaving it inert."},
+			Description: "A file holding the `postgres://` URL of the session database, resolved against this file's directory and kept as a path, through which the daemon is to read and append to the conversations; the loader does not read the file, and no daemon code reads it yet. `cloudsql-iam` refuses the key rather than leaving it inert."},
 		{Name: "user", Default: "none: under `runtime.kubernetes.session_store: cloudsql-iam` the answer loop is then off, as with no `answers`, and the loader warns", RequiredBy: "when `runtime.kubernetes.session_store` is `cloudsql-iam` and the answer loop is to run",
 			Description: "The IAM login the daemon signs in as to `runtime.kubernetes.session_database`'s instance and database, through a Cloud SQL proxy of its own over the daemon's own cloud identity; `postgres` refuses the key rather than leaving it inert."},
 	}},

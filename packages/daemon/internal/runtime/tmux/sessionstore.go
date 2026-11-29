@@ -24,18 +24,12 @@ func (r *Runtime) sessionInDatabase(backend runtime.Backend) bool {
 // sessionWritten is whether the session table holds the session file names (ompsessions.Written).
 // An error is a look-up that could not say: a database it could not reach or read.
 func (r *Runtime) sessionWritten(ctx context.Context, file string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, sessionLookupTimeout)
-	defer cancel()
-	conn, err := ompsessions.Connect(ctx, r.sessionDSNFile)
-	if err != nil {
-		return false, fmt.Errorf("resume session %s: %w", file, err)
-	}
-	defer conn.Close(context.Background())
-	_, ok, err := ompsessions.Written(ctx, conn, file)
-	if err != nil {
-		return false, err
-	}
-	return ok, nil
+	var ok bool
+	err := r.inSessionTable(ctx, file, func(ctx context.Context, conn *ompsessions.Conn) (err error) {
+		_, ok, err = ompsessions.Written(ctx, conn, file)
+		return err
+	})
+	return ok, err
 }
 
 // sessionByID is the path of the newest session the session table holds under the session id id
@@ -44,15 +38,26 @@ func (r *Runtime) sessionWritten(ctx context.Context, file string) (bool, error)
 // (runtime.ErrSessionFileMissing). An error is a look-up that could not say: a database it could
 // not reach or read.
 func (r *Runtime) sessionByID(ctx context.Context, id string) (string, error) {
+	var path string
+	err := r.inSessionTable(ctx, id, func(ctx context.Context, conn *ompsessions.Conn) (err error) {
+		path, _, err = ompsessions.FindByID(ctx, conn, id)
+		return err
+	})
+	return path, err
+}
+
+// inSessionTable runs read on a connection to the session database, the two within
+// sessionLookupTimeout, and closes the connection after. A connection that fails is an error naming
+// the resume of session, and read does not run.
+func (r *Runtime) inSessionTable(ctx context.Context, session string, read func(context.Context, *ompsessions.Conn) error) error {
 	ctx, cancel := context.WithTimeout(ctx, sessionLookupTimeout)
 	defer cancel()
 	conn, err := ompsessions.Connect(ctx, r.sessionDSNFile)
 	if err != nil {
-		return "", fmt.Errorf("resume session %s: %w", id, err)
+		return fmt.Errorf("resume session %s: %w", session, err)
 	}
 	defer conn.Close(context.Background())
-	path, _, err := ompsessions.FindByID(ctx, conn, id)
-	return path, err
+	return read(ctx, conn)
 }
 
 // recordedSession is where the session a resume names is, "" when it is nowhere, with the folders
@@ -82,7 +87,7 @@ func (r *Runtime) recordedSession(ctx context.Context, file string, backend runt
 func (r *Runtime) sessionOfID(ctx context.Context, id string, backend runtime.Backend, sessionsDir func() (string, error)) (found string, skipped []string, err error) {
 	harness := runtime.Backends[backend].Name
 	if r.sessionInDatabase(backend) {
-		found, err := r.sessionByID(ctx, id)
+		found, err = r.sessionByID(ctx, id)
 		if err == nil && found == "" {
 			err = fmt.Errorf("%w: the session table holds no row of %s session %s", runtime.ErrSessionFileMissing, harness, id)
 		}

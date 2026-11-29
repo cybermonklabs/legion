@@ -103,7 +103,7 @@ func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 }
 
 // Every publish carries `"handoff": false`, so the listener never hands a daemon notice off to the
-// daemon in place of answering a role with no holder (plan 2.2): the field is present and false.
+// daemon in place of answering a role with no holder: the field is present and false.
 func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The Envoy listener answers an unauthenticated publish with 401 (packages/envoy/cmd/listener/apiauth.go).
@@ -418,9 +418,9 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 // its sendHandler reads (listenerwire.SendRequest, a message body plus target_session): the
 // agent as source_session, the envelope it answers as in_reply_to, and the idempotency key the
 // listener scopes its dedupe key by. It carries no `handoff` field, unlike every publish of the
-// daemon's: an answer to an asker that is stopped too must reach that asker's own daemon, and the
-// loop's `<!-- legion-answer:<id> -->` marker, which every reply it posts ends with, is what keeps
-// the hand-off from being answered. A refusal names the listener's error.
+// daemon's: a message to a target that is stopped must reach that target's own daemon, and the
+// mark Send's caller puts on each such message is what keeps that daemon from answering the
+// hand-off. A refusal names the listener's error.
 func TestSendPostsADirectMessageInTheAgentsName(t *testing.T) {
 	refuse := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

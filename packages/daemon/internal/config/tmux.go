@@ -53,8 +53,8 @@ type Tmux struct {
 	TakeOver string
 	// SessionDSNFile is `runtime.tmux.session_dsn_file` resolved against the file's directory:
 	// under `session_store: postgres`, the file holding the postgres:// URL of the database every
-	// pane's Oh My Pi keeps its sessions in, which each pane is told as OMP_SESSION_SQL_DSN_FILE
-	// and the daemon reads its conversations through; "" under `session_store: files`.
+	// pane's Oh My Pi is to keep its sessions in, kept as a path that no daemon code reads yet; ""
+	// under `session_store: files`.
 	SessionDSNFile string
 }
 
@@ -98,33 +98,33 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, errors.New(tmuxKey + " must be a mapping")
 	}
-	fields, err := describedMembers(value, "runtime.tmux", "runtime.tmux")
+	fields, err := describedMembers(value, tmuxKey, tmuxKey)
 	if err != nil {
 		return nil, err
 	}
 	if node, ok := fields["pane_env"]; ok {
-		if block.PaneEnv, err = readPaneEnv(node, "runtime.tmux.pane_env"); err != nil {
+		if block.PaneEnv, err = readPaneEnv(node, tmuxKey+".pane_env"); err != nil {
 			return nil, err
 		}
 	}
 	if node, ok := fields["pi_config_files"]; ok {
-		if block.PiConfigFiles, err = readStrings(node, "runtime.tmux.pi_config_files"); err != nil {
+		if block.PiConfigFiles, err = readStrings(node, tmuxKey+".pi_config_files"); err != nil {
 			return nil, err
 		}
 		for _, path := range block.PiConfigFiles {
 			if strings.Contains(path, ":") {
-				return nil, fmt.Errorf("runtime.tmux.pi_config_files entry %q holds `:`, which separates the overlays PI_CONFIG_FILES names", path)
+				return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %q holds `:`, which separates the overlays PI_CONFIG_FILES names", path)
 			}
 		}
 	}
 	if node, ok := fields["take_over"]; ok {
-		takeOver, err := readString(node, "runtime.tmux.take_over")
+		takeOver, err := readString(node, tmuxKey+".take_over")
 		if err != nil {
 			return nil, err
 		}
 		if takeOver != nil {
 			if *takeOver != TakeOverKubernetes {
-				return nil, fmt.Errorf("runtime.tmux.take_over is %q: the one runtime whose claims the tmux runtime takes over is %s", *takeOver, TakeOverKubernetes)
+				return nil, fmt.Errorf(tmuxKey+".take_over is %q: the one runtime whose claims the tmux runtime takes over is %s", *takeOver, TakeOverKubernetes)
 			}
 			block.TakeOver = *takeOver
 		}
@@ -160,7 +160,7 @@ func readTmuxSessionStore(fields map[string]*yaml.Node, block *Tmux) error {
 		block.SessionDSNFile = file
 		return nil
 	}
-	return errors.New(tmuxSessionStoreKey + " must be 'files' or 'postgres'")
+	return errors.New(tmuxSessionStoreKey + " must be '" + tmuxSessionFiles + "' or '" + tmuxSessionPostgres + "'")
 }
 
 // readPaneEnv is `runtime.tmux.pane_env`: each name an environment variable's, PATH refused (the

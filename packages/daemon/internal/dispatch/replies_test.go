@@ -1,7 +1,6 @@
 package dispatch
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -30,59 +29,55 @@ func strictBody(t *testing.T, r *http.Request, into any) {
 // client writes as the daemon's session (WritesAs), as it does under dispatch_token_broker, and
 // the answers name the agent's session all the same.
 func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
-	type sessionActor struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	}
 	var got []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
 		case "/api/v1/messages/m-1/reply":
 			var body struct {
-				Actor   sessionActor `json:"actor"`
-				Attempt int          `json:"attempt"`
-				Body    *string      `json:"body"`
-				Error   *string      `json:"error"`
+				Actor   actor   `json:"actor"`
+				Attempt int     `json:"attempt"`
+				Body    *string `json:"body"`
+				Error   *string `json:"error"`
 			}
 			strictBody(t, r, &body)
-			if body.Actor != (sessionActor{"session", "ses_tester"}) || body.Attempt != 2 || body.Body == nil || *body.Body != "Plum." || body.Error != nil {
+			if body.Actor != (actor{"session", "ses_tester"}) || body.Attempt != 2 || body.Body == nil || *body.Body != "Plum." || body.Error != nil {
 				t.Fatalf("message reply = %+v", body)
 			}
 		case "/api/v1/comments/c-1/reply":
 			var body struct {
-				Actor   sessionActor `json:"actor"`
-				Target  *string      `json:"target"`
-				Attempt int          `json:"attempt"`
-				Body    *string      `json:"body"`
-				Error   *string      `json:"error"`
+				Actor   actor   `json:"actor"`
+				Target  *string `json:"target"`
+				Attempt int     `json:"attempt"`
+				Body    *string `json:"body"`
+				Error   *string `json:"error"`
 			}
 			strictBody(t, r, &body)
-			if body.Actor != (sessionActor{"session", "ses_tester"}) || body.Target == nil || *body.Target != "role:legion-legion-legion-9-tester" ||
-				body.Attempt != 1 || body.Body == nil || *body.Body != "Pear." {
+			if body.Actor != (actor{"session", "ses_tester"}) || body.Target == nil || *body.Target != "role:legion-legion-legion-9-tester" ||
+				body.Attempt != 1 || body.Body == nil || *body.Body != "Pear." || body.Error != nil {
 				t.Fatalf("comment reply = %+v", body)
 			}
 		case "/api/v1/issues/LEGION-9/comments":
 			var body struct {
-				Body    string        `json:"body"`
-				ReplyTo *string       `json:"reply_to"`
-				AskID   *string       `json:"ask_id"`
-				Actor   *sessionActor `json:"actor"`
+				Body    string  `json:"body"`
+				ReplyTo *string `json:"reply_to"`
+				AskID   *string `json:"ask_id"`
+				Actor   *actor  `json:"actor"`
 			}
 			strictBody(t, r, &body)
-			if body.Actor == nil || *body.Actor != (sessionActor{"session", "ses_architect"}) || body.AskID == nil || *body.AskID != "a-1" ||
+			if body.Actor == nil || *body.Actor != (actor{"session", "ses_architect"}) || body.AskID == nil || *body.AskID != "a-1" ||
 				body.ReplyTo != nil || body.Body != "Fig." {
 				t.Fatalf("ask comment = %+v", body)
 			}
 		case "/api/v1/issues/LEGION-10/comments":
 			var body struct {
-				Body    string        `json:"body"`
-				ReplyTo *string       `json:"reply_to"`
-				AskID   *string       `json:"ask_id"`
-				Actor   *sessionActor `json:"actor"`
+				Body    string  `json:"body"`
+				ReplyTo *string `json:"reply_to"`
+				AskID   *string `json:"ask_id"`
+				Actor   *actor  `json:"actor"`
 			}
 			strictBody(t, r, &body)
-			if body.Actor == nil || *body.Actor != (sessionActor{"session", "ses_tester"}) || body.ReplyTo == nil || *body.ReplyTo != "c-6" ||
+			if body.Actor == nil || *body.Actor != (actor{"session", "ses_tester"}) || body.ReplyTo == nil || *body.ReplyTo != "c-6" ||
 				body.AskID != nil || body.Body != "Kiwi." {
 				t.Fatalf("thread comment = %+v", body)
 			}
@@ -122,11 +117,9 @@ func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/asks/a-1" {
 			t.Fatalf("request = %s %s, want GET /api/v1/asks/a-1", r.Method, r.URL.Path)
 		}
-		var buf bytes.Buffer
-		buf.WriteString(`{"ask":{"id":"a-1","issue_key":"LEGION-9","author":{"kind":"session","id":"ses_architect"},"question":"Which?"},` +
-			`"replies":[{"id":"c-1","author":{"kind":"user","id":"p@example.com"},"body":"Why?"}],"edits":[],"answers":[],"followers":[]}`)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(buf.Bytes())
+		_, _ = w.Write([]byte(`{"ask":{"id":"a-1","issue_key":"LEGION-9","author":{"kind":"session","id":"ses_architect"},"question":"Which?"},` +
+			`"replies":[{"id":"c-1","author":{"kind":"user","id":"p@example.com"},"body":"Why?"}],"edits":[],"answers":[],"followers":[]}`))
 	}))
 	defer server.Close()
 	ask, err := New(server.URL, BearerTransport(dispatchToken, nil)).AskThread(context.Background(), "a-1")

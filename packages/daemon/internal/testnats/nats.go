@@ -34,9 +34,13 @@
 // test's own.
 //
 // A host with neither — no server named and no Docker answering — has nothing to run these tests
-// against, and they are skipped naming both remedies, as internal/testpg's are without a Postgres
-// (testdb.SkipMessage), rather than each failing at the start of a container no Docker can run.
-// Whether Docker answers is asked of the docker CLI every start runs (dockerAnswers).
+// against. A test that takes a server of the pool (URL, JetStream) is then skipped naming both
+// remedies, as internal/testpg's are without a Postgres (testdb.SkipMessage), rather than failing
+// at the start of a container no Docker can run. A test that asks for a server admitting its own
+// nkey users (StartNkeyAuthorizedUsers) is skipped naming Docker alone, since a named server is
+// shared and cannot enforce them (nkeySkipMessage), and one that runs an image of its own
+// (StartImage) still fails. Whether Docker answers is asked of the docker CLI every start runs
+// (dockerAnswers).
 package testnats
 
 import (

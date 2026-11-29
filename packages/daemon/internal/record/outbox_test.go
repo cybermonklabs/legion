@@ -167,7 +167,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// agent-decision notice the row queues if the claim fails or retires first.
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
 			Decision: &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1", Text: "Selected: B",
-				Answered: true, AskKind: "question", AskIssue: "LEGION-208"}},
+				Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}},
 		// The state rows' values are raw JSON, which the jsonb column hands back in its own
 		// spacing and key order; a string, a number, null and the empty object come back as
 		// written, so the comparison below holds them byte for byte.
@@ -1024,7 +1024,7 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 	plain := AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: text}
 	decided := plain
 	decided.Decision = &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1",
-		Text: "Selected: B", Answered: true, AskKind: "question", AskIssue: "LEGION-208"}
+		Text: "Selected: B", Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}
 	for _, tc := range []struct {
 		name    string
 		payload string

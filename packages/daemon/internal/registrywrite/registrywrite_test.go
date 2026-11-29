@@ -1,18 +1,21 @@
 package registrywrite
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
+
+	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // listener answers every write with the status and body the test sets for its path, and records
@@ -60,22 +63,11 @@ func (l *listener) writes() []written {
 }
 
 // logged is a Writer's log, one line per record.
-type logged struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *logged) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
+type logged struct{ testlog.Buffer }
 
 func (l *logged) lines(containing ...string) []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	var found []string
-	for _, line := range strings.Split(strings.TrimSpace(l.buf.String()), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(l.String()), "\n") {
 		matches := line != ""
 		for _, part := range containing {
 			matches = matches && strings.Contains(line, part)
@@ -137,9 +129,9 @@ func TestEachWriteIsAPutOfItsBodyToItsRoute(t *testing.T) {
 
 // What a write comes to is its answer's status: a 2xx is Sent; a 404, a listener that predates
 // the route, is NotFound, logged once for each route however often it answers so; a 400 or 409 is
-// Refused, logged with the status and the listener's answer, bounded to 4096 bytes; any other
-// status is Failed, logged the same way; and a write no listener answered is Failed, logged unless
-// its own context ended.
+// Refused, logged with the status and the listener's answer, bounded to 4096 bytes and with every
+// URL's credentials taken out (redact.Read); any other status is Failed, logged the same way; and a
+// write no listener answered is Failed, logged unless its own context ended.
 func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 	l, server := newListener(t)
 	writer, log := newWriter(server, "envoy-bearer")
@@ -197,6 +189,17 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 	refusals := log.lines("the Envoy listener refused an agent registry write; it is not sent again", "path=/v1/legion/agents/sessions/ses-long", "status=409")
 	if len(refusals) != 1 || !strings.Contains(refusals[0], long[:4096]) || strings.Contains(refusals[0], long[:4097]) {
 		t.Errorf("the 409 was logged as %q, want one line naming its answer's first 4096 bytes", refusals)
+	}
+
+	// An answer naming a URL with a password is logged with that URL's authority taken out. The URL
+	// is built at run time, so the source holds no credential-shaped URL for a push's leak check.
+	withPassword := (&url.URL{Scheme: "https", User: url.UserPassword("legion", "hunter2"), Host: "listener.example", Path: "/v1"}).String()
+	l.set("/v1/legion/agents/sessions/ses-url", http.StatusBadRequest, `{"error":"bad entry for `+withPassword+`"}`)
+	if got := writer.Entry(ctx, entry("ses-url")); got != Refused {
+		t.Fatalf("a write answered 400 came to %v, want Refused", got)
+	}
+	if lines := log.lines("path=/v1/legion/agents/sessions/ses-url", "status=400", redact.URLWithCredentials); len(lines) != 1 || strings.Contains(lines[0], "hunter2") {
+		t.Errorf("the 400 naming a URL with a password was logged as %q, want one line naming the URL without its credentials", lines)
 	}
 	if lines := log.lines("the Envoy listener failed an agent registry write; trying again", "status=500"); len(lines) != 1 {
 		t.Errorf("the 500 was logged %d times, want once:\n%s", len(lines), strings.Join(log.lines(), "\n"))

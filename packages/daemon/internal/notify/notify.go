@@ -690,15 +690,13 @@ type Message struct {
 // it again is refused again. A 408 and a 429 are not: each is an outage (listenerwire.Outage), from
 // something in front of the listener, which a later send may outlast, as RoleHolder reads them.
 //
-// Unlike Publish it carries no `"handoff": false`, unless m is LiveOnly: this is how the answer
-// loop answers a stopped agent's Envoy message, in the agent's name, and the asker may be stopped
-// too, so the listener hands the answer to the asker's own daemon (handOffToLegion) in place of
-// refusing it. The one place that hand-off could reach is the loop that sent it, as a message
-// from an agent, which the loop would otherwise answer; the answer carries the loop's
-// `<!-- legion-answer:<id> -->` marker, which the loop's classifier reads before any model call,
-// so that hand-off is never answered and reaches the asking agent's conversation instead. The
-// marker is relied on rather than the field, because the answer must reach the stopped asker and
-// `"handoff": false` is exactly the refusal of that.
+// Unlike Publish it carries no `"handoff": false`, unless m is LiveOnly, so the listener hands a
+// message to a stopped target to that target's own daemon (handOffToLegion) in place of refusing
+// it. That daemon may be the caller's own, which would read the message as one from an agent to
+// answer. So a caller must mark each message it sends this way, and its daemon must read that mark
+// before it answers anything: a marked message is never answered and reaches the target agent's
+// conversation instead. The mark is relied on rather than the field, because the message must
+// reach a stopped target and `"handoff": false` is exactly the refusal of that.
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	send := listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
@@ -731,13 +729,14 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		refusal, _ := io.ReadAll(io.LimitReader(response.Body, refusalBodyLimit))
-		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, strings.TrimSpace(string(refusal)))
+		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
+		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
 		if response.StatusCode >= 400 && response.StatusCode < 500 && !listenerwire.Outage(response.StatusCode) {
 			return fmt.Errorf("%w: %w", err, ErrRefused)
 		}
 		return err
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
 	return nil
 }
 

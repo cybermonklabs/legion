@@ -12,15 +12,17 @@
 // Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
 // `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
 // `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
-// `runtime.kubernetes.kubeconfig`, `answers.conversation_store.dsn_file`) is resolved against the
-// file's directory and kept as a path. What sits at that path is read at boot, by
+// `runtime.kubernetes.kubeconfig`) is resolved
+// against the file's directory and kept as a path. What sits at that path is read at boot, by
 // ReadSecretPointer, ReadDeploymentInstructions, ReadHookPrompt, the daemon's read of the
 // private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
 // configuration loads on a machine that has none of the files it names; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
-// at each launch, so an edit of one needs no restart. A model provider's key
-// (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of
-// these: AnswerCredential reads it again for every model call.
+// at each launch, so an edit of one needs no restart. `answers.conversation_store.dsn_file` and
+// `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
+// them yet. A model provider's key (`answers.providers.<provider>`'s `api_key_file` or
+// `api_key_command`) is read at none of these: AnswerCredential.Read reads it again at each call,
+// and no daemon code calls it yet.
 package config
 
 import (

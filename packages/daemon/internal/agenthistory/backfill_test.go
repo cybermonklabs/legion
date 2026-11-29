@@ -1,7 +1,6 @@
 package agenthistory
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -9,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -43,23 +42,12 @@ func token(t *testing.T, issue string, role claim.Role) claim.Token {
 }
 
 // logs is a logger's output, safe to read while the logger writes.
-type logs struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *logs) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
+type logs struct{ testlog.Buffer }
 
 // lines is every line holding each of fragments.
 func (l *logs) lines(fragments ...string) []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	var found []string
-	for _, line := range strings.Split(l.buf.String(), "\n") {
+	for _, line := range strings.Split(l.String(), "\n") {
 		matched := line != ""
 		for _, fragment := range fragments {
 			matched = matched && strings.Contains(line, fragment)
@@ -268,58 +256,4 @@ func TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest(t *testing.T)
 		t.Fatal(err)
 	}
 	checkOMPBackfill(t, st, log, cases, pathOf, registered)
-}
-
-// claudeTranscript is a Claude Code transcript of session, renamed to title ("" for none).
-func claudeTranscript(session, title string) string {
-	content := fmt.Sprintf(`{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"Go."},"uuid":"00000000-0000-4000-8000-000000000001","timestamp":%q,"cwd":"/work","sessionId":%q,"version":"2.1.310"}`,
-		headerTime.Format("2006-01-02T15:04:05.000Z"), session) + "\n"
-	if title != "" {
-		content += fmt.Sprintf(`{"type":"custom-title","customTitle":%q,"sessionId":%q}`, title, session) + "\n"
-	}
-	return content
-}
-
-// A Claude Code transcript under the claim directory its title names is recorded as a scanned
-// Claude Code conversation started at its first line's time; one under another claim's directory,
-// and an untitled one, are each skipped with one log line naming the file and why.
-func TestBackfillRecordsTitledClaudeTranscriptsUnderTheirOwnClaimDirectory(t *testing.T) {
-	st, _ := migratedStore(t)
-	root := filepath.Join(t.TempDir(), "claude")
-	implementer := token(t, "LEGION-7", claim.RoleImplementer)
-	tester := token(t, "LEGION-7", claim.RoleTester)
-	transcript := func(dir claim.Token, session, title string) string {
-		path := filepath.Join(root, string(dir), "projects", "-work", session+".jsonl")
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(claudeTranscript(session, title)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	recorded := transcript(implementer, "11111111-1111-4111-8111-111111111111", "Legion implementer · LEGION-7")
-	elsewhere := transcript(tester, "22222222-2222-4222-8222-222222222222", "Legion implementer · LEGION-7")
-	untitled := transcript(implementer, "33333333-3333-4333-8333-333333333333", "")
-
-	log := &logs{}
-	b := Backfill{Project: legionProject, Store: st, Now: func() time.Time { return backfillNow }, Log: log.logger()}
-	if err := b.Claude(context.Background(), root); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	got, found, err := st.AgentConversation(ctx, "11111111-1111-4111-8111-111111111111")
-	if err != nil || !found || got.Harness != runtime.BackendClaude || got.Token != implementer || got.Issue != "LEGION-7" || got.Role != claim.RoleImplementer ||
-		got.Location != recorded || got.Source != store.ConversationScanned || !got.StartedAt.Equal(headerTime) || got.Project != legionProject {
-		t.Errorf("the titled transcript = %+v, %t, %v; want it recorded as the implementer's Claude Code conversation", got, found, err)
-	}
-	for path, why := range map[string]string{elsewhere: "it lies under the claim directory " + string(tester), untitled: "it has no title"} {
-		session := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		if _, found, _ := st.AgentConversation(ctx, session); found {
-			t.Errorf("%s recorded, want it skipped", path)
-		}
-		if lines := log.lines("path="+path, why); len(lines) != 1 {
-			t.Errorf("log lines naming %s and %q = %d, want one:\n%s", path, why, len(lines), strings.Join(log.lines(), "\n"))
-		}
-	}
 }

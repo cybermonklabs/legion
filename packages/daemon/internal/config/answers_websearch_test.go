@@ -6,8 +6,7 @@ import (
 )
 
 // The answers.web_search pieces a table row assembles: a block for the priced Anthropic model, and
-// the two reasons the loop offers no web_search tool, which the boot's `answers: tools` line and
-// `legion config check` name (Answers.WebSearchOff).
+// the two reasons the loop offers no web_search tool, in Answers.WebSearchOff's words.
 const (
 	opusSearch             = "  web_search: {model: anthropic/claude-opus-5-5, price_per_search: 0.01}\n"
 	webSearchOffNoBlock    = "no answers.web_search block (set its model and price_per_search)"
@@ -86,9 +85,8 @@ func TestAnswersWebSearchIsRefusedForEachMissingKeyAndEachModelItCannotRunOn(t *
 }
 
 // No web_search block (absent or null), or a block where answers.providers names no anthropic, is
-// no tool: the loop offers none, WebSearchOff says why in the words the boot's `answers: tools`
-// line and `legion config check` print, and nothing else of the block changes, no warning among
-// it. A block that names both reasons is told the first.
+// no tool: the loop offers none, WebSearchOff says why, and nothing else of the block changes, no
+// warning among it. A block that names both reasons is told the first.
 func TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool(t *testing.T) {
 	for _, tc := range []struct {
 		name, providers, prices, block string

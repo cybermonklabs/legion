@@ -11,15 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// AUDIT (A2). Oh My Pi under SQL storage keeps a session's bytes in omp_session_files_parts and
-// leaves omp_session_files.content empty (proven against the pinned binary: the row's
-// length(content) is 0 and two parts hold 4560 bytes). ompsessions.Titles reads the header out of
-// substr(content, 1, 64k), so for every session Oh My Pi itself wrote the header is empty and the
-// backfill skips the session as "it has no session header naming its id". The existing
-// TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest seeds its rows with
+// A session Oh My Pi itself wrote to its table is recorded. Under SQL storage Oh My Pi keeps a
+// session's bytes in omp_session_files_parts, leaves omp_session_files.content empty, and keeps the
+// title in the row's title column, so the backfill must find the session's header and role claim in
+// its parts. TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest seeds its rows with
 // ompsessions.Import, which puts the whole session in the content column, a layout only a
-// file-to-table import produces, so it never sees this.
-func TestAuditBackfillRecordsAnOMPSessionOhMyPiItselfWroteToTheTable(t *testing.T) {
+// file-to-table import produces, so it does not check this.
+func TestBackfillRecordsAnOMPSessionOhMyPiItselfWroteToTheTable(t *testing.T) {
 	st, dsn := migratedStore(t)
 	ctx := context.Background()
 	conn, err := ompsessions.ConnectURL(ctx, dsn)

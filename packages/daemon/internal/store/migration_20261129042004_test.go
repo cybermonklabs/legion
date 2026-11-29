@@ -36,7 +36,7 @@ func TestMigrationAnswerToolCallsTool(t *testing.T) {
 	if err := store.StartAnswerToolCall(ctx, dispatchCall); err != nil {
 		t.Fatalf("a dispatch call recorded after the migration: %v", err)
 	}
-	if err := store.StartAnswerToolCall(ctx, AnswerToolCall{Question: "dispatch:m-1", Seq: 3, Tool: "web_search", Args: []string{"plum"}, StartedAt: at(3)}); err != nil {
+	if err := store.StartAnswerToolCall(ctx, AnswerToolCall{Question: "dispatch:m-1", Seq: 3, Tool: ToolWebSearch, Args: []string{"plum"}, StartedAt: at(3)}); err != nil {
 		t.Fatalf("a web_search call recorded after the migration: %v", err)
 	}
 	calls, err := store.AnswerToolCalls(ctx, "dispatch:m-1")

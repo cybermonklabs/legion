@@ -110,10 +110,11 @@ type beat struct {
 
 // standIn is the Envoy listener's Legion agent registry as dispatch://INFRA-448's contract and
 // INFRA-204's plan 2.1 give it: PUT /v1/legion/agents/sessions/{id} with one full entry whose
-// session_id is the path's, PUT /v1/legion/agents with at most 256 entries in at most 1 MiB, each
-// validated before any is written (400 naming the index), a re-put changing a session's binding
-// refused 409, a session whose stored entry does not decode answered 500, and PUT
-// /v1/legion/projects/{project} {answering, updated_at}; every route behind the listener's bearer.
+// session_id is the path's, PUT /v1/legion/agents with at most 256 entries, each validated before
+// any is written (400 naming the index), a re-put changing a session's binding refused 409, a
+// session whose stored entry does not decode answered 500, and PUT /v1/legion/projects/{project}
+// {answering, updated_at}; every route behind the listener's bearer. It holds a batch to the
+// mirror's own 1 MiB (batchBytes), what an older listener takes, rather than today's 4 MiB.
 // status answers a route in place of all that (0 for none).
 type standIn struct {
 	t      *testing.T
@@ -130,11 +131,10 @@ type standIn struct {
 	batches [][]Entry
 	puts    []Entry
 	beats   []beat
-	stored  map[string]Entry
 }
 
 func newStandIn(t *testing.T) (*standIn, *httptest.Server) {
-	s := &standIn{t: t, status: map[string]int{}, stored: map[string]Entry{}}
+	s := &standIn{t: t, status: map[string]int{}}
 	server := httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(server.Close)
 	return s, server
@@ -177,7 +177,7 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	switch route {
 	case "batch":
 		if len(body) > batchBytes {
-			s.t.Errorf("a batch of %d bytes, over the route's 1 MiB", len(body))
+			s.t.Errorf("a batch of %d bytes, over the mirror's 1 MiB bound", len(body))
 			http.Error(w, `{"error":"too large"}`, http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -206,9 +206,6 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			entries = append(entries, entry)
 		}
-		for _, entry := range entries {
-			s.stored[entry.SessionID] = entry
-		}
 		s.batches = append(s.batches, entries)
 	case "session":
 		entry, err := s.entry(body)
@@ -225,7 +222,6 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 			s.answerUnreadable(w)
 			return
 		}
-		s.stored[entry.SessionID] = entry
 		s.puts = append(s.puts, entry)
 	case "project":
 		var b beat
@@ -345,7 +341,7 @@ func runMirrorOf(t *testing.T, server *httptest.Server, cfg MirrorConfig) (*Mirr
 // each entry exactly the contract's fields with the Legion project token as legion_project, never
 // the Dispatch project its issue keys carry. A scanned conversation that would read as its role's
 // newest over a registered one is left out; an older one is written.
-func TestTheBootWritesTheHistoryInBatchesWithinTheRoutesBounds(t *testing.T) {
+func TestTheBootWritesTheHistoryInBatchesWithinTheMirrorsBounds(t *testing.T) {
 	listener, server := newStandIn(t)
 	st := &fakeStore{}
 	for i := range 600 {
@@ -555,6 +551,7 @@ func TestTheHeartbeatIsWrittenEveryMinute(t *testing.T) {
 		}
 		clock.fire(w)
 	}
+	times = append(times, clock.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
 	clock.wait(t)
 	_, _, beats := listener.snapshot()
 	if len(beats) != 4 {
@@ -591,6 +588,7 @@ func TestTheHeartbeatSaysNotAnsweringWhileTheLoopDoesNotRun(t *testing.T) {
 				}
 				clock.fire(w)
 			}
+			times = append(times, clock.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
 			clock.wait(t)
 			batches, puts, beats := listener.snapshot()
 			if len(beats) != 3 {

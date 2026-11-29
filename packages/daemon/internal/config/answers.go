@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -35,7 +36,7 @@ var answerProviders = []string{string(AnswerAnthropic), string(AnswerOpenAI)}
 
 // answerModelID is a model as a conversation names it, `<provider>/<model>`, the key of
 // `answers.prices`; the provider is one the loop calls.
-var answerModelID = regexp.MustCompile(`^(anthropic|openai)/\S+$`)
+var answerModelID = regexp.MustCompile("^(" + strings.Join(answerProviders, "|") + `)/\S+$`)
 
 // Answers is the settled `answers` block: what the daemon's model loop needs to answer a question
 // to an agent that is not running, from that agent's own conversation. Config.Answers is nil when
@@ -69,8 +70,7 @@ type AnswerWebSearch struct {
 
 // WebSearchOff is why the loop offers no web_search tool, "" where it offers one: the file sets no
 // answers.web_search block, or answers.providers names no anthropic, the provider every search runs
-// on. The boot's `answers: tools` line and `legion config check` name it; nothing else of the loop
-// changes for it.
+// on. No daemon code calls it yet; nothing else of the block changes for it.
 func (a Answers) WebSearchOff() string {
 	if a.WebSearch == nil {
 		return "no " + webSearchKey + " block (set its model and price_per_search)"
@@ -128,9 +128,9 @@ type AnswerPrice struct {
 
 // ConversationStore is the settled `answers.conversation_store`: the daemon's own way into the
 // database the deployment's conversations live in. Under runtime.kubernetes.session_store postgres,
-// DSNFile is the file holding that database's postgres:// URL, which boot reads; under
-// runtime.tmux.session_store postgres it is runtime.tmux.session_dsn_file, the file the daemon
-// shares with its panes. Under cloudsql-iam, Database is the instance and database
+// DSNFile is the file holding that database's postgres:// URL, kept as a path that no daemon code
+// reads yet; under runtime.tmux.session_store postgres it is runtime.tmux.session_dsn_file, the file
+// the daemon is to share with its panes. Under cloudsql-iam, Database is the instance and database
 // runtime.kubernetes.session_database names with the IAM login the daemon signs in as. Both are
 // empty under runtime tmux's files store, whose conversations are files on the daemon's own host.
 type ConversationStore struct {

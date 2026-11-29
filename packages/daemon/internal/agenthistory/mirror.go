@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	// batchEntries and batchBytes are the batch route's bounds: at most 256 entries and a 1 MiB
-	// body per request.
+	// batchEntries and batchBytes bound each batch: at most 256 entries, the batch route's bound
+	// (listenerwire.LegionAgentBatch), and a 1 MiB body. The listener takes a 4 MiB body now; a
+	// listener released before that refused a registry write past 1 MiB, so 1 MiB keeps a batch
+	// within what an older listener takes.
 	batchEntries = 256
 	batchBytes   = 1 << 20
 	// heartbeatEvery is how often the project's answering key is written. The listener hands a
@@ -290,6 +292,10 @@ func (m *Mirror) writeAll(ctx context.Context) registrywrite.Outcome {
 func (m *Mirror) popBatch(replace [][]Entry) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if replace == nil {
+		m.batches = m.batches[1:]
+		return
+	}
 	m.batches = append(replace, m.batches[1:]...)
 }
 
@@ -321,7 +327,7 @@ func (m *Mirror) entriesOf(rows []store.AgentConversation) []Entry {
 	return entries
 }
 
-// batchesOf is the history's entries in batches within the route's bounds, oldest first.
+// batchesOf is the history's entries in batches within batchEntries and batchBytes, oldest first.
 func (m *Mirror) batchesOf(rows []store.AgentConversation) [][]Entry {
 	var batches [][]Entry
 	var batch []Entry
@@ -330,7 +336,7 @@ func (m *Mirror) batchesOf(rows []store.AgentConversation) [][]Entry {
 	for _, entry := range m.entriesOf(rows) {
 		encoded, err := json.Marshal(entry)
 		if err != nil || envelope+len(encoded) > batchBytes {
-			m.cfg.Log.Warn("legion daemon does not write the conversation to the agent registry: its entry exceeds the batch route's 1 MiB", "session", entry.SessionID)
+			m.cfg.Log.Warn("legion daemon does not write the conversation to the agent registry: its entry exceeds a batch's 1 MiB bound", "session", entry.SessionID)
 			continue
 		}
 		grown := size + len(encoded)

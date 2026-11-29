@@ -870,9 +870,9 @@ func DaemonSession(key string) string {
 
 func (c *HTTPClient) actor(key string) actor {
 	if c.session != "" {
-		return actor{Kind: "session", ID: c.session}
+		return sessionActor(c.session)
 	}
-	return actor{Kind: "session", ID: DaemonSession(key)}
+	return sessionActor(DaemonSession(key))
 }
 
 // sessionActor is the actor a write made in an agent's name carries: the agent's own session, as

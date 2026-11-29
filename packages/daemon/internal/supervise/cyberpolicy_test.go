@@ -365,8 +365,8 @@ func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t 
 			if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Abandoned.Session != "" ||
 				after.ProviderErrorRun != before.ProviderErrorRun || after.FailureCause != before.FailureCause || after.State != before.State ||
 				len(after.CyberPolicySessions) != 0 {
-				t.Fatalf("the refused retry left the live claim %s with session %q (%s), abandoned %q, %d provider-error turns and cause %q; want it as it was: %s, %q (%s), nothing abandoned, %d, %q",
-					after.State, after.Session, after.SessionFile, after.Abandoned.Session, after.ProviderErrorRun, after.FailureCause,
+				t.Fatalf("the refused retry left the live claim %s with session %q (%s), abandoned %q, %d provider-error turns, cause %q and %d cyber-policy sessions; want it as it was: %s, %q (%s), nothing abandoned, %d, %q, and no cyber-policy session",
+					after.State, after.Session, after.SessionFile, after.Abandoned.Session, after.ProviderErrorRun, after.FailureCause, len(after.CyberPolicySessions),
 					before.State, before.Session, before.SessionFile, before.ProviderErrorRun, before.FailureCause)
 			}
 			if got := h.records.of("supervise: retrying in a new session"); len(got) != lines {

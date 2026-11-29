@@ -865,7 +865,7 @@ func cutNoticeText(text, ref, what string) string {
 	for i := range text {
 		if runes == AgentQuestionTextLimit {
 			return text[:i] + fmt.Sprintf("\n\n[cut: the %s is %d characters; the first %d are shown, the whole %s is at %s]",
-				what, utf8.RuneCountInString(text), AgentQuestionTextLimit, what, ref)
+				what, AgentQuestionTextLimit+utf8.RuneCountInString(text[i:]), AgentQuestionTextLimit, what, ref)
 		}
 		runes++
 	}
@@ -1207,7 +1207,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
 // An agent-question notice names a question to a stopped agent that the daemon's answer loop
 // passed on, with its account (Notice.Question), the agent's role and why (Reason), once per
-// question (the daemon's PassOn).
+// question.
 // A provider-errors notice names an issue whose role has ended six turns in a row in a provider
 // error: its Role is that role, and its Reason the model and the HTTP status the provider
 // answered, where it answered one, in words built from structured fields alone (supervise's
@@ -1360,10 +1360,9 @@ type ArchitectStall struct {
 
 // AgentDecisionNotice names a person's decision on an ask a stopped agent opened — their answer to
 // it, or their reply that hands it back to the agent — which the daemon's answer loop passed on,
-// with its account (Notice.AgentDecision) and the agent's role, once per decision (the daemon's
-// Decide). It is an architect's notice, sent to the architect that owns the agent's issue while that
-// architect holds its role, and the controller's otherwise, in a controller notice row of the same
-// kind.
+// with its account (Notice.AgentDecision) and the agent's role, once per decision. It is an
+// architect's notice, sent to the architect that owns the agent's issue while that architect holds
+// its role, and the controller's otherwise, in a controller notice row of the same kind.
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 // NoticePerClaim is whether one unpublished controller notice of kind stands per claim — the

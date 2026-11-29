@@ -99,7 +99,10 @@ func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 		t.Fatalf("a scan of a registered session = %t, %v; want nothing recorded", recorded, err)
 	}
 	registered.Source = ConversationRegistered
-	got, _, _ := s.AgentConversation(ctx, "ses-registered")
+	got, ok, err := s.AgentConversation(ctx, "ses-registered")
+	if err != nil || !ok {
+		t.Fatalf("AgentConversation of the registered session = %t, %v; want the row", ok, err)
+	}
 	sameConversation(t, got, registered)
 
 	scanned := testerConversation("ses-scanned", at(3))
@@ -110,7 +113,10 @@ func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 		t.Fatalf("a second scan = %t, %v; want nothing recorded", recorded, err)
 	}
 	scanned.Source = ConversationScanned
-	got, _, _ = s.AgentConversation(ctx, "ses-scanned")
+	got, ok, err = s.AgentConversation(ctx, "ses-scanned")
+	if err != nil || !ok {
+		t.Fatalf("AgentConversation of the scanned session = %t, %v; want the row", ok, err)
+	}
 	sameConversation(t, got, scanned)
 
 	resumed := testerConversation("ses-scanned", at(20))
@@ -118,7 +124,10 @@ func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumed.Source = ConversationRegistered
-	got, _, _ = s.AgentConversation(ctx, "ses-scanned")
+	got, ok, err = s.AgentConversation(ctx, "ses-scanned")
+	if err != nil || !ok {
+		t.Fatalf("AgentConversation of the resumed session = %t, %v; want the row", ok, err)
+	}
 	sameConversation(t, got, resumed)
 }
 

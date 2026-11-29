@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -140,7 +139,7 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 		return Failed
 	}
 	defer response.Body.Close()
-	answer, _ := io.ReadAll(io.LimitReader(response.Body, refusalBodyLimit))
+	answer, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 	status := response.StatusCode
 	cause, malformed := malformedRecord(status, answer)
 	switch {
@@ -150,7 +149,7 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 		if !w.logged404[route] {
 			w.logged404[route] = true
 			w.log.Warn("the Envoy listener answers 404 on "+route+": it predates the Legion agent registry; the daemon tries again each minute",
-				"route", route, "answer", strings.TrimSpace(string(answer)))
+				"route", route, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
 		}
 		return NotFound
 	case malformed && session != "":
@@ -158,16 +157,16 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 			w.loggedMalformed[session] = true
 			w.log.Error("the Envoy listener holds an agent registry entry it cannot decode; the daemon does not send its write again and goes on with the rest of the mirror",
 				"route", route, "path", path, "session", session, "key", "session."+session, "code", listenerwire.CodeMalformedRecord,
-				"count", len(w.loggedMalformed), "cause", cause)
+				"count", len(w.loggedMalformed), "cause", redact.URLCredentials(cause))
 		}
 		return Refused
 	case status == http.StatusBadRequest || status == http.StatusConflict || malformed:
 		w.log.Warn("the Envoy listener refused an agent registry write; it is not sent again", "route", route, "path", path,
-			"status", status, "answer", strings.TrimSpace(string(answer)))
+			"status", status, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
 		return Refused
 	default:
 		w.log.Warn("the Envoy listener failed an agent registry write; trying again", "route", route, "path", path,
-			"status", status, "answer", strings.TrimSpace(string(answer)))
+			"status", status, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
 		return Failed
 	}
 }

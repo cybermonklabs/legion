@@ -1421,7 +1421,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // and the table does not hold could name another session unseen. Every exported method of
 // *HTTPClient is a row of that table, one of the reads below, which send no actor, or one of the
 // answer loop's writes below, which name the stopped agent's own session they are given whatever
-// session the client writes as (replies.go's sessionActor), and which
+// session the client writes as (client.go's sessionActor), and which
 // TestAnAnswerIsPostedAsTheAgentsSession holds to that session; and each name the lists hold is a
 // method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
