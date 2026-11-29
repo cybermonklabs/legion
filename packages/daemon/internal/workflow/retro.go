@@ -64,15 +64,16 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 	return fmt.Sprintf("%s:retros-ended:%s", LingerEventID(root, generation), ended.UTC().Format(time.RFC3339Nano))
 }
 
-// retroAgentRole is the role whose agent does issue's retro after its close: the one place that
-// chooses it, so the close, the start and the claim the close keeps all name the same agent. It is
-// the role that works the retro phase (phase.RoleFor), the implementer.
-func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
+// RetroAgentRole is the role whose agent does an issue's retro after its close: the one place that
+// chooses it, so the close, the start, the claim the close keeps and a cancelled release's resume
+// of that agent (the daemon's releaseResume) all name the same role. It is the role that works the
+// retro phase (phase.RoleFor), the implementer.
+func RetroAgentRole() claim.Role {
 	return phase.RoleFor(phase.Retro)
 }
 
 // retroAgent is the claim token of the agent of the retro of w, the walk of stood's run
-// (retroStood), whose role is role (retroAgentRole): the agent of the retro's place on the walk
+// (retroStood), whose role is role (RetroAgentRole): the agent of the retro's place on the walk
 // (stepToken), the one rule a start of the retro inside the workflow takes too (placeToken). On a
 // walk with plan rows that is the agent of the task's last implementation step (Walk.stepAt), so a
 // key's agent that ran that step does the retro in the claim it ran it in; a walk with no plan rows
@@ -100,7 +101,7 @@ const (
 )
 
 // retroClosePlan is what a close does for the retro of the issue's run: kind, the run (its
-// generation), the role and the claim token of the retro's agent (retroAgentRole), the phase
+// generation), the role and the claim token of the retro's agent (RetroAgentRole), the phase
 // entry of a retro running at the close (0 for every other kind), and when the retro's step row
 // started, for a retro already running or queued (the bound counts from it).
 type retroClosePlan struct {
@@ -142,7 +143,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if newest.RetroHad() && (newest.Generation != issue.Generation || issue.Phase != phase.Retro) {
 		return retroClosePlan{}, nil
 	}
-	role := e.retroAgentRole(issue)
+	role := RetroAgentRole()
 	stood := retroStood(issue, newest.Generation)
 	w, err := e.walk(ctx, tx, stood)
 	if err != nil {
@@ -560,7 +561,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
 	if ended.Agent != "" && !checks {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: e.retroAgentRole(issue),
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: RetroAgentRole(),
 			Claim: ended.Agent, Generation: issue.Generation, Reason: reason}); err != nil {
 			return err
 		}

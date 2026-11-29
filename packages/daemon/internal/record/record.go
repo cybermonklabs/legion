@@ -3497,13 +3497,13 @@ type Store interface {
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 	// StartsWaitingForPod is, for each issue of project, the start rows that wait for the issue's
-	// pod (pods.WaitingStart: its last error begins with pods.StartWaitsForPodPrefix, which the
-	// outbox writes where the pod lacks the slot of the start's claim or the role of its step, where
-	// the start re-roles its claim in a slot whose launcher was built before the credential wait, and
-	// where the pod refused the launch of the start's claim), each with its role and the claim it
-	// names, one for each row and in the order of the rows (StartClaims makes them distinct).
-	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string,
-	) (map[string][]pods.WaitingStart, error)
+	// pod (its last error begins with pods.StartWaitsForPodPrefix, which the outbox writes where
+	// the pod lacks the slot of the start's claim or the role of its step, where the start re-roles
+	// its claim in a slot whose launcher was built before the credential wait, and where the pod
+	// refused the launch of the start's claim), each as the claim it reaches with the role of its
+	// step (WaitingClaim), each claim once and in the order of their rows, with the moment its
+	// oldest such row was queued (StartClaimsOf). Issue "" is every issue of project.
+	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingClaim, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -198,12 +200,13 @@ func TestTheWayBackTakesTheClaimOffEachRowTheReleaseBeforeDecodes(t *testing.T) 
 }
 
 // A start a refused launch queues names the pod whose refusal queued it
-// (record.SuperviseRequest.RefusedPod), and a start an earlier build of this release queued could
-// name a session to leave, `leaveSession`, a key no build writes now: keys the release before does
-// not know and decodes strictly, so such a start left queued at a rollback would fail its decode at
-// every attempt. The way back the migration's header gives takes each key off each queued supervise
-// row, as it takes `claim`, and keeps every other key, which the raw payload shows (keptAllBut): the
-// release before then decodes the row, and this release still decodes it after the roll forward.
+// (record.SuperviseRequest.RefusedPod), and a start the release that added the migration queued
+// can name the session to leave, `leaveSession`, a key that release writes and this release does
+// not: keys the release before does not know and decodes strictly, so such a start left queued at a
+// rollback would fail its decode at every attempt. The way back the migration's header gives takes
+// each key off each queued supervise row, as it takes `claim`, and keeps every other key, which the
+// raw payload shows (keptAllBut): the release before then decodes the row, and this release still
+// decodes it after the roll forward.
 func TestTheWayBackTakesTheRefusedPodAndTheSessionToLeaveOffAQueuedStart(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"refusedPod", "leaveSession"} {
@@ -270,13 +273,19 @@ func TestTheWayBackTakesTheOneAgentMarkOffAQueuedReview(t *testing.T) {
 // A retro after a close is its agent's: the claim of the retro's place on the run's walk
 // (workflow's retroAgent), the agent of the task's last implementation step, which can be a key's
 // agent whose token ends in another name than the implementer's. The release before runs the
-// retro after a close too, and starts it only on the implementer's own token of its issue, which
-// it compares with run_retros.agent, so a retro left open with a key's agent would never start
-// under it and would end at its bound with no rating. The way back the migration's header gives
-// names each open retro after a close whose agent's name is not the implementer's by the
+// retro after a close too, and a start of the retro still queued reaches only the implementer's
+// own token of its issue there, which it compares with run_retros.agent, so a retro left open with
+// a key's agent and its start still queued would never start under it and would end at its bound
+// with no rating. The way back the migration's header gives names each such retro by the
 // implementer's own token of its issue: key a's agent named planner, a role of the deployment
-// whose name holds a dash, and one whose name only ends in the implementer's. A retro already the
-// implementer's own, and an ended retro of a key's agent, keep their agent.
+// whose name holds a dash, and one whose name only ends in the implementer's, each with the close's
+// start of the retro queued (a supervise start that carries the run as `retroRun`). A retro
+// already the implementer's own, and an ended retro of a key's agent, keep their agent. So does an
+// open retro whose start ran, which the outbox deleted once it delivered it: the key's claim holds
+// the retro's task, the release before starts no other, and it takes that claim's report only
+// while run_retros.agent names the claim. A queued start of the issue that carries no run, as a
+// production check's look does, and a queued start of the retro of another run, leave that agent
+// too.
 func TestTheWayBackGivesEachOpenRetroAfterACloseToTheImplementersOwnToken(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -284,16 +293,23 @@ func TestTheWayBackGivesEachOpenRetroAfterACloseToTheImplementersOwnToken(t *tes
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	const look = `{"op":"start","tree":"%[1]s","role":"tester","generation":1,"checkLook":1,"checkOpenedAt":"2026-11-28T10:00:00Z","task":"Production check."}`
 	retros := []struct {
 		issue, agent string
 		ended        bool
-		want         string
+		// queued is the start of the issue the outbox still holds, "" for none: the close's start
+		// of the retro of run 1, the run every retro here is of, or another start.
+		queued string
+		want   string
 	}{
-		{"LEGION-208", "legion-legion-legion-208-planner", false, "legion-legion-legion-208-implementer"},
-		{"LEGION-209", "legion-legion-legion-209-security-reviewer", false, "legion-legion-legion-209-implementer"},
-		{"LEGION-210", "legion-legion-legion-210-fast-implementer", false, "legion-legion-legion-210-implementer"},
-		{"LEGION-211", "legion-legion-legion-211-implementer", false, "legion-legion-legion-211-implementer"},
-		{"LEGION-212", "legion-legion-legion-212-planner", true, "legion-legion-legion-212-planner"},
+		{"LEGION-208", "legion-legion-legion-208-planner", false, retroStartOf(t, "LEGION-208", "legion-legion-legion-208-planner", 1), "legion-legion-legion-208-implementer"},
+		{"LEGION-209", "legion-legion-legion-209-security-reviewer", false, retroStartOf(t, "LEGION-209", "legion-legion-legion-209-security-reviewer", 1), "legion-legion-legion-209-implementer"},
+		{"LEGION-210", "legion-legion-legion-210-fast-implementer", false, retroStartOf(t, "LEGION-210", "legion-legion-legion-210-fast-implementer", 1), "legion-legion-legion-210-implementer"},
+		{"LEGION-211", "legion-legion-legion-211-implementer", false, retroStartOf(t, "LEGION-211", "legion-legion-legion-211-implementer", 1), "legion-legion-legion-211-implementer"},
+		{"LEGION-212", "legion-legion-legion-212-planner", true, "", "legion-legion-legion-212-planner"},
+		{"LEGION-213", "legion-legion-legion-213-planner", false, "", "legion-legion-legion-213-planner"},
+		{"LEGION-214", "legion-legion-legion-214-planner", false, fmt.Sprintf(look, "LEGION-214"), "legion-legion-legion-214-planner"},
+		{"LEGION-215", "legion-legion-legion-215-planner", false, retroStartOf(t, "LEGION-215", "legion-legion-legion-215-planner", 2), "legion-legion-legion-215-planner"},
 	}
 	for _, retro := range retros {
 		if _, err := st.Pool().Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent,
@@ -302,6 +318,13 @@ func TestTheWayBackGivesEachOpenRetroAfterACloseToTheImplementersOwnToken(t *tes
 				case when $3 then now() end, case when $3 then 'stopped' else '' end, case when $3 then 'bound' else '' end)`,
 			retro.issue, retro.agent, retro.ended); err != nil {
 			t.Fatalf("seed the retro after the close of %s by %s: %v", retro.issue, retro.agent, err)
+		}
+		if retro.queued == "" {
+			continue
+		}
+		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ('supervise', $1, $2, 0, now(), '', '')`, retro.issue, retro.queued); err != nil {
+			t.Fatalf("queue the start %s of %s: %v", retro.queued, retro.issue, err)
 		}
 	}
 
@@ -315,8 +338,22 @@ func TestTheWayBackGivesEachOpenRetroAfterACloseToTheImplementersOwnToken(t *tes
 			t.Fatalf("read the agent of %s's retro after the way back: %v", retro.issue, err)
 		}
 		if agent != retro.want {
-			t.Fatalf("the retro after the close of %s (ended %t) held by %s is %s's after the way back, want %s's",
-				retro.issue, retro.ended, retro.agent, agent, retro.want)
+			t.Fatalf("the retro after the close of %s (ended %t, start queued %q) held by %s is %s's after the way back, want %s's",
+				retro.issue, retro.ended, retro.queued, retro.agent, agent, retro.want)
 		}
 	}
+}
+
+// retroStartOf is the payload of the close's start of the retro of run on issue, by agent, as the
+// workflow's openRetroAfterClose queues it: a start of the retro's role, the implementer, that names
+// the agent's claim and carries the run (record.SuperviseRequest.RetroRun). It is encoded by the
+// record's own row (record.NewOutboxRow), so the way back reads the keys the daemon writes.
+func retroStartOf(t *testing.T, issue, agent string, run uint64) string {
+	t.Helper()
+	row, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Claim: claim.Token(agent),
+		Generation: 1, RetroRun: run, Task: "Continue closed. Issue: " + issue + ". Phase: retro."}, time.Now())
+	if err != nil {
+		t.Fatalf("the start of the retro of run %d on %s by %s: %v", run, issue, agent, err)
+	}
+	return string(row.Payload)
 }

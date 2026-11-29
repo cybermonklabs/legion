@@ -658,8 +658,8 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, sp
 // (runtime.SlotRole): an ActsAs that gives the claim a role gives it for every role read here. A
 // failed ask, a failed read of the Secret, or a failed read of the plan of a role the slot held, is
 // an error the launch retries, never a slot read as starting another App: that answer holds the
-// launch for the pod's update round (runtime.AwaitsPodUpdate), which a read that failed for a
-// moment must not cost.
+// launch for the pod's update round (runtime.PodRefusal), which a read that failed for a moment
+// must not cost.
 func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, spec runtime.SpawnSpec) (bool, error) {
 	slotRole, err := runtime.SlotRoles(ctx, r.actsAs, spec.Claim)
 	if err != nil {

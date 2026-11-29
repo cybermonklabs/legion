@@ -390,7 +390,8 @@ Dispatch read them, delete the files, then install every App from
 - **Agent Sandbox.** The daemon refuses to boot unless the CRD `sandboxes.agents.x-k8s.io` serves
   the version it speaks and the Deployment `agent-sandbox-system/agent-sandbox-controller` has an
   available replica. The refusal names every missing piece.
-- **gVisor.** Every pod runs with `runtimeClassName: gvisor`.
+- **gVisor.** Every pod runs with `runtimeClassName: gvisor`, except a microVM pod
+  (`runtime.kubernetes.sandbox.microvm`), which runs under the `microvm` RuntimeClass.
 - **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
   selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
   with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
@@ -773,13 +774,11 @@ What each part is for:
   its session, and the relaunched controller hears the new list.
   Under the tmux runtime, and under `legion controller start`, the next start of the controller
   takes it: its prompt, its subscriptions and the read of each entry's newest run at its start.
-  The loader refuses, naming the key and the entry's place in the list, and the entry only where
-  it has an entry's shape (each part written as above, and no run of 8 hex digits and no run of
-  10 letters and digits that holds a digit, either read in any case, so a token pasted as an entry
-  is named by its place alone): an entry of another shape; an `@` with no event, or an empty event;
-  a name that is not one of GitHub's trigger events, compared with case; an event an entry names
-  twice; and one workflow in two entries, the owner and the repository compared without case and
-  the file with it.
+  The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
+  It compares event and workflow file names with case, and owner and repository names without case.
+  The refusal gives the key and the entry's place in the list.
+  It includes the entry itself only if its parts have the shapes above and it contains no token-shaped run.
+  A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case.
   `legion config check` prints the project's entries, each with its events, and prints no such
   line for a project that names none.
   A daemon that predates the key refuses it at boot, as it does any key it does not know.
@@ -1419,7 +1418,9 @@ same model access as the workers and a volume of its own, which its Sandbox owns
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
 default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
-daemon stops no live controller for its age. You start nothing, and
+daemon's retry of a failed or retired controller also starts a fresh session when a name of the
+recorded session is held for another claim, or for none. The daemon stops no live controller for
+its age. You start nothing, and
 `legion controller start` against this daemon is refused: one controller runs per project. Nobody
 types into the pod: reach the controller through Dispatch (a message to its session on the Agents
 page, a reply to an ask it opened, a mention) and read its session with
@@ -1434,8 +1435,10 @@ and restart the daemon: at boot it stops its own controller's claim and releases
 the volume its Sandbox owned, and retires the claim with the session it recorded; you then start
 the controller on your machine as below.
 Switching to `controller: daemon` again relaunches the retired claim after the keeper's first
-one-minute wait, on fresh budgets and on the session it recorded, which the session database
-keeps: the controller comes back on its old conversation, in a pod with a new, empty volume.
+one-minute wait, on fresh budgets, in a pod with a new, empty volume: it resumes the session it
+recorded, which the session database keeps, unless that session is older than
+`controller_session_max_age_hours` or a name of it is held for another claim or for none, when it
+starts a fresh one (above).
 
 A daemon built before LEGION-592 cannot run against a database a `controller: daemon` daemon used:
 it lists the controller's claim as an issue keyed `""`, which every agent's plugin refuses. So to
@@ -1556,10 +1559,13 @@ Closing the terminal leaves the project without one, and the daemon logs
    conflicting head, which raises `pass` and no pair, or where the issue was already in flight at
    the upgrade. A hook of `hooks:` counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
-   pod keeps the image it started with until it is replaced. An issue pod on another image has
-   drifted, so an update round asks each of its agents to push its work and answer, and the daemon
-   replaces the pod once each has answered, or at the round's bound (`pod_update_grace_minutes`);
-   each agent then comes back on the new pod in its own session. The controller's pod, which no
+   pod keeps the image it started with until it is replaced. A new image opens no update round and
+   replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps
+   it. The issue's next pod, made after the pod's idle release or after an update round opened for
+   another reason replaced it, runs the new image, and each agent comes back on it in its own
+   session. A release whose daemon can no longer serve an older pod raises the floor, and the round
+   that the floor opens replaces each pod below it (`docs/kubernetes.md` in the repository,
+   "Pinning a release that drops what a running pod still uses"). The controller's pod, which no
    round covers, takes the new image at its next launch. At a release that moves the daemon API
    contract, the daemon moves its own controller (`controller: daemon`) for you where it knows a
    plugin pair to install: it relaunches the controller at once onto the release's plugins, and
@@ -1586,9 +1592,9 @@ Closing the terminal leaves the project without one, and the daemon logs
    again in the pod that is still there, with the workspace as the issue's roles left it: no idle
    rule releases an issue pod while an operator's suspension holds one of its claims and no other
    claim is live, and an update round replaces it only after the operator's resume. Where another
-   claim of the issue stayed live and the pod went idle, the idle release replaced the pod before
-   the resume, and the next pod gets back only what the release saved, the unpushed commits, the
-   working-copy change and the bookmarks on them (all of the workspace on a kept volume). Let the
+   claim of the issue stayed live and the pod went idle with no unpushed work, the idle release
+   deleted the pod before the resume, and the next pod provisions the workspace afresh from the
+   issue's branch (or finds its kept volume as it was under `keep_volume: true`). Let the
    agent push before you suspend it.
 
    **An operator's suspension holds until the operator resumes the agent.** The daemon keeps every
@@ -1596,7 +1602,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    that left the workflow and is set back to `todo` gets its own architect and the agent of its
    first step back, on their kept sessions, at its next first phase start, and each other agent at
    the start of its step. A claim whose session supervise's `forgetSession` has dropped comes back
-   in a new session instead. Besides an operator's suspension, a project pause
+   in a new session instead. Besides an operator's or controller's suspension, boot's session-name
+   conflict check, `fresh_session`, a project pause
    (`legion project pause`), the stop of a task (an owner's `stop_task`, or the daemon's for a
    failed step no step takes back), which suspends the claim of the task's running step and keeps
    its session, a root agent's report of its own exit and the release of an idle
