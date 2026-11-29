@@ -946,17 +946,17 @@ export class BrokerTokenClient {
       typeof request === "object" &&
       request !== null &&
       "state" in request &&
-      typeof request.state === "string"
+      typeof request["state"] === "string"
         ? {
-            state: request.state,
-            ...("code" in request && typeof request.code === "string"
-              ? { code: request.code }
+            state: request["state"],
+            ...("code" in request && typeof request["code"] === "string"
+              ? { code: request["code"] }
               : {}),
-            ...("expires_at" in request && typeof request.expires_at === "string"
-              ? { expiresAt: request.expires_at }
+            ...("expires_at" in request && typeof request["expires_at"] === "string"
+              ? { expiresAt: request["expires_at"] }
               : {}),
-            ...("verification_uri" in request && typeof request.verification_uri === "string"
-              ? { verificationUri: request.verification_uri }
+            ...("verification_uri" in request && typeof request["verification_uri"] === "string"
+              ? { verificationUri: request["verification_uri"] }
               : {}),
           }
         : null;
