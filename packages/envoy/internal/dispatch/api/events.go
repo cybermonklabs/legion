@@ -677,38 +677,15 @@ func (s *server) attachPostMarks(ctx context.Context, pool *store.Pool, events [
 }
 
 // readPostMarks reads the marks of each post of ids that is edited or deleted, in one statement
-// over the table of each kind that has an id to read: the table refs names for the kind, which
-// owns the map of an item kind to its storage (refs.ItemKind.ItemTable), as postHistoryOwner
-// reads it, with whether a comment's stored anchor quote is empty (postMarks.quoteCleared). Each
-// id is matched as text, through the comments_id_text and messages_id_text indexes, so a payload
-// id that is not a uuid cannot fail the read, as it would under a cast of the parameter. Each row
-// names the kind it came from, which the id alone does not say.
+// (postMarksStatement), with whether a comment's stored anchor quote is empty
+// (postMarks.quoteCleared). Each row names the kind it came from, which the id alone does not say.
 func (s *server) readPostMarks(ctx context.Context, pool *store.Pool, ids map[refs.ItemKind][]string) (map[postKey]postMarks, error) {
 	marks := map[postKey]postMarks{}
-	// One select per kind that has an id to read, in a fixed order rather than a map's, each
-	// with the parameter its ids are passed as.
-	selects, arguments := []string{}, []any{}
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage} {
-		if len(ids[kind]) == 0 {
-			continue
-		}
-		items, _, err := kind.ItemTable()
-		if err != nil {
-			return nil, err
-		}
-		quoteCleared := "false"
-		if kind == refs.ItemComment {
-			quoteCleared = "coalesce(anchor->>'quote' = '', false)"
-		}
-		arguments = append(arguments, ids[kind])
-		selects = append(selects, fmt.Sprintf(`
-		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from %s
-		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, items, len(arguments)))
+	statement, arguments, err := postMarksStatement(ids)
+	if err != nil || statement == "" {
+		return marks, err
 	}
-	if len(selects) == 0 {
-		return marks, nil
-	}
-	rows, err := pool.Query(ctx, strings.Join(selects, "\n\t\tunion all"), arguments...)
+	rows, err := pool.Query(ctx, statement, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read the corrected posts of an event page: %w", err)
 	}
@@ -734,6 +711,39 @@ func (s *server) readPostMarks(ctx context.Context, pool *store.Pool, ids map[re
 		return nil, fmt.Errorf("read the corrected posts of an event page: %w", err)
 	}
 	return marks, nil
+}
+
+// postMarksStatement is readPostMarks' statement and its arguments: one select over the table of
+// each kind that has an id to read, the table refs names for the kind, which owns the map of an
+// item kind to its storage (refs.ItemKind.ItemTable), as postHistoryOwner reads it. Each id is
+// matched by the uuid column itself, through the table's primary key, bound as the canonical uuids
+// among ids (refs.CanonicalUUIDs), so a payload id that is not a uuid is left out rather than
+// failing the read, as it would under a cast of the whole parameter: compared as text, the
+// column's cast calls uuid_out, which is not leakproof, so under row security no index served it
+// (form F1, plan D6). No id to read is no statement, "".
+func postMarksStatement(ids map[refs.ItemKind][]string) (string, []any, error) {
+	// One select per kind that has an id to read, in a fixed order rather than a map's, each
+	// with the parameter its ids are passed as.
+	selects, arguments := []string{}, []any{}
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage} {
+		posts := refs.CanonicalUUIDs(ids[kind])
+		if len(posts) == 0 {
+			continue
+		}
+		items, _, err := kind.ItemTable()
+		if err != nil {
+			return "", nil, err
+		}
+		quoteCleared := "false"
+		if kind == refs.ItemComment {
+			quoteCleared = "coalesce(anchor->>'quote' = '', false)"
+		}
+		arguments = append(arguments, posts)
+		selects = append(selects, fmt.Sprintf(`
+		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from %s
+		where id = any($%d::text[]::uuid[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, items, len(arguments)))
+	}
+	return strings.Join(selects, "\n\t\tunion all"), arguments, nil
 }
 
 // decodedAskEventPayload is the ask payload that needs read-time fields added before it is written
@@ -877,6 +887,8 @@ func normalizeAnsweredSelected(raw json.RawMessage, payload map[string]any) erro
 // payload that names one, the same live lookup ask_rows.go's scanAskRow does for a read: an
 // anchored ask's quoted document, or an approval request's document, both resolved by their
 // current slug and primary flag rather than a value frozen at write time.
+//
+// It reads askDocumentArtifactsQuery for the canonical uuids among the payloads' ids.
 func (s *server) attachAskDocumentArtifacts(ctx context.Context, pool *store.Pool, eventPayloads []decodedAskEventPayload) error {
 	payloads := map[string][]decodedAskEventPayload{}
 	for _, eventPayload := range eventPayloads {
@@ -902,14 +914,7 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, pool *store.Poo
 	for askID := range payloads {
 		askIDs = append(askIDs, askID)
 	}
-	rows, err := pool.Query(ctx, `
-		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
-			pa.project_key, pa.slug, pa.name, pa.is_primary
-		from asks a
-		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
-		left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid
-		where a.id::text = any($1)
-	`, askIDs)
+	rows, err := pool.Query(ctx, askDocumentArtifactsQuery, refs.CanonicalUUIDs(askIDs))
 	if err != nil {
 		return err
 	}
@@ -952,6 +957,25 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, pool *store.Poo
 	}
 	return nil
 }
+
+// askDocumentArtifactsQuery is attachAskDocumentArtifacts' read of the asks $1 names and the
+// documents their anchor and approval name. The asks are read by their uuid column itself, bound as
+// canonical uuids, through asks' primary key, and the two documents' ids are read out of each ask's
+// jsonb in a sub-select run with offset 0, so each join to artifacts compares its primary key with
+// a plain column: under row security a cast of the ask's id to text, or a join condition that reads
+// another table's jsonb, is held to be leaky, and the request role read asks and artifacts whole
+// (form F1, plan D6).
+var askDocumentArtifactsQuery = `
+	select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
+		pa.project_key, pa.slug, pa.name, pa.is_primary
+	from (
+		select a.id, ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + ` as anchor_artifact,
+		       (a.approval->>'artifact_id')::uuid as approval_artifact
+		from asks a where a.id = any($1::text[]::uuid[])
+		offset 0
+	) a
+	left join artifacts aa on aa.id = a.anchor_artifact
+	left join artifacts pa on pa.id = a.approval_artifact`
 
 func parseNonNegativeInt(raw, field string) (int64, error) {
 	if strings.TrimSpace(raw) == "" {

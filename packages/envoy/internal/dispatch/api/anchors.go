@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // resolveAnchor returns the anchor, its document's name, and the version the anchor snapshot
@@ -99,11 +100,7 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 // key, and the only update an artifact row takes, its event sequence, moves nothing read here.
 func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
-		return docs.ScanArtifact(tx.QueryRow(ctx, `
-			select `+docs.ArtifactColumns+`
-			from artifacts
-			where issue_key = $1 and (id::text = $2 or slug = $2)
-		`, *owner.IssueKey, artifactRef))
+		return docs.ScanArtifact(tx.QueryRow(ctx, issueAnchorArtifactQuery, *owner.IssueKey, artifactRef))
 	}
 	if owner.ArtifactID == nil {
 		return model.Artifact{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
@@ -121,6 +118,15 @@ func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	}
 	return artifact, nil
 }
+
+// issueAnchorArtifactQuery is loadAnchorArtifact's read of the document of issue $1 that the anchor
+// names as $2: matched by its uuid column itself against $2 read as a canonical uuid, or by its
+// slug. Compared as text, the uuid's cast calls uuid_out, which is not leakproof, so under row
+// security that test could not be made as the index is read (form F1, plan D6).
+var issueAnchorArtifactQuery = `
+	select ` + docs.ArtifactColumns + `
+	from artifacts
+	where issue_key = $1 and (id = ` + store.CanonicalUUID(`$2`) + ` or slug = $2)`
 
 // anchorBlock is where anchor's block stands in its document, for the single-record comment and
 // ask reads: no position for no anchor, an anchor naming no block, or a block the live document no
