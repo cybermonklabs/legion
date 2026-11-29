@@ -447,23 +447,41 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 // checkout that a stop or a bound cut short is finished by the next. The issue's own branch is
 // refused: its working copy is Provision's.
 //
-// Under the clone's lock across processes (CloneLock), which the daemon's store lock takes too, it
-// runs only what belongs to the shared clone: for a new working copy the fetch and the workspace's
-// registration with no files (createWorkspace), for one that is there the restore of its git
-// worktree entry where a prune deleted it (restoreGitWorktree) and CheckedOut, which reads with
-// --ignore-working-copy, and for both the lock of its git worktree entry. None of them waits for
-// the working copy's own lock, which jj holds while a command writes the working copy (the add
-// takes it only of the working copy it makes, which no other process can hold yet): a checkout of
-// the same working copy that another adoption started holds it for as long as CheckoutTimeout, and
-// a provision that waited for it with the clone's lock held would keep every other provision of the
-// clone waiting as long. So the clone's lock is let go before update-stale and the checkout, the
-// two commands that can wait for that lock.
+// Two provisions of one working copy take turns on its own lock (lockTaskCopy), which a provision
+// takes first, before any jj or git command on the working copy and before the clone's lock, and
+// holds to its return, through the checkout. A checkout holds jj's lock of the working copy for as
+// long as CheckoutTimeout, and every jj command that may snapshot a working copy takes jj's git
+// import and export lock, one lock of the whole clone, before it waits for that working copy's lock
+// (workspace_helper_with_stats and recover_stale_working_copy in cli/src/cli_util.rs of the jj the
+// worker image pins). A second provision whose update-stale ran during another's checkout would
+// hold that lock of the clone for as long as the checkout ran, and every jj command of the clone
+// that writes a working copy would wait behind it: another provision's workspace add, which holds
+// the clone's lock while it waits, and each role's commands in the issue's working copy. So a second
+// provision waits on the working copy's own lock, holding no other lock and running no command.
 //
-// ctx bounds the wait for the clone's lock (CloneLocker.LockContext), which ends with ctx and is
-// then refused with ctx's reason, and every command up to the checkout, update-stale among them.
-// The checkout runs under checkout instead, for CheckoutTimeout: a whole checkout of a large
-// repository outlives the bound of the steps before it (CheckoutTimeout says how long one took),
-// so the caller names a context that ends with its own life, not with that bound.
+// Under that lock, a working copy that is there is brought up to date (update-stale) before the
+// clone's lock is taken: update-stale still waits for jj's lock of the working copy while a jj
+// command of the task's own role holds it, and a provision that waited so with the clone's lock
+// held would keep every other provision and removal of the clone waiting as long. Then, under the
+// clone's lock across processes (CloneLock), which the daemon's store lock takes too, it runs what
+// belongs to the shared clone: for a new working copy the fetch and the workspace's registration
+// with no files (createWorkspace); for one that is there the restore of its git worktree entry where
+// a prune deleted it (restoreGitWorktree) and CheckedOut, which reads with --ignore-working-copy;
+// and for both the lock of its git worktree entry. The restore runs after update-stale, as
+// Provision's does: it writes git's HEAD at the first parent of the working-copy commit the view
+// records, and an update-stale after it reads that HEAD as a checkout made in git, which leaves @ a
+// new commit over that HEAD, beside the commit that holds the task's work, where another workspace
+// moved that commit onto a new parent. This order leaves that case to the next jj command in the
+// working copy: jj's view keeps the working copy's git head of before the move, which the restored
+// HEAD differs from. The clone's lock is let go before the checkout, which writes the working copy
+// alone.
+//
+// ctx bounds the wait for the working copy's lock and the wait for the clone's lock
+// (CloneLocker.LockContext), each of which ends with ctx and is then refused with ctx's reason, and
+// every command up to the checkout, update-stale among them. The checkout runs under checkout
+// instead, for CheckoutTimeout: a whole checkout of a large repository outlives the bound of the
+// steps before it (CheckoutTimeout says how long one took), so the caller names a context that ends
+// with its own life, not with that bound.
 func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
@@ -488,6 +506,24 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
 
+	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer unlockCopy()
+	exists, err := pathExists(task.Dir)
+	if err != nil {
+		return Workspace{}, err
+	}
+	// update-stale can wait for jj's lock of the working copy, held by a jj command of the task's
+	// role, so it runs before the clone's lock is taken, and before the restore of the git worktree
+	// entry, as Provision runs it.
+	if exists {
+		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
+			return Workspace{}, err
+		}
+	}
+
 	// A wait for the lock is told before it begins, so the log says why a provision stands still.
 	lock := CloneLock(task.Clone)
 	if !lock.TryLock() {
@@ -498,10 +534,6 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	store := &storeLock{locker: lock, held: true}
 	defer store.unlock()
-	exists, err := pathExists(task.Dir)
-	if err != nil {
-		return Workspace{}, err
-	}
 	unfinished := !exists
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
@@ -525,14 +557,9 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	if err := lockGitWorktree(task.Clone, task.Dir); err != nil {
 		return Workspace{}, err
 	}
-	// Every command from here takes the working copy's own lock, which another adoption's checkout
-	// of it can hold for CheckoutTimeout, so none runs under the clone's.
+	// The checkout writes the working copy alone, and holds jj's lock of it for as long as
+	// CheckoutTimeout, so it runs with the clone's lock let go and the working copy's own held.
 	store.unlock()
-	if exists {
-		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
-			return Workspace{}, err
-		}
-	}
 	if unfinished {
 		if _, err := runCheckedInWithin(checkout, run, task, CheckoutTimeout, []string{"jj", "sparse", "reset"}); err != nil {
 			return Workspace{}, fmt.Errorf("check out workspace %s: %w", task.Dir, err)

@@ -265,16 +265,67 @@ func TestTaskDirIsBesideTheIssuesWorkspace(t *testing.T) {
 	}
 }
 
-// The variables TestHelperProvision reads: which of the two processes it is, and what it works on.
-// Each begins LEGION_TEST_, which the package's TestMain leaves to a child (fixtureenv.Guard).
+// The variables TestHelperProvision reads: its role, the name it logs under, and what it works on,
+// and whether its checkout holds the working copy's lock until the release. Each begins
+// LEGION_TEST_, which the package's TestMain leaves to a child (fixtureenv.Guard).
 const (
-	helperRoleEnv    = "LEGION_TEST_TASK_COPY_ROLE"
-	helperHomeEnv    = "LEGION_TEST_TASK_COPY_HOME"
-	helperLogEnv     = "LEGION_TEST_TASK_COPY_LOG"
-	helperReleaseEnv = "LEGION_TEST_TASK_COPY_RELEASE"
-	helperIssueEnv   = "LEGION_TEST_TASK_COPY_ISSUE"
-	helperBranchEnv  = "LEGION_TEST_TASK_COPY_BRANCH"
+	helperRoleEnv         = "LEGION_TEST_TASK_COPY_ROLE"
+	helperWhoEnv          = "LEGION_TEST_TASK_COPY_WHO"
+	helperHomeEnv         = "LEGION_TEST_TASK_COPY_HOME"
+	helperLogEnv          = "LEGION_TEST_TASK_COPY_LOG"
+	helperReleaseEnv      = "LEGION_TEST_TASK_COPY_RELEASE"
+	helperIssueEnv        = "LEGION_TEST_TASK_COPY_ISSUE"
+	helperBranchEnv       = "LEGION_TEST_TASK_COPY_BRANCH"
+	helperHoldCheckoutEnv = "LEGION_TEST_TASK_COPY_HOLD_CHECKOUT"
 )
+
+// helperRun is what the processes of one row share: the log each of them, each git and jj wrapper
+// of theirs and the test write their lines to, the file whose presence lets a holder go, and the
+// issue's working copy they work beside.
+type helperRun struct{ log, release, issue string }
+
+// newHelperRun is a helperRun in a scratch directory of t's own, for the issue whose working copy is
+// issue. A failure on the way still writes the release, so no holder outlives the row.
+func newHelperRun(t *testing.T, issue string) helperRun {
+	t.Helper()
+	scratch := t.TempDir()
+	h := helperRun{log: filepath.Join(scratch, "log"), release: filepath.Join(scratch, "release"), issue: issue}
+	t.Cleanup(func() { _ = os.WriteFile(h.release, nil, 0o600) })
+	return h
+}
+
+// start starts TestHelperProvision as a child process in role, logging as who, on branch, with env
+// added to its environment.
+func (h helperRun) start(t *testing.T, role, who, branch string, env ...string) *exec.Cmd {
+	t.Helper()
+	command := exec.Command(os.Args[0], "-test.run=^TestHelperProvision$", "-test.count=1")
+	command.Env = append(os.Environ(), helperRoleEnv+"="+role, helperWhoEnv+"="+who, helperHomeEnv+"="+os.Getenv("HOME"), helperLogEnv+"="+h.log,
+		helperReleaseEnv+"="+h.release, helperIssueEnv+"="+h.issue, helperBranchEnv+"="+branch)
+	command.Env = append(command.Env, env...)
+	command.Stdout, command.Stderr = os.Stdout, os.Stderr
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return command
+}
+
+// lines is what the row's log holds so far, a line for each line written.
+func (h helperRun) lines(t *testing.T) []string {
+	t.Helper()
+	written, err := os.ReadFile(h.log)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return OutputLines(string(written))
+}
+
+// letGo writes the release, on which every holder of the row lets its lock go.
+func (h helperRun) letGo(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(h.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // Two processes that add a working copy to one clone take turns: a process that holds the clone's
 // lock (CloneLock), as a pane's shim or the daemon does for the length of what it adds, keeps a
@@ -296,27 +347,11 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 		t.Fatalf("Provision: %v", err)
 	}
 	pushRemoteBranch(t, run.remote, "legion/WIDGETS-42.d", "d.txt")
-	scratch := t.TempDir()
-	log, release := filepath.Join(scratch, "log"), filepath.Join(scratch, "release")
-	helper := func(role string) *exec.Cmd {
-		command := exec.Command(os.Args[0], "-test.run=^TestHelperProvision$", "-test.count=1")
-		command.Env = append(os.Environ(), helperRoleEnv+"="+role, helperHomeEnv+"="+os.Getenv("HOME"), helperLogEnv+"="+log,
-			helperReleaseEnv+"="+release, helperIssueEnv+"="+issue.Dir, helperBranchEnv+"=legion/WIDGETS-42.d")
-		command.Stdout, command.Stderr = os.Stdout, os.Stderr
-		return command
-	}
-
-	// A failure on the way still lets the holder go, so neither process outlives the row.
-	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
-	first := helper("hold")
-	if err := first.Start(); err != nil {
-		t.Fatal(err)
-	}
+	h := newHelperRun(t, issue.Dir)
+	log, release := h.log, h.release
+	first := h.start(t, "hold", "first", "legion/WIDGETS-42.d")
 	waitForLog(t, log, "the first holding the lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
-	second := helper("provision")
-	if err := second.Start(); err != nil {
-		t.Fatal(err)
-	}
+	second := h.start(t, "provision", "second", "legion/WIDGETS-42.d")
 	// Either the second is seen waiting for the lock, or it went on without one: the line it writes
 	// once it has ended, its working copy there or not, ends the wait too, and the order below
 	// fails.
@@ -364,25 +399,106 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 	}
 }
 
-// A provision of a task's working copy lets the clone's lock go before any command that takes the
-// working copy's own lock, which jj holds while a command writes the working copy: a checkout of
-// the working copy that another adoption started holds it for as long as CheckoutTimeout. The
-// first process holds that lock, as jj 0.46 takes it (TestHelperProvision's "hold-working-copy"),
-// and a second process's ProvisionTask of the working copy, which is there and checked out, runs
-// `jj workspace update-stale`, which waits for it. The second's jj wrapper logs each run before jj
-// starts, so once that line is in the log the test asks for the clone's lock (CloneLock), and must
-// get it within 5 s, while the first still holds the working copy's lock; the first then lets go,
-// and the second ends after it, with the working copy whole. The second ending only after the first
-// lets go is what shows that its jj waited for the lock the first held.
+// While a first provision of a task's working copy runs its checkout, a second provision of the
+// same working copy waits on the working copy's own lock (lockTaskCopy), running no git and no jj,
+// and a provision of another task's working copy of the same clone runs to its end. The first's
+// checkout holds jj's lock of the working copy as a long checkout does: its jj wrapper, at `jj
+// sparse reset`, takes that lock as jj 0.46 takes it (TestHelperProvision's "hold-working-copy"),
+// keeps it until the test's release, and only then runs jj. The row proves that premise: while the
+// first holds, the test's `jj status` in the working copy, which takes that lock to snapshot it,
+// has not ended within its bound (requireJJWaits). Each provision runs git and jj through wrappers
+// that log each run, and the row reads the turns from that log, as
+// TestTwoProvisionsOfOneCloneTakeTurns reads them.
 //
-// A provision that holds the clone's lock while update-stale waits fails the row: the test's wait
-// for the lock ends at its 5 s, since the first lets go only after it. So does one that runs no
-// update-stale, or whose earlier command waits for the working copy's lock, since update-stale is
-// then not logged before the first lets go: the second's end, or testwait's bound, ends that wait.
-// The row reads the clone's lock while update-stale waits, and at no other time: a provision that
-// takes the clone's lock again after update-stale, or holds it across a checkout, which this
-// working copy, checked out already, does not run, is not caught.
-func TestAProvisionLetsTheClonesLockGoBeforeItWaitsForTheWorkingCopysLock(t *testing.T) {
+// A second that runs git or jj before the first lets go fails the row, both one that runs
+// update-stale before it takes the working copy's lock and one that takes that lock while the
+// first's checkout runs: the second is watched for 2 s before the other provision starts, and the
+// order of the whole log is read once all three have ended. A second that waits for the working
+// copy's lock with the clone's lock held fails it too, since the other provision then waits for the
+// clone's lock and has not ended a minute after it began; so does a second whose update-stale waits
+// for jj's lock of the working copy, holding jj's git import and export lock of the clone, which
+// the other provision's workspace add then waits for.
+func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(context.Background(), run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	const branch, otherBranch = "legion/WIDGETS-42.d", "legion/WIDGETS-42.e"
+	pushRemoteBranch(t, run.remote, branch, "d.txt")
+	pushRemoteBranch(t, run.remote, otherBranch, "e.txt")
+	dir, err := TaskDir(issue.Dir, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHelperRun(t, issue.Dir)
+	first := h.start(t, "provision", "first", branch, helperHoldCheckoutEnv+"=1")
+	waitForLog(t, h.log, "the first's checkout holding the working copy's lock, or the first ended", func(lines []string) bool {
+		return slices.Contains(lines, "first holds") || ended(lines, "first")
+	})
+	requireJJWaits(t, h, dir)
+	second := h.start(t, "provision", "second", branch)
+	waitForLog(t, h.log, "the second waiting for the working copy's lock, running git or jj, or ended", func(lines []string) bool {
+		return slices.Contains(lines, "second waits for the working copy") || slices.ContainsFunc(lines, runBy("second")) || ended(lines, "second")
+	})
+	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		if lines := h.lines(t); slices.ContainsFunc(lines, runBy("second")) {
+			t.Errorf("the second ran git or jj while the first's checkout held the working copy's lock: %q", lines)
+			break
+		}
+	}
+	other := h.start(t, "provision", "other", otherBranch)
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return ended(h.lines(t), "other") }) {
+		t.Errorf("the provision of %s had not ended a minute after it began, while the first's checkout held the working copy of %s: %q", otherBranch, branch, h.lines(t))
+	}
+	h.letGo(t)
+	for _, process := range []struct {
+		name    string
+		command *exec.Cmd
+	}{{"first", first}, {"second", second}, {"other", other}} {
+		if err := process.command.Wait(); err != nil {
+			t.Errorf("the %s provision: %v", process.name, err)
+		}
+	}
+	lines := h.lines(t)
+	// The first writes its end once it has let go of the working copy's lock, so that line can come
+	// after the second's first run; it is held only to come after the first let go.
+	got := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return isToolRun(line) || line == "first added" })
+	want := []string{"first asks", "first holds", jjStatusWaits, "second asks", "second waits for the working copy", "other asks", "other added", "first lets go", "second added"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the three provisions and the test logged %q, want %q: the other ends while the first's checkout holds, and the second after it", got, want)
+	}
+	if added, let := slices.Index(lines, "first added"), slices.Index(lines, "first lets go"); added < let {
+		t.Errorf("the first's end is line %d of %q, want one after it let go (line %d)", added, lines, let)
+	}
+	if ran, let := slices.IndexFunc(lines, runBy("second")), slices.Index(lines, "first lets go"); ran < 0 || ran < let {
+		t.Errorf("the second's first run of git or jj is line %d of %q, want one after the first let go (line %d)", ran, lines, let)
+	}
+	for _, file := range []string{filepath.Join(dir, "d.txt"), filepath.Join(filepath.Dir(dir), "widgets-42.e", "e.txt")} {
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("a provisioned working copy holds no checkout of its branch: %v", err)
+		}
+	}
+}
+
+// A provision whose update-stale waits for jj's lock of the working copy holds no clone's lock while
+// it waits. A jj command of the task's own role can hold that lock, and a provision runs
+// update-stale under the working copy's own lock (lockTaskCopy) alone, before it takes the clone's
+// (CloneLock). The first process holds jj's lock of the working copy, as jj 0.46 takes it
+// (TestHelperProvision's "hold-working-copy"), standing in for that command, and the row proves
+// that premise: while the first holds, the test's `jj status` in the working copy has not ended
+// within its bound (requireJJWaits). A second process's ProvisionTask of the working copy, which is
+// there and checked out, then runs `jj workspace update-stale`, which waits. The second's jj
+// wrapper logs each run before jj starts, so once that line is in the log the test asks for the
+// clone's lock, and must get it within 5 s, while the first still holds; the first then lets go,
+// and the second ends after it, with the working copy whole.
+//
+// A provision that runs update-stale under the clone's lock fails the row: the test's wait for the
+// lock ends at its 5 s, since the first lets go only after it. So does one that runs no
+// update-stale, since the second's end, or testwait's bound, then ends the wait for it.
+func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
@@ -396,33 +512,15 @@ func TestAProvisionLetsTheClonesLockGoBeforeItWaitsForTheWorkingCopysLock(t *tes
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
-	scratch := t.TempDir()
-	log, release := filepath.Join(scratch, "log"), filepath.Join(scratch, "release")
-	helper := func(role string) *exec.Cmd {
-		command := exec.Command(os.Args[0], "-test.run=^TestHelperProvision$", "-test.count=1")
-		command.Env = append(os.Environ(), helperRoleEnv+"="+role, helperHomeEnv+"="+os.Getenv("HOME"), helperLogEnv+"="+log,
-			helperReleaseEnv+"="+release, helperIssueEnv+"="+issue.Dir, helperBranchEnv+"="+branch)
-		command.Stdout, command.Stderr = os.Stdout, os.Stderr
-		return command
-	}
-
-	// A failure on the way still lets the holder go, so neither process outlives the row.
-	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
-	first := helper("hold-working-copy")
-	if err := first.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitForLog(t, log, "the first holding the working copy's lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
-	second := helper("provision")
-	if err := second.Start(); err != nil {
-		t.Fatal(err)
-	}
+	h := newHelperRun(t, issue.Dir)
+	first := h.start(t, "hold-working-copy", "first", branch)
+	waitForLog(t, h.log, "the first holding the working copy's lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
+	requireJJWaits(t, h, task.Dir)
+	second := h.start(t, "provision", "second", branch)
 	// Either the second runs update-stale, or it ended without: the line it writes once it has
 	// ended ends the wait too, and the order below fails.
-	waitForLog(t, log, "the second running jj workspace update-stale or ended", func(lines []string) bool {
-		return slices.ContainsFunc(lines, func(line string) bool {
-			return isUpdateStale(line) || line == "second added" || strings.HasPrefix(line, "second failed")
-		})
+	waitForLog(t, h.log, "the second running jj workspace update-stale or ended", func(lines []string) bool {
+		return slices.ContainsFunc(lines, isUpdateStale) || ended(lines, "second")
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -430,24 +528,18 @@ func TestAProvisionLetsTheClonesLockGoBeforeItWaitsForTheWorkingCopysLock(t *tes
 	if err := clone.LockContext(ctx); err != nil {
 		t.Errorf("the clone's lock while the second's update-stale waits for the working copy's lock: %v, want it free", err)
 	} else {
-		appendLine(t, log, "the test holds the clone's lock")
+		appendLine(t, h.log, "the test holds the clone's lock")
 		clone.Unlock()
 	}
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	h.letGo(t)
 	if err := first.Wait(); err != nil {
 		t.Errorf("the process that held the working copy's lock: %v", err)
 	}
 	if err := second.Wait(); err != nil {
 		t.Errorf("the process that provisioned: %v", err)
 	}
-	written, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := OutputLines(string(written))
-	if got, want := slices.DeleteFunc(slices.Clone(lines), isToolRun), []string{"first holds", "second asks", "the test holds the clone's lock", "first lets go", "second added"}; !slices.Equal(got, want) {
+	lines := h.lines(t)
+	if got, want := slices.DeleteFunc(slices.Clone(lines), isToolRun), []string{"first holds", jjStatusWaits, "second asks", "the test holds the clone's lock", "first lets go", "second added"}; !slices.Equal(got, want) {
 		t.Errorf("the two processes and the test logged %q, want %q: the test takes the clone's lock while the first holds the working copy's, and the second ends after the first lets go", got, want)
 	}
 	if stale, held := slices.IndexFunc(lines, isUpdateStale), slices.Index(lines, "the test holds the clone's lock"); stale < 0 || held < stale {
@@ -461,17 +553,138 @@ func TestAProvisionLetsTheClonesLockGoBeforeItWaitsForTheWorkingCopysLock(t *tes
 	}
 }
 
-// TestHelperProvision is the child process of TestTwoProvisionsOfOneCloneTakeTurns and
-// TestAProvisionLetsTheClonesLockGoBeforeItWaitsForTheWorkingCopysLock: "hold" takes the clone's
-// lock, and "hold-working-copy" the lock jj takes of the task's working copy, and each keeps it
-// until the release file is there; "provision" adds the task's working copy, or brings the one
+// The wait for the lock of a task's working copy ends with its caller's context: a provision of the
+// working copy while another holder keeps that lock (lockTaskCopy) is refused once its context
+// ends, naming the working copy, the lock's file and the context's reason; it runs no git and no
+// jj, which the runner records, and makes nothing. It holds no other lock after: the clone's lock is
+// free, and a provision of another task's working copy of the clone then runs to its end, while the
+// holder keeps the lock of the first. The answer is waited for with no span of its own
+// (testwait.Receive), so a wait that never reads its context fails the row by name at the test
+// binary's deadline.
+func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(context.Background(), run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	const branch, otherBranch = "legion/WIDGETS-42.d", "legion/WIDGETS-42.e"
+	pushRemoteBranch(t, run.remote, branch, "d.txt")
+	pushRemoteBranch(t, run.remote, otherBranch, "e.txt")
+	dir, err := TaskDir(issue.Dir, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	letGo, err := lockTaskCopy(context.Background(), dir, req.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(letGo)
+	before := len(run.Calls())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	answer := make(chan error, 1)
+	go func() {
+		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, req.Log)
+		answer <- err
+	}()
+	err = testwait.Receive(t, "ProvisionTask's answer once its context ended", answer)
+	lock := dir + taskCopyLockSuffix
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "wait for the lock of the working copy "+dir+", a flock of "+lock) {
+		t.Fatalf("ProvisionTask while another holder keeps the lock of its working copy = %v, want the wait for the lock of %s refused with its context's deadline", err, lock)
+	}
+	if ran := run.Calls()[before:]; len(ran) > 0 {
+		t.Errorf("the refused provision ran %d commands, the first %q, want none", len(ran), ran[0].Argv)
+	}
+	if _, statErr := os.Stat(dir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("the refused working copy's directory = %v, want none", statErr)
+	}
+	if clone := CloneLock(issue.Clone); clone.TryLock() {
+		clone.Unlock()
+	} else {
+		t.Fatalf("the clone's lock was held after the refused wait, want it free")
+	}
+	spent, spend := context.WithCancel(context.Background())
+	spend()
+	if again, err := lockTaskCopy(spent, dir, req.Log); err == nil {
+		again()
+		t.Errorf("the lock of the working copy %s was free after the refused wait, while its holder keeps it", dir)
+	}
+	if _, err := ProvisionTask(testwait.Context(t), context.Background(), run, issue.Dir, otherBranch, req.Log); err != nil {
+		t.Errorf("ProvisionTask(%s) after the refused wait: %v", otherBranch, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "widgets-42.e", "e.txt")); err != nil {
+		t.Errorf("the working copy of %s holds no checkout of its branch: %v", otherBranch, err)
+	}
+}
+
+// A stale working copy of a task whose git worktree entry a prune deleted stays on the commit that
+// holds the task's change. The change is in the working copy's own commit, which another workspace
+// of the clone rebased onto main, and the entry went, as a bare `git worktree prune` from a process
+// that could not see the working copy deletes it. The next provision brings the working copy up to
+// date (update-stale) before it restores the entry (restoreGitWorktree), as Provision does: its @ is
+// then the rebased commit, the task's change in it, on main, and git's HEAD there is main. A restore
+// before update-stale writes HEAD at main first, and the update-stale after it reads that HEAD as a
+// checkout made in git, which leaves @ a new commit over main, the task's change in it, and the
+// rebased commit beside it: the row fails. The row reads the working copy as the provision leaves
+// it, before any other jj command runs there.
+func TestAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewrittenCommit(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(context.Background(), run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	const branch = "legion/WIDGETS-42.d"
+	pushRemoteBranch(t, run.remote, branch, "d.txt")
+	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
+	if err != nil {
+		t.Fatalf("ProvisionTask(%s): %v", branch, err)
+	}
+	if err := os.WriteFile(filepath.Join(task.Dir, "task.txt"), []byte("the task's change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, task.Dir, "jj", "describe", "-m", "the task's change")
+	change := strings.TrimSpace(runSetup(t, task.Dir, "jj", "log", "-r", "@", "--no-graph", "-T", "change_id", "--ignore-working-copy"))
+	runSetup(t, issue.Dir, "jj", "rebase", "-r", change, "-d", "main@origin")
+	rewritten, base := commitOf(t, issue.Dir, change), commitOf(t, issue.Dir, "main@origin")
+	if err := os.RemoveAll(gitWorktreeAdmin(t, task.Dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log); err != nil {
+		t.Fatalf("ProvisionTask of the stale working copy whose git worktree entry went: %v", err)
+	}
+	if at := commitOf(t, task.Dir, "@"); at != rewritten {
+		t.Errorf("the working copy's @ is %s, want the rebased commit of the task's change %s", at, rewritten)
+	}
+	if parent := commitOf(t, task.Dir, "@-"); parent != base {
+		t.Errorf("the working copy's @- is %s, want main@origin %s, where the task's change was rebased", parent, base)
+	}
+	if diff := strings.TrimSpace(runSetup(t, task.Dir, "jj", "diff", "-r", "@", "--summary", "--ignore-working-copy")); diff != "A task.txt" {
+		t.Errorf("the working copy's @ changes %q, want the task's change alone, A task.txt", diff)
+	}
+	if git := strings.TrimSpace(runSetup(t, task.Dir, "git", "rev-parse", "HEAD")); git != base {
+		t.Errorf("git HEAD in the restored working copy = %s, want @'s parent %s", git, base)
+	}
+}
+
+// TestHelperProvision is the child process of the rows above that start processes: "hold" takes the
+// clone's lock, and "hold-working-copy" the lock jj takes of the task's working copy, and each keeps
+// it until the release file is there; "provision" adds the task's working copy, or brings the one
 // there up to date, with ProvisionTask, through a git and a jj that log each run with its
-// arguments. Run any other way, it does nothing.
+// arguments, each line under the name helperWhoEnv gives. With helperHoldCheckoutEnv set, its jj
+// first runs this binary as "hold-working-copy" at `jj sparse reset`, so the checkout holds the
+// working copy's lock until the release, as a long checkout holds it. Run any other way, it does
+// nothing.
 func TestHelperProvision(t *testing.T) {
 	// Not parallel: as a child of a test of two processes it sets that child's home and jj identity with t.Setenv.
 	role := os.Getenv(helperRoleEnv)
 	if role == "" {
-		t.Skip("the child process of TestTwoProvisionsOfOneCloneTakeTurns and TestAProvisionLetsTheClonesLockGoBeforeItWaitsForTheWorkingCopysLock")
+		t.Skip("the child process of the rows of task_copy_test.go that start processes")
 	}
 	for _, entry := range fixtureenv.Home(os.Getenv(helperHomeEnv)) {
 		key, value, _ := strings.Cut(entry, "=")
@@ -508,27 +721,35 @@ func TestHelperProvision(t *testing.T) {
 		}
 		holdUntilReleased(t, log, func() { _ = file.Close() })
 	case "provision":
-		appendLine(t, log, "second asks")
+		who := os.Getenv(helperWhoEnv)
+		appendLine(t, log, who+" asks")
 		logged := func(line string) {
 			t.Log(line)
-			if strings.HasSuffix(line, "waits for its lock") {
-				appendLine(t, log, "second waits")
+			switch {
+			case strings.Contains(line, "waits for the lock of its working copy"):
+				appendLine(t, log, who+" waits for the working copy")
+			case strings.HasSuffix(line, "waits for its lock"):
+				appendLine(t, log, who+" waits")
 			}
 		}
 		tools := testTools(t)
 		for name, path := range tools {
 			wrapper := filepath.Join(t.TempDir(), name)
-			script := "#!/bin/sh\nprintf 'second runs %s %s\\n' '" + name + "' \"$*\" >> '" + log + "'\nexec '" + path + "' \"$@\"\n"
+			script := "#!/bin/sh\nprintf '" + who + " runs %s %s\\n' '" + name + "' \"$*\" >> '" + log + "'\n"
+			if name == "jj" && os.Getenv(helperHoldCheckoutEnv) != "" {
+				script += "case \" $* \" in *' sparse reset '*) " + helperRoleEnv + "=hold-working-copy '" + os.Args[0] + "' -test.run='^TestHelperProvision$' -test.count=1 >&2 || exit 1 ;; esac\n"
+			}
+			script += "exec '" + path + "' \"$@\"\n"
 			if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			tools[name] = wrapper
 		}
 		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, tools), issue, branch, logged); err != nil {
-			appendLine(t, log, "second failed: "+err.Error())
+			appendLine(t, log, who+" failed: "+err.Error())
 			t.Fatalf("ProvisionTask: %v", err)
 		}
-		appendLine(t, log, "second added")
+		appendLine(t, log, who+" added")
 	default:
 		t.Fatalf("no helper role %q", role)
 	}
@@ -553,14 +774,63 @@ func holdUntilReleased(t *testing.T, log string, letGo func()) {
 	letGo()
 }
 
-// isToolRun says whether line is one the second's git or jj wrapper logged at a run of it: the
-// tool's name and its arguments after "second runs ".
-func isToolRun(line string) bool { return strings.HasPrefix(line, "second runs ") }
+// isToolRun says whether line is one a provision's git or jj wrapper logged at a run of it: the
+// provision's name, then "runs ", the tool's name and its arguments.
+func isToolRun(line string) bool {
+	who, _, ran := strings.Cut(line, " runs ")
+	return ran && !strings.Contains(who, " ")
+}
+
+// runBy is isToolRun of the provision named who alone.
+func runBy(who string) func(line string) bool {
+	return func(line string) bool { return strings.HasPrefix(line, who+" runs ") }
+}
 
 // isUpdateStale says whether line is the second's jj wrapper's log of a run of `jj workspace
 // update-stale`.
 func isUpdateStale(line string) bool {
 	return strings.HasPrefix(line, "second runs jj ") && strings.Contains(line, " workspace update-stale ")
+}
+
+// ended says whether lines hold the end the provision named who logged, its working copy added or
+// its failure.
+func ended(lines []string, who string) bool {
+	return slices.ContainsFunc(lines, func(line string) bool {
+		return line == who+" added" || strings.HasPrefix(line, who+" failed")
+	})
+}
+
+// jjStatusBound is how long requireJJWaits gives `jj status` in a working copy whose lock a process
+// holds: such a status of the rows' small working copy, with no lock held, ends in well under a
+// second, and one that waits for the lock never ends.
+const jjStatusBound = 3 * time.Second
+
+// jjStatusWaits is the line requireJJWaits logs once its `jj status` was still running at its bound.
+const jjStatusWaits = "jj status waits for the working copy's lock"
+
+// requireJJWaits runs `jj status` in dir, a working copy whose lock, as jj takes it, a process of the
+// row holds, and fails the row unless the status is still running jjStatusBound after it began: jj
+// takes that lock to snapshot the working copy, so a status that ends shows that the lock held is
+// not the lock jj takes, and the row's premise does not hold. The status is then killed, which lets
+// go of jj's git import and export lock, which it holds while it waits. It logs jjStatusWaits, or
+// that the status ended.
+func requireJJWaits(t *testing.T, h helperRun, dir string) {
+	t.Helper()
+	jj, err := exec.LookPath("jj")
+	if err != nil {
+		t.Fatalf("the row drives a real jj: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), jjStatusBound)
+	defer cancel()
+	status := exec.CommandContext(ctx, jj, "status", "--color=never")
+	status.Dir, status.Env, status.WaitDelay = dir, setupEnvironment(), time.Second
+	output, err := status.CombinedOutput()
+	if ctx.Err() == nil {
+		appendLine(t, h.log, "jj status ended")
+		t.Errorf("jj status in %s ended (%v) while a process held the working copy's lock, want it waiting for that lock: the lock held is not the one jj takes. It printed:\n%s", dir, err, output)
+		return
+	}
+	appendLine(t, h.log, jjStatusWaits)
 }
 
 // appendLine appends line to the log a row and its processes share; each write is one append, so
