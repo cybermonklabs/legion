@@ -1355,6 +1355,8 @@ func TestAnEdgePruneLogsARunOfFailedRemovalsOnce(t *testing.T) {
 	const sessionID, two = "ses_edge_prune_failing", "notifications.github.acme.two.>"
 	token := rig.personToken(sessionID, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sessionID, "notifications.github.acme.pub.>", two), http.StatusOK, "the registration")
+	// Let the loop read the full answer before giving it one that could make its prune succeed.
+	rig.tick(t)
 	// The pass the tick runs reads the answer that no longer names acme/two, after its own prune.
 	rig.repositories.answer("PRIV", "acme/pub")
 	rig.tick(t)
@@ -1438,13 +1440,15 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	}
 }
 
-// startFailedRemovalRun registers sessionID at an edge rig following acme/pub and acme/two, makes
-// PRIV's answer name acme/pub alone, and runs one prune whose removal of acme/two fails, its context
-// having ended: the session's run of failed removals has begun, with its one WARN.
+// startFailedRemovalRun registers sessionID at an edge rig following acme/pub and acme/two.
+// The first tick waits for the loop's initial refresh to read the full answer, so the next
+// tick reads the reduced answer only after its prune. The prune with an ended context then
+// fails to remove acme/two and logs the first WARN of the session's run of failed removals.
 func startFailedRemovalRun(t *testing.T, sessionID string) *edgeRig {
 	t.Helper()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
 	requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID, "notifications.github.acme.pub.>", edgeRowTwo), http.StatusOK, "the registration")
+	rig.tick(t)
 	rig.repositories.answer("PRIV", "acme/pub")
 	rig.tick(t)
 	done, cancel := context.WithCancel(t.Context())
