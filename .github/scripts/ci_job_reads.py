@@ -2033,7 +2033,6 @@ UNIT_ALONE_TESTS = {
         "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
     ],
     "internal/cipher/secretstore/gcp": [
-        "TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError",
         "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
         "TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline",
         "TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild",
