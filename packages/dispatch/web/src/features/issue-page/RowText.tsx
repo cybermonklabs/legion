@@ -21,9 +21,11 @@ import { isPlainClick } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
+import { referenceTargetKind } from "../refs/target-id";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { ELEMENT_TIMING, markFirstLine } from "../refs/useRenderedMarkdown";
+import { heldLineWords, useHeldChipLines } from "./held-lines";
 import { placedStorePath, placeStoreLinks } from "./lenses/store-link";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
@@ -255,8 +257,16 @@ interface RowNames {
  * link and every plain line read it by (decision 39). Until the store has that line, a document
  * is drawn by the word the store's rule gives it by its address and `issue`
  * (`rowReferenceWords`).
+ * Until the store has the line of a block the tree holds words of, the block is drawn by the
+ * words of the line the tree holds for it (`useHeldKnownReferences`).
  */
 function useRowNames(words: string, issue: string | undefined): RowNames {
+  // The page's names with the words of the line the tree holds joined into `lines` for each block
+  // these words cite that the names read has not named yet (`useHeldKnownReferences`), read under
+  // the name the line below calls, which this file keeps as it stands: its changes are added lines
+  // only (`c-rowtext-ruling`). With no owner of the tree above - today's Dashboard - it returns
+  // the store's value unchanged.
+  const useKnownReferences = () => useHeldKnownReferences(words);
   const { ambiguous, deleted: deletions, edited, lines, names: known } = useKnownReferences();
   const { author } = useAgentText();
   const issues = useMemo(() => knownIssueKeys(known), [known]);
@@ -302,6 +312,53 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     [edited, found, issue, names]
   );
   return { ambiguous, deleted, drawn, edited, issues, names, reads };
+}
+
+/**
+ * The page's names as a row's words read them (`useKnownReferences`), with the words of the line
+ * the tree holds (`held-lines.ts`' `heldLineWords`) joined into `lines` for each block `words`
+ * cite that the store holds nothing for yet: no line, no name, not gone and not answered with no
+ * words. Those are the words the store projects for that block once the names read answers, read
+ * by the same rule, so its chip in place is drawn from the row's first drawing in the words the
+ * read names it by, and the read's answer writes nothing over them. Drawn by its address until
+ * then, as its author wrote it, the chip took other words as the names came, and the words after
+ * it in its line moved to the next one: at 390 px, 25 px down, about 1.9 s into a load (R3). The
+ * names read stays the authority: once the store holds a block's line, that line is drawn, as
+ * the base draws it, whatever the tree held. Where no owner of the tree holds lines - today's
+ * Dashboard - or the names read stands refused, it is the store's value itself, and so it is for a
+ * block whose line the engine cannot read yet, as the row renders: the chip is drawn by its
+ * address until the store names it, as before. It asks for no render of its own when the engine
+ * loads - the outline draws its rows once the engine the page started has loaded - so a row draws
+ * no more often than it did. The references are found as `useRowNames` finds them, from the same
+ * cached reading of the words (`rowReferences`).
+ */
+function useHeldKnownReferences(words: string) {
+  const known = useKnownReferences();
+  const held = useHeldChipLines();
+  const { ambiguous, gone, lines, names, unnamed } = known;
+  const issues = useMemo(() => knownIssueKeys(names), [names]);
+  const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
+  return useMemo(() => {
+    if (held === undefined) return known;
+    let joined: Map<string, string> | undefined;
+    for (const { reference, route } of found) {
+      if (
+        referenceTargetKind(route) !== "block" ||
+        lines.has(reference) ||
+        names.has(reference) ||
+        gone.has(reference) ||
+        unnamed.has(reference)
+      ) {
+        continue;
+      }
+      const line = held.get(reference);
+      const lineWords = line === undefined ? undefined : heldLineWords(line);
+      if (lineWords === undefined) continue;
+      joined ??= new Map(lines);
+      joined.set(reference, lineWords);
+    }
+    return joined === undefined ? known : { ...known, lines: joined };
+  }, [found, gone, held, known, lines, names, unnamed]);
 }
 
 /** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
