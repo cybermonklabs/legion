@@ -262,7 +262,7 @@ func TestASecondAgentsStartThatWaitsForItsSlotsCredentialOpensTheRound(t *testin
 			}
 			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion"}, log: quietLogger(),
 				runtime: sup.deps.Runtime, supervisor: sup}
-			waiting, err := s.startsWaitingForPod(ctx)
+			waiting, err := s.startsWaitingForPod(ctx, issue.Key)
 			if err != nil {
 				t.Fatalf("read the starts that wait for their pod: %v", err)
 			}

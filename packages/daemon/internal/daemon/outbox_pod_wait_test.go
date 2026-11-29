@@ -131,8 +131,10 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 // A start reaches the claim its row names, which runs in the slot of its agent, on the role of
 // the step: a keyed agent, `implementer` here, on the step of a role the pod was built before,
 // `checker`. The launch needs both of the pod (the runtime's kept-pod fence reads both), so the
-// start waits on its row where the pod lacks either, its text naming the one it lacks, and asks
-// the runtime for nothing: a launch refused for the role would be charged as a launch failure.
+// start waits on its row where the pod lacks either, its text naming the one it lacks and how the
+// pod was made: before the deployment defined the role, or without the slot, which the plan, not
+// the deployment, names. It asks the runtime for nothing: a launch refused for the role would be
+// charged as a launch failure.
 func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
@@ -147,11 +149,14 @@ func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *test
 		name  string
 		claim claim.Token
 		role  claim.Role
-		// names is what the wait's text names that the pod lacks.
-		names string
+		// names is what the wait's text says of the pod it lacks, and told what the controller's
+		// notice says of it.
+		names, told string
 	}{
-		{"the pod holds the slot and lacks the role of the step", implementer, "checker", "without checker, the role of its step"},
-		{"the pod lacks the slot and holds the role of the step", checker, claim.RoleTester, "without checker, the slot of the claim's agent"},
+		{"the pod holds the slot and lacks the role of the step", implementer, "checker",
+			"was built before the deployment defined checker, the role of its step", "was made before the deployment defined checker, the role of its step"},
+		{"the pod lacks the slot and holds the role of the step", checker, claim.RoleTester,
+			"was built without checker, the slot of the claim's agent", "was made without checker, the slot of the claim's agent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
@@ -173,8 +178,8 @@ func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *test
 			}
 			// No claim records a process in the pod and the idle release is off, so the controller
 			// is told of the wait, naming the same.
-			if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], tc.names) {
-				t.Errorf("the pod-wait-held notices = %q, want one that names %q", notices, tc.names)
+			if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], tc.told) {
+				t.Errorf("the pod-wait-held notices = %q, want one that says %q", notices, tc.told)
 			}
 			// The notice names the start as `legion state` names a claim (api.ClaimNameInIssue):
 			// neither claim here is named for the role of its step, so each is named by that role

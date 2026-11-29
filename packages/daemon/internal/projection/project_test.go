@@ -99,17 +99,20 @@ func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.
 }
 
 // StartsWaitingForPod is each issue's starts that wait for its pod as the real store answers them
-// (record.Postgres.StartsWaitingForPod): the rows of waitingForPod, each as the claim it starts
-// over the issue's phases rows of this store, each claim once (record.StartClaims, the rule the
-// store's batched read applies through record.StartClaimsOf).
-func (s projectionStore) StartsWaitingForPod(_ context.Context, _ pgx.Tx, project string) (map[string][]record.WaitingClaim, error) {
+// (record.Postgres.StartsWaitingForPod): the rows of waitingForPod, of issue alone where issue is
+// not "", each as the claim it starts over the issue's phases rows of this store, each claim once
+// (record.StartClaims, the rule the store's batched read applies through record.StartClaimsOf).
+func (s projectionStore) StartsWaitingForPod(_ context.Context, _ pgx.Tx, project, issue string) (map[string][]record.WaitingClaim, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
 	}
 	waiting := make(map[string][]record.WaitingClaim, len(s.waitingForPod))
-	for issue, starts := range s.waitingForPod {
-		if waiting[issue], err = record.StartClaims(token, issue, starts, s.phases[issue]); err != nil {
+	for key, starts := range s.waitingForPod {
+		if issue != "" && key != issue {
+			continue
+		}
+		if waiting[key], err = record.StartClaims(token, key, starts, s.phases[key]); err != nil {
 			return nil, err
 		}
 	}

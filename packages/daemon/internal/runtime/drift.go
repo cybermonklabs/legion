@@ -21,11 +21,12 @@ type DriftKind string
 // daemon decides itself: the repository a pod was built from where the issue's record has left it
 // (internal/daemon's repositoryDrift), and a slot whose launcher was built before the credential
 // wait where a start of that slot's claim waits on it (internal/daemon's waitingStartDrift, which
-// reads IssuePodRoles.SlotWaitsForCredential). The daemon also decides one reason of a kind
-// PodDrift reads: a slot or role the pod was built without whose start waits on its row
-// (waitingStartDrift again, a reason of DriftRoles). The exchange identity is two kinds: the drift
-// under which a launch into the pod is refused until a round replaces it, and every other drift of
-// it.
+// reads IssuePodRoles.SlotWaitsForCredential). The daemon also decides reasons of a kind PodDrift
+// reads, DriftRoles: a slot or role the pod was built without whose start waits on its row
+// (waitingStartDrift again), and a role the pod was built without that a claim waits on in a slot
+// the pod holds (internal/daemon's awaitingRoleDrift). The exchange identity is two kinds: the
+// drift under which a launch into the pod is refused until a round replaces it, and every other
+// drift of it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"

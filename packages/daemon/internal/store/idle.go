@@ -44,10 +44,11 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 	"merge_queue_removal", "merge_holds_changed", "conflict_confirm", "merge_forward"}
 
 // startWaitsForPodRow is the predicate of a start row that waits because the issue's pod was built
-// without the slot of the start's claim or the role of its step (the outbox's roleWaitsForItsPod
-// writes its last error with pods.StartWaitsForPodPrefix, the parameter %s names). Such a start is
-// no delivery the pod waits for: the pod cannot run it, and only its update round or its release
-// lets it start. The view's StartsWaitingForPod lists such starts (readIdleView).
+// without the slot of the start's claim, or before the deployment defined the role of its step
+// (the outbox's roleWaitsForItsPod writes its last error with pods.StartWaitsForPodPrefix, the
+// parameter %s names). Such a start is no delivery the pod waits for: the pod cannot run it, and
+// only its update round or its release lets it start. The view's StartsWaitingForPod lists such
+// starts (readIdleView).
 const startWaitsForPodRow = `(kind = 'supervise' and payload->>'op' = 'start' and starts_with(coalesce(last_error, ''), %s))`
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2 and

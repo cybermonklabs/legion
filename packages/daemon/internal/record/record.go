@@ -3479,8 +3479,8 @@ type Store interface {
 	// its claim in a slot whose launcher was built before the credential wait, and where the pod
 	// refused the launch of the start's claim), each as the claim it reaches with the role of its
 	// step (WaitingClaim), each claim once and in the order of their rows, with the moment its
-	// oldest such row was queued (StartClaimsOf).
-	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingClaim, error)
+	// oldest such row was queued (StartClaimsOf). Issue "" is every issue of project.
+	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingClaim, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).

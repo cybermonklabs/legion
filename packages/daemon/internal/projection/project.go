@@ -147,17 +147,17 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	// The starts that wait for their issue's pod, by issue (the pod lacks the slot of the start's
-	// claim or the role of its step, the start re-roles its claim in a slot whose launcher was built
-	// before the credential wait, or the pod refused the launch of the start's claim), each as the
-	// claim it starts with the role of its step (record.WaitingClaim), each claim once: a start
-	// waiting on its backoff, which may have no claim to show yet. The record names each by the
-	// claim the outbox's next try of its row acts on (record.Store.StartsWaitingForPod, which reads
-	// it by the same rule, record.QueuedClaim). Two claims of one issue can hold one role, so a role
-	// alone would name a second agent of the role as the role's own agent. The rule fails only for
-	// a role or an issue no token spells, a fault of the record, and the read fails the state
-	// rather than serving a start unnamed.
-	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project)
+	// The starts that wait for their issue's pod, by issue (the pod was built without the slot of the
+	// start's claim or before the deployment defined the role of its step, the start re-roles its
+	// claim in a slot whose launcher was built before the credential wait, or the pod refused the
+	// launch of the start's claim), each as the claim it starts with the role of its step
+	// (record.WaitingClaim), each claim once: a start waiting on its backoff, which may have no claim
+	// to show yet. The record names each by the claim the outbox's next try of its row acts on
+	// (record.Store.StartsWaitingForPod, which reads it by the same rule, record.QueuedClaim). Two
+	// claims of one issue can hold one role, so a role alone would name a second agent of the role as
+	// the role's own agent. The rule fails only for a role or an issue no token spells, a fault of the
+	// record, and the read fails the state rather than serving a start unnamed.
+	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project, "")
 	if err != nil {
 		return api.State{}, err
 	}

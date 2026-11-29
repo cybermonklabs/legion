@@ -3,7 +3,9 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -294,7 +296,7 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 // of LEGION-840, whose waiting start a row names the claim of and an older row names none: both
 // reach that agent and are one start, dated by the older row. LEGION-841 runs no plan, so its
 // tester's waiting start, which names no claim, reaches the tester's own claim, and its reviewer's
-// start, which waits for no pod, is none.
+// start, which waits for no pod, is none. A read for one issue answers that issue's starts alone.
 func TestAStartWaitingForItsPodNamesTheClaimItReaches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -324,23 +326,24 @@ func TestAStartWaitingForItsPodNamesTheClaimItReaches(t *testing.T) {
 			must(t, err)
 		}
 	})
+	sameStart := func(a, b WaitingClaim) bool {
+		return a.Role == b.Role && a.Token == b.Token && a.QueuedAt.Equal(b.QueuedAt)
+	}
+	sameStarts := func(a, b []WaitingClaim) bool { return slices.EqualFunc(a, b, sameStart) }
 	inTx(t, st, func(tx pgx.Tx) {
-		waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION")
+		waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION", "")
 		must(t, err)
 		want := map[string][]WaitingClaim{
 			keyed.Key: {{Role: claim.RoleTester, Token: agent, QueuedAt: older}},
 			plain.Key: {{Role: claim.RoleTester, Token: own, QueuedAt: older}},
 		}
-		same := len(waiting) == len(want)
-		for issue, starts := range want {
-			got := waiting[issue]
-			same = same && len(got) == len(starts)
-			for i := 0; same && i < len(starts); i++ {
-				same = got[i].Role == starts[i].Role && got[i].Token == starts[i].Token && got[i].QueuedAt.Equal(starts[i].QueuedAt)
-			}
-		}
-		if !same {
+		if !maps.EqualFunc(waiting, want, sameStarts) {
 			t.Fatalf("the starts that wait for their pod = %+v, want %+v: each start once, by the claim it reaches", waiting, want)
+		}
+		waiting, err = records.StartsWaitingForPod(ctx, tx, "LEGION", keyed.Key)
+		must(t, err)
+		if want := map[string][]WaitingClaim{keyed.Key: want[keyed.Key]}; !maps.EqualFunc(waiting, want, sameStarts) {
+			t.Fatalf("the starts of %s that wait for their pod = %+v, want %+v: that issue's starts alone", keyed.Key, waiting, want)
 		}
 	})
 }
