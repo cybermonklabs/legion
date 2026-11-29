@@ -198,8 +198,10 @@ func (r *Report) refusals() int {
 // Refused reports whether anything refuses the pending migrations.
 func (r *Report) Refused() bool { return r.refusals() > 0 }
 
-// Census is the zero Locking's Census, production's: its reads and its judgement of a
-// migration's lock holders take LockTimeout, the bound production's runner sets.
+// Census is the zero Locking's Census, production's: its reads take LockTimeout, and its judgement
+// of a migration's lock holders the bounds production's runner sets (LockTimeout,
+// FirstLockTimeout on a transactional migration's first-locked tables, and IndexBuildLockTimeout
+// for a non-transactional migration).
 func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, versionTable string, options CensusOptions) (*Report, error) {
 	return Locking{}.Census(ctx, conn, migrations, versionTable, options)
 }
@@ -220,12 +222,12 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //     of it that touches the table is a bounded write of that table (boundedWrites); or a table
 //     the census cannot read within l's Timeout or the statement timeout;
 //   - a lock holder on a touched table that would hold the migration past its lock bound, l's
-//     firstLockTimeout (FirstLockTimeout) on a transactional migration's first-locked tables and
-//     otherwise l's Timeout or the migration's own SET LOCAL lock_timeout (lockBounds,
-//     holderRefusal): a transaction at least LongTransaction old, one whose age Postgres hides
-//     from the census's role or does not record (track_activities off), or an autovacuum Postgres
-//     will not cancel or may not; each such refusal carries the holder's diagnosis
-//     (holderDiagnosis);
+//     firstLockTimeout (FirstLockTimeout) on a transactional migration's first-locked tables, l's
+//     IndexBuildTimeout on a non-transactional migration's, and otherwise l's Timeout or the
+//     migration's own SET LOCAL lock_timeout (lockBounds, holderRefusal): a transaction at least
+//     LongTransaction old, one whose age Postgres hides from the census's role or does not record
+//     (track_activities off), or an autovacuum Postgres will not cancel or may not; each such
+//     refusal carries the holder's diagnosis (holderDiagnosis);
 //   - a census that answers non-zero, or that fails or answers anything but one integer - one that
 //     names a table or column the database does not have included, even behind an earlier pending
 //     migration that may create it, since the census cannot tell that from a typo without applying
@@ -512,8 +514,9 @@ type lockBound struct {
 // for a transactional migration that first-locks at least one existing table, firstLock is the
 // bound of the runner's first lock (l's firstLockTimeout; FirstLockTimeout says why) and
 // firstLocked holds those tables' OIDs from firstLockTables, the same function Locking.Exec
-// calls. Non-transactional migrations and tables the runner does not first-lock (such as tables
-// reached only by a foreign key or through a dropped index) are judged against statements.
+// calls. Non-transactional migrations, whose statements' bound is the index build's, and tables
+// the runner does not first-lock (such as tables reached only by a foreign key or through a
+// dropped index) are judged against statements.
 type lockBounds struct {
 	statements  lockBound
 	firstLock   lockBound
@@ -591,13 +594,22 @@ func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCe
 // lockBoundOf reads entry's migration's statements' lockBound. Postgres cancels an autovacuum
 // holding a lock a session waits for once that session has waited deadlock_timeout, so it does
 // inside a lock_timeout longer than deadlock_timeout, or none (0). Each lock_timeout the migration
-// waits under (migrationLockTimeouts) is set in a savepoint, so Postgres reads it as the
-// migration's own SET would and the census keeps its own. A value set_config refuses - one the
+// waits under is set in a savepoint, so Postgres reads it as the migration's own SET would and the
+// census keeps its own: for a non-transactional migration, l's IndexBuildTimeout, under which
+// ExecNonTransactional runs the build and the drop of its leftover, and which no SET of the
+// migration's can replace, since ExecNonTransactional refuses any text but the one build; for a
+// transactional one, each of migrationLockTimeouts. A value set_config refuses - one the
 // migration would fail on, or SET syntax such as DEFAULT that set_config does not take - is
 // refused: the census cannot judge the migration's lock holders against it.
 func (l Locking) lockBoundOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus) (lockBound, error) {
+	var settings []string
+	if entry.Migration.NonTransactional {
+		settings = []string{l.indexBuildTimeoutSetting()}
+	} else {
+		settings = l.migrationLockTimeouts(entry.Migration.SQL)
+	}
 	var bound lockBound
-	for _, setting := range l.migrationLockTimeouts(entry.Migration.SQL) {
+	for _, setting := range settings {
 		bound = lockBound{setting: setting}
 		cancels, pgErr, err := readLockBound(ctx, tx, setting)
 		bound.cancelsAutovacuum = cancels

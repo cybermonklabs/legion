@@ -386,13 +386,16 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // The census judges a lock holder on a table that a transactional migration first-locks against
 // the first lock's bound (FirstLockTimeout, 2 s in production): where deadlock_timeout (1 s on the
 // test server) is shorter than that bound, a routine autovacuum on that table is admitted even
-// when the migration's own statements set a 500 ms lock_timeout. A routine autovacuum on a table
-// the runner does not first-lock, a routine autovacuum on a non-transactional migration (which
-// takes no first lock) whose bound is not longer than deadlock_timeout, and a routine autovacuum
-// on a first-locked table when the Locking's own Timeout shortens the first lock below
-// deadlock_timeout (whose refusal names the first lock) are all refused. An anti-wraparound
-// autovacuum is refused whatever the bound
-// (TestAHolderRefusesOnlyWhatWouldHoldTheMigrationPastItsLockTimeout).
+// when the migration's own statements set a 500 ms lock_timeout. A non-transactional migration
+// takes no first lock, and the census judges its holders against the bound its build runs under,
+// the Locking's IndexBuildTimeout (IndexBuildLockTimeout, 5 min in production): a routine
+// autovacuum on its table is admitted under the zero Locking, and under a Locking whose Timeout
+// alone is 500 ms, which does not shorten the build's bound. A routine autovacuum on a table the
+// runner does not first-lock, a routine autovacuum on a non-transactional migration whose
+// IndexBuildTimeout is not longer than deadlock_timeout, and a routine autovacuum on a
+// first-locked table when the Locking's own Timeout shortens the first lock below deadlock_timeout
+// (whose refusal names the first lock) are all refused. An anti-wraparound autovacuum is refused
+// whatever the bound (TestAHolderRefusesOnlyWhatWouldHoldTheMigrationPastItsLockTimeout).
 func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -448,14 +451,31 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 		t.Errorf("routine autovacuum on first-locked table under 500ms Locking: holderRefusal = %q, want first-lock refusal", got)
 	}
 
-	// A non-transactional migration takes no first lock, so a routine autovacuum under a 500 ms
-	// Locking is judged against the migration's own bound and refused.
+	// A non-transactional migration takes no first lock, so a routine autovacuum on its table is
+	// judged against the bound its build runs under, the Locking's IndexBuildTimeout: under the
+	// zero Locking that is 300000ms, which Postgres cancels the autovacuum within, and a Locking's
+	// Timeout alone does not shorten it.
+	for _, locking := range []Locking{{}, {Timeout: 500 * time.Millisecond}} {
+		buildEntry := MigrationCensus{Migration: nonTxMigration}
+		buildBounds, err := locking.lockBoundsOf(ctx, tx, &buildEntry, matchedTouches(readMigration(nonTxMigration.SQL).code))
+		if err != nil {
+			t.Fatalf("lockBoundsOf (non-transactional, Timeout %v): %v", locking.Timeout, err)
+		}
+		bound := buildBounds.forTable(thingsOID)
+		if bound.setting != "300000ms" || bound.ofFirstLock {
+			t.Errorf("a non-transactional migration under a Locking of Timeout %v is judged against %+v, want the index build's 300000ms", locking.Timeout, bound)
+		}
+		if got := holderRefusal(routine, "things", false, bound, time.Minute); got != "" {
+			t.Errorf("routine autovacuum on non-transactional migration under a Locking of Timeout %v: holderRefusal = %q, want admitted (\"\")", locking.Timeout, got)
+		}
+	}
+	// Under an IndexBuildTimeout of 500 ms it is judged against that bound and refused.
 	nonTxEntry := MigrationCensus{Migration: nonTxMigration}
-	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, matchedTouches(readMigration(nonTxMigration.SQL).code))
+	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond, IndexBuildTimeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, matchedTouches(readMigration(nonTxMigration.SQL).code))
 	if err != nil {
 		t.Fatalf("lockBoundsOf (non-transactional): %v", err)
 	}
 	if got := holderRefusal(routine, "things", false, nonTxBounds.forTable(thingsOID), time.Minute); !strings.Contains(got, "migration's lock_timeout of 500ms") {
-		t.Errorf("routine autovacuum on non-transactional migration under 500ms Locking: holderRefusal = %q, want deadlock_timeout refusal", got)
+		t.Errorf("routine autovacuum on non-transactional migration under a 500ms IndexBuildTimeout: holderRefusal = %q, want deadlock_timeout refusal", got)
 	}
 }

@@ -30,10 +30,14 @@ var lockTimeoutSetting = Locking{}.timeoutSetting()
 
 // The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
 // seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
-// FirstLockTimeout, two seconds (2000ms), the runner's timers on the wall clock, and the lock
-// watch reading every 200 ms, a 25th of LockTimeout, a ratio a Locking of its own keeps (20 ms at
-// 500 ms). The attempts and the base pause between them are the same for every Locking: three
-// attempts, pausing 2 s after the first and 4 s after the second (LockTimeoutRetryPause << (n-1)).
+// FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
+// IndexBuildLockTimeout, five minutes (300000ms), the runner's timers on the wall clock, and the
+// lock watch reading every 200 ms, a 25th of LockTimeout, and every 12 s on a build, a 25th of
+// IndexBuildLockTimeout, a ratio a Locking of its own keeps (20 ms at 500 ms). A Locking's own
+// Timeout leaves the build's bound at IndexBuildLockTimeout, and its own IndexBuildTimeout
+// leaves its Timeout. The attempts and the base pause between them are the same for every
+// Locking: three attempts, pausing 2 s after the first and 4 s after the second
+// (LockTimeoutRetryPause << (n-1)).
 func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	t.Parallel()
 	var zero Locking
@@ -48,6 +52,15 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	}
 	if got := zero.firstLockTimeoutSetting(); got != "2000ms" {
 		t.Errorf("the zero Locking's first-lock lock_timeout setting is %q, want 2000ms", got)
+	}
+	if got := zero.indexBuildTimeout(); got != IndexBuildLockTimeout || IndexBuildLockTimeout != 5*time.Minute {
+		t.Errorf("the zero Locking's index build timeout is %v and IndexBuildLockTimeout is %v, want both 5m0s", got, IndexBuildLockTimeout)
+	}
+	if got := zero.indexBuildTimeoutSetting(); got != "300000ms" {
+		t.Errorf("the zero Locking's index build lock_timeout setting is %q, want 300000ms", got)
+	}
+	if got := watchInterval(zero.indexBuildTimeout()); got != 12*time.Second {
+		t.Errorf("the zero Locking's watch reads a build every %v, want 12s", got)
 	}
 	for name, settings := range map[string][]setting{"Pin's and PinSession's": zero.pinSettings(), "Census's": zero.censusSettings()} {
 		if !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
@@ -68,6 +81,13 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := own.firstLockTimeout(); got != 500*time.Millisecond || own.firstLockTimeoutSetting() != "500ms" {
 		t.Errorf("a Locking of 500ms has first-lock timeout %v (%q), want 500ms", got, own.firstLockTimeoutSetting())
 	}
+	if got := own.indexBuildTimeoutSetting(); got != "300000ms" {
+		t.Errorf("a Locking of 500ms has the index build lock_timeout setting %q, want 300000ms: its Timeout does not shorten the build's", got)
+	}
+	build := Locking{IndexBuildTimeout: 400 * time.Millisecond}
+	if got := build.indexBuildTimeoutSetting(); got != "400ms" || build.timeoutSetting() != "5000ms" {
+		t.Errorf("a Locking of IndexBuildTimeout 400ms has the index build lock_timeout setting %q and the lock_timeout setting %q, want 400ms and 5000ms", got, build.timeoutSetting())
+	}
 	if got := watchInterval(own.timeout()); got != 20*time.Millisecond {
 		t.Errorf("a Locking of 500ms has its watch read every %v, want 20ms", got)
 	}
@@ -79,15 +99,18 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	}
 }
 
-// A Locking of any Timeout bounds every lock wait of a migration it applies, or refuses to apply
-// it. Postgres takes lock_timeout in whole milliseconds and reads 0 as no bound at all, so a
-// Timeout under a millisecond, written as 0ms, would leave the migration queued behind a holder
-// for as long as the holder lives, which is what LockTimeout is for; and a Timeout under 25 ns
-// makes the lock watch's interval, a 25th of it, zero, which clock.NewTicker refuses with a panic
-// on the watch's goroutine, ending the process. For each such Timeout, Pin either refuses it or
-// pins a lock_timeout that is a bound, and Exec of a migration that waits on a table another
-// session holds either returns Pin's refusal or gives up with a *LockTimeoutError. The Locking's
-// fake clock is never moved, so the lock watch never reads and never dials.
+// A Locking of any Timeout and any IndexBuildTimeout bounds every lock wait of a migration it
+// applies, or refuses to apply it. Postgres takes lock_timeout in whole milliseconds and reads 0
+// as no bound at all, so a bound under a millisecond, written as 0ms, would leave the migration
+// queued behind a holder for as long as the holder lives, which is what LockTimeout and
+// IndexBuildLockTimeout are for; and a bound under 25 ns makes the lock watch's interval, a 25th
+// of it, zero, which clock.NewTicker refuses with a panic on the watch's goroutine, ending the
+// process. Each such bound is tried as the Timeout, beside an IndexBuildTimeout of 1 ms, and as
+// the IndexBuildTimeout, beside a Timeout of 1 ms, so a refusal of either alone shows. For each
+// Locking, Pin either refuses it or pins a lock_timeout that is a bound, and Exec of a migration
+// that waits on a table another session holds either returns Pin's refusal or gives up with a
+// *LockTimeoutError. The Locking's fake clock is never moved, so the lock watch never reads and
+// never dials.
 //
 // Beside those rows are one of 1.5 ms, which lock_timeout would take as 1ms while the errors said
 // 1.5ms, and one of 1 ms, which Pin takes. pg_settings shows the lock_timeout that Pin and
@@ -98,10 +121,11 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 // number of milliseconds, and that bound is the one the errors name: Exec's *LockTimeoutError holds
 // it as its Timeout, the census refuses a table that another session holds in ACCESS EXCLUSIVE as
 // not read within it, and ExecNonTransactional either builds the index or gives up with a
-// *LockTimeoutError of that Timeout.
+// *LockTimeoutError whose Timeout is the Locking's IndexBuildTimeout, the bound it runs the build
+// under.
 //
 // One more row is a whole number of milliseconds above the largest lock_timeout Postgres takes,
-// 2147483647 ms (INT_MAX): a Locking of 2147483648 ms is one Postgres cannot take either, so the
+// 2147483647 ms (INT_MAX): a bound of 2147483648 ms is one Postgres cannot take either, so the
 // seam refuses it as it refuses the others, before PinSession resets anything of the session: the
 // row moves the session's search_path off the value RESET gives it, and a refused PinSession
 // leaves it there.
@@ -138,9 +162,20 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 		var timedOut *LockTimeoutError
 		return errors.As(err, &timedOut)
 	}
+	type row struct {
+		name    string
+		locking Locking
+	}
+	var rows []row
 	for _, timeout := range []time.Duration{500 * time.Microsecond, 10 * time.Nanosecond, -time.Nanosecond, 1500 * time.Microsecond, time.Millisecond, 2147483648 * time.Millisecond} {
-		t.Run(timeout.String(), func(t *testing.T) {
-			locking := Locking{Timeout: timeout, Clock: clocktest.New(time.Unix(0, 0).UTC())}
+		rows = append(rows,
+			row{"Timeout " + timeout.String(), Locking{Timeout: timeout, IndexBuildTimeout: time.Millisecond}},
+			row{"IndexBuildTimeout " + timeout.String(), Locking{Timeout: time.Millisecond, IndexBuildTimeout: timeout}})
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			locking := row.locking
+			locking.Clock = clocktest.New(time.Unix(0, 0).UTC())
 			var pinned string
 			var pinnedMillis int
 			pinErr := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
@@ -153,14 +188,14 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 				return tx.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&pinned)
 			})
 			if pinErr == nil && pinned == "0" {
-				t.Fatalf("a Locking of %v pins lock_timeout %q, which Postgres reads as no bound at all: want a bound, or Pin's refusal", timeout, pinned)
+				t.Fatalf("a Locking of %s pins lock_timeout %q, which Postgres reads as no bound at all: want a bound, or Pin's refusal", row.name, pinned)
 			}
 			// pinnedTimeout is the bound Pin gave Postgres, which the errors of a Locking that Pin
 			// takes must name.
 			pinnedTimeout := time.Duration(pinnedMillis) * time.Millisecond
 			session := connect(t, ctx, url)
 			// The session's search_path is moved off the value RESET gives it, so a PinSession that
-			// resets it before it refuses the Timeout shows in the session.
+			// resets it before it refuses the Locking shows in the session.
 			if _, err := session.Exec(ctx, "set search_path = pg_catalog"); err != nil {
 				t.Fatal(err)
 			}
@@ -181,17 +216,17 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 			}
 			if pinErr != nil {
 				if !errors.Is(pinErr, errUnpinnableTimeout) {
-					t.Errorf("Pin under a Locking of %v returned %v, want its refusal of a Timeout Postgres cannot take", timeout, pinErr)
+					t.Errorf("Pin under a Locking of %s returned %v, want its refusal of a bound Postgres cannot take", row.name, pinErr)
 				}
 				if !errors.Is(sessionErr, errUnpinnableTimeout) || after != before || pathAfter != pathBefore {
-					t.Errorf("PinSession under a Locking of %v, which Pin refused, returned %v and moved the session's lock_timeout from %d ms to %d ms and its search_path from %q to %q, want that refusal and the session as it was", timeout, sessionErr, before, after, pathBefore, pathAfter)
+					t.Errorf("PinSession under a Locking of %s, which Pin refused, returned %v and moved the session's lock_timeout from %d ms to %d ms and its search_path from %q to %q, want that refusal and the session as it was", row.name, sessionErr, before, after, pathBefore, pathAfter)
 				}
 			} else {
 				if pinnedMillis <= 0 {
-					t.Errorf("a Locking of %v pins lock_timeout %d ms, want a positive number of milliseconds", timeout, pinnedMillis)
+					t.Errorf("a Locking of %s pins lock_timeout %d ms, want a positive number of milliseconds", row.name, pinnedMillis)
 				}
 				if sessionErr != nil || after != pinnedMillis {
-					t.Errorf("PinSession under a Locking of %v returned %v and pinned %d ms, want %d ms, as Pin pinned", timeout, sessionErr, after, pinnedMillis)
+					t.Errorf("PinSession under a Locking of %s returned %v and pinned %d ms, want %d ms, as Pin pinned", row.name, sessionErr, after, pinnedMillis)
 				}
 			}
 			done := make(chan error, 1)
@@ -200,51 +235,53 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 					return locking.Exec(ctx, tx, Migration{Name: "0001_note.up.sql", SQL: "alter table held add column note text"}, nil)
 				})
 			}()
-			err := testwait.Receive(t, "Exec under a Locking of "+timeout.String()+" to return", done)
+			err := testwait.Receive(t, "Exec under a Locking of "+row.name+" to return", done)
 			var timedOut *LockTimeoutError
 			switch {
 			case pinErr != nil && (err == nil || errors.As(err, &timedOut)):
-				t.Errorf("Pin refused a Locking of %v (%v), yet Exec under it returned %v, want that refusal", timeout, pinErr, err)
+				t.Errorf("Pin refused a Locking of %s (%v), yet Exec under it returned %v, want that refusal", row.name, pinErr, err)
 			case pinErr == nil && !errors.As(err, &timedOut):
-				t.Errorf("Exec under a Locking of %v, which pins lock_timeout %q, returned %v, want a *LockTimeoutError: the wait on the held table is bounded", timeout, pinned, err)
+				t.Errorf("Exec under a Locking of %s, which pins lock_timeout %q, returned %v, want a *LockTimeoutError: the wait on the held table is bounded", row.name, pinned, err)
 			}
 			if pinErr != nil && !errors.Is(err, errUnpinnableTimeout) {
-				t.Errorf("Exec under a Locking of %v, which Pin refused, returned %v, want Pin's refusal of a Timeout Postgres cannot take", timeout, err)
+				t.Errorf("Exec under a Locking of %s, which Pin refused, returned %v, want Pin's refusal of a bound Postgres cannot take", row.name, err)
 			}
 			if pinErr == nil && timedOut != nil && timedOut.Timeout != pinnedTimeout {
-				t.Errorf("Exec under a Locking of %v, which pins lock_timeout %d ms, gave up with a *LockTimeoutError whose Timeout is %v, want %v, the bound Postgres ran under", timeout, pinnedMillis, timedOut.Timeout, pinnedTimeout)
+				t.Errorf("Exec under a Locking of %s, which pins lock_timeout %d ms, gave up with a *LockTimeoutError whose Timeout is %v, want %v, the bound Postgres ran under", row.name, pinnedMillis, timedOut.Timeout, pinnedTimeout)
 			}
 			report, censusErr := locking.Census(ctx, conn, []Migration{{Version: 2, Name: "0002_note.up.sql", SQL: "alter table guarded add column note text"}}, "schema_migrations", CensusOptions{})
 			if pinErr != nil {
 				if !errors.Is(censusErr, errUnpinnableTimeout) || isLockTimeout(censusErr) || report != nil {
-					t.Errorf("Census under a Locking of %v, which Pin refused, returned %v and a report %v, want Pin's refusal and no report", timeout, censusErr, report != nil)
+					t.Errorf("Census under a Locking of %s, which Pin refused, returned %v and a report %v, want Pin's refusal and no report", row.name, censusErr, report != nil)
 				}
 			} else {
 				want := "could not read guarded within " + pinnedTimeout.String()
 				if censusErr != nil {
-					t.Errorf("Census under a Locking of %v, which pins lock_timeout %d ms: %v", timeout, pinnedMillis, censusErr)
+					t.Errorf("Census under a Locking of %s, which pins lock_timeout %d ms: %v", row.name, pinnedMillis, censusErr)
 				} else if len(report.Pending) != 1 || !slices.ContainsFunc(report.Pending[0].Refusals, func(refusal string) bool { return strings.Contains(refusal, want) }) {
-					t.Errorf("Census under a Locking of %v, which pins lock_timeout %d ms, read %+v, want one pending migration with a refusal containing %q", timeout, pinnedMillis, report.Pending, want)
+					t.Errorf("Census under a Locking of %s, which pins lock_timeout %d ms, read %+v, want one pending migration with a refusal containing %q", row.name, pinnedMillis, report.Pending, want)
 				}
 			}
 			buildErr := locking.ExecNonTransactional(ctx, conn, indexMigration(), nil)
 			if pinErr != nil {
 				if !errors.Is(buildErr, errUnpinnableTimeout) || isLockTimeout(buildErr) {
-					t.Errorf("ExecNonTransactional under a Locking of %v, which Pin refused, returned %v, want Pin's refusal", timeout, buildErr)
+					t.Errorf("ExecNonTransactional under a Locking of %s, which Pin refused, returned %v, want Pin's refusal", row.name, buildErr)
 				}
 				if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
-					t.Errorf("ExecNonTransactional under a Locking of %v, which Pin refused, left things_kind %+v, want no relation of that name", timeout, got)
+					t.Errorf("ExecNonTransactional under a Locking of %s, which Pin refused, left things_kind %+v, want no relation of that name", row.name, got)
 				}
 				return
 			}
+			// Pin took the Locking, so its IndexBuildTimeout is a whole number of milliseconds,
+			// which ExecNonTransactional gives Postgres as it is.
 			var buildTimedOut *LockTimeoutError
 			switch {
 			case buildErr == nil:
 				if got := indexState(t, ctx, conn, "things_kind"); got != (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}) {
-					t.Errorf("ExecNonTransactional under a Locking of %v returned nil and left things_kind %+v, want a valid index on things", timeout, got)
+					t.Errorf("ExecNonTransactional under a Locking of %s returned nil and left things_kind %+v, want a valid index on things", row.name, got)
 				}
-			case !errors.As(buildErr, &buildTimedOut) || buildTimedOut.Timeout != pinnedTimeout:
-				t.Errorf("ExecNonTransactional under a Locking of %v, which pins lock_timeout %d ms, returned %v, want the index built or a *LockTimeoutError whose Timeout is %v", timeout, pinnedMillis, buildErr, pinnedTimeout)
+			case !errors.As(buildErr, &buildTimedOut) || buildTimedOut.Timeout != locking.IndexBuildTimeout:
+				t.Errorf("ExecNonTransactional under a Locking of %s returned %v, want the index built or a *LockTimeoutError whose Timeout is %v, its IndexBuildTimeout", row.name, buildErr, locking.IndexBuildTimeout)
 			}
 			// The next row starts with no index of that name, built or left INVALID.
 			if _, err := conn.Exec(ctx, "drop index if exists things_kind"); err != nil {
@@ -338,26 +375,30 @@ func awaitRetryPause(t *testing.T, fake *clocktest.Fake, done <-chan error, what
 	})
 }
 
-// A Locking's Timeout is the lock_timeout Postgres runs the migration under, in both apply modes,
-// and the zero Locking's is production's five seconds. Exec's migration writes the lock_timeout it
-// runs under into a table, and ExecNonTransactional's build runs under an event trigger that
-// refuses it where its session's lock_timeout is not the row's. The Locking of 300 ms runs on a
-// fake clock that the row never moves, so its lock watch never dials the row's database: a
-// concurrent build waits for each backend there that holds an older snapshot, and a watch's would
-// be one. Each row and each control has a database of its own, so no other row's session holds a
-// snapshot where a build runs. Postgres lets only a superuser create an event trigger, so the build
-// rows need the test database's login to be one, as CI's is.
+// A Locking's Timeout is the lock_timeout Postgres runs a transactional migration under, and its
+// IndexBuildTimeout the one a concurrent build runs under: the zero Locking's are production's five
+// seconds and five minutes, and a Locking's Timeout does not shorten the build's. Exec's migration
+// writes the lock_timeout it runs under into a table, and ExecNonTransactional's build runs under an
+// event trigger that refuses it where its session's lock_timeout is not the row's build bound; the
+// session's own lock_timeout, 7s, is its again once ExecNonTransactional returns. The Lockings of
+// 300 ms run on a fake clock that the row never moves, so their lock watch never dials the row's
+// database: a concurrent build waits for each backend there that holds an older snapshot, and a
+// watch's would be one. Each row and each control has a database of its own, so no other row's
+// session holds a snapshot where a build runs. Postgres lets only a superuser create an event
+// trigger, so the build rows need the test database's login to be one, as CI's is.
 func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, row := range []struct {
 		name    string
 		locking Locking
-		// want is current_setting('lock_timeout') under the row's Locking, as Postgres shows it.
-		want string
+		// want and wantBuild are current_setting('lock_timeout') under the row's Locking, as
+		// Postgres shows it, for a transactional migration and for a concurrent build.
+		want, wantBuild string
 	}{
-		{"a Locking of 300 ms", Locking{Timeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms"},
-		{"the zero Locking", Locking{}, "5s"},
+		{"a Locking of 300 ms", Locking{Timeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms", "5min"},
+		{"a Locking of 300 ms and an index build timeout of 400 ms", Locking{Timeout: 300 * time.Millisecond, IndexBuildTimeout: 400 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms", "400ms"},
+		{"the zero Locking", Locking{}, "5s", "5min"},
 	} {
 		t.Run("Exec under "+row.name, func(t *testing.T) {
 			t.Parallel()
@@ -389,11 +430,12 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 			if _, err := conn.Exec(ctx, `create table things (kind text);
 				create function check_build_lock_timeout() returns event_trigger language plpgsql as $fn$
 				begin
-					if current_setting('lock_timeout') <> '`+row.want+`' then
+					if current_setting('lock_timeout') <> '`+row.wantBuild+`' then
 						raise exception 'build ran under lock_timeout %', current_setting('lock_timeout');
 					end if;
 				end $fn$;
-				create event trigger check_build_lock_timeout on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_lock_timeout()`); err != nil {
+				create event trigger check_build_lock_timeout on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_lock_timeout();
+				set lock_timeout = '7s'`); err != nil {
 				t.Fatal(err)
 			}
 			if err := row.locking.ExecNonTransactional(ctx, conn, indexMigration(), nil); err != nil {
@@ -402,6 +444,10 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 			got := indexState(t, ctx, conn, "things_kind")
 			if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
 				t.Errorf("things_kind = %+v, want %+v", got, want)
+			}
+			var restored string
+			if err := conn.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&restored); err != nil || restored != "7s" {
+				t.Errorf("after ExecNonTransactional the session's lock_timeout is %q, %v; want 7s, as the session set it", restored, err)
 			}
 		})
 	}
@@ -458,6 +504,9 @@ func TestALockingsCensusReadsItsTimeout(t *testing.T) {
 // bound. A Locking of 500 µs, 10 ns or -1 ns, which lock_timeout would take as 0, no bound at all,
 // or of 1.5 ms, which it would take as 1ms, is one Postgres cannot take: Census returns its
 // refusal and no report, so no census runs under another bound than the one its refusals name.
+// The census's own reads take the Timeout alone, so a Locking whose IndexBuildTimeout is 300 ms
+// still runs it under 5s; and an IndexBuildTimeout that Postgres cannot take is refused as such a
+// Timeout is, since the census judges a non-transactional migration's holders against it.
 func TestALockingsCensusRunsUnderItsTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -470,15 +519,18 @@ func TestALockingsCensusRunsUnderItsTimeout(t *testing.T) {
 		want    string
 	}{
 		{Locking{Timeout: 300 * time.Millisecond}, "300ms"}, {Locking{}, "5s"}, {Locking{Timeout: time.Millisecond}, "1ms"},
-		// A Timeout that Postgres cannot take has no lock_timeout to run under: want is empty.
+		{Locking{IndexBuildTimeout: 300 * time.Millisecond}, "5s"},
+		// A bound that Postgres cannot take has no lock_timeout to run under: want is empty.
 		{Locking{Timeout: 500 * time.Microsecond}, ""}, {Locking{Timeout: 10 * time.Nanosecond}, ""},
 		{Locking{Timeout: -time.Nanosecond}, ""}, {Locking{Timeout: 1500 * time.Microsecond}, ""},
+		{Locking{IndexBuildTimeout: 500 * time.Microsecond}, ""}, {Locking{IndexBuildTimeout: -time.Nanosecond}, ""},
+		{Locking{IndexBuildTimeout: 1500 * time.Microsecond}, ""}, {Locking{IndexBuildTimeout: 2147483648 * time.Millisecond}, ""},
 	} {
 		census := fmt.Sprintf("select count(*) from (select 1) as one where current_setting('lock_timeout') <> '%s'", row.want)
 		report, err := row.locking.Census(ctx, conn, []Migration{{Version: 2, Name: "0002_note.up.sql", SQL: "select 1", Census: census, CensusName: "0002_note.census.sql"}}, "schema_migrations", CensusOptions{})
 		if row.want == "" {
 			if !errors.Is(err, errUnpinnableTimeout) || report != nil {
-				t.Errorf("the census under a Locking of %v returned %v and a report %v, want its refusal of a Timeout Postgres cannot take and no report", row.locking.Timeout, err, report != nil)
+				t.Errorf("the census under a Locking of Timeout %v and IndexBuildTimeout %v returned %v and a report %v, want its refusal of a bound Postgres cannot take and no report", row.locking.Timeout, row.locking.IndexBuildTimeout, err, report != nil)
 			}
 			continue
 		}
