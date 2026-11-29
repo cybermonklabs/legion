@@ -41,7 +41,8 @@ const registryRefusalLine = "a live server process refuses this one's signing ke
 // The test reads /healthz once. Delete the boot probe and this read pays the three-second dial
 // inside the two-second warm bound, so it answers 503 with db false. A poll could see a later
 // 200 and hide that failure, so the test also checks for failed health probes in the log.
-// The delayed-dial count at the listening line proves boot paid the delay, not this request.
+// At the listening line, a delayed dispatch-health dial proves boot paid the delay, not this
+// request.
 // The registration line names the step the process reached for a reader of a later failure.
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
@@ -51,13 +52,16 @@ func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *t
 // TestBootRegistersAndServesWithEveryPostgresDialDelayed makes every pool's cold dial take
 // three seconds. A boot step that cannot outlast a slow dial stops the process before it serves
 // or leaves the first /healthz unable to answer 200.
+// At the listening line, the proxy must have delayed at least one dial and forwarded none without
+// delay.
 func TestBootRegistersAndServesWithEveryPostgresDialDelayed(t *testing.T) {
 	t.Parallel()
 	checkBootWithSlowPostgres(t, true)
 }
 
-// checkBootWithSlowPostgres checks that Dispatch registers, serves, and answers the first
-// /healthz from its warm pool even when the proxy delays the chosen dials.
+// checkBootWithSlowPostgres checks the proxy's dial counts at the listening line for the chosen
+// delay mode. It also checks that Dispatch registers and answers the first /healthz from its warm
+// pool.
 func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	t.Helper()
 	migrated := storetest.Open(t)
@@ -87,6 +91,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	}()
 	process.awaitLog(t, process.listeningLine())
 	delayedAtBoot := dials.delayed.Load()
+	undelayedAtBoot := dials.undelayed.Load()
 
 	status, health := process.healthUnder(t, testwait.Context(t))
 	if status != http.StatusOK || !health.DB {
@@ -99,7 +104,13 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
 			"warm pool:\n%s", strings.Join(failed, "\n"))
 	}
-	if !delayEveryDial && delayedAtBoot == 0 {
+	if delayEveryDial {
+		if delayedAtBoot == 0 || undelayedAtBoot != 0 {
+			t.Fatalf("in every-dial mode the slow Postgres proxy delayed %d dials and forwarded %d without delay "+
+				"before Dispatch started listening; want at least one delayed dial and no undelayed dials",
+				delayedAtBoot, undelayedAtBoot)
+		}
+	} else if delayedAtBoot == 0 {
 		t.Fatal("the slow Postgres proxy delayed no dials before Dispatch started listening; want at least one dial named dispatch-health")
 	}
 	process.WaitForOutput(t, "dispatch: registered this server process")

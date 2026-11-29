@@ -206,7 +206,6 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 // drain (11 s), the document budget (14 s), outboxStopBudget (25 s) and delivery's intakeStopBudget
 // (15 s). The database is answering: if any of those budgets ends the held write, it cannot
 // commit and answer before Dispatch exits.
-// The child runs with a deployment's drain and document budgets.
 func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
 	t.Parallel()
 	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
@@ -237,7 +236,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
 	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
-		"only keeping the write blocked for 27 s shows whether the 11 s HTTP drain, 14 s document budget, 25 s outbox budget or 15 s intake budget ends it before the runtime's kill")
+		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
