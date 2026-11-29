@@ -133,8 +133,9 @@ function firstHolder(fallbacks: readonly FocusFallback[], loss: FocusLoss): HTML
 }
 
 /** The page's one reading of a reader's pointer press (decision 404), which Details' keeper reads
- *  too (`margin/details-focus-keeper.ts`): this keeper's watches and the header's title row hear
- *  presses through it, so a press is over for each of them on the same events. */
+ *  too (`margin/details-focus-keeper.ts`): this keeper's watches, the header's title row and a
+ *  panel's scroll gate (`AnchoredPanel`) hear presses through it, so a press is over for each of
+ *  them on the same events. */
 export { hearPresses };
 
 /**

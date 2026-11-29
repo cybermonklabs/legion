@@ -1,11 +1,11 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { SearchBox } from "../../components/SearchBox";
 import {
   borderTransparent,
   focusVisibleRing,
   pageDecisionText,
   pageFailedText,
-  pageField,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
@@ -671,9 +671,12 @@ function Signal({
  * The filter by words (R2's `?q=`, `t f`, part N's R4 and its ST-1): one small control while it
  * holds no words, which opens the box with the caret in it, and the box itself while it holds
  * words or the caret: emptied with the caret in it, it stays open, and left empty it shuts back
- * into its control. In the Outline sheet the box is drawn open. The box shows its name as its
- * placeholder, so a reader sees what it is for before typing (WCAG 3.3.2), and is at least 24 px
- * tall at every width, as the row's controls are.
+ * into its control. In the Outline sheet the box is drawn open. The box is `main`'s one search box
+ * (`SearchBox`), which shows its name as its placeholder, so a reader sees what it is for before
+ * typing (WCAG 3.3.2), and is at least 24 px tall at every width, as the row's controls are.
+ * `SearchBox` takes no mark and no `onFocus` of a page's own, so the element around it carries
+ * the mark and the caret's `onFocus` and draws no box (`contents`): the box's focus reaches it, as
+ * React's `onFocus` bubbles.
  */
 function WordsFilter({
   filter,
@@ -705,27 +708,33 @@ function WordsFilter({
     );
   }
   return (
-    <input
-      aria-label={CONTROL_LABELS.filter}
-      ref={box}
-      className={`min-h-6 min-w-0 rounded-[7px] border px-2 text-xs leading-5 outline-none ${focusVisibleRing} ${pageField} ${
-        inSheet ? "w-full basis-full text-sm" : "w-40 md:py-px"
-      }`}
-      data-testid="issue-filter"
-      {...{ [WORDS_FILTER_ATTRIBUTE]: "" }}
-      onBlur={() => setCaret(false)}
-      onChange={(event) => onFilterChange(event.target.value)}
-      onFocus={() => setCaret(true)}
-      placeholder={CONTROL_LABELS.filter}
-      type="search"
-      value={filter}
-    />
+    // biome-ignore lint/a11y/noStaticElementInteractions: it draws no box and takes no focus - the focus it hears is its search box's, the control inside it.
+    <span className="contents" {...{ [WORDS_FILTER_ATTRIBUTE]: "" }} onFocus={() => setCaret(true)}>
+      <SearchBox
+        className={inSheet ? "w-full basis-full" : "w-40"}
+        data-testid="issue-filter"
+        label={CONTROL_LABELS.filter}
+        onBlur={() => setCaret(false)}
+        onChange={onFilterChange}
+        placeholder={CONTROL_LABELS.filter}
+        ref={box}
+        size="compact"
+        value={filter}
+      />
+    </span>
   );
 }
 
-/** The mark the filter by words carries, its small control and its box alike, by which `t f`
- *  finds it (`useIssueKeymap.ts`). */
+/** The mark the filter by words carries, on its small control and on the element that holds its
+ *  box, by which `t f` finds it (`useIssueKeymap.ts`) and Escape tells the box and the control
+ *  apart (`escape-order.ts`). */
 export const WORDS_FILTER_ATTRIBUTE = "data-words-filter";
+
+/** The filter by words open as its box: the one input inside the element that carries the mark. */
+export const WORDS_BOX = `[${WORDS_FILTER_ATTRIBUTE}] input`;
+
+/** The filter by words' small control, which carries the mark itself and opens into the box. */
+export const WORDS_CONTROL = `button[${WORDS_FILTER_ATTRIBUTE}]`;
 
 /** The view row's Outline control, whose sheet holds the filter by words below 1024 px: `t f`
  *  opens it where the words control is not drawn (`useIssueKeymap.ts`). */

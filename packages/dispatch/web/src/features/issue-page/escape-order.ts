@@ -2,20 +2,17 @@ import { type RefObject, useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
+import { CONTROL, controlIn } from "../../components/control-names";
 import type { IssueRoute } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useChipRecord } from "./chip-return";
 import { DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { escapeWayBack, useFollowWayBack, useOutlineAddress } from "./document-address";
-import { WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
+import { WORDS_BOX, WORDS_CONTROL, WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS } from "./page-words";
 import { nodeRowSelectorOf } from "./tree-focus";
 import { useWriteWords } from "./view-row-tools";
-
-/** The filter by words open as its box, and the small control it shuts into (`IssuePresets.tsx`). */
-const WORDS_BOX = `input[${WORDS_FILTER_ATTRIBUTE}]`;
-const WORDS_CONTROL = `button[${WORDS_FILTER_ATTRIBUTE}]`;
 
 /** A row of the outline or of a view. */
 const ROW = "[data-node-row]";
@@ -32,9 +29,12 @@ const STAGE_TAB_STOP = `${OUTLINE_TREE} ${ROW}[tabindex="0"]`;
  *  nothing gives a row of it back from a control inside it, so the view's Escape is next there. */
 const VERIFICATION_BODY = "[data-verification-body]";
 
-/** Documents' list's "Filter files and documents" (`DocumentsList.tsx`), the one text box an
- *  Escape leaves the list from. */
-const DOCUMENTS_FILTER = `[${DOCUMENTS_LIST_ATTRIBUTE}] input[type="search"]`;
+/** Whether `element` is Documents' list's "Filter files and documents" (`DocumentsList.tsx`), the
+ *  one text box an Escape leaves the list from: the list's one search box, by the box's own mark. */
+function isDocumentsFilter(element: Element): boolean {
+  const list = element.closest(`[${DOCUMENTS_LIST_ATTRIBUTE}]`);
+  return list !== null && controlIn(list, CONTROL.searchBox) === element;
+}
 
 /** A box that takes typing, whose Escape is its own, as an editor's is. */
 const TYPING = "input, textarea, select";
@@ -137,7 +137,7 @@ export function useEscapeOrder({
       when: () => {
         if (!documents || document.querySelector('[role="menu"]') !== null) return false;
         const active = document.activeElement;
-        if (!(active instanceof HTMLElement) || active.matches(DOCUMENTS_FILTER)) return true;
+        if (!(active instanceof HTMLElement) || isDocumentsFilter(active)) return true;
         return !active.isContentEditable && !active.matches(TYPING);
       },
     },

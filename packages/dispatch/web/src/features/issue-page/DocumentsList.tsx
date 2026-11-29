@@ -2,11 +2,11 @@ import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "rea
 import { Link } from "react-router-dom";
 
 import type { Artifact, Version } from "../../api/types";
+import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../lib/input-method-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusVisibleRing,
-  pageField,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
@@ -72,13 +72,14 @@ function latestVersion(versions: readonly Version[] | null): Version | undefined
  * and, where the issue can drop it, Remove. The list draws 20 rows at a time, with the control
  * that says how many are left and draws the next 20 (part M's `useListPages`).
  *
- * Above the rows stand "Filter files and documents", which narrows them by name and by kind,
- * Upload and New document. Upload is `main`'s upload (`useArtifactUpload`): a file picked, or
- * dropped on the list, is staged with its name, a Summary for the version it makes, Upload and
- * Cancel, and an upload under the name of a document the issue holds names the version it
- * replaces. New document is `main`'s making of a document from a title (`useCreateDocument`),
- * which refuses a title the issue holds; its form takes the control's place, with the caret in its
- * Title. A closed issue refuses both, each control drawn refused with the reason inside it.
+ * Above the rows stand "Filter files and documents", `main`'s one search box (`SearchBox`) and
+ * the list's only one, which narrows them by name and by kind, Upload and New document. Upload is
+ * `main`'s upload (`useArtifactUpload`): a file picked, or dropped on the list, is staged with its
+ * name, a Summary for the version it makes, Upload and Cancel, and an upload under the name of a
+ * document the issue holds names the version it replaces. New document is `main`'s making of a
+ * document from a title (`useCreateDocument`), which refuses a title the issue holds; its form
+ * takes the control's place, with the caret in its Title. A closed issue refuses both, each
+ * control drawn refused with the reason inside it.
  *
  * Escape on the list is the list's own first (part N's R1, the plan's ST-2): in "Filter files and
  * documents" with words in it, it clears them, as the box's own Escape does; else, with a file
@@ -237,13 +238,13 @@ export function DocumentsList({
       {...{ [DOCUMENTS_LIST_ATTRIBUTE]: "" }}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <input
-          aria-label={CONTROL_LABELS.filter_files}
-          className={`min-h-6 w-full min-w-0 rounded-[7px] border px-2 py-1 text-sm outline-none sm:w-72 ${pageField} ${focusVisibleRing}`}
-          onChange={(event) => setFilter(event.target.value)}
+        <SearchBox
+          className="w-full sm:w-72"
+          label={CONTROL_LABELS.filter_files}
+          onChange={setFilter}
           placeholder={CONTROL_LABELS.filter_files}
           ref={filterBox}
-          type="search"
+          size="compact"
           value={filter}
         />
         {/* While a file is staged its own Upload sends it (below), so the pick stands down. */}

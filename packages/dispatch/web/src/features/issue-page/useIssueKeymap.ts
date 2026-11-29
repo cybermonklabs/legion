@@ -4,7 +4,7 @@ import { buildIssuePath, type IssueTab, parseIssuePath } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { useOutlineAddress } from "./document-address";
-import { OUTLINE_CONTROL, WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
+import { OUTLINE_CONTROL, WORDS_BOX, WORDS_CONTROL } from "./IssuePresets";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { wholeOnScreen } from "./on-screen";
@@ -19,8 +19,9 @@ const PARTS = {
   // Documents' list, which `t a` opens in place of the outline (part N's R2, R4).
   documents: `[${DOCUMENTS_LIST_ATTRIBUTE}]`,
   // The filter by words: its small control, which a press opens into the box, or the box
-  // (`IssuePresets.tsx`); below 1024 px both are in the Outline sheet (part N's R4).
-  filter: `[${WORDS_FILTER_ATTRIBUTE}]`,
+  // (`IssuePresets.tsx`), which the element carrying the mark holds; below 1024 px both are in
+  // the Outline sheet (part N's R4).
+  filter: `${WORDS_CONTROL}, ${WORDS_BOX}`,
   // The outline, by its name: the Contents pane's list is a tree too, and it stands before the
   // outline in the page.
   tree: `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`,
