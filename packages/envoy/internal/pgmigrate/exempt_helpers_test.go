@@ -10,5 +10,5 @@ import (
 // catalogRelation answer, so each test reads every name.
 func tableSizeExemption(ctx context.Context, census, catalog pgx.Tx, sql string) (classification, error) {
 	c := &classifier{ctx: ctx, census: census, catalog: catalog}
-	return c.tableSizeExemption(sql)
+	return c.tableSizeExemption(parseStatements(sql))
 }

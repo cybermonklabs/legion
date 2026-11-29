@@ -1446,12 +1446,7 @@ type classification struct {
 	addsPlainColumns bool
 }
 
-// tableSizeExemption parses one migration's SQL and classifies its statements (classifyStatements).
-func (c *classifier) tableSizeExemption(sql string) (classification, error) {
-	return c.classifyStatements(parseStatements(sql))
-}
-
-// classifyStatements says why a migration is exempt from CensusTableLimit, and what it changes
+// tableSizeExemption says why a migration is exempt from CensusTableLimit, and what it changes
 // for the pending migrations after it (classification), from its statements as parseStatements
 // read them, parsed false where they do not parse.
 //
@@ -1481,7 +1476,7 @@ func (c *classifier) tableSizeExemption(sql string) (classification, error) {
 // the census cannot see what it changes, and a migration can parse on the PostgreSQL 18 server and
 // not in the census's Postgres 17 grammar (a VIRTUAL generated column). A failure of the parser
 // itself is answered the same way, so the size rule stands whenever the reading cannot be had.
-func (c *classifier) classifyStatements(statements []statement, parsed bool) (classification, error) {
+func (c *classifier) tableSizeExemption(statements []statement, parsed bool) (classification, error) {
 	if !parsed {
 		return classification{
 			laterReadsOff:      true,

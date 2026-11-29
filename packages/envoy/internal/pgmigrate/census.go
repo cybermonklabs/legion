@@ -407,7 +407,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			catalog = tx
 		}
 		classify := &classifier{ctx: ctx, census: tx, catalog: catalog, catalogRelations: catalogRelations}
-		classified, err := classify.classifyStatements(p.statements, p.parsed)
+		classified, err := classify.tableSizeExemption(p.statements, p.parsed)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: classify: %w", migration.Name, err)
 		}

@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -110,11 +109,10 @@ type Command struct {
 // once the package's tests end.
 var built sync.Map
 
-// builtBinary is one memoised build. The caller that sets started makes it. Closing done
-// publishes the path and failure to every caller that asks for the binary.
+// builtBinary is one memoised build: once runs it and makes callers wait for its result.
+// path is what it wrote, empty where it failed, and failure is why.
 type builtBinary struct {
-	started atomic.Bool
-	done    chan struct{}
+	once    sync.Once
 	path    string
 	failure string
 }
@@ -137,38 +135,45 @@ func BuildCommand(t testing.TB, c Command) string {
 	if err != nil {
 		t.Fatalf("build %s: %v", c.Name, err)
 	}
-	if binary.started.CompareAndSwap(false, true) {
-		binary.build(c, overlay, false)
-	} else {
-		<-binary.done
-	}
+	binary.once.Do(func() { binary.path, binary.failure = runBuild(c, overlay, false) })
 	if binary.path == "" {
 		t.Fatalf("build %s: %s", c.Name, binary.failure)
 	}
 	return binary.path
 }
 
-// StartBuild starts the memoised build of c in a goroutine and logs its start and end to stderr.
-// It runs the go command under nice -n 19 where nice is on the path, so a test process's serial
-// tests keep the CPUs and the build takes what they leave idle; a test that asks for the binary
-// through BuildCommand meanwhile waits for it in the memo. Call the returned wait function before
-// Main or Run removes the build directory. If called outside those harnesses, it logs the refusal
-// and returns a wait function that does nothing.
-func StartBuild(c Command) (wait func()) {
+// StartBuild starts the memoised build of c in a goroutine unless it is already built or in
+// flight. When it builds, it logs the start and end to stderr and runs the go command under
+// nice -n 19 where nice is on the path, so the build can run beside serial tests. BuildCommand
+// and the returned function both wait for the result; call the returned function before Main
+// or Run removes the build directory. Outside those harnesses, StartBuild logs the refusal
+// and returns a function that does nothing.
+func StartBuild(c Command) func() {
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cmdtest: early build %s not started: %v\n", c.Name, err)
 		return func() {}
 	}
-	if binary.started.CompareAndSwap(false, true) {
-		c.Flags = slices.Clone(c.Flags)
-		if copyEnv {
-			c.Env = slices.Clone(c.Env)
-		}
-		go binary.build(c, overlay, true)
+	c.Flags = slices.Clone(c.Flags)
+	if copyEnv {
+		c.Env = slices.Clone(c.Env)
 	}
-	return func() { <-binary.done }
+	do := func() {
+		binary.once.Do(func() {
+			started := time.Now()
+			fmt.Fprintf(os.Stderr, "cmdtest: early build %s started\n", c.Name)
+			binary.path, binary.failure = runBuild(c, overlay, true)
+			if binary.path != "" {
+				fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: %s\n", c.Name, time.Since(started), binary.path)
+			} else {
+				line, _, _ := strings.Cut(binary.failure, "\n")
+				fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: failed: %s\n", c.Name, time.Since(started), line)
+			}
+		})
+	}
+	go do()
+	return do
 }
 
 // buildEntry resolves the command and finds the memo entry for its exact build inputs.
@@ -190,29 +195,8 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	// one of the two to the other is another key rather than the same one.
 	parts := append([]string{c.Name, c.Dir, c.Target, overlay, strconv.Itoa(len(c.Flags))}, c.Flags...)
 	key := strings.Join(append(parts, c.Env...), "\x00")
-	if entry, ok := built.Load(key); ok {
-		return c, overlay, entry.(*builtBinary), nil
-	}
-	entry, _ := built.LoadOrStore(key, &builtBinary{done: make(chan struct{})})
+	entry, _ := built.LoadOrStore(key, &builtBinary{})
 	return c, overlay, entry.(*builtBinary), nil
-}
-
-// build writes this entry's binary or records its failure, then releases the waiting callers.
-func (b *builtBinary) build(c Command, overlay string, early bool) {
-	defer close(b.done)
-	if !early {
-		b.path, b.failure = runBuild(c, overlay, false)
-		return
-	}
-	started := time.Now()
-	fmt.Fprintf(os.Stderr, "cmdtest: early build %s started\n", c.Name)
-	b.path, b.failure = runBuild(c, overlay, true)
-	if b.path != "" {
-		fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: %s\n", c.Name, time.Since(started), b.path)
-	} else {
-		line, _, _ := strings.Cut(b.failure, "\n")
-		fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: failed: %s\n", c.Name, time.Since(started), line)
-	}
 }
 
 // runBuild is one go build of c, into a binary named c.Name under a directory of its own in
