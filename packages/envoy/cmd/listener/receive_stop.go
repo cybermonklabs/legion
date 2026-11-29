@@ -174,6 +174,14 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 // of a hard take-over and nothing worse, so it is a warning and no more; listenerStateRequestWait
 // bounds it, and a stop past the shutdown's budget can be cut off before it by the listener's own
 // exit (shutdownListener).
+//
+// The successor's shorter hold rests on this mark alone, never on timing - how long ago the release
+// was, or whether the successor subscribed inside some window: each such rule leaves another path
+// where a step of the hand-over did not happen. The mark only shortens a hold that is sound
+// without it (the ack wait's cap), so a mark that is missing, unreadable, failed to write or names
+// another hand-over costs time and nothing else. It lives in a key of its own, named by the
+// revision this term's own release wrote (lease.MarkHandBack), never in the record the successor
+// took.
 func (r *durableReceiver) markHandBack(end lingerEnd, drained, handled bool) (bool, string) {
 	switch {
 	case end != lingerEndReceiving:

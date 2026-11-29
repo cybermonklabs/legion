@@ -415,7 +415,9 @@ read:
 // candidate for one, or is no longer current, with false and no bucket call, so the settle hold
 // of any term may ask. The mark also says that a binding this term subscribed beside was that
 // stop's own linger, so the stale binding the term recorded is cleared with it. A read that
-// fails is logged once, as a failed durable read is, and holds on.
+// fails is logged once, as a failed durable read is, and holds on. The settle hold asks at each of
+// its polls rather than once at its start: the stopping pod lingers until this one receives, so
+// its mark lands after this term began.
 func (t *receiveTerm) readHandBackMark(ctx context.Context, r *durableReceiver) bool {
 	l := r.lease.Load()
 	if l == nil {
