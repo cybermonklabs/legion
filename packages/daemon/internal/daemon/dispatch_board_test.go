@@ -708,10 +708,11 @@ func TestTheBoardRefusesAnIDOfAnotherIssue(t *testing.T) {
 
 // The board serves an issue's event log as the daemon's own client reads it (dispatch.HTTPClient):
 // the events a driver logged of the issue, in sequence order whatever order they were logged in,
-// oldest first after the sequence a read names (EventsAfter), and newest first to the read of the
-// messages the daemon posted (MessageBodiesSince), which finds none in a log of issue events. An
-// issue nothing was logged of has an empty log. The walk of the log proves a person's todo its
-// writer (intake.StatusTransitionAt), which a log the board did not serve leaves unproved.
+// oldest first after the sequence a read names (EventsAfter), and newest first before the sequence
+// a read names under order=desc, the pages the read of the messages the daemon posted walks
+// (MessageBodiesSince). An issue nothing was logged of has an empty log. The walk of the log proves
+// a person's todo its writer (intake.StatusTransitionAt), which a log the board did not serve
+// leaves unproved.
 func TestTheBoardServesAnIssuesEventLog(t *testing.T) {
 	t.Parallel()
 	b := newLiveDispatch(t, "SR1")
@@ -755,8 +756,24 @@ func TestTheBoardServesAnIssuesEventLog(t *testing.T) {
 	if other, err := client.EventsAfter(t.Context(), "SR1-2", 0); err != nil || len(other) != 0 {
 		t.Errorf("the log of SR1-2, of which nothing was logged = %v (%v), want it empty", seqs(other), err)
 	}
-	if bodies, err := client.MessageBodiesSince(t.Context(), key, time.Now().Add(-time.Hour)); err != nil || len(bodies) != 0 {
-		t.Errorf("the messages posted on %s = %q (%v), want none", key, bodies, err)
+	newestFirst := func(query string) []int64 {
+		t.Helper()
+		resp, err := (&http.Client{Transport: transport}).Get(b.url + "/api/v1/issues/" + key + "/events?" + query)
+		if err != nil {
+			t.Fatalf("read the log of %s with %s: %v", key, query, err)
+		}
+		defer resp.Body.Close()
+		var events []json.RawMessage
+		if err := json.NewDecoder(resp.Body).Decode(&events); err != nil {
+			t.Fatalf("decode the log of %s read with %s: %v", key, query, err)
+		}
+		return seqs(events)
+	}
+	if got := newestFirst("order=desc"); !slices.Equal(got, []int64{5, 2}) {
+		t.Errorf("the log of %s newest first = %v, want its events at 5 and 2", key, got)
+	}
+	if got := newestFirst("order=desc&before=5"); !slices.Equal(got, []int64{2}) {
+		t.Errorf("the log of %s newest first before 5 = %v, want its event at 2", key, got)
 	}
 	if todo, err := intake.StatusTransitionAt(logged, 2, "todo"); err != nil || todo.Seq != 2 || todo.Session != "" {
 		t.Errorf("the writer of %s's todo at 2 = %+v (%v), want the person's event at 2", key, todo, err)

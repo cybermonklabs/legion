@@ -131,16 +131,7 @@ func TestARefusedReturnLeavesWork(t *testing.T) {
 	engine := returnEngine()
 	root := refusedRoot(t, pool, engine)
 	apply := applyFacts(t, pool, engine)
-	backlog := personsTodo(root.Key)
-	backlog.Status = "backlog"
-	if result := apply("person-backlog", backlog); result.Refusal != nil {
-		t.Fatalf("the person's backlog was refused: %+v", result.Refusal)
-	}
-	// Admission records the event's observation after the engine (recordObservation), so the
-	// record and the copy show Dispatch at the backlog.
-	parked := issueOf(t, pool, engine, root.Key)
-	parked.DispatchStatus, parked.LastDispatchSeq = "backlog", backlog.Seq
-	seedIssue(t, pool, parked)
+	personsBacklog(t, pool, engine, apply, root.Key)
 	if result := apply("todo", setStatus(root.Key, "todo")); result.Refusal != nil {
 		t.Fatalf("the controller's todo was refused: %+v", result.Refusal)
 	}

@@ -182,6 +182,7 @@ func TestAStopAndReturnOfARootMarksNoIssueUnderItAsHoldingItsOwnGate(t *testing.
 		rig.write(key, "todo", "")
 	}
 
+	var child record.Issue
 	for _, key := range members {
 		back := issue(t, rig.pool, key)
 		if !record.InLegionsWork(back) || back.Phase != stood[key] {
@@ -191,8 +192,10 @@ func TestAStopAndReturnOfARootMarksNoIssueUnderItAsHoldingItsOwnGate(t *testing.
 		if back.HoldsGate {
 			t.Errorf("%s after the stop and return of %s holds its own gate, want no mark: it never ran as a root", key, ownerRoot)
 		}
+		if key == ownerChild {
+			child = back
+		}
 	}
-	child := issue(t, rig.pool, ownerChild)
 	inTx(t, rig.pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
 		chains, err := record.ReadChainsOf(ctx, tx, records, testProject, []string{ownerChild, ownerGrandchild})

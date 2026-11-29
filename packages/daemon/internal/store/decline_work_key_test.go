@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // declineWorkKeyVersion is the version of the migration that adds idle_release_declines.work_key.
@@ -17,6 +16,36 @@ const declineWorkKeyVersion = 20261129055642
 
 // declineWorkKeyRelease names the release whose way back the migration's header carries.
 const declineWorkKeyRelease = "the work key of a decline"
+
+// The commits the decline tests' workspace reads list: a working-copy commit for each jj snapshot,
+// and the unpushed commits other than the working copy's.
+const (
+	head1   = "1111111111111111111111111111111111111111"
+	head2   = "2222222222222222222222222222222222222222"
+	head3   = "3333333333333333333333333333333333333333"
+	head4   = "4444444444444444444444444444444444444444"
+	commitA = "344b5c88aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	commitB = "98765432bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+// declineFor is the decline at at of rootIssue's pod, read through its implementer, whose read
+// found work, with the role message it queues.
+func declineFor(at time.Time, work runtime.WorkspaceWork) IdleReleaseDecline {
+	return IdleReleaseDecline{
+		At:      at,
+		Role:    claim.RoleImplementer,
+		Reason:  pods.DeclineUnpushedWork,
+		Head:    work.Head,
+		WorkKey: work.WorkKey(),
+		Commits: work.Count,
+		Changed: work.Changed,
+		PodUID:  "pod-a",
+		Message: &IdleReleaseRow{
+			Kind:    "role_message",
+			Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`),
+		},
+	}
+}
 
 // A kept pod read repeatedly while a subagent edits files gets a new working-copy commit id on
 // every jj snapshot. recordDecline keys its same-work check on the listed unpushed commits other
@@ -27,44 +56,11 @@ const declineWorkKeyRelease = "the work key of a decline"
 // (Changed going from true to false) queues one more.
 func TestDeclineWorkKeyIgnoresWorkingCopyHeadAndTellsOnNewWork(t *testing.T) {
 	t.Parallel()
-	const (
-		head1   = "1111111111111111111111111111111111111111"
-		head2   = "2222222222222222222222222222222222222222"
-		head3   = "3333333333333333333333333333333333333333"
-		head4   = "4444444444444444444444444444444444444444"
-		commitA = "344b5c88aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		commitB = "98765432bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	)
-	message := IdleReleaseRow{
-		Kind:    "role_message",
-		Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`),
-	}
-	declineFor := func(at time.Time, work runtime.WorkspaceWork) IdleReleaseDecline {
-		return IdleReleaseDecline{
-			At:      at,
-			Role:    claim.RoleImplementer,
-			Reason:  pods.DeclineUnpushedWork,
-			Head:    work.Head,
-			WorkKey: work.WorkKey(),
-			Commits: work.Count,
-			Changed: work.Changed,
-			PodUID:  "pod-a",
-			Message: &message,
-		}
-	}
-
 	t.Run("moving_head_then_new_commit_then_emptied_working_copy", func(t *testing.T) {
 		t.Parallel()
 		st := migratedStore(t)
 		ctx := context.Background()
 		openRunningTree(t, st)
-		if err := st.PutClaim(ctx, supervise.Claim{
-			Token: claim.Token("legion-legion-legion-208-implementer"), Project: "legion",
-			Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer,
-			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, LastStartRow: 5,
-		}); err != nil {
-			t.Fatal(err)
-		}
 		type declineRow struct {
 			declined, checked time.Time
 			head, workKey     string
@@ -153,9 +149,10 @@ func TestDeclineWorkKeyIgnoresWorkingCopyHeadAndTellsOnNewWork(t *testing.T) {
 	})
 }
 
-// 20261129055642 adds idle_release_declines.work_key (text not null default ”). A row written
-// before the column takes the empty string and compares as not the same once against a read with a
-// key, telling its role once and recording the key so later reads with a moving Head tell nobody.
+// 20261129055642 adds idle_release_declines.work_key (text, not null, default the empty string).
+// A row written before the column takes the empty string and compares as not the same once against
+// a read with a key, telling its role once and recording the key so later reads with a moving Head
+// tell nobody.
 // Its way back drops the column and deletes its schema_version row so a roll-forward applies it again.
 func TestTheDeclineWorkKeyMigrationAddsDefaultAndWayBackReArmsIt(t *testing.T) {
 	t.Parallel()
@@ -168,15 +165,9 @@ func TestTheDeclineWorkKeyMigrationAddsDefaultAndWayBackReArmsIt(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	const column = `select count(*)::text from information_schema.columns where table_schema = 'public' and table_name = 'idle_release_declines' and column_name = 'work_key'`
-	if got := rowsAsText(t, st, column); !reflect.DeepEqual(got, []string{"0"}) {
-		t.Fatalf("work_key column before migration = %v, want none", got)
+	if shape := columnShape(t, st, "idle_release_declines", "work_key"); shape != "" {
+		t.Fatalf("work_key column before migration = %q, want none", shape)
 	}
-	const (
-		head1   = "1111111111111111111111111111111111111111"
-		head2   = "2222222222222222222222222222222222222222"
-		commitA = "344b5c88aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	)
 	exec(`insert into idle_release_declines
 		(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid)
 		values ('legion', 'LEGION-208', now() - interval '10 minutes', now() - interval '10 minutes', 'implementer', 'unpushed_work', $1, 1, false, 0, 'pod-a')`,
@@ -185,8 +176,8 @@ func TestTheDeclineWorkKeyMigrationAddsDefaultAndWayBackReArmsIt(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through decline work_key: %v", err)
 	}
-	if got := rowsAsText(t, st, column); !reflect.DeepEqual(got, []string{"1"}) {
-		t.Fatalf("work_key column after migration = %v, want 1", got)
+	if shape := columnShape(t, st, "idle_release_declines", "work_key"); shape == "" {
+		t.Fatal("work_key column after migration is missing, want it added")
 	}
 	if got := rowsAsText(t, st, `select issue || '=' || work_key from idle_release_declines where issue = 'LEGION-208'`); !reflect.DeepEqual(got, []string{"LEGION-208="}) {
 		t.Fatalf("pre-migration row work_key = %v, want empty default", got)
@@ -194,37 +185,27 @@ func TestTheDeclineWorkKeyMigrationAddsDefaultAndWayBackReArmsIt(t *testing.T) {
 
 	// Pre-migration row (work_key = '') compares as not the same once, tells once, and stores the key.
 	openRunningTree(t, st)
-	message := IdleReleaseRow{
-		Kind:    "role_message",
-		Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`),
-	}
 	work1 := runtime.WorkspaceWork{Head: head1, Changed: false, Commits: []string{commitA}, Count: 1}
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, IdleReleaseDecline{
-		At: at, Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork,
-		Head: work1.Head, WorkKey: work1.WorkKey(), Commits: work1.Count, Changed: work1.Changed, PodUID: "pod-a", Message: &message,
-	}); err != nil || !told {
+	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, declineFor(at, work1)); err != nil || !told {
 		t.Fatalf("first decline over pre-migration row = %t, %v; want told once", told, err)
 	}
 	work2 := runtime.WorkspaceWork{Head: head2, Changed: false, Commits: []string{commitA}, Count: 1}
-	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, IdleReleaseDecline{
-		At: at.Add(time.Minute), Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork,
-		Head: work2.Head, WorkKey: work2.WorkKey(), Commits: work2.Count, Changed: work2.Changed, PodUID: "pod-a", Message: &message,
-	}); err != nil || told {
+	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, declineFor(at.Add(time.Minute), work2)); err != nil || told {
 		t.Fatalf("second decline with moved Head = %t, %v; want nobody told", told, err)
 	}
 
 	exec(wayBackOf(t, declineWorkKeyVersion, declineWorkKeyRelease))
 	const version = `select count(*)::text from schema_version where version = 20261129055642`
-	if got := append(rowsAsText(t, st, column), rowsAsText(t, st, version)...); !reflect.DeepEqual(got, []string{"0", "0"}) {
-		t.Fatalf("after way back, work_key column and schema_version row = %v, want neither", got)
+	if shape, versions := columnShape(t, st, "idle_release_declines", "work_key"), rowsAsText(t, st, version); shape != "" || !reflect.DeepEqual(versions, []string{"0"}) {
+		t.Fatalf("after way back, work_key column %q and schema_version rows %v, want neither", shape, versions)
 	}
 
 	applied, err := st.Migrate(ctx)
 	if err != nil || applied != 1 {
 		t.Fatalf("roll forward applied %d migrations (%v), want 1", applied, err)
 	}
-	if got := rowsAsText(t, st, column); !reflect.DeepEqual(got, []string{"1"}) {
-		t.Fatalf("work_key column after roll forward = %v, want 1", got)
+	if shape := columnShape(t, st, "idle_release_declines", "work_key"); shape == "" {
+		t.Fatal("work_key column after roll forward is missing, want it added again")
 	}
 }

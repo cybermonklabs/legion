@@ -1413,8 +1413,8 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 
 // An operator's close of a tree that holds a waiting worker retires both claims of that tree and
 // takes both of their waiting wakes, and moves no other wake: the route closes the root and then
-// stops every other claim of the tree it has not already retired (api's closeTree, over what
-// treeOthers names), and each retirement drops the wake the pacing held for that claim
+// stops every other claim of the tree it has not already retired (api's closeTree, over what its
+// closeScope's others names), and each retirement drops the wake the pacing held for that claim
 // (supervise's letGo). Both go while the rest of the wave still waits, and every wake left in the
 // queue is due at the moment it already held.
 //

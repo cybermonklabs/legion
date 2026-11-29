@@ -43,10 +43,15 @@ import (
 // memberRootDriver is the driver every tool root runs, relative to the root.
 const memberRootDriver = "packages/pi-legion/test/gate-holder-driver.ts"
 
+// memberRootDaemonClient is the daemon client the driver imports, relative to the root:
+// scripts/e2e/lib/old-plugin-root.sh copies it into the oldest contract's plugin root beside the
+// driver.
+const memberRootDaemonClient = "packages/pi-legion/test/fleet-daemon-client.ts"
+
 // memberRootTools reads what each live proof here needs, and fails naming what is missing rather
 // than skipping: the broker for Dispatch's events and the daemon's intake, this checkout's root,
-// bun, and each tool root with its node_modules and the driver. It answers the broker's URL, the
-// checkout's root and the two tools.
+// bun, and each tool root with its node_modules, the driver and the daemon client it imports. It
+// answers the broker's URL, the checkout's root and the two tools.
 func memberRootTools(t *testing.T) (string, string, []memberTool) {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
@@ -70,7 +75,7 @@ func memberRootTools(t *testing.T) (string, string, []memberTool) {
 	}
 	tools := []memberTool{{name: "this checkout's tool", root: root}, {name: "the oldest contract's tool", root: oldRoot}}
 	for _, tool := range tools {
-		for _, need := range []string{"node_modules", memberRootDriver} {
+		for _, need := range []string{"node_modules", memberRootDriver, memberRootDaemonClient} {
 			if _, err := os.Stat(filepath.Join(tool.root, need)); err != nil {
 				t.Fatalf("%s at %s has no %s: %v", tool.name, tool.root, need, err)
 			}

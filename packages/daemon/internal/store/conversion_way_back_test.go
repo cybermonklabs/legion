@@ -132,9 +132,9 @@ func decodedBeforeTheConversion(kind record.OutboxKind, payload []byte) string {
 // Dispatch status its record held when it was queued); another project's status write with its
 // fence and its retention_end; both projects' records of their conversion; and session writes the
 // repair holds on unknown chains (held_session_writes): on a record in the workflow that Dispatch
-// shows at
-// the last of two held writes, on one Dispatch shows at its own status, on records at phase done,
-// on a record at each status of record.OutOfWorkflowStatuses, and on another project's record.
+// shows at the last of two held writes, on one Dispatch shows at its own status, on records at
+// phase done, on a record at each status of record.OutOfWorkflowStatuses, and on another project's
+// record.
 //
 // The control comes first, on the same rows: the strict decode of the release before refuses each
 // row that carries a key this release adds or is of a kind or a notice kind it adds, and takes the
@@ -142,15 +142,14 @@ func decodedBeforeTheConversion(kind record.OutboxKind, payload []byte) string {
 // LEGION as the migration's header carries it, as one exec (the simple protocol a psql run uses).
 // After it, the rows of the new kinds, of an option and of a seed with no parent are gone; every
 // other LEGION row is still there, the release before's decode takes it, and so does this
-// release's, which reads it on the
-// roll forward; LEGION-2's and LEGION-3's records, claims, lifecycle, handed_over_roots row and
-// queued rows are what that release's own re-admission would have written; LEGION's record of the
-// conversion is gone; one reassert status write in the release before's shape sets back the held
-// writes of the record in the workflow that Dispatch shows at another status, at the last held
-// write's sequence, no row is queued for any other, and every held list of LEGION is empty; the
-// crossing times of LEGION's claims (published_since, unpublished_since) are cleared, so a later
-// upgrade reads none stamped before the rollback; and OTHER's rows, record, held writes and claim
-// crossings stand as they were.
+// release's, which reads it on the roll forward; LEGION-2's and LEGION-3's records, claims,
+// lifecycle, handed_over_roots row and queued rows are what that release's own re-admission
+// would have written; LEGION's record of the conversion is gone; one reassert status write in the
+// release before's shape sets back the held writes of the record in the workflow that Dispatch
+// shows at another status, at the last held write's sequence, no row is queued for any other,
+// and every held list of LEGION is empty; the crossing times of LEGION's claims (published_since,
+// unpublished_since) are cleared, so a later upgrade reads none stamped before the rollback; and
+// OTHER's rows, record, held writes and claim crossings stand as they were.
 //
 // What this cannot show is the earlier daemon running, whose binary is not here (its decode is
 // the copy above), and the relabel of a Sandbox, which the block's last statement prints the

@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -62,11 +61,7 @@ func childLeavesDone(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	fact := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
 		Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}
-	result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-done", fact, blockers.NewMirror(record.NewStore(), "LEGION"), engine, admissionStub{})
-	if err != nil {
-		t.Fatalf("ApplyFact child-done: %v", err)
-	}
-	if result.Refusal != nil {
+	if result := applyMirrored(t, pool, engine, "child-done", fact); result.Refusal != nil {
 		t.Fatalf("the done of %s was refused: %+v", heldParentChild, result.Refusal)
 	}
 }

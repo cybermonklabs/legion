@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -25,7 +26,7 @@ import (
 // (supervision.relaunchUnderGateRoots) relaunches the child's architect in its session under its
 // own key and with the gate: its launch is told the design gate steps (specs, DesignGateFragment),
 // which its role prompt reads to know what to register, its claim holds the gate, which is what
-// the machine reads it as its tree's root by (supervise's treeRoot), and its prompt is a root
+// the machine reads it as its tree's root by (supervise.Claim.TreeRoot), and its prompt is a root
 // architect's, the owner walk ending at its own issue now. The next sweep finds nothing to change.
 //
 // The negative control is the pass posting the gate root alone, as it did: the relaunch is then
@@ -197,14 +198,14 @@ func TestAStartOnAnUnknownChainReadsNoGateRoot(t *testing.T) {
 		r := newMergeGateRig(t, steps)
 		var noted []string
 		r.runner.noteUnknownChain = func(key string) { noted = append(noted, key) }
-		const moved, child = "LEGION-820", "LEGION-821"
+		const unread, child = "LEGION-820", "LEGION-821"
 		// The child stands under a root the daemon records at work, holding its own gate, whose
 		// row the copy does not hold yet.
-		parent := mergeGateIssue(moved)
+		parent := mergeGateIssue(unread)
 		parent.Phase, parent.Status, parent.TakenBack, parent.HoldsGate = phase.Implementing, "in_progress", true, true
 		putRecordOnly(t, r.pool, r.records, parent)
 		issue := mergeGateIssue(child)
-		issue.Phase, issue.Status, issue.TakenBack, issue.Parent, issue.Tree = phase.Planning, "in_progress", true, new(moved), moved
+		issue.Phase, issue.Status, issue.TakenBack, issue.Parent, issue.Tree = phase.Planning, "in_progress", true, new(unread), unread
 		putChainIssue(t, r.pool, r.records, issue)
 		r.openTree(child)
 
@@ -221,12 +222,12 @@ func TestAStartOnAnUnknownChainReadsNoGateRoot(t *testing.T) {
 				found, r.spawnsOf(planner), noted, child)
 		}
 
-		putCopyRow(t, r.pool, moved, "", "in_progress")
+		putCopyRow(t, r.pool, unread, "", "in_progress")
 		if err := r.runner.execute(ctx, row); err != nil {
 			t.Fatalf("the planner's start of %s once the chain is known = %v, want it run", child, err)
 		}
-		if trees := r.spawnTrees(planner); len(trees) != 1 || trees[0] != moved {
-			t.Fatalf("the planner of %s was spawned under %v, want once under its gate root %s", child, trees, moved)
+		if trees := r.spawnTrees(planner); len(trees) != 1 || trees[0] != unread {
+			t.Fatalf("the planner of %s was spawned under %v, want once under its gate root %s", child, trees, unread)
 		}
 	})
 
@@ -333,14 +334,9 @@ func TestAnArchitectLaunchedOnAnUnknownChainLaunchesAsItsLastLaunchDid(t *testin
 	for _, key := range []string{holder, member, root, unmarked} {
 		putCopyRow(t, pool, key, missing, "in_progress")
 	}
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
 	gated := config.DesignGateRootIssues.Steps()
 	line := DesignGateFragment(gated)
-	w := &workflowRuntime{pool: pool, records: records}
-	s := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, designSteps: gated, appOwners: noAppOwners, owner: w.owningArchitect}
+	s := realSpecs(t, pool, records, gated)
 	for _, tc := range []struct {
 		name  string
 		claim supervise.Claim
@@ -379,17 +375,23 @@ func TestAnArchitectLaunchedOnAnUnknownChainLaunchesAsItsLastLaunchDid(t *testin
 	}
 }
 
-// launchWithRealSpecs has the rig's launches built by the daemon's own specs over the shipped
-// prompts and the deployment's gated steps, each addressed to the end of the owner walk the
-// workflow reads at that launch (workflowRuntime.owningArchitect), as a daemon builds them.
+// launchWithRealSpecs has the rig's launches built by the daemon's own specs (realSpecs).
 func (r *mergeGateRig) launchWithRealSpecs(steps []record.DesignStep) {
 	r.t.Helper()
-	composer, err := prompts.New(r.t.TempDir())
+	r.sup.deps.Specs = realSpecs(r.t, r.pool, r.records, steps)
+}
+
+// realSpecs is the daemon's own specs over the shipped prompts and the deployment's gated steps,
+// each launch addressed to the end of the owner walk the workflow reads over pool and records at
+// that launch (workflowRuntime.owningArchitect), as a daemon builds them.
+func realSpecs(t *testing.T, pool *store.Pool, records record.Store, steps []record.DesignStep) specs {
+	t.Helper()
+	composer, err := prompts.New(t.TempDir())
 	if err != nil {
-		r.t.Fatalf("compose the shipped prompts: %v", err)
+		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", log: quietLogger()}
-	r.sup.deps.Specs = specs{stateDir: r.t.TempDir(), project: "legion", prompts: composer, designSteps: steps, appOwners: noAppOwners,
+	w := &workflowRuntime{pool: pool, records: records}
+	return specs{stateDir: t.TempDir(), project: "legion", prompts: composer, designSteps: steps, appOwners: noAppOwners,
 		owner: w.owningArchitect}
 }
 

@@ -17,9 +17,9 @@ import (
 // other, never the close between the retry's read and its write. LEGION-1's check is open and its
 // retention_end row is leased by a run that read the check open. While the check stands open the
 // retry is due at the check's bound. While the retry's transaction is open, a close of the check,
-// on a connection of its own, cannot take the check's row (lock_timeout): the close waits for the
-// retry. Once the check has closed, the retry reads it closed and is due at the backoff given in
-// place of the bound.
+// on a connection of its own, cannot take the lock its update of the check's row takes (nowait):
+// the close waits for the retry. Once the check has closed, the retry reads it closed and is due at
+// the backoff given in place of the bound.
 func TestARetryThatWaitsOnACheckIsWrittenUnderTheChecksLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,7 +76,7 @@ func TestARetryThatWaitsOnACheckIsWrittenUnderTheChecksLock(t *testing.T) {
 	defer func() { _ = closer.Close(ctx) }()
 	close := func() error {
 		return pgx.BeginFunc(ctx, closer, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local lock_timeout = '300ms'`); err != nil {
+			if _, err := tx.Exec(ctx, `select 1 from production_checks where issue = $1 for no key update nowait`, issue.Key); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `update production_checks set closed_at = now(), outcome = 'recorded' where issue = $1`, issue.Key)

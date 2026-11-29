@@ -34,16 +34,14 @@
 // it is the one component that sees a message published to a role topic no live session holds and
 // reports the wake the daemon acts on, so the root's retro agent sends its finding through it.
 //
-// The driver names no production symbol of this change: it reads what the daemon records of a retro
-// through the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the agents were
-// given and the claims the runtime launched, and three tables through SQL: run_retros, for an
-// issue's retros after a close (retrosAfterClose, which reads none where the table does not exist,
-// as on main), issue_lifecycles, for whether an issue's own cleanup is reserved and confirmed
-// (issueCleanup, which reads neither where the table does not exist, as on main), and outbox, for
-// a retro phase's start row still queued (queuedRetroStarts). To make the hour after a retro's end
-// pass it moves that retro's end back an hour and brings the issue's queued rows due
-// (passHourAfterRetros). So the same file builds and runs on main beside this branch's change of
-// the Dispatch stand-in (dispatch_board_test.go).
+// The driver reads what the daemon records of a retro through the Dispatch stand-in's step rows,
+// the daemon's HTTP routes, the prompts the agents were given and the claims the runtime launched,
+// and three tables through SQL: run_retros, for an issue's retros after a close (retrosAfterClose,
+// which reads none where the table does not exist, as on main), issue_lifecycles, for whether
+// an issue's own cleanup is reserved and confirmed (issueCleanup, which reads neither where
+// the table does not exist, as on main), and outbox, for a retro phase's start row still queued
+// (queuedRetroStarts). To make the hour after a retro's end pass it moves that retro's end back an
+// hour and brings the issue's queued rows due (passHourAfterRetros).
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
@@ -992,8 +990,12 @@ func (r *retroLive) ownCleanupWaitsForRetros() {
 	}
 	r.note("a person set %s back to todo; read back: its retro row ended stopped; %s's own cleanup still waits the hour after that end", c, root)
 	r.passHourAfterRetros(root, c)
-	confirmed := testwait.Holds(retroWait*3, retroPoll, func() bool { _, confirmed := r.issueCleanup(root); return confirmed })
-	started, _ := r.issueCleanup(root)
+	var started bool
+	confirmed := testwait.Holds(retroWait*3, retroPoll, func() bool {
+		var confirmed bool
+		started, confirmed = r.issueCleanup(root)
+		return confirmed
+	})
 	r.note("read back: once the hour had passed, %s's own cleanup started %v, confirmed %v", root, started, confirmed)
 	if !confirmed {
 		r.fail("%s's own cleanup was not reserved and confirmed once the hour after the last retro it waited on had passed", root)
@@ -2116,20 +2118,21 @@ func (r *retroLive) issueCleanup(issue string) (started, confirmed bool) {
 	return started, confirmed
 }
 
-// passHourAfterRetros makes the hour after the end of every retro after a close of issues pass, as
-// the record reads it, through SQL: the ends of those retros (run_retros.ended_at) move 61 minutes
-// back, and every row the outbox holds of the first of issues, the one whose wait the step reads,
+// passHourAfterRetros makes the hour after the end of every retro after a close of issue and of
+// others pass, as the record reads it, through SQL: the ends of those retros (run_retros.ended_at)
+// move 61 minutes back, and every row the outbox holds of issue, the one whose wait the step reads,
 // comes due now, so a row that waited on that hour (the issue's own cleanup, which waits while it
 // takes the wake of a retro's finding) runs again. The outbox can take a few sweeps to run it, so
 // a step waits up to retroWait*3 for what it does.
-func (r *retroLive) passHourAfterRetros(issues ...string) {
+func (r *retroLive) passHourAfterRetros(issue string, others ...string) {
 	r.t.Helper()
 	ctx := context.Background()
+	issues := append([]string{issue}, others...)
 	if _, err := r.st.Pool().Exec(ctx, `update run_retros set ended_at = ended_at - interval '61 minutes' where issue = any($1) and ended_at is not null`, issues); err != nil {
 		r.fail("move the retro ends of %v back an hour: %v", issues, err)
 	}
-	if _, err := r.st.Pool().Exec(ctx, `update outbox set next_at = now() where issue = $1 and next_at > now()`, issues[0]); err != nil {
-		r.fail("bring the rows of %s due: %v", issues[0], err)
+	if _, err := r.st.Pool().Exec(ctx, `update outbox set next_at = now() where issue = $1 and next_at > now()`, issue); err != nil {
+		r.fail("bring the rows of %s due: %v", issue, err)
 	}
 }
 

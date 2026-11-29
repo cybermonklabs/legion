@@ -37,13 +37,16 @@ func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent strin
 }
 
 // applyMirrored applies fact through the daemon's own handler order (daemon/workflow.go): the
-// mirror first, so the engine behind it reads the row this very event writes.
-func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID string, fact intake.Fact) {
+// mirror first, so the engine behind it reads the row this very event writes. It returns the
+// fact's result.
+func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID string, fact intake.Fact) intake.Result {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), "LEGION")
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, fact, mirror, engine, admissionStub{}); err != nil {
+	result, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, fact, mirror, engine, admissionStub{})
+	if err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
+	return result
 }
 
 // startUnblockedChildren is admission's own pass over the waiting line with nothing held

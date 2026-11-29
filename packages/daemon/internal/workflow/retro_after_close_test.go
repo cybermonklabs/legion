@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -113,16 +112,22 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 }
 
 // moved is a Dispatch event of key moving it to status, as the record's own copy of the issue
-// spells it, with the legion label every issue Legion records carries, at the rig's next sequence,
-// written by session ("" for a person or the daemon).
+// spells it (movedOf).
 func (r *retroRig) moved(t *testing.T, key, status, session string) intake.DispatchIssue {
 	t.Helper()
 	issue := issueRecord(t, r.pool, key)
 	if issue == nil {
 		t.Fatalf("%s is not recorded", key)
 	}
+	return r.movedOf(*issue, status, session)
+}
+
+// movedOf is a Dispatch event of issue, as its record spells it, moving it to status, with the
+// legion label every issue Legion records carries, at the rig's next sequence, written by session
+// ("" for a person or the daemon).
+func (r *retroRig) movedOf(issue record.Issue, status, session string) intake.DispatchIssue {
 	r.seq++
-	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: r.seq, Type: "issue.updated", Status: status, Title: issue.Title,
+	fact := intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "sjawhar/legion", Seq: r.seq, Type: "issue.updated", Status: status, Title: issue.Title,
 		Rank: issue.Rank, ActorSession: session, Labels: []string{dispatch.LegionLabel}}
 	if issue.Parent != nil {
 		fact.Parent = *issue.Parent
@@ -138,11 +143,7 @@ func (r *retroRig) moved(t *testing.T, key, status, session string) intake.Dispa
 func (r *retroRig) event(t *testing.T, id string, fact intake.DispatchIssue) intake.Result {
 	t.Helper()
 	bootBefore(t, r.pool, r.engine)
-	result, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", id, fact, blockers.NewMirror(record.NewStore(), "LEGION"), r.engine,
-		admissionStub{})
-	if err != nil {
-		t.Fatalf("ApplyFact %s: %v", id, err)
-	}
+	result := applyMirrored(t, r.pool, r.engine, id, fact)
 	factLeft(t, r.pool)
 	return result
 }
@@ -200,10 +201,11 @@ func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Re
 // (closeLanded), which moves key to phase done and out of Legion's work. A refusal fails the test.
 func (r *retroRig) landsClose(t *testing.T, key string) {
 	t.Helper()
-	if issue := issueRecord(t, r.pool, key); issue == nil || issue.PendingClose == nil {
+	issue := issueRecord(t, r.pool, key)
+	if issue == nil || issue.PendingClose == nil {
 		t.Fatalf("%s = %+v, want it to hold the close the daemon queued", key, issue)
 	}
-	fact := r.moved(t, key, "done", "")
+	fact := r.movedOf(*issue, "done", "")
 	fact.Type, fact.DaemonActor = "issue.closed", true
 	if result := r.event(t, fmt.Sprintf("%s-closed-%d", key, fact.Seq), fact); result.Refusal != nil {
 		t.Fatalf("Dispatch's echo of the daemon's close of %s was refused: %+v", key, result.Refusal)
@@ -296,6 +298,18 @@ func retroStartsOf(requests []record.SuperviseRequest) []record.SuperviseRequest
 	var got []record.SuperviseRequest
 	for _, request := range requests {
 		if request.Op == "start" && request.RetroRun != 0 {
+			got = append(got, request)
+		}
+	}
+	return got
+}
+
+// retroWakesOf is every start among requests marked as a retro's wake
+// (record.SuperviseRequest.RetroWake).
+func retroWakesOf(requests []record.SuperviseRequest) []record.SuperviseRequest {
+	var got []record.SuperviseRequest
+	for _, request := range requests {
+		if request.Op == "start" && request.RetroWake {
 			got = append(got, request)
 		}
 	}
@@ -687,8 +701,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				if child := issueRecord(t, r.pool, "LEGION-209"); child.Phase != phase.Implementing || !record.InLegionsWork(*child) {
 					t.Fatalf("the child once its parent left Legion's work = %+v, want it still in its work, in implementing", child)
 				}
+				supervises := supervisesSince(t, r.pool, "LEGION-209", parked)
 				for _, role := range claim.Roles {
-					if stops := stopsOf(supervisesSince(t, r.pool, "LEGION-209", parked), role); len(stops) != 0 {
+					if stops := stopsOf(supervises, role); len(stops) != 0 {
 						t.Fatalf("the parent's move to %s stopped the child's %s: %+v, want nothing of the child stopped", park, role, stops)
 					}
 				}
@@ -1291,7 +1306,7 @@ func TestATodoOnAClosedIssueEndsItsOpenRetro(t *testing.T) {
 // parent opens the parent's own retro, since the parent's run started when its child's did, and
 // stops nothing of the child: the child's open retro after its close keeps its agent and its pod
 // (no IssueSuspend of the child), every other claim of the child is left as its own close left it,
-// and the child's report is taken after its parent's close as before.
+// and the child's report is taken after its parent's close.
 func TestAParentsCloseLeavesAChildsOwnRetroAlone(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1404,7 +1419,7 @@ func TestEveryEndOfARetroAfterACloseStopsWhatItKeptOfItsOwnIssueAlone(t *testing
 					woken := r.mark(t)
 					r.apply("finding", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: treeRoleToken(t, root, claim.RoleArchitect),
 						At: r.clock.now, Report: "report-finding"})
-					if wakes := retroWakesOf(t, r, root, woken); len(wakes) != 1 {
+					if wakes := retroWakesOf(supervisesSince(t, r.pool, root, woken)); len(wakes) != 1 {
 						t.Fatalf("retro wakes of the gate root's architect for the finding = %+v, want one", wakes)
 					}
 				} else {
@@ -1439,8 +1454,9 @@ func TestEveryEndOfARetroAfterACloseStopsWhatItKeptOfItsOwnIssueAlone(t *testing
 					t.Fatalf("at the %s: stops of the retro's agent %+v and %d issue_suspend rows of the child, want %d of each, a stop being its claim's close",
 						end, stops, suspensions, want)
 				}
+				rootSupervises := supervisesSince(t, r.pool, root, mark)
 				for _, role := range claim.Roles {
-					if stops := stopsOf(supervisesSince(t, r.pool, root, mark), role); len(stops) != 0 {
+					if stops := stopsOf(rootSupervises, role); len(stops) != 0 {
 						t.Fatalf("the end of the child's retro stopped the gate root's %s: %+v, want nothing of another issue stopped", role, stops)
 					}
 				}
@@ -1448,7 +1464,7 @@ func TestEveryEndOfARetroAfterACloseStopsWhatItKeptOfItsOwnIssueAlone(t *testing
 					t.Fatalf("issue_suspend rows of the gate root at the end of the child's retro = %d, want none", len(got))
 				}
 				if wake {
-					if wakes := retroWakesOf(t, r, root, 0); len(wakes) != 1 {
+					if wakes := retroWakesOf(supervisesSince(t, r.pool, root, 0)); len(wakes) != 1 {
 						t.Fatalf("retro wakes of the gate root's architect queued after the end = %+v, want the one the finding queued", wakes)
 					}
 				}

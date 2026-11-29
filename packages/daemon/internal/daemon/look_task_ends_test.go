@@ -505,13 +505,13 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		r.deliverUnconfirmedLook(machine, token, opened)
 		before := len(conn.Prompts())
 
-		// Lingering root LEGION-208 is re-admitted via Dispatch todo.
-		r.apply("root-readmit", intake.DispatchIssue{
+		// Closed root LEGION-208 opens its new run on a Dispatch todo.
+		r.apply("root-new-run", intake.DispatchIssue{
 			Key: lookEndsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "todo", Title: "root", Rank: "A", HandedOver: true,
 		})
 		r.drain()
-		assertOldTaskGone(t, "a root's re-admission", machine, lookEndsOldTask, conn.Prompts()[before:])
+		assertOldTaskGone(t, "a root's new run", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
 
 	t.Run("a check closed by its bound while the issue runs again", func(t *testing.T) {

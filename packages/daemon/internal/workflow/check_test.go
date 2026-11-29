@@ -760,7 +760,7 @@ type ranAgainLeave struct {
 
 // ranAgainLeaves is every way an issue that ran again leaves the workflow with no merge of its new
 // run: a re-entered child parked in backlog, icebox or triage, or set done with no merged pull
-// request; a re-admitted root parked in backlog, set done with no merge, closed by close_root, and
+// request; a reopened root parked in backlog, set done with no merge, closed by close_root, and
 // moved to done by a transition on no merge of its new run; and a child whose check an older binary
 // opened, with no generation, which re-enters after the boot gave the check the child's generation
 // (olderBinarysChildCheckRig) and is parked. The table's one transition to done is the merge's
@@ -782,7 +782,7 @@ func ranAgainLeaves() []ranAgainLeave {
 	}
 	for _, status := range []string{"backlog", "done"} {
 		leaves = append(leaves, ranAgainLeave{
-			name: "a re-admitted root to " + status, issue: "LEGION-208", setup: readmittedRootRig,
+			name: "a reopened root to " + status, issue: "LEGION-208", setup: reopenedRootRig,
 			leave: func(t *testing.T, rig checkRig) {
 				rig.apply("leave", intake.DispatchIssue{Key: "LEGION-208", Seq: 3, Type: "issue.updated", Status: status, Title: "root", Rank: "U"})
 			},
@@ -801,7 +801,7 @@ func ranAgainLeaves() []ranAgainLeave {
 			},
 		},
 		ranAgainLeave{
-			name: "a reopened root closed by close_root", issue: "LEGION-208", setup: readmittedRootRig,
+			name: "a reopened root closed by close_root", issue: "LEGION-208", setup: reopenedRootRig,
 			leave: func(t *testing.T, rig checkRig) {
 				if result := rig.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"}); result.Refusal != nil {
 					t.Fatalf("close_root of the reopened root = %+v, want it accepted", result.Refusal)
@@ -812,7 +812,7 @@ func ranAgainLeaves() []ranAgainLeave {
 		ranAgainLeave{
 			name: "a reopened root moved to done by a merge of the same pull request", issue: "LEGION-208",
 			setup: func(t *testing.T) checkRig {
-				rig := readmittedRootRig(t)
+				rig := reopenedRootRig(t)
 				if _, err := rig.pool.Exec(context.Background(), "update issues set phase = 'merging', status = 'retro' where key = 'LEGION-208'"); err != nil {
 					t.Fatal(err)
 				}
@@ -834,11 +834,10 @@ func ranAgainLeaves() []ranAgainLeave {
 // OpenedGeneration) and leaves the workflow with no merge of its new run closes that check as not
 // run, at the leave, through each path a leave takes (ranAgainLeaves): the same check, its look
 // ended, one retire_look row of its look, and a close line with no replacedBy. The controls close
-// nothing: a done child a person parks and sets done again, also under a root reopened inside its
-// linger, whose re-admission deleted the child's merged pull request and left its generation as it
-// was, and also with a check an older binary opened, parked after the boot gave that check the
-// child's generation (olderBinarysChildCheckRig); and a first merge, which opens the check at the
-// issue's generation.
+// nothing: a done child a person parks and sets done again, also under a root set back to todo,
+// with the child's merged pull request deleted and its generation left as it was, and also with a
+// check an older binary opened, parked after the boot gave that check the child's generation
+// (olderBinarysChildCheckRig); and a first merge, which opens the check at the issue's generation.
 func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ranAgainLeaves() {
@@ -887,13 +886,13 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 		{name: "a done child parked and set done again", setup: childCheckRig, leave: park},
 		{name: "a done child whose check an older binary opened, parked after the boot", setup: olderBinarysChildCheckRig, leave: park},
 		{
-			name: "a done child of a root reopened inside its linger, parked and set done again",
+			name: "a done child of a reopened root, parked and set done again",
 			setup: func(t *testing.T) checkRig {
 				rig := childCheckRig(t)
 				rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-				// admit's readmit, as it leaves the tree: the root at its next generation in
-				// admitted, its linger ended, and the merged pull requests of the whole tree deleted
-				// with the generation (record.Store.ClearTreeGeneration); the done child keeps its own.
+				// The root at its next generation in admitted, and the pull requests of every issue
+				// whose record stores its tree deleted, so the leave cannot read the child's run from
+				// its pull request; the done child keeps its own generation.
 				if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', status = 'todo',
 					dispatch_status = 'todo', linger_until = null, last_dispatch_seq = 3 where key = 'LEGION-208'`); err != nil {
 					t.Fatal(err)
@@ -992,30 +991,8 @@ func lookWaitsWhileTheChildRuns(t *testing.T, rig checkRig) {
 	}
 }
 
-// checkBoundWhileTheChildRuns brings LEGION-209's check to its bound while the child runs: it
-// closes as not run, and its last look never starts.
-func checkBoundWhileTheChildRuns(t *testing.T, rig checkRig) {
-	t.Helper()
-	looks := len(lookStarts(t, rig.pool, "LEGION-209"))
-	rig.clock.now = checkOpened.Add(checkBound)
-	rig.apply("bound", intake.CheckBound{Issue: "LEGION-209"})
-	checkClosedNotRun(t, rig)
-	if got := len(lookStarts(t, rig.pool, "LEGION-209")); got != looks {
-		t.Fatalf("look start rows = %d, want %d: the bound starts no last look while the child runs", got, looks)
-	}
-}
-
-// checkClosedNotRun fails unless LEGION-209's check of merge-43 is closed as not run.
-func checkClosedNotRun(t *testing.T, rig checkRig) {
-	t.Helper()
-	if check := productionCheck(t, rig.pool, "LEGION-209"); check == nil || check.Open() || check.Outcome != record.CheckNotRun || check.LookOpen ||
-		!check.OpenedAt.Equal(checkOpened) || check.MergeSHA != "merge-43" {
-		t.Fatalf("the child's check = %+v, want the check of merge-43 closed as not run", check)
-	}
-}
-
 // reenterChild sets childCheckRig's done child LEGION-209 back to todo under its live root, which
-// holds its slot: the child's new run is its generation 8, at admitted (ReenterChild).
+// holds its slot: the child's new run is its generation 8, at admitted (Engine.NewRun).
 func reenterChild(t *testing.T, rig checkRig) {
 	t.Helper()
 	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-208", Index: 0})
@@ -1038,12 +1015,11 @@ func mergeRerun(t *testing.T, rig checkRig, at time.Time) {
 	}
 }
 
-// readmittedRootRig is a root LEGION-208 with no issue under it, closed at generation 7 by its own
-// merge of sjawhar/legion#42 at merge, which opened its check at look 1, and then reopened inside
-// its linger as admit's readmit leaves it: at generation 8 in admitted with status todo and no
-// linger, its merged pull request deleted with its generation (record.Store.ClearTreeGeneration),
-// and its check open.
-func readmittedRootRig(t *testing.T) checkRig {
+// reopenedRootRig is a root LEGION-208 with no issue under it, closed at generation 7 by its own
+// merge of sjawhar/legion#42 at merge, which opened its check at look 1, and then set back to todo
+// as Engine.NewRun leaves it: at generation 8 in admitted with status todo, its merged pull request
+// deleted with its generation (Engine.ClearGeneration), and its check open.
+func reopenedRootRig(t *testing.T) checkRig {
 	t.Helper()
 	rig := newCheckRig(t)
 	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U", LastDispatchSeq: 1})

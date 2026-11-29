@@ -11,7 +11,7 @@ import (
 // unlinked the issue from its parent, so it is a root now — is relaunched in its session under
 // its own key and with the gate (relaunchUnder): the launch is built for a claim that holds the
 // gate, which is what the daemon's spec reads to tell the architect its design gate steps, and
-// from then on the machine reads the claim as its tree's root (Claim.treeRoot), which a stop, a
+// from then on the machine reads the claim as its tree's root (Claim.TreeRoot), which a stop, a
 // close, an exit and a delivery are decided by. A claim in a turn keeps its process to the turn's
 // end and is relaunched with the gate then. A claim launched under its own key with no gate,
 // whose gate root therefore did not move, is relaunched the same way.
@@ -75,10 +75,10 @@ func TestARelaunchUnderTheIssuesOwnGateCarriesTheGate(t *testing.T) {
 // then found the claim marked already and relaunched nothing.
 func TestAStartsMarkOfARunningClaimWaitsForItsRelaunch(t *testing.T) {
 	const child = "LEGION-209"
-	running := Claim{Token: "legion-LEGION-209-architect", Project: "legion", Tree: "LEGION-208", LaunchTree: child,
+	architect := Claim{Token: "legion-LEGION-209-architect", Project: "legion", Tree: "LEGION-208", LaunchTree: child,
 		Issue: child, Role: claim.RoleArchitect, State: StateQueued}
 	t.Run("a running architect, the same gate root, now holding its gate", func(t *testing.T) {
-		h := newHarnessOf(t, running)
+		h := newHarnessOf(t, architect)
 		h.reach(StateReady)
 
 		if err := h.m.MarkLaunch(h.ctx, child, true); err != nil {
@@ -96,7 +96,7 @@ func TestAStartsMarkOfARunningClaimWaitsForItsRelaunch(t *testing.T) {
 		}
 	})
 	t.Run("a queued claim", func(t *testing.T) {
-		h := newHarnessOf(t, running)
+		h := newHarnessOf(t, architect)
 
 		if err := h.m.MarkLaunch(h.ctx, "LEGION-100", true); err != nil {
 			t.Fatalf("mark the start: %v", err)

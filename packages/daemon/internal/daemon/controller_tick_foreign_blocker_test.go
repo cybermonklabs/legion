@@ -261,7 +261,8 @@ func seedStartedWaiter(t *testing.T, pool *store.Pool, key, blocker string) {
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		at := time.Now().UTC()
-		// The tree runs: the slot rule counts an issue of a live tree alone (record.KeepsSlot).
+		// The tree lifecycle stands open under the workflow, as the promotion that started it left
+		// it, though no decision reads that row.
 		if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

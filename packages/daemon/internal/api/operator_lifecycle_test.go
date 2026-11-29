@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,18 +17,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// issueAuthority is the authority issue's own lifecycle stands under, "" where it has none.
-func issueAuthority(t *testing.T, h *harness, issue string) string {
+// recordAdmittedChild records key as a child of statusRoot that the workflow admitted and has
+// not started, with its copy row at todo.
+func recordAdmittedChild(t *testing.T, h *harness, key string) {
 	t.Helper()
-	var authority string
-	err := h.store.Pool().QueryRow(h.ctx, `select authority from issue_lifecycles where project = $1 and issue = $2`, testProject, issue).Scan(&authority)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ""
+	root := statusRoot
+	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &root,
+		Project: testDispatchProject, Title: key, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 5})
+	if err := store.Transact(h.ctx, h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		return seedCopy(tx, key, statusRoot, "todo")
+	}); err != nil {
+		t.Fatalf("seed the copy row of %s: %v", key, err)
 	}
-	if err != nil {
-		t.Fatalf("read the lifecycle of issue %s: %v", issue, err)
+}
+
+// applyTodo applies Dispatch's next todo event of key, a child of statusRoot, through handlers.
+func applyTodo(t *testing.T, h *harness, key string, handlers []intake.Handler) {
+	t.Helper()
+	if _, err := intake.ApplyFact(h.ctx, h.store.Pool(), "dispatch", "todo-"+key, intake.DispatchIssue{Key: key, Seq: 6, Type: "issue.updated",
+		Status: "todo", Title: key, Parent: statusRoot, Rank: "C", ResolvedRepo: "acme/widgets", ClaimKnown: true}, handlers...); err != nil {
+		t.Fatalf("apply the event of %s: %v", key, err)
 	}
-	return authority
 }
 
 // An operator's spawn on a child the workflow records and has not started opens no lifecycle for
@@ -41,31 +49,21 @@ func issueAuthority(t *testing.T, h *harness, issue string) string {
 func TestAnOperatorsSpawnOnAChildTheWorkflowHasNotStartedLeavesItsPromotionFree(t *testing.T) {
 	const child = "LEGION-212"
 	h, handlers, _ := statusHarness(t)
-	root := statusRoot
-	h.recordIssue(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &root,
-		Project: testDispatchProject, Title: child, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 5})
-	if err := store.Transact(h.ctx, h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		return seedCopy(tx, child, statusRoot, "todo")
-	}); err != nil {
-		t.Fatalf("seed the copy row of %s: %v", child, err)
-	}
+	recordAdmittedChild(t, h, child)
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: statusRoot, Issue: child, Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
 	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "issue "+child+" is the workflow's") {
 		t.Fatalf("the operator's spawn on %s, which the workflow records and has not started = %d %s, want 409 naming the workflow's lifecycle", child, recorder.Code, recorder.Body)
 	}
-	if authority := issueAuthority(t, h, child); authority != "" {
+	if authority := h.issueAuthority(child); authority != "" {
 		t.Fatalf("the lifecycle of %s after the operator's spawn stands under %s, want none", child, authority)
 	}
 	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("the refused spawn launched %d processes, want none", len(spawns))
 	}
 
-	if _, err := intake.ApplyFact(h.ctx, h.store.Pool(), "dispatch", "todo-"+child, intake.DispatchIssue{Key: child, Seq: 6, Type: "issue.updated",
-		Status: "todo", Title: child, Parent: statusRoot, Rank: "C", ResolvedRepo: "acme/widgets", ClaimKnown: true}, handlers...); err != nil {
-		t.Fatalf("apply the event of %s: %v", child, err)
-	}
-	if authority := issueAuthority(t, h, child); authority != string(treelifecycle.AuthorityWorkflow) {
+	applyTodo(t, h, child, handlers)
+	if authority := h.issueAuthority(child); authority != string(treelifecycle.AuthorityWorkflow) {
 		t.Fatalf("the lifecycle of %s after its promotion stands under %q, want the workflow's", child, authority)
 	}
 	if got := recordedChild(t, h, child); got == nil || got.Phase == phase.Admitted {
@@ -90,20 +88,10 @@ func TestTheOperatorsCloseOfAnIssueTheWorkflowRecordedLaterLetsItStart(t *testin
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}); recorder.Code != http.StatusCreated {
 		t.Fatalf("the operator's spawn on %s, which nothing records = %d %s, want 201", issue, recorder.Code, recorder.Body)
 	}
-	root := statusRoot
-	h.recordIssue(record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &root,
-		Project: testDispatchProject, Title: issue, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 5})
-	if err := store.Transact(h.ctx, h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		return seedCopy(tx, issue, statusRoot, "todo")
-	}); err != nil {
-		t.Fatalf("seed the copy row of %s: %v", issue, err)
-	}
-	if _, err := intake.ApplyFact(h.ctx, h.store.Pool(), "dispatch", "todo-"+issue, intake.DispatchIssue{Key: issue, Seq: 6, Type: "issue.updated",
-		Status: "todo", Title: issue, Parent: statusRoot, Rank: "C", ResolvedRepo: "acme/widgets", ClaimKnown: true}, handlers...); err != nil {
-		t.Fatalf("apply the event of %s: %v", issue, err)
-	}
-	if got := recordedChild(t, h, issue); got == nil || got.Phase != phase.Admitted || issueAuthority(t, h, issue) != string(treelifecycle.AuthorityOperator) {
-		t.Fatalf("%s under the operator's lifecycle = %#v, its lifecycle under %q; want it waiting at admitted on the operator's", issue, got, issueAuthority(t, h, issue))
+	recordAdmittedChild(t, h, issue)
+	applyTodo(t, h, issue, handlers)
+	if got := recordedChild(t, h, issue); got == nil || got.Phase != phase.Admitted || h.issueAuthority(issue) != string(treelifecycle.AuthorityOperator) {
+		t.Fatalf("%s under the operator's lifecycle = %#v, its lifecycle under %q; want it waiting at admitted on the operator's", issue, got, h.issueAuthority(issue))
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/close", nil)
@@ -117,7 +105,7 @@ func TestTheOperatorsCloseOfAnIssueTheWorkflowRecordedLaterLetsItStart(t *testin
 	if cleanups := h.runtime.CallsOf("CleanupIssue"); len(cleanups) != 1 || cleanups[0].Issue != issue {
 		t.Fatalf("issue releases = %+v, want %s released alone", cleanups, issue)
 	}
-	if authority := issueAuthority(t, h, issue); authority != string(treelifecycle.AuthorityWorkflow) {
+	if authority := h.issueAuthority(issue); authority != string(treelifecycle.AuthorityWorkflow) {
 		t.Fatalf("the lifecycle of %s after the operator's close stands under %q, want the workflow's", issue, authority)
 	}
 	if got := recordedChild(t, h, issue); got == nil || got.Phase == phase.Admitted {
@@ -142,14 +130,14 @@ func TestAnOperatorsSpawnOpensALifecycleOnlyForAnIssueTheWorkflowDoesNotHold(t *
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", own); recorder.Code != http.StatusCreated {
 		t.Fatalf("the operator's spawn on %s, which nothing records = %d %s, want 201", own.Issue, recorder.Code, recorder.Body)
 	}
-	if authority := issueAuthority(t, h, own.Issue); authority != string(treelifecycle.AuthorityOperator) {
+	if authority := h.issueAuthority(own.Issue); authority != string(treelifecycle.AuthorityOperator) {
 		t.Fatalf("the lifecycle of %s after the operator's spawn stands under %q, want the operator's", own.Issue, authority)
 	}
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: statusRoot, Issue: under, Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
 	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "issue "+under+" is the workflow's") {
 		t.Fatalf("the operator's spawn on %s, under %s in Legion's work = %d %s, want 409 naming the workflow's lifecycle", under, statusRoot, recorder.Code, recorder.Body)
 	}
-	if authority := issueAuthority(t, h, under); authority != "" {
+	if authority := h.issueAuthority(under); authority != "" {
 		t.Fatalf("the lifecycle of %s after the operator's spawn stands under %s, want none", under, authority)
 	}
 }
@@ -190,10 +178,10 @@ func TestTheOperatorsClosePassesOverAnIssueWithNoLifecycleAndOneTheWorkflowHolds
 	if started, confirmed := h.issueCleanup("LEGION-208"); !started || !confirmed {
 		t.Fatalf("the cleanup of LEGION-208 started %t, confirmed %t; want it confirmed", started, confirmed)
 	}
-	if authority := issueAuthority(t, h, bare); authority != "" {
+	if authority := h.issueAuthority(bare); authority != "" {
 		t.Fatalf("the close left %s a lifecycle under %s, want none", bare, authority)
 	}
-	if started, _ := h.issueCleanup(held); started || issueAuthority(t, h, held) != string(treelifecycle.AuthorityWorkflow) {
-		t.Fatalf("the lifecycle of %s after the close: cleanup started %t under %s; want the workflow's, open", held, started, issueAuthority(t, h, held))
+	if started, _ := h.issueCleanup(held); started || h.issueAuthority(held) != string(treelifecycle.AuthorityWorkflow) {
+		t.Fatalf("the lifecycle of %s after the close: cleanup started %t under %s; want the workflow's, open", held, started, h.issueAuthority(held))
 	}
 }

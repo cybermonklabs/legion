@@ -22,6 +22,21 @@ func personsTodo(key string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "root", Rank: "U"}
 }
 
+// personsBacklog applies a person's move of key to backlog (personsTodo's event at backlog)
+// through apply, and then writes what admission records of that event after the engine
+// (recordObservation): the record and the copy show Dispatch at the backlog.
+func personsBacklog(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(string, intake.Fact) intake.Result, key string) {
+	t.Helper()
+	backlog := personsTodo(key)
+	backlog.Status = "backlog"
+	if result := apply("person-backlog", backlog); result.Refusal != nil {
+		t.Fatalf("the person's backlog was refused: %+v", result.Refusal)
+	}
+	parked := issueOf(t, pool, engine, key)
+	parked.DispatchStatus, parked.LastDispatchSeq = "backlog", backlog.Seq
+	seedIssue(t, pool, parked)
+}
+
 // restartedBy is the reason the worker of the first step of a task a todo starts again is told.
 const restartedBy = "Reason: the issue was set to todo while its task was stopped."
 

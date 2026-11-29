@@ -169,10 +169,8 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 			exists("workspace_bundles"), exists("idle_release_declines"), turnStart(), versionApplied())
 	}
 	for _, column := range []string{"told_pod", "work_key"} {
-		var found bool
-		if err := store.Pool().QueryRow(ctx, `select exists (select 1 from information_schema.columns
-			where table_schema = 'public' and table_name = 'idle_release_declines' and column_name = $1)`, column).Scan(&found); err != nil || !found {
-			t.Fatalf("after the roll forward idle_release_declines.%s exists = %t, %v; want it there", column, found, err)
+		if columnShape(t, store, "idle_release_declines", column) == "" {
+			t.Fatalf("after the roll forward idle_release_declines.%s is missing, want it there", column)
 		}
 	}
 }

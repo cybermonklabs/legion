@@ -75,7 +75,7 @@ func readProductionCheck(t *testing.T, pool *store.Pool, records record.Store, i
 	return *check
 }
 
-// suspendedImplementer is issue's implementer as the close or the linger left it: suspended by the
+// suspendedImplementer is issue's implementer as the close left it: suspended by the
 // rule, its session kept, in the issue's tree.
 func suspendedImplementer(t *testing.T, sup *supervisor, issue record.Issue, by supervise.SuspendSource) (*supervise.Machine, claim.Token) {
 	t.Helper()
@@ -1050,7 +1050,7 @@ func TestTheBootFactCarriesTheBootAlone(t *testing.T) {
 	}
 }
 
-// lookRetirement is the rig of a `retire_look` row: checkRoot's lingering root, its production
+// lookRetirement is the rig of a `retire_look` row: checkRoot's closed root, its production
 // check worked by the tester (openCheck at look 1, open, holding checkLookID), and the outbox over
 // a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as daemon.go
 // wires them. The tester's claim is made by each row in the state it needs.

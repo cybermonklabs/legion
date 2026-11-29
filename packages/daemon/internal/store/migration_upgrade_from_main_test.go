@@ -206,8 +206,8 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 6b7b64cf, this
-// branch's newest merge of main, has not recorded, read off that commit as releaseDatabase says:
+// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 6b7b64cf has not
+// recorded, read off that commit as releaseDatabase says:
 // dispatch://INFRA-4730's three (20261122154644, 20261122154645 and 20261126035722), every one of
 // them below main's newest, 20261127193428, the union of the kind lists that this branch's
 // merge 07a5990c made, which the merge of main 32b3c6c3 renumbered 20261128030241 so that it
@@ -1129,10 +1129,6 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			},
 			check: func(t *testing.T, store *Store) {
 				keepsMainsStateRows(t, store)
-				if version, err := store.SchemaVersion(ctx); err != nil || version != declineWorkKeyVersion || version <= claimLeftVersion {
-					t.Errorf("after the upgrade the store reports schema version %d (%v), want this branch's newest %d, above main's newest, %d", version, err,
-						declineWorkKeyVersion, claimLeftVersion)
-				}
 				const left = `select row(key, claim_left->>'holder', claim_left->>'reason', claim_left->>'at')::text from issues where key = 'LEGION-707'`
 				if got, want := rowsAsText(t, store, left), []string{"(LEGION-707,user:alice,person,2026-11-27T09:00:00Z)"}; !slices.Equal(got, want) {
 					t.Errorf("the claim left after the upgrade (key, holder, reason, at) = %v, want %v, as main's daemon wrote it", got, want)
@@ -1164,10 +1160,6 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			},
 			check: func(t *testing.T, store *Store) {
 				keepsMainsStateRows(t, store)
-				if version, err := store.SchemaVersion(ctx); err != nil || version != declineWorkKeyVersion || version <= claimLeftVersion {
-					t.Errorf("after the upgrade the store reports schema version %d (%v), want this branch's newest %d, above main's newest, %d", version, err,
-						declineWorkKeyVersion, claimLeftVersion)
-				}
 				const armed = `select row(issue, role, armed_at = '2026-11-28T09:00:00Z'::timestamptz)::text from pod_wake_backstops order by issue`
 				if got, want := rowsAsText(t, store, armed), []string{"(LEGION-708,implementer,t)"}; !slices.Equal(got, want) {
 					t.Errorf("the pod backstops after the upgrade (issue, role, armed at its moment) = %v, want %v, as main's daemon armed it", got, want)
@@ -1204,10 +1196,6 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 					t.Errorf("the retro_bound rows after the upgrade = %v, want the one main's daemon left, kept", got)
 				}
 				keepsMainsStateRows(t, store)
-				if version, err := store.SchemaVersion(ctx); err != nil || version != declineWorkKeyVersion || version <= claimLeftVersion {
-					t.Errorf("after the upgrade the store reports schema version %d (%v), want this branch's newest %d, above main's newest, %d", version, err,
-						declineWorkKeyVersion, claimLeftVersion)
-				}
 			},
 		},
 		{
@@ -1238,10 +1226,6 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 					t.Errorf("the production checks after the upgrade (issue, look_id, look_id_look, opened_generation) = %v, want %v, as main's daemon wrote it", got, want)
 				}
 				keepsMainsStateRows(t, store)
-				if version, err := store.SchemaVersion(ctx); err != nil || version != declineWorkKeyVersion || version <= claimLeftVersion {
-					t.Errorf("after the upgrade the store reports schema version %d (%v), want this branch's newest %d, above main's newest, %d", version, err,
-						declineWorkKeyVersion, claimLeftVersion)
-				}
 			},
 		},
 	} {

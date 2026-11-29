@@ -121,6 +121,29 @@ func rowsOfKind(t *testing.T, pool *store.Pool, kind record.OutboxKind) []record
 	return found
 }
 
+// issueLifecyclesOf is each issue lifecycle of the project capture, by issue, as
+// `<epoch> <authority> <cleanup reserved>`.
+func issueLifecyclesOf(t *testing.T, pool *store.Pool) map[string]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select issue, concat_ws(' ', epoch, authority, cleanup_started) from issue_lifecycles where project = 'capture'`)
+	if err != nil {
+		t.Fatalf("read the issue lifecycles: %v", err)
+	}
+	defer rows.Close()
+	lifecycles := map[string]string{}
+	for rows.Next() {
+		var issue, lifecycle string
+		if err := rows.Scan(&issue, &lifecycle); err != nil {
+			t.Fatalf("read the issue lifecycles: %v", err)
+		}
+		lifecycles[issue] = lifecycle
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the issue lifecycles: %v", err)
+	}
+	return lifecycles
+}
+
 // The first boot on this release tells R18's notice of each issue the release before ran as a root
 // of its own whose Dispatch parent, in the copy the boot's listing fills, is in Legion's work (R21
 // of dispatch://INFRA-3320, step 12 of the first boot's conversion, decision 21 of
@@ -615,22 +638,7 @@ func TestALandedHandOverUnderAReservedCleanupStartsAsARootOfItsOwn(t *testing.T)
 		t.Fatalf("the first boot's reconcile: %v", err)
 	}
 
-	lifecycles := map[string]string{}
-	rows, err := pool.Query(ctx, `select issue, concat_ws(' ', epoch, authority, cleanup_started) from issue_lifecycles where project = 'capture'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var issue, lifecycle string
-		if err := rows.Scan(&issue, &lifecycle); err != nil {
-			t.Fatal(err)
-		}
-		lifecycles[issue] = lifecycle
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the issue lifecycles: %v", err)
-	}
+	lifecycles := issueLifecyclesOf(t, pool)
 	want := map[string]string{landed: "1 workflow f", cancelled: "1 workflow t", done: "1 workflow t"}
 	if !maps.Equal(lifecycles, want) {
 		t.Fatalf("the issue lifecycles read %v (epoch, authority, cleanup reserved), want %v: the landed hand-over's open, the others' reserved", lifecycles, want)
@@ -1343,25 +1351,11 @@ func TestARollForwardLaunchesTheClaimsTheReleaseBeforeStarted(t *testing.T) {
 			t.Fatalf("a launch of the architect of %s after the roll forward (read %t) is refused: %v", key, launched, err)
 		}
 	}
-	rows, err := pool.Query(ctx, `select issue, concat_ws(' ', epoch, authority, cleanup_started) from issue_lifecycles where project = 'capture'`)
-	if err != nil {
-		t.Fatalf("read the issue lifecycles: %v", err)
-	}
-	lifecycles := map[string]string{}
-	if _, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
-		var issue, lifecycle string
-		err := row.Scan(&issue, &lifecycle)
-		lifecycles[issue] = lifecycle
-		return struct{}{}, err
-	}); err != nil {
-		t.Fatalf("read the issue lifecycles: %v", err)
-	}
+	lifecycles := issueLifecyclesOf(t, pool)
 	if want := map[string]string{root: "1 workflow f", started: "1 workflow f", reopened: "2 workflow f", closing: "1 workflow t"}; !maps.Equal(lifecycles, want) {
 		t.Fatalf("the issue lifecycles read %v after the roll forward (epoch, authority, reserved), want %v", lifecycles, want)
 	}
-	if suspensions := len(slices.DeleteFunc(rowsOfKind(t, pool, record.OutboxKindIssueSuspend), func(row record.OutboxRow) bool {
-		return row.Issue != closing
-	})); suspensions != 1 {
+	if suspensions := outboxRowsOfKind(t, pool, closing, record.OutboxKindIssueSuspend); suspensions != 1 {
 		t.Fatalf("the roll forward queued %d issue_suspend rows of %s, want one, which finishes its reserved cleanup", suspensions, closing)
 	}
 }

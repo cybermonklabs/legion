@@ -365,6 +365,20 @@ func (h *harness) issueCleanup(issue string) (started, confirmed bool) {
 	return started, confirmed
 }
 
+// issueAuthority is the authority issue's own lifecycle stands under, "" where it has none.
+func (h *harness) issueAuthority(issue string) string {
+	h.t.Helper()
+	var authority string
+	err := h.store.Pool().QueryRow(h.ctx, `select authority from issue_lifecycles where project = $1 and issue = $2`, testProject, issue).Scan(&authority)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		h.t.Fatalf("read the lifecycle of issue %s: %v", issue, err)
+	}
+	return authority
+}
+
 // launch creates a claim the way the spawn route does and launches it, returning its token and
 // the boot token its launch minted.
 func (h *harness) launch(issue string, role claim.Role) (claim.Token, string) {

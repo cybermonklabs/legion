@@ -100,20 +100,22 @@ func TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree(t *testin
 		apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
 		assertControllerNotices(t, pool, nil)
 	})
-	t.Run("an issue held under a parent out of work below a root at work", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		registerController(t, pool)
-		seedRunning(t, pool, "LEGION-10", "")
-		putIssue(t, pool, chainRecord("LEGION-11", "LEGION-10", phase.Admitted, "backlog"))
-		held := unlabelledTodo("LEGION-12")
-		held.Parent = "LEGION-11"
-		apply(t, pool, admission, "todo-1", held, engineStub{})
-		assertControllerNotices(t, pool, nil)
-		if got := maybeIssue(t, pool, "LEGION-12"); got != nil {
-			t.Fatalf("the todo issue held under LEGION-11 was recorded: %#v", got)
-		}
-	})
+	for _, labelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("an issue held under a parent out of work below a root at work, labelled %t", labelled), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 3)
+			registerController(t, pool)
+			seedRunning(t, pool, "LEGION-10", "")
+			putIssue(t, pool, chainRecord("LEGION-11", "LEGION-10", phase.Admitted, "backlog"))
+			held := unlabelledTodo("LEGION-12")
+			held.Parent, held.HandedOver = "LEGION-11", labelled
+			apply(t, pool, admission, "todo-1", held, engineStub{})
+			assertControllerNotices(t, pool, nil)
+			if got := maybeIssue(t, pool, "LEGION-12"); got != nil {
+				t.Fatalf("the todo issue held under LEGION-11 was recorded: %#v", got)
+			}
+		})
+	}
 }
 
 // The daemon's periodic tick wakes a registered controller whatever the slots, one wake while that

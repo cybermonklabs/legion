@@ -240,7 +240,6 @@ func TestRegisterPlanJudgesTheGrantBeforeItReadsTheRecord(t *testing.T) {
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	architectGrant, workerGrant := architect.grant(t), worker.grant(t)
-	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 	records.fail = true
 
 	refused(t, registerPlan(h, workerGrant, "LEGION-208", planDoc, 4), http.StatusForbidden, "ARCHITECT_REQUIRED")

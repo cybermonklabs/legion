@@ -20,8 +20,8 @@ import (
 
 // releaseBeforeMigrations are this release's own migrations, the ones main, the release before the
 // one that stores no tree, does not carry, as `comm` reads the up.sql files of this tree against
-// those of main's tip (32b3c6c3 at the last forward merge, whose newest is 20261127193428). A
-// store migrated with every migration but these is the store main leaves.
+// those of main's tip (whose newest is 20261127193428). A store migrated with every migration but
+// these is the store main leaves.
 var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261128030241, 20261129055642}
 
 // oldestReleaseNewest is the newest migration that legion-v22.16.2, the oldest release a project's
@@ -347,11 +347,10 @@ func TestTheFirstBootBringsBackEachMemberItsRootsDepartureSuspended(t *testing.T
 	// The members the boot brings back have no priority of their own, and Dispatch resolves each to
 	// the P0 of an issue above it in another project, as the release before's schema holds it.
 	inherited := record.Resolved{Priority: record.P0, From: "OTHER-7", Known: true}
-	for _, key := range []string{backReturned, backTesting, backLingered, backClosingSuspended, backClosingRetired} {
-		if _, err := st.Pool().Exec(context.Background(), `update issues set resolved_known = $2, resolved_priority = $3, priority_from = $4 where key = $1`,
-			key, inherited.Known, inherited.Priority.Level(), inherited.From); err != nil {
-			t.Fatalf("seed the priority Dispatch resolves %s to: %v", key, err)
-		}
+	inheriting := []string{backReturned, backTesting, backLingered, backClosingSuspended, backClosingRetired}
+	if _, err := st.Pool().Exec(context.Background(), `update issues set resolved_known = $2, resolved_priority = $3, priority_from = $4 where key = any($1)`,
+		inheriting, inherited.Known, inherited.Priority.Level(), inherited.From); err != nil {
+		t.Fatalf("seed the priority Dispatch resolves %v to: %v", inheriting, err)
 	}
 	convertMembersBackWorld(t, st, board)
 	pool := st.Pool()
@@ -415,13 +414,15 @@ func TestTheFirstBootBringsBackEachMemberItsRootsDepartureSuspended(t *testing.T
 			t.Fatalf("the lifecycle of %s after the first boot is reserved: %t (%v), want it open for the member's return", key, reserved, err)
 		}
 	}
+	suspensions := rowsOfKind(t, pool, record.OutboxKindIssueSuspend)
+	supervises := rowsOfKind(t, pool, record.OutboxKindSupervise)
 	for _, key := range []string{backClosingSuspended, backClosingRetired} {
-		for _, row := range rowsOfKind(t, pool, record.OutboxKindIssueSuspend) {
+		for _, row := range suspensions {
 			if row.Issue == key {
 				t.Fatalf("the outbox holds the issue_suspend %s of %s, want none: it comes back and is not cleaned up", row.Payload, key)
 			}
 		}
-		for _, row := range rowsOfKind(t, pool, record.OutboxKindSupervise) {
+		for _, row := range supervises {
 			if row.Issue != key {
 				continue
 			}

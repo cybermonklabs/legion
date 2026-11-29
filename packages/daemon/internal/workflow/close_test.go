@@ -412,18 +412,10 @@ func TestAStopThatDropsAQueuedCloseLetsTheReturnQueueItAgain(t *testing.T) {
 		t.Fatalf("%s after its merge has the close %+v and the status writes %v, want its close queued and marked",
 			root.Key, closing.PendingClose, statusWritesOf(t, pool, root.Key))
 	}
-	backlog := personsTodo(root.Key)
-	backlog.Status = "backlog"
-	if result := apply("backlog", backlog); result.Refusal != nil {
-		t.Fatalf("the person's backlog was refused: %+v", result.Refusal)
-	}
+	personsBacklog(t, pool, engine, apply, root.Key)
 	if writes := statusWritesOf(t, pool, root.Key); len(writes) != 0 {
 		t.Fatalf("the status writes of %s after the backlog = %v, want none: the stop drops the close", root.Key, writes)
 	}
-	// Admission records the event's observation after the engine (recordObservation).
-	parked := issueOf(t, pool, engine, root.Key)
-	parked.DispatchStatus, parked.LastDispatchSeq = "backlog", backlog.Seq
-	seedIssue(t, pool, parked)
 	todo := personsTodo(root.Key)
 	todo.Seq = 3
 

@@ -12,19 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// retroWakesOf is the starts newer than mark of key's architect marked as a retro's wake
-// (record.SuperviseRequest.RetroWake).
-func retroWakesOf(t *testing.T, r *retroRig, key string, mark int64) []record.SuperviseRequest {
-	t.Helper()
-	var wakes []record.SuperviseRequest
-	for _, request := range supervisesSince(t, r.pool, key, mark) {
-		if request.Op == "start" && request.RetroWake {
-			wakes = append(wakes, request)
-		}
-	}
-	return wakes
-}
-
 // A finding the agent of a retro after a close publishes to the role topic of the architect of its
 // issue's gate root on the Dispatch chain, while no live session holds that role, reaches the
 // daemon as the Envoy listener's role_message wake (P6). The gate root here is the root LEGION-208,
@@ -34,7 +21,7 @@ func retroWakesOf(t *testing.T, r *retroRig, key string, mark int64) []record.Su
 // claim all the same: one start of the gate root's architect, marked as that wake
 // (record.SuperviseRequest.RetroWake), of the wake's kind, naming no phase and no run, whose task
 // names the topic the message was published to. With no such retro open the same message wakes
-// nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver and
+// nothing (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver and
 // TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow), and nor does it once the gate root is back
 // in Legion's work, whose own starts bring its architect back. A gate root a person moved to
 // backlog, which leaves Legion's work but does not close, is woken the same way, and the wake's
@@ -82,13 +69,20 @@ func TestAMessageToTheGateRootsArchitectWakesItWhileARetroUnderItIsOpen(t *testi
 			mark := r.mark(t)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-1"})
-			wakes := retroWakesOf(t, r, "LEGION-208", mark)
+			supervises := supervisesSince(t, r.pool, "LEGION-208", mark)
 			if !tc.started || tc.back {
-				if len(wakes) != 0 {
-					t.Fatalf("retro wakes of the gate root's architect after the message = %+v, want none", wakes)
+				var starts []record.SuperviseRequest
+				for _, request := range supervises {
+					if request.Op == "start" {
+						starts = append(starts, request)
+					}
+				}
+				if len(starts) != 0 {
+					t.Fatalf("starts of the gate root after the message = %+v, want none", starts)
 				}
 				return
 			}
+			wakes := retroWakesOf(supervises)
 			if len(wakes) != 1 {
 				t.Fatalf("retro wakes of the gate root's architect after the message to %s = %+v, want the one wake for the open retro", token, wakes)
 			}
@@ -141,7 +135,7 @@ func TestARetroWakeStandsForTheHourAfterTheLastRetroUnderTheGateRootEnded(t *tes
 			mark := r.mark(t)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-late"})
-			wakes := retroWakesOf(t, r, "LEGION-208", mark)
+			wakes := retroWakesOf(supervisesSince(t, r.pool, "LEGION-208", mark))
 			if !tc.wakes {
 				if len(wakes) != 0 {
 					t.Fatalf("retro wakes of the gate root's architect %s after the end = %+v, want none", tc.after, wakes)

@@ -193,7 +193,7 @@ func TestTheIssueFactsMigrationOpensEachLiveClaimsIssueAndTakesTheRetentionEnd(t
 // The release before keeps no mark that a claim holds its tree's gate: it reads a claim whose
 // issue is the tree it stores as that tree's root (claim.IsTreeRoot). 20261122154645 adds
 // claims.holds_gate and marks by that same rule every claim it finds, since supervise.Claim's
-// treeRoot reads the mark, and the workflow writes the mark again only when it starts a claim,
+// TreeRoot reads the mark, and the workflow writes the mark again only when it starts a claim,
 // which it never does for an operator's: a root's architect left unmarked would read as no tree's
 // root, and an operator's close of its tree would be refused. Before the migration the claims
 // table has no such column, which is the negative control read first. After it the root's

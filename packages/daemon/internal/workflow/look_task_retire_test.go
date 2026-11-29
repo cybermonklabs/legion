@@ -18,9 +18,9 @@ import (
 // a row with Reported true, and each close of a check queues one without it, so a report that closes
 // the check (pass, fail) queues both; every other cause queues one without it.
 //
-// A root's re-admission lives in internal/admit (admit/admit.go's readmit), which imports this
-// package and so cannot be imported here; its row is TestAReadmissionQueuesTheRetirementOfItsLooksTask
-// in internal/admit/look_task_retire_test.go.
+// A closed root's new run (Engine.NewRun) is opened by the Dispatch todo an admission applies, and
+// internal/admit, which imports this package and so cannot be imported here, holds its row:
+// TestANewRunOfAClosedRootQueuesTheRetirementOfItsLooksTask in internal/admit/look_task_retire_test.go.
 func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 	t.Parallel()
 

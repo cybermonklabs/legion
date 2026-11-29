@@ -266,15 +266,9 @@ func (r *mergeGateRig) startArchitect(key string, token claim.Token) *supervise.
 	return machine
 }
 
-// spawnsOf is how many sessions the runtime spawned for token.
+// spawnsOf is how many sessions the runtime spawned for token (spawnTrees).
 func (r *mergeGateRig) spawnsOf(token claim.Token) int {
-	count := 0
-	for _, call := range r.rt.CallsOf("Spawn") {
-		if call.Spec.Claim == token {
-			count++
-		}
-	}
-	return count
+	return len(r.spawnTrees(token))
 }
 
 // bootClaim drives the claim's launched process through its shim's hello, its agent's

@@ -309,7 +309,7 @@ func TestAWorkflowIssuesCloseRefusalNamesTheClaimsIssue(t *testing.T) {
 // The operator's close of a claim of an issue the operator holds (Deps.OperatorHolds) is allowed,
 // though a workflow issue now backs the issue: the operator's lifecycle of it holds the workflow
 // off until the operator closes it. The root's claim and a worker's claim each close; where the
-// operator holds nothing, the root's close is refused as a workflow issue's tree, as before.
+// operator holds nothing, the root's close is refused as a workflow issue's tree.
 func TestAClaimOfAnIssueTheOperatorHoldsCloses(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -343,10 +343,12 @@ func TestAClaimOfAnIssueTheOperatorHoldsCloses(t *testing.T) {
 				h.wantState(StateRetired)
 				return
 			}
+			const want = "LEGION-208 is a workflow issue's tree, which ends with its issue's close"
 			var refusal *RefusedError
-			if !errors.As(err, &refusal) {
-				t.Fatalf("the close = %v, want it refused", err)
+			if !errors.As(err, &refusal) || refusal.Err.Error() != want {
+				t.Fatalf("the close = %v, want refused: %s", err, want)
 			}
+			h.wantCalls("Release", 0)
 			h.wantState(StateReady)
 		})
 	}

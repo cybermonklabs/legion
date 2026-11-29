@@ -386,7 +386,7 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
 				if held := holdsSlot(t, pool, row.key); held == row.slotGivenBack {
-					t.Fatalf("after the pass %s holds one of the cap's rows = %t, want %t: an issue holds its row from the moment the daemon starts it while it stands in a phase that keeps one, except while it waits on another issue there; accepting, retro and merging keep none, and the pass deletes it when the tree it belongs to has left (record.KeepsSlot), which the repair neither does nor undoes: %s",
+					t.Fatalf("after the pass %s holds one of the cap's rows = %t, want %t: an issue holds its row from the moment the daemon starts it while it stands in a phase that keeps one, except while it waits on another issue there; accepting, retro and merging keep none, and the pass deletes it once the issue has left Legion's work (record.KeepsSlot), which the repair neither does nor undoes: %s",
 						row.key, held, !row.slotGivenBack, row.why)
 				}
 				got := startsOf(t, pool, row.key)

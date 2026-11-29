@@ -797,10 +797,12 @@ func heldForCyberPolicy(t *testing.T, pool *pgxpool.Pool, key string, role claim
 // is marked decided (decides), and the outbox's start launches no agent held for OpenAI's
 // cyber-policy refusal again: the agent stays held (supervise.ErrHeldForCyberPolicy), and so does
 // the issue (the daemon outbox's heldStartRefused). A person's todo on the same root is a decision,
-// and its start is marked decided, which launches the held agent again in a new session. Negative
-// control, run when this was written and then reverted: with every such start marked decided, the
-// session's todo queued a decided start in both cases.
-func TestASessionsTodoOnAnUnlabelledRootLiftsNoCyberPolicyHold(t *testing.T) {
+// and its start is marked decided, which launches the held agent again in a new session. This test
+// reads the decided mark; internal/daemon's
+// TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt holds the outbox's launch
+// on it. Negative control, run when this was written and then reverted: with every such start
+// marked decided, the session's todo queued a decided start in both cases.
+func TestASessionsTodoOnAnUnlabelledRootMarksItsStartUndecided(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
@@ -832,7 +834,9 @@ func TestASessionsTodoOnAnUnlabelledRootLiftsNoCyberPolicyHold(t *testing.T) {
 				seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 				seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer})
 				seedPhaseWorker(t, pool, root, claim.RoleArchitect, "")
-				seedPhaseWorker(t, pool, root, tc.role, "")
+				if tc.role != claim.RoleArchitect {
+					seedPhaseWorker(t, pool, root, tc.role, "")
+				}
 				heldForCyberPolicy(t, pool, root, tc.role)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: root, Project: "LEGION", Seq: 9,

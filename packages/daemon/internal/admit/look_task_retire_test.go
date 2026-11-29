@@ -17,12 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// TestAReadmissionQueuesTheRetirementOfItsLooksTask is the new-run row of the R4/R5 retirement
-// inventory (see workflow/look_task_retire_test.go's TestEveryEndOfALooksTaskQueuesItsRetirement):
-// opening a new run on a closed root that holds an open production check queues one supervise
-// `retire_look` row (Reported false) in the transaction, naming the check's role, current look and
-// opening time.
-func TestAReadmissionQueuesTheRetirementOfItsLooksTask(t *testing.T) {
+// TestANewRunOfAClosedRootQueuesTheRetirementOfItsLooksTask is the new-run row of the R4/R5
+// retirement inventory (see workflow/look_task_retire_test.go's
+// TestEveryEndOfALooksTaskQueuesItsRetirement): opening a new run on a closed root that holds an
+// open production check queues one supervise `retire_look` row (Reported false) in the
+// transaction, naming the check's role, current look and opening time.
+func TestANewRunOfAClosedRootQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{
@@ -48,21 +48,21 @@ func TestAReadmissionQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
 			Looks: 1, LookOpen: true, LookWakeAt: &opened,
 			LastWakeKind: "merge", LastWakeDetail: "merge-42", LastWakeAt: &opened,
-			LookID: "LOOKIDROOTREADMIT000000001", LookIDLook: 1, LookIDOpenedAt: opened,
+			LookID: "LOOKIDROOTNEWRUN0000000001", LookIDLook: 1, LookIDOpenedAt: opened,
 			OpenedGeneration: 1,
 		}); err != nil {
 			t.Fatalf("seed production check: %v", err)
 		}
 	})
 
-	apply(t, pool, admission, "root-readmit", intake.DispatchIssue{
+	apply(t, pool, admission, "root-new-run", intake.DispatchIssue{
 		Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed,
 	}, engine)
 
-	readmitted := issue(t, pool, root.Key)
-	if readmitted.Generation != 2 || readmitted.Phase != phase.Admitted {
-		t.Fatalf("root after re-admission = gen %d phase %s, want gen 2 phase admitted", readmitted.Generation, readmitted.Phase)
+	reopened := issue(t, pool, root.Key)
+	if reopened.Generation != 2 || reopened.Phase != phase.Admitted {
+		t.Fatalf("root after its new run = gen %d phase %s, want gen 2 phase admitted", reopened.Generation, reopened.Phase)
 	}
 
 	var got []record.SuperviseRequest
@@ -72,11 +72,11 @@ func TestAReadmissionQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 		}
 	}
 	if len(got) != 1 {
-		t.Fatalf("root re-admission queued %d retire_look row(s) (%+v), want 1 (Reported false)", len(got), got)
+		t.Fatalf("the root's new run queued %d retire_look row(s) (%+v), want 1 (Reported false)", len(got), got)
 	}
 	req := got[0]
 	if req.Role != claim.RoleTester || req.CheckLook != 1 || !req.CheckOpenedAt.Equal(opened) || req.Reported {
-		t.Fatalf("root re-admission retire_look = %+v, want role=%s checkLook=1 checkOpenedAt=%s reported=false",
+		t.Fatalf("the root's new run retire_look = %+v, want role=%s checkLook=1 checkOpenedAt=%s reported=false",
 			req, claim.RoleTester, opened.UTC().Format(time.RFC3339Nano))
 	}
 }

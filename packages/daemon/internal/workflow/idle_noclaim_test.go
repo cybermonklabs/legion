@@ -445,21 +445,6 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 			want: IdleHoldTreeNotLive,
 		},
 		{
-			// A closed gate root whose architect a retro's finding woke: once no retro after the
-			// close of an issue under it is open and the hour after the last one has passed, the
-			// retro holds the pod no more, and its live architect is a left pod's to close, as any
-			// claim run after its issue's departure is (the daemon's cleanup then retires it).
-			name: "a closed gate root's woken architect once the hour of the retro's wake has passed",
-			view: func() pods.IdleView {
-				v := leftChild()
-				v.Issue, v.Tree = "LEGION-208", "LEGION-208"
-				v.Claims = v.Claims[:1]
-				v.Claims[0].Role = claim.RoleArchitect
-				return v
-			}(),
-			roles: []claim.Role{claim.RoleArchitect},
-		},
-		{
 			name: "the close's workspace check is still queued",
 			view: func() pods.IdleView { v := leftChild(); v.WorkspaceCheckQueued = true; return v }(),
 			want: IdleHoldReleasing,

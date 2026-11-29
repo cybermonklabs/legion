@@ -463,7 +463,7 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 
 	t.Run("a task that is done and a task that left are refused", func(t *testing.T) {
 		// The end of the issue's run writes its task done at a close and left at any other status
-		// (endTaskWithLeave, leaveState), and the issue done with it: the daemon's own close as it
+		// (endTaskWithLeave), and the issue done with it: the daemon's own close as it
 		// lands (closeLanded), and the end of a root waiting on a person that may not resume
 		// (LeaveUnresumable).
 		for _, tc := range []struct {

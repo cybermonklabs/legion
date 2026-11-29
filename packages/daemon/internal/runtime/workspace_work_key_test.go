@@ -39,6 +39,11 @@ func TestWorkspaceWorkWorkKey(t *testing.T) {
 			wantKey: commitA,
 		},
 		{
+			name:    "moved_head_with_the_same_other_commit",
+			work:    WorkspaceWork{Head: head2, Changed: true, Commits: []string{head2, commitA}, Count: 2},
+			wantKey: commitA,
+		},
+		{
 			name:    "clean_working_copy_and_two_other_commits",
 			work:    WorkspaceWork{Head: head2, Changed: false, Commits: []string{commitB, commitA}, Count: 2},
 			wantKey: commitB + "," + commitA,
@@ -65,12 +70,5 @@ func TestWorkspaceWorkWorkKey(t *testing.T) {
 				t.Fatalf("WorkKey() = %q, want %q", gotKey, tc.wantKey)
 			}
 		})
-	}
-
-	// Moving Head with the same other commits produces the exact same key.
-	k1 := (WorkspaceWork{Head: head1, Changed: true, Commits: []string{head1, commitA}, Count: 2}).WorkKey()
-	k2 := (WorkspaceWork{Head: head2, Changed: true, Commits: []string{head2, commitA}, Count: 2}).WorkKey()
-	if k1 != k2 {
-		t.Fatalf("moving Head changed key: %q vs %q", k1, k2)
 	}
 }
