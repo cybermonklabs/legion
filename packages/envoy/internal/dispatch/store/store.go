@@ -194,6 +194,15 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrate(ctx, migrationFiles)
 }
 
+// MigrateOn runs Migrate with the store's lock discipline on c, without changing s.
+// Only storetest's template build calls it: pgmigrate's bounds end where the test binary gives up,
+// rather than at durations that machine load can outlast. Deployments call Migrate on the real clock.
+func (s *Store) MigrateOn(ctx context.Context, c clock.Clock) error {
+	on := *s
+	on.clock = c
+	return on.Migrate(ctx)
+}
+
 // MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves
 // the schema a release whose newest migration is version leaves, and a later Migrate applies the
 // rest, as the next release's boot does over that deployment. It refuses a version no embedded
