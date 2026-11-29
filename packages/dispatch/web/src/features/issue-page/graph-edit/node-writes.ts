@@ -64,21 +64,24 @@ import {
  * conversation, and the memo goes where the walk then stands it: right after the node where the
  * place stands before it by rank and the server's read shows that place, first among the issue's
  * children otherwise (`placement.ts`' `siblingPlace`). Whether the server's read shows a place is
- * read on that read alone, with no node another taken move moved as evidence (`placeShown`). Each
- * read of the server is drawn over anew, every taken move in order, so each is placed among the
- * children that read holds, a page read since among them.
+ * read on that read alone, with no node whose latest taken move it does not show as evidence
+ * (`readingOf`). Each read of the server is drawn over anew, every taken move in order, so each is
+ * placed among the children that read holds, a page read since among them.
  *
  * The acts of one node wait in one chain, in press order, whichever hook pressed them. A move's
- * body is made by `placement.ts` as the move's turn comes, from the server's read with each taken
- * move whose place it shows written over it, the `placement_seq` alone of each other, and the
- * nodes whose children may go on past the loaded pages as the server's walk stands them
- * (`planningOf`). A move whose entry is grey by then is dropped with its reason, and so is each
- * move after it; a refusal of an act drops each move after it too, and the row's line says why
- * and how many moves were not sent. A delete waits its turn the same way and goes with the
- * `placement_seq` that read holds then. Where the body, or the node itself, stands on a page the
- * page has not loaded, that page is read first (`readNextTreePage`). If a move's answer puts the
- * node at a place the server's read does not show, the chain reads up to that place before
- * planning the next act (`readToPlace`), and reads for no place a read cannot hold: an `after`
+ * body is made by `placement.ts` as the move's turn comes, on the read the page draws
+ * (`heldRead`), with the nodes whose children may go on past the loaded pages as the server's
+ * walk stands them (`openOf`), as the menu's verdicts are (`row-edits.tsx`' `verdictsFor`). A
+ * move that names a sibling of a node whose latest taken move stands right after a sibling past
+ * the loaded pages reads the next page first (R4, `placeUnread`), in the menu and in the chain,
+ * and draws R8's line where that page is refused. A move whose entry is grey by then is dropped
+ * with its reason, and so is each move after it; a refusal of an act drops each move after it too,
+ * and the row's line says why and how many moves were not sent. A delete waits its turn the same
+ * way and goes with the `placement_seq` that read holds then. Where the body, or the node itself,
+ * stands on a page the page has not loaded, that page is read first (`readNextTreePage`). If a
+ * move's answer puts the node at a place the server's read does not show, the chain reads up to
+ * that place before planning the next act (`readToPlace`), and reads for no place a read cannot
+ * hold: an `after`
  * that names a gone sibling, which no read holds, where the loaded pages hold the parent's
  * children that stand before the place the body asked for - each child of the earlier bands where
  * the body's `after` was null, each child of the node's band otherwise. That is read on the
@@ -476,27 +479,12 @@ function takenOf(state: NodeWriteState, issue: string): readonly TakenEntry[] {
   return state.taken.get(issue) ?? NO_TAKEN;
 }
 
-/** Graph's held outline read of `issue` as the page draws it: the server's (`serverRead`) with
- *  each move and placing the server took since that read began written over it (`projected`). */
+/** Graph's held outline read of `issue` as the page draws it and plans each act on it: the
+ *  server's (`serverRead`) with each move and placing the server took since that read began
+ *  written over it (`projected`). */
 export function heldRead(client: QueryClient, issue: string): TreeAnswer | undefined {
   const server = serverRead(client, issue);
-  return server === undefined
-    ? undefined
-    : projected(server, takenOf(stateOf(client), issue), true);
-}
-
-/** Graph's held outline read of `issue` as an act is planned on it (`nextOf`): the server's with
- *  each taken move or placing whose place that read shows written over it, and the
- *  `placement_seq` alone of each other (`withTaken`); and the nodes whose children may go on past
- *  the loaded pages as the server's walk stands them (`placement.ts`' `openOf`). */
-function planningOf(
-  client: QueryClient,
-  issue: string
-): { readonly held: TreeAnswer; readonly open: ReadonlySet<string> } | undefined {
-  const server = serverRead(client, issue);
-  if (server === undefined) return undefined;
-  const taken = takenOf(stateOf(client), issue);
-  return { held: projected(server, taken, false), open: openOf(server) };
+  return server === undefined ? undefined : projected(server, takenOf(stateOf(client), issue));
 }
 
 /**
@@ -711,21 +699,25 @@ function withoutStaleCopies(server: TreeAnswer, ids: ReadonlySet<string>): TreeA
 
 /** Whether `fresh`, the server's read without stale copies (`withoutStaleCopies`), shows the place
  *  of `entry`: it holds the node and the parent the answer names, and shows the place among that
- *  parent's children (`placement.ts`' `siblingPlace`), with no node of `moved` as evidence. */
-function placeShown(fresh: TreeAnswer, entry: TakenEntry, moved: ReadonlySet<string>): boolean {
+ *  parent's children (`placement.ts`' `siblingPlace`), with no node of `unshown` as the child the
+ *  place stands after or as the memo. */
+function placeShown(fresh: TreeAnswer, entry: TakenEntry, unshown: ReadonlySet<string>): boolean {
   const nodes = fresh.nodes ?? [];
   const own = nodes.find((each) => each.id === entry.node);
   const under = nodes.find((each) => names(each, entry.answer.parent));
   if (own === undefined || under === undefined) return false;
-  return siblingPlace(fresh, under.id, own, entry, moved).shown;
+  return siblingPlace(fresh, under.id, own, entry, unshown).shown;
 }
 
-/** What the page reads of `taken`, an issue's taken moves and placings, on one read of the server
- *  (`readingOf`): that read without the stale copies of their nodes (`fresh`, `withoutStaleCopies`)
- *  and, by each entry's index, whether `fresh` shows its place (`shown`, `placeShown`), with the
- *  node of each entry before it as no evidence. */
+/**
+ * What the page reads of `taken`, an issue's taken moves and placings, on one read of the server
+ * (`readingOf`), without the stale copies of their nodes (`withoutStaleCopies`): by each entry's
+ * index, whether that read shows its place (`shown`, `placeShown`), with no node whose latest
+ * entry before it the read does not show as evidence; and that read with each entry written over
+ * it in order (`read`, `movedIn`), the read the page draws and plans on.
+ */
 interface Reading {
-  readonly fresh: TreeAnswer;
+  readonly read: TreeAnswer;
   readonly shown: readonly boolean[];
   readonly taken: readonly TakenEntry[];
 }
@@ -734,36 +726,37 @@ interface Reading {
 const readings = new WeakMap<TreeAnswer, Reading>();
 
 /** The reading of `taken` on `server` (`Reading`): the same one for the same server read and the
- *  same list of entries. */
+ *  same list of entries. A node is no evidence of a later entry's place only while the server's
+ *  read does not show its own latest entry (`unshown`); once it shows one, the node stands on the
+ *  loaded pages where its move put it. `read` is the server's read without stale copies itself
+ *  where no entry changed a node. */
 function readingOf(server: TreeAnswer, taken: readonly TakenEntry[]): Reading {
   const kept = readings.get(server);
   if (kept?.taken === taken) return kept;
   const fresh = withoutStaleCopies(server, movedIds(server, taken));
-  const moved = new Set<string>();
+  const start = fresh.nodes ?? [];
+  let nodes = start;
+  const unshown = new Set<string>();
   const shown = taken.map((entry) => {
-    const others = new Set(moved);
-    others.delete(entry.node);
-    moved.add(entry.node);
-    return placeShown(fresh, entry, others);
+    const flag = placeShown(fresh, entry, unshown);
+    nodes = movedIn({ ...fresh, nodes }, entry, flag);
+    if (flag) unshown.delete(entry.node);
+    else unshown.add(entry.node);
+    return flag;
   });
-  const reading = { fresh, shown, taken };
+  const read = nodes === start ? fresh : { ...fresh, nodes };
+  const reading = { read, shown, taken };
   readings.set(server, reading);
   return reading;
 }
 
-/** Whether `server`, Graph's read as the cache holds it, shows the place of `entry`
- *  (`placeShown`), read as the page reads it with `taken`, the issue's taken moves and placings:
- *  without their stale copies, and with the node of each entry of `taken` numbered before
- *  `entry` as no evidence. Where `taken` holds `entry`, that is its flag of the reading of `taken`
- *  (`readingOf`). */
+/** Whether `server`, Graph's read as the cache holds it, shows the place of `entry`: its flag in
+ *  the reading of `taken`, the issue's taken moves and placings (`readingOf`). Where `taken` no
+ *  longer holds `entry`, a read of the server that began after it was taken has answered
+ *  (`trustServerReads`), and that read holds the node where the server's walk stands it. */
 function shownOn(server: TreeAnswer, entry: TakenEntry, taken: readonly TakenEntry[]): boolean {
   const at = taken.indexOf(entry);
-  if (at >= 0) return readingOf(server, taken).shown[at] === true;
-  const all = [...taken, entry];
-  const moved = new Set(
-    all.flatMap((each) => (each.at < entry.at && each.node !== entry.node ? [each.node] : []))
-  );
-  return placeShown(withoutStaleCopies(server, movedIds(server, all)), entry, moved);
+  return at < 0 || readingOf(server, taken).shown[at] === true;
 }
 
 /**
@@ -777,14 +770,9 @@ function shownOn(server: TreeAnswer, entry: TakenEntry, taken: readonly TakenEnt
  * where the walk then stands it: right after the node's subtree where the place stands before it
  * by rank and `shown` says the server's read shows the place, and first among the issue's
  * children otherwise. Where `read` holds no such node its nodes are answered as they are; where it
- * holds no such parent, or `shown` is undefined, the node keeps its place and takes the answer's
- * `placement_seq` alone.
+ * holds no such parent, the node keeps its place and takes the answer's `placement_seq` alone.
  */
-function movedIn(
-  read: TreeAnswer,
-  entry: TakenEntry,
-  shown: boolean | undefined
-): TreeAnswerNode[] {
+function movedIn(read: TreeAnswer, entry: TakenEntry, shown: boolean): TreeAnswerNode[] {
   const { answer } = entry;
   const nodes = read.nodes ?? [];
   const at = nodes.findIndex((each) => each.id === entry.node);
@@ -794,9 +782,7 @@ function movedIn(
   const { rest, subtree } = cutSubtree(nodes, at);
   const from = rest.findIndex((each) => names(each, answer.parent));
   const parent = rest[from];
-  if (parent === undefined || shown === undefined) {
-    return [...nodes.slice(0, at), renewed, ...nodes.slice(at + 1)];
-  }
+  if (parent === undefined) return [...nodes.slice(0, at), renewed, ...nodes.slice(at + 1)];
   const ref = own.parent?.id === parent.id ? own.parent : parentRef(rest, parent);
   const place = siblingPlace(read, parent.id, own, entry);
   const to = placeIn(rest, from, place);
@@ -812,54 +798,33 @@ function movedIn(
   return [...cut.rest.slice(0, end), ...cut.subtree, ...cut.rest.slice(end)];
 }
 
-/**
- * The read the reading of an issue's taken moves on a read of the server is written over
- * (`Reading.fresh`), with each of them written over it in order (`movedIn`). Drawn (`drawn`), each
- * entry is written at the place its answer names, or the one its body asked for, shown or not;
- * planned, an entry is written where its place is shown (`Reading.shown`), and gives its node its
- * `placement_seq` alone where it is not. Each read of the server is written over anew, so an entry
- * whose place a read did not show stands where the read that holds more pages puts it. `fresh`
- * itself where no entry changed a node.
- */
-function withTaken({ fresh, shown, taken }: Reading, drawn: boolean): TreeAnswer {
-  const start = fresh.nodes ?? [];
-  let nodes = start;
-  for (const [at, entry] of taken.entries()) {
-    const flag = shown[at] === true;
-    nodes = movedIn({ ...fresh, nodes }, entry, flag || drawn ? flag : undefined);
-  }
-  return nodes === start ? fresh : { ...fresh, nodes };
-}
-
-/** A read written over a read of the server (`withTaken`), with the list of taken moves it was
- *  written of. */
-interface Projection {
-  readonly read: TreeAnswer;
-  readonly taken: readonly TakenEntry[];
-}
-
-/** The last read drawn (`heldRead`, `useTakenTree`) and planned (`planningOf`) over each read of
- *  the server. */
-const drawnReads = new WeakMap<TreeAnswer, Projection>();
-const plannedReads = new WeakMap<TreeAnswer, Projection>();
-
 /** `server`, Graph's read as the cache holds it, with `taken`, the moves and placings the server
- *  took since that read began, written over it (`withTaken`), drawn or planned (`drawn`): the
- *  same read for the same server read and the same list of entries, `server` itself where
- *  `taken` holds none, and the drawn read as the planned one where the server's read shows the
- *  place of every entry. */
-function projected(server: TreeAnswer, taken: readonly TakenEntry[], drawn: boolean): TreeAnswer {
-  if (taken.length === 0) return server;
-  const made = drawn ? drawnReads : plannedReads;
-  const kept = made.get(server);
-  if (kept?.taken === taken) return kept.read;
-  const reading = readingOf(server, taken);
-  const read =
-    !drawn && reading.shown.every((flag) => flag)
-      ? projected(server, taken, true)
-      : withTaken(reading, drawn);
-  made.set(server, { read, taken });
-  return read;
+ *  took since that read began, written over it at the place each answer names, or the one its
+ *  body asked for (`Reading.read`): the read the page draws and plans on, the same read for the
+ *  same server read and the same list of entries, and `server` itself where `taken` holds none. */
+function projected(server: TreeAnswer, taken: readonly TakenEntry[]): TreeAnswer {
+  return taken.length === 0 ? server : readingOf(server, taken).read;
+}
+
+/** Whether the latest move or placing of the node of read id `node` of `issue` the server took
+ *  stands at a place Graph's read as the cache holds it does not show, right after a sibling that
+ *  no node of the read the page draws names - one past the loaded pages - while that read names a
+ *  next page (`PlacementInput.placeUnread`): the node is drawn at the place its body asked for,
+ *  which says nothing of its siblings past those pages, so a move that names a sibling reads the
+ *  next page first (R4). */
+export function placeUnread(client: QueryClient, issue: string, node: string): boolean {
+  const server = serverRead(client, issue);
+  if (server === undefined || nextTreeCursor(server) === undefined) return false;
+  const taken = takenOf(stateOf(client), issue);
+  for (let at = taken.length - 1; at >= 0; at -= 1) {
+    const entry = taken[at];
+    if (entry?.node !== node) continue;
+    const { after } = entry.answer;
+    const reading = readingOf(server, taken);
+    if (after === null || reading.shown[at] === true) return false;
+    return !(reading.read.nodes ?? []).some((each) => names(each, after));
+  }
+  return false;
 }
 
 /** Sets the line of `node` on `issue`'s rows, or clears it, and tells each hook. A line that says
@@ -956,12 +921,14 @@ function drop(client: QueryClient, chain: Chain, reason: GreyReason | undefined)
   writeLine(client, chain, lead, dropped.length);
 }
 
-/** What the act whose turn it is does, from the held read as an act is planned on it now
- *  (`planningOf`). */
+/** What the act whose turn it is does, from the held read as the page draws it now (`heldRead`),
+ *  with the nodes whose children may go on past the loaded pages as the server's walk stands them
+ *  (`openOf`) and whether a taken move left the node right after a sibling past the loaded pages
+ *  (`placeUnread`), as the menu's verdicts are made (`row-edits.tsx`' `verdictsFor`). */
 function nextOf(client: QueryClient, chain: Chain, act: Act): Next {
-  const planned = planningOf(client, chain.issue);
-  if (planned === undefined) return GONE;
-  const { held, open } = planned;
+  const server = serverRead(client, chain.issue);
+  if (server === undefined) return GONE;
+  const held = projected(server, takenOf(stateOf(client), chain.issue));
   const node = held.nodes?.find((each) => each.id === chain.node);
   if (node === undefined) return nextTreeCursor(held) === undefined ? GONE : READ_NEXT;
   if (act.kind === "delete") {
@@ -976,7 +943,8 @@ function nextOf(client: QueryClient, chain: Chain, act: Act): Next {
     closed: act.closed,
     held,
     node: chain.node,
-    open,
+    open: openOf(server),
+    placeUnread: placeUnread(client, chain.issue, chain.node),
     row: act.row,
     unplaced: false,
     zoomRoot: act.zoomRoot,
@@ -1344,5 +1312,5 @@ export function useTakenTree(
   );
   const taken = useSyncExternalStore(subscribe, () => takenOf(state, issue));
   if (answer === undefined || answer !== serverRead(client, issue)) return answer;
-  return projected(answer, taken, true);
+  return projected(answer, taken);
 }

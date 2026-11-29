@@ -8,6 +8,7 @@ import { fixture, nodeOf } from "./graph-edit-fixtures";
 import {
   ENTRIES,
   type GreyVerdict,
+  openOf,
   type PlacementInput,
   placementOf,
   placingOf,
@@ -41,7 +42,12 @@ import { retypeKinds } from "./room-writes";
  *     spec gives the schema in which `requirement` may not be made, so no `statement`);
  *   - `input.unplaced: boolean`, whether the node is a new row the reader typed in that no
  *     `PATCH` has placed yet: its moves, New node below, New node under and Delete are grey with
- *     `grey_not_placed`.
+ *     `grey_not_placed`;
+ *   - `input.open: ReadonlySet<string>`, the nodes whose children may go on past the loaded
+ *     pages, as the server's walk of its read stands them (`openOf` of that read); here the held
+ *     read is the server's, so `openOf(held)`;
+ *   - `input.placeUnread: boolean`, whether a taken move left the node right after a sibling past
+ *     the loaded pages: Indent, Move up and Move down are then `read_next`; false here.
  *   A node id the held read lacks is a bug of the caller: `placementOf` throws.
  * - A verdict is one of these, each entry's typed by the ones it can be: a move's grey, `move` or
  *   `read_next`, a new row's grey, `new` or `read_next`, Retype's grey or `retype`, and Delete's
@@ -89,7 +95,15 @@ const childSpec = answer(fixture.tree.child_spec.body);
 /** The verdicts for `node` of `held`, as the page asks them for the node's own row of an issue
  *  that is not closed, and for a node that is no new row. */
 function place(node: string, extra: Partial<PlacementInput> = {}, held: TreeAnswer = converted) {
-  return placementOf({ closed: false, held, node, unplaced: false, ...extra });
+  return placementOf({
+    closed: false,
+    held,
+    node,
+    open: openOf(held),
+    placeUnread: false,
+    unplaced: false,
+    ...extra,
+  });
 }
 
 /** A grey verdict, whose reason must be a key of the page's words. */
