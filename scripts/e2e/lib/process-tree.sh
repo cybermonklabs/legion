@@ -10,8 +10,8 @@
 # (/proc/<pid>/exe).
 #
 # Sourced, never run, by lib/rig.sh, by lib/leftovers.sh when no script has sourced it yet (for
-# proc_walk_complaint), by stage2-tmux-supervision.sh, which sources no rig, and by
-# packages/dispatch/e2e/acceptance/replace-blocks.sh. It needs nothing of its caller's.
+# proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh. It needs nothing
+# of its caller's.
 
 # record_pid_sh is the POSIX sh a tmux pane's command runs as
 # `sh -c "$record_pid_sh" record-pid FILE COMMAND…`: it writes its own pid and its start time (stat
@@ -549,12 +549,10 @@ procs_naming() {
 # but has its XDG directories moved under the daemon's state directory, which the run puts under its
 # scratch directory. A person's shell working in that directory, or a `tail -f` of a file there,
 # carries neither, whatever its working directory or command line, so no sweep ends it. Nor does a
-# fork of the driver that execs nothing, a background subshell, group or function (`( … ) &`,
-# `pane_watcher &`): its /proc/<pid>/environ is the driver's environment at the driver's own exec,
-# which an `export` does not rewrite, so no sweep sees it, and each is stopped by the pid it had
-# when it started, and ends of itself once the driver has gone where its loop reads `kill -0 "$$"`.
-# They are: claude-backend-tmux.sh's, stage3-devbox-workflow.sh's and stage3-4b13b-acceptance.sh's
-# pane_watcher (watcher_pid), stage3-4b13b-acceptance.sh's instructor (instructor_pid), and
+# fork of the driver that execs nothing, a background subshell, group or function (`( … ) &`):
+# its /proc/<pid>/environ is the driver's environment at the driver's own exec, which an `export`
+# does not rewrite, so no sweep sees it, and each is stopped by the pid it had when it started, and
+# ends of itself once the driver has gone where its loop reads `kill -0 "$$"`. Such a fork is
 # lib/github-apps.sh's token refresher (app_token_refresher).
 run_marks=(LEGION_E2E_RUN XDG_CONFIG_HOME)
 

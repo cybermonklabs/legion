@@ -211,3 +211,86 @@ describe("kind_retry", () => {
     expect(once.out).not.toContain("the step went on");
   });
 });
+
+// kind_wait_coredns, which kind_sandbox_route_stand_ins calls after CoreDNS's rollout: CI run
+// 46242041031's public-name check reached a CoreDNS pod that still served the old Corefile. kubectl
+// is a stand-in for a Deployment at revision 2 of two replicas whose old ReplicaSet's pod is still
+// being deleted, and whose kube-dns endpoints still list that pod, for the first reads of the pods;
+// each read of the pods counts itself in a file. The wait returns once the old pod is gone from
+// both, and fails after its bound, naming what it read, when the old pod never goes.
+const corednsScratch = temporaryDirectories("kind-sandbox-coredns");
+
+/** kind_wait_coredns over the stand-in: the old pod leaves the pods' read after `podReads` reads
+ *  and the endpoints after `endpointReads`, under a bound of `bound` seconds. */
+function corednsWait(
+  podReads: number,
+  endpointReads: number,
+  bound: number
+): { code: number; out: string; reads: number } {
+  const dir = corednsScratch("rig");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const reads = join(dir, "reads");
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/usr/bin/env bash
+read=$(cat "${reads}" 2>/dev/null || echo 0)
+case "$*" in
+*"get deployment coredns"*revision*) echo 2 ;;
+*"get deployment coredns"*spec.replicas*) echo 2 ;;
+*"get replicaset"*) printf '1 oldhash\\n2 newhash\\n' ;;
+*"get pods"*)
+  read=$((read + 1)); echo "$read" >"${reads}"
+  [ "$read" -gt ${podReads} ] || echo "oldhash deleting True 10.244.0.3"
+  printf 'newhash running True 10.244.0.5\\nnewhash running True 10.244.0.6\\n' ;;
+*"get endpointslices"*)
+  [ "$read" -gt ${endpointReads} ] || echo "10.244.0.3 false"
+  printf '10.244.0.5 true\\n10.244.0.6 true\\n' ;;
+*) echo "the stand-in kubectl takes no $*" >&2; exit 1 ;;
+esac
+`
+  );
+  chmodSync(join(bin, "kubectl"), 0o755);
+  const script = `. "$1"
+note() { printf '%s\\n' "$*"; }
+fail() { printf 'FAIL: %s\\n' "$*"; exit 1; }
+kind_sandbox_use rig "$2"
+kind_coredns_wait=$3
+kind_wait_coredns
+echo "the wait returned"`;
+  const run = Bun.spawnSync(["bash", "-c", script, "kind-coredns", library, dir, String(bound)], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  return {
+    code: run.exitCode,
+    out: `${run.stdout}${run.stderr}`,
+    reads: Number(readFileSync(reads, "utf8").trim()),
+  };
+}
+
+describe("kind_wait_coredns", () => {
+  test("waits while an old pod is being deleted, and returns once it is gone", () => {
+    const settled = corednsWait(2, 2, 60);
+    expect({ code: settled.code, reads: settled.reads, out: settled.out }).toMatchObject({
+      code: 0,
+      reads: 3,
+    });
+    expect(settled.out).toContain("every CoreDNS pod serves the new Corefile: 2 of ReplicaSet hash newhash");
+    expect(settled.out).toContain("the wait returned");
+  }, 30_000);
+
+  test("waits while the endpoints still list the old pod after the pod is gone", () => {
+    const settled = corednsWait(1, 3, 60);
+    expect({ code: settled.code, reads: settled.reads }).toMatchObject({ code: 0, reads: 4 });
+  }, 30_000);
+
+  test("an old pod that never goes fails the wait at its bound, naming what it read", () => {
+    const stuck = corednsWait(999, 999, 2);
+    expect(stuck.code).toBe(1);
+    expect(stuck.out).toContain("FAIL: CoreDNS did not settle on ReplicaSet hash newhash within 2 s");
+    expect(stuck.out).toContain("oldhash deleting True 10.244.0.3");
+    expect(stuck.out).not.toContain("the wait returned");
+  }, 30_000);
+});

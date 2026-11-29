@@ -8,8 +8,7 @@
 // role of them a real agent of the worker image under test.
 //
 // The file is under the e2e tag only while the live-proof harness it builds on
-// (live_agent_proof_test.go, live_proof_test.go, handoff_records_live_test.go and the files beside
-// them) is: it leaves the tag when that harness does.
+// (live_agent_proof_test.go) is: it leaves the tag when that harness does.
 //
 // Where each part comes from:
 //
@@ -206,7 +205,10 @@ func newKindTreeRig(t *testing.T, opts kindTreeOptions) *kindTreeRig {
 	kind.GitHub.Webhooks(r.listenerURL+"/webhook/github", kindTreeWebhookSecret)
 	r.githubAPI = kindGitHubAPI(t, kind.GitHub)
 
-	options := scratchDispatchOptions{natsURL: r.natsURL, root: root, log: kindLogFile(t, kind, "dispatch.log")}
+	// ENVOY_ALLOW_REMOTE_NATS, as the listener's: natsURL is the relay at the kind network's gateway,
+	// an address of this host the bus's guard reads as another machine's, which it refuses otherwise.
+	options := scratchDispatchOptions{natsURL: r.natsURL, root: root, log: kindLogFile(t, kind, "dispatch.log"),
+		env: []string{"ENVOY_ALLOW_REMOTE_NATS=1"}}
 	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 10 * time.Second}}
 	dispatchHost, _ := strings.CutPrefix(r.dispatch.base, "http://")
 	r.dispatchURL = "http://" + kindRelay(t, kind.Gateway, dispatchHost)

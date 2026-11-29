@@ -11,16 +11,19 @@
 #
 # which prints the test log to stdout as the tests run, each test's `=== RUN` line and its
 # `--- PASS`, `--- FAIL` or `--- SKIP` line, and in a merge group runs a failed test once more
-# from its root test (go-test.sh's header says when). Its jsonfile is
-# `<GITHUB_JOB>-backend-count.json` under go-test.sh's reports directory (GO_TEST_JSONFILE), which
-# the job uploads. Then it reads the jsonfile, taking each subtest's result from the last attempt
-# that ran it (.github/scripts/go-test.jq, last_attempt_results), and prints one line per named
-# test, `TEST aws=N gcp=M`, N and M counting the passes of `TEST/aws` and `TEST/gcp` in any of the
-# packages, then `go_test_exit=E`, go-test.sh's exit status. A test that failed once and passed on
+# from its root test (go-test.sh's header says when). Then it reads the jsonfile, taking each
+# subtest's result from the last attempt that ran it (.github/scripts/go-test.jq,
+# last_attempt_results), and prints one line per named test, `TEST aws=N gcp=M`, N and M counting
+# the passes of `TEST/aws` and `TEST/gcp` in any of the packages, then `go_test_exit=E`,
+# go-test.sh's exit status. A test that failed once and passed on
 # its rerun is counted by its rerun. It counts only the tests it is given, so the `aws` and `gcp`
 # subtests of other tests cannot stand in for a named test's, and a named test that lives in none
 # of the packages reads aws=0 gcp=0. The database broker suites' skips are database-skips.sh's
 # count, not this one's.
+#
+# On CI, the jsonfile is $RUNNER_TEMP/go-test-events/backend-count-*.jsonl, kept for the job's
+# artifact with go-test.sh's rerun report beside it. Locally it is a temporary file, removed on
+# exit.
 #
 # It exits 1 when no package or no test is named, when a package is not a ./ path, when a name is
 # not a Go test name, when a named test has no passing run on either backend, when a test failed
@@ -60,13 +63,17 @@ run="^($(IFS='|'; echo "$*"))\$"
 cd "$(dirname "$0")/.."
 # go-test.sh and the go-test.jq it and this script read the jsonfile with.
 scripts="$(cd ../../.github/scripts && pwd)"
-jsonfile="${GITHUB_JOB:-local}-backend-count.json"
-events="$("$scripts/go-test.sh" --path "$jsonfile")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  mkdir -p "$RUNNER_TEMP/go-test-events"
+  events="$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/backend-count-XXXXXX")"
+else
+  events="$work/events.jsonl"
+fi
 
 go_test_exit=0
-GO_TEST_JSONFILE="$jsonfile" "$scripts/go-test.sh" go test -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run "$run" \
+GO_TEST_JSONFILE="$events" "$scripts/go-test.sh" go test -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run "$run" \
   ${GO_TEST_SKIP:+-skip "$GO_TEST_SKIP"} "${packages[@]}" 2>"$work/stderr" || go_test_exit=$?
 if [ ! -s "$events" ]; then
   echo "backend-count.sh: go-test.sh wrote no events (exit $go_test_exit), so nothing was counted:" >&2

@@ -14,7 +14,7 @@
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
 # goes on to read the run's proof.log.
 #
-# live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]] runs four checks, each
+# live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER]] runs four checks, each
 # printing `== <check>`, what it observed and `ok <check> (<s>s)`; the first that fails prints
 # `FAIL <check>: <why>` and ends the run non-zero. Exit 2 is an input of the caller's the run
 # refuses. Exit 1 is every other failure.
@@ -34,9 +34,7 @@
 # built that way before the run: the check then notes DRIVER and builds nothing. proof runs the
 # one test TEST against them and holds that it passed, under the test binary's own deadline
 # TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
-# approved-version-news.sh's part two runs real model sessions for longer than that. The driver
-# check builds with STAMP when the caller gives one (build_daemon_driver's second argument), and
-# owner-steps-client.sh alone gives one; a handed DRIVER was stamped, or not, by its caller.
+# approved-version-news.sh's part two runs real model sessions for longer than that.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
 # when it is unset), which holds the broker's store and the driver binary SLUG.test, where the
@@ -64,26 +62,6 @@
 # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 
-# require_dispatch_cli refuses a host where the proof's driver could not run the `dispatch` CLI,
-# with exit 1 and a FAIL line of its own, before the run builds or starts anything: that CLI is
-# this checkout's (packages/envoy-client/bin/dispatch.ts), which runs under bun out of the
-# checkout's node_modules. It then exports LEGION_E2E_REPO_ROOT, the checkout the driver builds
-# Dispatch from and runs the CLI out of, which the driver binary needs because it runs from the
-# directory the caller ran the entry script in, not the package's. An entry script whose driver
-# drives the CLI calls it after sourcing this file and before live_daemon_proof, so the refusal
-# comes before the run's own checks.
-require_dispatch_cli() {
-  command -v bun >/dev/null || {
-    echo "FAIL prerequisites: bun is not on PATH; the dispatch CLI the proof drives runs under it" >&2
-    exit 1
-  }
-  [ -d "$root/node_modules" ] || {
-    echo "FAIL prerequisites: $root/node_modules is missing; run \`bun install\` at the checkout's root first" >&2
-    exit 1
-  }
-  export LEGION_E2E_REPO_ROOT="$root"
-}
-
 # The nats-server the run installs when the caller names none: the hub's v2.15.1, the version
 # packages/envoy/go.mod pins. The daemon refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0
 # (packages/envoy/natsversion).
@@ -109,17 +87,12 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# build_daemon_driver OUT [STAMP] builds every proof's driver, the daemon package's `-tags e2e`
-# test binary, from root's packages/daemon into OUT. The driver check builds with it, and so does
-# a caller that builds the driver before the run and hands it over as DRIVER. STAMP, when given
-# and not empty, is the merge order `scripts/daemon-contract-order.sh --stamp` printed, which the
-# build writes into the binary (`-X` of api.contractOrder). With none, the binary numbers its
-# entries by id, as every driver but owner-steps-client.sh's does: that one alone pairs this
-# daemon with the plugin of another commit, whose number names the entries of main's order.
+# build_daemon_driver OUT builds every proof's driver, the daemon package's `-tags e2e` test
+# binary, from root's packages/daemon into OUT. The driver check builds with it, and so does a
+# caller that builds the driver before the run and hands it over as DRIVER. The binary numbers its
+# entries by id: no driver pairs this daemon with the plugin of another commit.
 build_daemon_driver() {
-  local ldflags=()
-  [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
-  go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
+  go -C "$root/packages/daemon" test -c -tags e2e -o "$1" ./internal/daemon
 }
 
 cleanup() {
@@ -135,7 +108,7 @@ cleanup() {
 }
 
 live_daemon_proof() {
-  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} tool nats_bin db_host
+  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} tool nats_bin db_host
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
@@ -204,12 +177,8 @@ live_daemon_proof() {
   # leaves the EXIT trap that test's status 0, as in any other check, so the last line says the
   # run stopped before its end (lib/run-verdict.sh).
   if [ -z "$handed" ]; then
-    build_daemon_driver "$driver" "$stamp" || fail "the driver did not build"
-    if [ -n "$stamp" ]; then
-      note "built $(basename "$driver") from $root/packages/daemon with -tags e2e and the merge order $stamp"
-    else
-      note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
-    fi
+    build_daemon_driver "$driver" || fail "the driver did not build"
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
   else
     note "the caller built $driver with -tags e2e and handed it over; this check builds nothing"
   fi

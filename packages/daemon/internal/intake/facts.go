@@ -1897,10 +1897,14 @@ type CatchUpApplied struct {
 
 func (f CatchUpApplied) namedIssue() (string, bool) { return f.Issue, true }
 
-// LingerExpired records the generation whose post-close linger elapsed.
+// LingerExpired records the generation whose post-close linger elapsed. RetrosEnded, set, is
+// instead the hour after the last retro after a close of the tree ended (at RetrosEnded) having
+// passed (record.LingerClose.RetrosEnded): while the linger runs, the stop of the root architect a
+// retro's wake brought back, and past it, the close of what the linger's end left to those retros.
 type LingerExpired struct {
-	Issue      string
-	Generation uint64
+	Issue       string
+	Generation  uint64
+	RetrosEnded *time.Time
 }
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
@@ -1933,13 +1937,19 @@ func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
 // agent asks for its next look, which a pending on a look that is not the check's last carries
 // and no other report does (the route holds it to that: CHECK_WAKE_REQUIRED,
 // CHECK_WAKE_UNEXPECTED); the engine clamps it and writes the check's one wake row for it.
+// OpenedAt is the check instance the report names (record.ProductionCheck.OpenedAt), the
+// report's checkOpenedAt that the route matched to the open check, so a report of a check that a
+// later merge of the same issue replaced before the fact applied is not recorded on the check
+// that replaced it. The route always sets it; a zero OpenedAt is not fenced
+// (record.ProductionCheck.NamedBy).
 type CheckReport struct {
-	Issue   string
-	Claim   claim.Token
-	Look    int
-	Verdict string
-	Summary string
-	WakeAt  *time.Time
+	Issue    string
+	Claim    claim.Token
+	Look     int
+	OpenedAt time.Time
+	Verdict  string
+	Summary  string
+	WakeAt   *time.Time
 }
 
 func (f CheckReport) namedIssue() (string, bool) { return f.Issue, true }
@@ -1994,6 +2004,32 @@ type CheckBound struct {
 
 func (f CheckBound) namedIssue() (string, bool) { return f.Issue, true }
 
+// RetroReport is the report of the retro Legion runs after issue Issue's close: the `legion`
+// tool's `handoff_complete` on a `done` issue, from the claim that serves the retro, carrying a
+// plan rating and its reason and no verdict and no commit (api/handoff.go). Generation is the
+// run the route read the claim as serving, so a report of a retro that a later run replaced is
+// refused rather than recorded against the newer one. The workflow ends the retro's row as passed
+// and writes the rating onto the retro's step record, and writes no status (workflow's
+// retroReported).
+type RetroReport struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+	PlanRating record.PlanRating
+}
+
+func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
+
+// RetroBoundEnded is the bound of issue Issue's retro after its close coming due (the retro_bound
+// row at the run's bound_at): the retro of run Generation, if it is still open, ends as stopped
+// with no rating. Generation names the run, so a row of an earlier run ends nothing.
+type RetroBoundEnded struct {
+	Issue      string
+	Generation uint64
+}
+
+func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
+
 // ListenerWake is one report the Envoy listener publishes on notifications.legion.wake, the one
 // subject whose consumer every daemon runs: the listener alone sees a message published to a
 // role topic with no live holder and a message sent to the agent subject of a session that is
@@ -2043,12 +2079,20 @@ func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 // and its session's report explaining none of that quiet. The sweep applies it from the live
 // claims, never from an event, and its handler decides in the fact's own transaction
 // (internal/daemon's tellSilentPhaseWorkers says why, workerSilentEventID what its id is).
+//
+// Waiting marks the wait notice: a fact the sweep mints for a claim of an issue the daemon
+// records as waiting on another issue (record.Issue.ReleasedForWaitAt) once its last step is
+// older than workflow.WaitSilenceBound. Its handler writes the architect's one `worker-silent`
+// notice of that silence and no start row, and it has an id of its own
+// (internal/daemon's workerSilentWaitEventID). A fact without it is the repair, which writes the
+// start row and the notice, and which its handler leaves unspent while that record stands.
 type WorkerSilent struct {
 	Issue      string
 	Role       claim.Role
 	Generation uint64
 	LastStep   time.Time
 	Bound      time.Duration
+	Waiting    bool
 }
 
 func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
@@ -2422,6 +2466,29 @@ func PlanRatingRequired(what string) *Refusal {
 func PlanRatingUnexpected(what string) *Refusal {
 	return &Refusal{Status: 400, Code: "PLAN_RATING_UNEXPECTED", Message: fmt.Sprintf(
 		"%s names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded", what)}
+}
+
+// LookIDRule is the rule each refusal of a report's look names: the look id, as the check's opening
+// time, comes from the task of the look the report is of, the one text that gives it (workflow's
+// checkTask). The completion route's refusals give it (api's checkReport and answerCompletion),
+// and so do the engine's refusals of a report that a later merge or a new look overtook
+// (workflow's checkReported), so an agent reads the same words from either.
+const LookIDRule = "A report gives check_opened_at and look_id from the task of its look."
+
+// LookIDLineOpen and LookIDLineClose are the text of a look-id line (LookIDLine) right before and
+// right after the look's id. The operator claim view finds each such line by them and withholds
+// the id between them (api's withheldTask), whatever look id the task's delivery holds.
+const (
+	LookIDLineOpen  = "This look has the look id `"
+	LookIDLineClose = "`"
+)
+
+// LookIDLine is the line of a look's task that gives the look's id, id, and says that the report
+// gives check_opened_at and look_id from the task: LookIDLineOpen, the id, LookIDLineClose and
+// that sentence. It is the one form of that line, which workflow's checkTask writes on a line of
+// its own.
+func LookIDLine(id string) string {
+	return LookIDLineOpen + id + LookIDLineClose + ". Your report gives check_opened_at and look_id from this task."
 }
 
 // ApplyFact is the only transaction path for facts, whether they arrived through JetStream, the

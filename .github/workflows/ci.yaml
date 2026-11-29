@@ -27,6 +27,13 @@ on:
         description: Run the kind job on this branch's dispatch, whatever its paths select.
         type: boolean
         default: false
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      two-builds-previous:
+        description: >-
+          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
+          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+        type: string
+        required: false
   workflow_call:
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
@@ -120,12 +127,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9
-    # (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the
-    # base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two
-    # cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the
-    # upload and the paths filter, and 1 each for the ref, the scope and the statement of what
-    # decided each slow suite.
+    # why: .github/ci-notes/ci.md#the-timeout-of-the-changes-job
     timeout-minutes: 40
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -191,9 +193,9 @@ jobs:
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_memory')) && steps.filter.outputs.dispatch_memory || 'false' }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_multiprocess')) && steps.filter.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
-      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.filter.outputs.dispatch_two_builds || 'false' }}
+      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.filter.outputs.dispatch_two_builds || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
-      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
+      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_multiprocess }}
       # The Lean model's own job, which is minutes rather than tens of them: no `full-ci` term,
@@ -222,15 +224,24 @@ jobs:
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       - name: Read whether this run selects every job
         id: scope
         timeout-minutes: 1
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           EVERY_JOB: ${{ inputs.every-job }}
+          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
         run: |
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
+          if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
+            echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
+            exit 1
+          fi
+          [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
           echo "every_job=$v" >> "$GITHUB_OUTPUT"
+          echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
+          [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
@@ -294,7 +305,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         timeout-minutes: 3
-        if: ${{ !steps.scope.outputs.every_job }}
+        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
@@ -302,6 +313,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
       # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
+        if: ${{ !steps.scope.outputs.two_builds_alone }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -328,10 +340,7 @@ jobs:
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # The test-reach search of dispatch://INFRA-3411/spec#b-r3: each test runs in a job ci-ok needs,
-  # or .github/test-reach-unhomed.yaml names it. It reads the tree and the workflows and runs no go,
-  # bun or build command, so it has no filter: it runs on every non-draft run, also when `changes`
-  # failed, in a job of its own so that lint, which an unlabelled pull request waits for, stays short.
+  # why: .github/ci-notes/ci.md#the-test-reach-job
   test-reach:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
@@ -894,6 +903,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
+      previous: ${{ inputs.two-builds-previous }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:
@@ -1078,7 +1088,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with: {name: kind-image-worker-image, path: '${{ runner.temp }}/kind-image'}
-      - {uses: ./.github/actions/kind, with: {leg: '${{ matrix.leg }}'}}
+      - {uses: ./.github/actions/kind, with: {leg: '${{ matrix.leg }}', check-run-id: '${{ job.check_run_id }}'}}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -1211,9 +1221,7 @@ jobs:
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
-    # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
-    # hold does not), with three over for the checkout, the two refusals and the step that names
-    # each Go test that passed only on its retry, which has no timeout-minutes of its own.
+    # why: .github/ci-notes/ci.md#the-timeout-of-the-ci-ok-job
     timeout-minutes: 188
     env:
       JOB_TIMEOUT_MINUTES: 188 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

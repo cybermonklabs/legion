@@ -25,16 +25,13 @@ GATE = gate("test", "test", runs=[
     ("scripts/third-party-notices.ts", "`scripts/third-party-notices.test.ts#thirdPartyNotices` and `scripts/third-party-notices.test.ts#the command lists every package any of its metafiles names, one bundle's alone included` imports it and runs it"),
     ("scripts/semantic-line-breaks.test.ts", at("test", "Test the semantic line-break checker")),
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
-    ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)} (its tests read the scripts and libraries of scripts/e2e they test, `scripts/e2e/lib/kind-sandbox.test.ts#kind-sandbox.sh` among them); "
-                       f"{at('test', 'Test the e2e proof selector')}: the selector reads scripts/e2e/*.sh"),
-    (CONTRACTS_SRC, "`scripts/e2e/lib/envoy-bridge.ts#EnvelopeSchema` and `scripts/e2e/lib/envoy-bridge.ts#githubSubject`, "
-                    "`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject`; `scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload`, "
+    ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)} (its tests read the scripts and libraries of scripts/e2e they test, `scripts/e2e/lib/kind-sandbox.test.ts#kind-sandbox.sh` among them)"),
+    (CONTRACTS_SRC, "`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject`; `scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload`, "
                     f"which {at('test', 'Test the Dispatch census script')} loads"),
     (TEST_FIXTURES_SRC, f"{at('test', E2E_LIB_TESTS)} and the other bun test steps import @legion/test-fixtures"),
     # The envoy-client sources, and cipher-client's with them, are the shared read below:
-    # `scripts/e2e/lib/nats-stream.ts#natsAuthOptions`, `scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`,
-    # `scripts/e2e/lib/envoy-bridge.ts#natsAuthOptions` and `scripts/dispatch/ask-census.ts#DispatchClient` import
-    # @legion/envoy-client/*.
+    # `scripts/e2e/lib/nats-stream.ts#natsAuthOptions` and `scripts/dispatch/ask-census.ts#DispatchClient`
+    # import @legion/envoy-client/*.
     ("packages/envoy-client/test/fake-dispatch.ts", "`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path"),
     ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` and "
                                                     "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import it by path"),
@@ -64,6 +61,5 @@ GATE = gate("test", "test", runs=[
                               "or of changie-aarch64 on an arm64 runner"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-changie/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads that row's two sources"),
-) + envoy_client_dep("`scripts/e2e/lib/nats-stream.ts#natsAuthOptions`, `scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`, "
-                     "`scripts/e2e/lib/envoy-bridge.ts#natsAuthOptions`; `scripts/dispatch/ask-census.ts#DispatchClient`")
-  + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test"))
+) + envoy_client_dep("`scripts/e2e/lib/nats-stream.ts#natsAuthOptions`; `scripts/dispatch/ask-census.ts#DispatchClient`")
+  + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test") + bun_test_run("test", "Test the Dispatch census script"))

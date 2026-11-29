@@ -45,6 +45,9 @@ inputs:
   leg:
     description: The leg of ci.yaml's kind job, the part of its check-run name after `kind / `.
     required: true
+  check-run-id:
+    description: "`job.check_run_id` of the calling job, which names the leg's go test events artifact."
+    required: true
 # why: .github/ci-notes/ci.md#the-kind-job-and-its-legs
 runs:
   using: composite
@@ -52,16 +55,16 @@ runs:
     # A merge group has no worker-image job, so this is where the leak guard of the image the kind
     # legs run is tested: the image's `git` and `jj` wrappers send each push through the pre-push
     # hook to `legion leak-check`, and a run with the wrappers taken off PATH is its control (the
-    # probe's header says what each arm holds). The archive is loaded into the runner's Docker
-    # through zstd, and the image runs by the name the load gives it, never pulled, as the user it
-    # names, one CHECK line per check.
+    # probe's header says what each arm holds). The docker archive is loaded into the runner's
+    # Docker, which reads its manifest.json, and the image runs by the name the load gives it, never
+    # pulled, as the user it names, one CHECK line per check.
     - name: Leak guard test of the built image
       if: inputs.leg == 'leak-guard'
       shell: bash
       env:
-        ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
       run: |
-        loaded=$(zstd -dc --long=31 "$ARCHIVE" | docker load)
+        loaded=$(docker load --input "$ARCHIVE")
         echo "$loaded"
         image=$(sed -n 's/^Loaded image: //p; s/^Loaded image ID: //p' <<<"$loaded" | tail -n 1)
         if [ -z "$image" ]; then
@@ -88,10 +91,15 @@ runs:
       if: startsWith(inputs.leg, 'runtime-')
       uses: ./.github/actions/setup-bun
 
+    # The install reads the npm registry, so it goes through the rig's retry
+    # (scripts/e2e/lib/kind-sandbox.sh's kind_retry), as each other read of the leg's set-up does.
     - name: Install dependencies
       if: startsWith(inputs.leg, 'runtime-')
       shell: bash
-      run: bun install --frozen-lockfile
+      run: |
+        note() { printf '   %s\n' "$*"; }
+        . scripts/e2e/lib/kind-sandbox.sh
+        kind_retry bun install --frozen-lockfile
 
     # The build .github/actions/kind/build started before the download: a build that failed fails
     # the leg here, with its output, rather than in its test step. The test step's own build took
@@ -151,7 +159,7 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -164,7 +172,7 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -180,7 +188,7 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -193,7 +201,7 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -206,7 +214,7 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -219,7 +227,7 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -237,7 +245,7 @@ runs:
       shell: legion-test-shell {0}
       working-directory: packages/daemon
       env:
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -249,7 +257,7 @@ runs:
       shell: legion-test-shell {0}
       working-directory: packages/daemon
       env:
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -261,7 +269,7 @@ runs:
       shell: legion-test-shell {0}
       working-directory: packages/daemon
       env:
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
         LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
@@ -276,10 +284,14 @@ runs:
       shell: bash
       run: .github/scripts/test-fence.sh report --docker-events
 
-    - if: always() && inputs.leg != 'leak-guard'
-      uses: ./.github/actions/go-test-upload
+    # Each go test run's test2json events, which go-test.sh writes under the runner's temporary
+    # directory, kept as every Go job of the router keeps them (docs/testing.md, "Which tests a CI
+    # job ran"): after the leg's one test step, whatever its outcome.
+    - name: Upload the go test events
+      if: always() && inputs.leg != 'leak-guard'
+      uses: ./.github/actions/go-test-events-upload
       with:
-        name: kind-${{ inputs.leg }}
+        check-run-id: ${{ inputs.check-run-id }}
 
     # Each test's evidence, in a directory of the test's own: on every run its TLS stand-ins'
     # requests, each with its body (the web-search stand-in's among them), and each node's

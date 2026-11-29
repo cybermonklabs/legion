@@ -12,11 +12,14 @@
 #   3. variable: a variable gate - a Go function, or a Bun `skip`/`skipIf`/`if` condition or a
 #      choice between `test` and `test.skip` (`const maybe = process.env.X ? test : test.skip`),
 #      that reads an environment variable (by a literal name, through a constant of its own
-#      package, through a local or a package-level variable that holds the read, or through a
-#      function of its package - its non-test source among them - that returns it) and on that
-#      value skips the test, guards an assertion (`t.Error*`, `t.Fatal*`, `t.Fail*`, `expect(`),
-#      or ends its block before one (a bare `return`, a `continue`, and in TestMain an `os.Exit`
-#      before `m.Run()`) - whose variable no row of .github/test-variables.yaml names, or whose
+#      package or of another package of the module it imports, in that package's non-test source,
+#      through a local or a package-level variable that holds the read, or through a function of
+#      its package - its non-test source among them - that returns it) and on that value skips the
+#      test, guards an assertion (`t.Error*`, `t.Fatal*`, `t.Fail*`, `expect(`), or ends its block
+#      before one (a bare `return`, a `continue`, and in TestMain an `os.Exit` before `m.Run()`),
+#      or hands that value to a function, in any file of the module that imports `testing`, that
+#      skips on it (`benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))`) - whose variable no row
+#      of .github/test-variables.yaml names, or whose
 #      row's class does not hold for it; a gate outside a tool that keeps its test or its
 #      assertion from running wherever CI or GITHUB_ACTIONS is set, whatever its row, since
 #      GitHub sets both in every job; and a row that names a job that does not set its variable,
@@ -137,15 +140,20 @@
 # (dispatch-unit-repeat.yaml's lane step runs `exec timeout … bun run test:repeat …`), and
 # `.github/scripts/harness-pool.sh start` with its `--minutes` and the name it gives the command,
 # which the pool runs in the step's directory (envoy-go-checks runs
-# `harness-pool.sh start scripts/approve/ bun test scripts/approve/`). The text of a
-# here-document (`cat > ci.yaml <<'YAML'`) is no command: a harness's fixture runs nothing. A
-# step's `"${NAME[@]}"` word is the words a `read -ra NAME <<< "$VAR"` before it read from the
-# value its env: blocks give VAR, split at blanks, as ci-job-dispatch-ui.yaml's steps run
-# `bun run "${web[@]}"`; an array whose variable no env: block gives a value stays the one word. A
-# `playwright test` runs every spec under its `--config`'s directory that its file filters keep:
-# its `--project`s and `--grep` choose among those specs and are not read, so a spec counts as run
-# by every Playwright step of its config. The Go reader (go_test_steps.py) refuses a line that
-# starts a `go` through such a word by name, rather than reading it as no command.
+# `harness-pool.sh start scripts/approve/ bun test scripts/approve/`), and
+# `.github/scripts/bun_test_run.py <name>`, which runs the `bun test` or `bun run` command behind
+# it and keeps its JUnit report (every Bun test step of ci.yaml's run wraps its command in it).
+# The text of a here-document (`cat > ci.yaml <<'YAML'`) is no command: a harness's fixture runs
+# nothing. A step's `"${NAME[@]}"` word is the words a `read -ra NAME <<< "$VAR"` before it read
+# from the value its env: blocks give VAR, split at blanks, as ci-job-dispatch-ui.yaml's steps
+# run `bun run "${web[@]}"`; an array whose variable no env: block gives a value stays the one
+# word. A bare `"$NAME"` or `"${NAME}"` word is the value of a `NAME=<literal>` command earlier
+# in the same step (ci-job-envoy-client.yaml runs `main=test:main`, then
+# `bun_test_run.py test bun run "$main"`). A `playwright test` runs every spec under its
+# `--config`'s directory that its file filters keep: its `--project`s and `--grep` choose among
+# those specs and are not read, so a spec counts as run by every Playwright step of its config.
+# The Go reader (go_test_steps.py) refuses a line that starts a `go` through such a word by name,
+# rather than reading it as no command.
 #
 # How it reads a gate. A Go file of a test (a `_test.go` file, or one that imports `testing`) is
 # read token by token: each function's reads of os.Getenv and os.LookupEnv, the names that hold a
@@ -160,7 +168,13 @@
 # a `continue`, and in TestMain an `os.Exit` - before that rest asserts (in TestMain, before it
 # runs `m.Run()`) is a gate on the same terms as one that skips. A call of testprereq.Require
 # whose condition holds one is a gate too, and so is each call that names a variable to a
-# function that reads the one its caller names and skips or asserts on it. Two shapes are no
+# function that reads the one its caller names and skips or asserts on it, and each call that
+# hands a function a value that holds one, where that function - of the caller's package or of
+# another package of the module, in any file that imports `testing` - skips on that parameter,
+# calls testprereq.Require on it or ends before an assertion on it, itself or through such a
+# call of its own (benchtime.Open and benchtime.Timing skip where the value is empty): what the
+# function returns carries no variable, and an assertion it makes on what it is handed (`if err
+# := op(value); err != nil { t.Fatal(…) }`) is its own check of that value. Two shapes are no
 # gate: an `if` that is itself an assertion about the environment (its condition names nothing
 # but reads, their holders, an error and constants, and its branches only assert: `if _, set :=
 # os.LookupEnv(X); set { t.Fatal(…) }`), and, inside a block a read guards, an `if err != nil` or
@@ -183,7 +197,9 @@
 #
 # How it reads a script's reach. A script counts as run when a required step names it, or a text
 # a required step runs names it - an action, a `package.json` script, a script already counted,
-# a test file a required step runs, or a module of the same package such a Bun test imports - by
+# a Go file a required go test builds (a test file only where it runs one of the file's tests, or
+# the file holds none), a Bun test file a required step runs, or a module of the same package
+# such a Bun test imports - by
 # a path whose end is the script's path or by its bare name; a module a required step's `python3
 # -m unittest [options] <module>…` names is run in the step's directory, a dotted name as its path
 # (`python3 -m unittest -v pg_test stream_test` runs pg_test.py and stream_test.py); a Python
@@ -197,7 +213,11 @@
 # running it, so a test that reads a script or lifts its functions out without running the script
 # makes the script read as reached. scripts/e2e/lib/nats-callout-omp-pin.test.ts is one: it reads
 # nats-callout-sessions.sh's functions through script-functions.ts and starts no run of the script,
-# whose own reach is the agent-harness job's nats-callout-sessions part.
+# whose own reach is the agent-harness job's nats-callout-sessions part. A Go test file whose
+# tests no required step runs names no script that runs: ci-job-plugin-pack.yaml's
+# step-models-chain builds packages/daemon/internal/daemon's `//go:build e2e` drivers and runs
+# its own tests alone, so the script a driver names in a skip message (`scripts/e2e/x.sh starts a
+# nats-server and sets it`) or hands its rig as a label is not reached through the driver.
 #
 # Files are read from `git ls-files` (tracked and untracked files git does not ignore) where the
 # tree is a git checkout, and by a walk of the tree otherwise.
@@ -840,6 +860,12 @@ class GoRun:
             return False
         return self._pattern is None or self._pattern.search(name) is not None
 
+    def runs_file(self, go_file: GoFile) -> bool:
+        """Whether a file it builds runs here: a file that is no test, a test file of no Test,
+        Fuzz or Example function (a file of helpers), or one that holds a test this run runs."""
+        tests = [name for name, _ in go_file.tests if not name.startswith("Benchmark")]
+        return not go_file.is_test or not tests or any(self.runs(name) for name in tests)
+
 
 def split_levels(pattern: str) -> list[str]:
     """A -run or -skip pattern split at each `/` outside brackets and parentheses, as `go test`
@@ -1352,6 +1378,8 @@ ENV_READ_TEXT = re.compile(r"\bos\.(?:Getenv|LookupEnv)\(|\btestprereq\.Require\
 # A test a test of its own package starts again as a child process, `-test.run=^TestXHelper$`:
 # what it reads is what its parent hands the child.
 RERUN = re.compile(r"-test\.run[= ]\W{0,3}(Test[A-Za-z0-9_]+)")
+# The name of each function (no method) a Go file declares.
+FUNC_DECLARED = re.compile(r"^func\s+([A-Za-z_]\w*)", re.M)
 
 
 def go_constants(text: str) -> dict[str, str]:
@@ -1414,12 +1442,13 @@ class HelperGate:
 class GoGates:
     """Every variable gate of the Go tree. Only the files that read a variable, call
     testprereq.Require, or call a function that gates on or returns a read are read token by
-    token; a package's constants, imports and child-process variables are read off its text the
-    first time a gate asks for them."""
+    token, and the file that declares a function a call hands a read to, when that call is read;
+    a package's constants, imports and child-process variables are read off its text the first
+    time a gate asks for them."""
 
     def __init__(self, tree: GoTree):
         self.tree = tree
-        self._constants: dict[str, dict[str, str]] = {}
+        self._constants: dict[tuple[str, bool], dict[str, str]] = {}
         self._imports: dict[str, dict[str, str]] = {}
         self._child: dict[str, set[str]] = {}
         self._main: dict[str, set[str]] = {}
@@ -1429,6 +1458,8 @@ class GoGates:
         self._functions: dict[str, list[GoFunc]] = {}
         self._taint: dict[GoFunc, dict[str, set]] = {}
         self._gates: dict[GoFunc, list] = {}
+        self._value_helpers: dict[tuple[str, str, bool], list[HelperGate]] = {}
+        self._declaring: dict[str, dict[str, list[GoFile]]] = {}
         self.helpers: dict[tuple[str, str], list[HelperGate]] = defaultdict(list)
         self.returning: dict[tuple[str, str], frozenset[str]] = {}
         self.gates: list[Gate] = []
@@ -1438,14 +1469,19 @@ class GoGates:
             self._functions[go_file.path] = go_functions(go_file, go_tokens(go_file.text))
         return self._functions[go_file.path]
 
-    def constants(self, directory: str) -> dict[str, str]:
-        """The string constants and variables a package's files declare, by name."""
-        if directory not in self._constants:
+    def constants(self, directory: str, tests: bool = True) -> dict[str, str]:
+        """The string constants and variables a package's files declare, by name: every file's, as
+        the package's own files see them, or its non-test source's alone (`tests` False), as a
+        package that imports it from another directory sees them: a test file builds into no
+        package that imports its own."""
+        key = (directory, tests)
+        if key not in self._constants:
             constants: dict[str, str] = {}
             for go_file in self.tree.by_directory.get(directory, []):
-                constants.update(go_constants(go_file.text))
-            self._constants[directory] = constants
-        return self._constants[directory]
+                if tests or not go_file.is_test:
+                    constants.update(go_constants(go_file.text))
+            self._constants[key] = constants
+        return self._constants[key]
 
     def imports(self, path: str) -> dict[str, str]:
         """The packages a Go file imports, by the name the file calls each."""
@@ -1456,7 +1492,8 @@ class GoGates:
 
     def constant(self, directory: str, path: str, spelled: str) -> str | None:
         """The string a literal, a name or a `pkg.Name` names, through a constant of its own
-        package or of the package an import names."""
+        package or of the package an import names: that package's non-test source where it is
+        another directory's (`os.Getenv(benchtime.TimingEnv)`)."""
         literal = go_string(spelled)
         if literal is not None:
             return literal
@@ -1465,7 +1502,7 @@ class GoGates:
         alias, _, name = spelled.partition(".")
         imported = self.imports(path).get(alias)
         target = self.tree.directory_of(imported) if imported else None
-        return self.constants(target).get(name) if target else None
+        return self.constants(target, tests=target == directory).get(name) if target else None
 
     def child_env(self, directory: str) -> set[str]:
         if directory not in self._child:
@@ -1663,7 +1700,10 @@ class GoGates:
         is known before its callers are read. A function returning anything else - a store, a
         server - carries no variable to its callers: what it does with the read is a gate of its
         own, read where it is. The returns of a package's own non-test source are read too (a
-        `liveEnabled()` there, which a test skips on), and only its returns: a gate is a test's."""
+        `liveEnabled()` there, which a test skips on), and only its returns: a gate is a test's.
+        A helper that gates on the value its caller reads and hands it is read at each call that
+        hands it a read (value_helpers), in any file that imports `testing`, another package's
+        non-test source among them: such a file reads no variable itself."""
         testing = [f for f in self.tree.files.values() if f.is_test or "testing" in self.imports(f.path).values()]
         readers = [f for f in testing if ENV_READ_TEXT.search(f.text)]
         everything = [function for go_file in readers for function in self.functions(go_file)]
@@ -1726,7 +1766,10 @@ class GoGates:
                     names = frozenset(v for v in variables if isinstance(v, str))
                     if names:
                         self.add(function, line, names, prerequisite, fails, where_set)
-                self.helper_calls(function)
+                for variables, line, prerequisite, fails in self.helper_calls(function):
+                    names = frozenset(v for v in variables if isinstance(v, str))
+                    if names:
+                        self.add(function, line, names, prerequisite, fails)
 
     def reruns(self, directory: str) -> set[str]:
         if directory not in self._reruns:
@@ -1781,9 +1824,17 @@ class GoGates:
                     names |= self.setenv_names(other)
         return names
 
-    def helper_calls(self, function: GoFunc) -> None:
+    def helper_calls(self, function: GoFunc, tainted: dict | None = None) -> list[tuple[set, int, bool, bool]]:
+        """(variables, line, prerequisite, fails there) of each call in a function's body of a
+        helper that gates on a parameter: one that reads the variable its argument names (a
+        literal or a constant), and one that gates on the value its argument holds
+        (value_helpers), where the argument holds a read: a read in it, or a name that holds one.
+        `tainted` is the names that hold a read, the function's own (taint) unless given."""
+        if tainted is None:
+            tainted = self.taint(function)
         tokens = [t for t in function.body if t.kind != "nl"]
         imports = self.imports(function.file.path)
+        found = []
         for index, token in enumerate(tokens):
             if token.kind != "ident" or index + 1 >= len(tokens):
                 continue
@@ -1793,27 +1844,89 @@ class GoGates:
             elif (tokens[index + 1].text == "." and index + 3 < len(tokens) and tokens[index + 3].text == "("
                   and token.text in imports):
                 key, open_at = (self.tree.directory_of(imports[token.text]), tokens[index + 2].text), index + 3
-            if key is None or key not in self.helpers:
+            if key is None or key[0] is None:
                 continue
             arguments = split_commas(tokens[open_at + 1:match_close(tokens, open_at)])
-            for helper in self.helpers[key]:
+            for helper in self.helpers.get(key, ()):
                 if helper.param >= len(arguments):
                     continue
                 name = self.constant(function.file.directory, function.file.path, self.spelled(arguments[helper.param]))
                 if name is not None:
-                    self.add(function, token.line, frozenset({name}), helper.prerequisite, helper.fails_on_actions)
+                    found.append(({name}, token.line, helper.prerequisite, helper.fails_on_actions))
+            held = [self.reads_in(function, argument, tainted) for argument in arguments]
+            if not any(held):
+                continue
+            for helper in self.value_helpers(key[0], key[1], key[0] == function.file.directory):
+                if helper.param < len(held) and held[helper.param]:
+                    found.append((held[helper.param], token.line, helper.prerequisite, helper.fails_on_actions))
+        return found
 
-    def function_gates(self, function: GoFunc) -> list[tuple[set, int, bool, bool, frozenset[str]]]:
+    def declaring(self, directory: str) -> dict[str, list[GoFile]]:
+        """The files of a package that import `testing`, by each function (no method) they
+        declare: where value_helpers looks for a function a call names."""
+        if directory not in self._declaring:
+            found: dict[str, list[GoFile]] = defaultdict(list)
+            for go_file in self.tree.by_directory.get(directory, []):
+                if "testing" in self.imports(go_file.path).values():
+                    for name in dict.fromkeys(FUNC_DECLARED.findall(go_file.text)):
+                        found[name].append(go_file)
+            self._declaring[directory] = found
+        return self._declaring[directory]
+
+    def value_helpers(self, directory: str, name: str, tests: bool) -> list[HelperGate]:
+        """The parameters the function `name` of the package in `directory` gates on the value of:
+        the value its caller reads and hands it, as benchtime.Timing(t testing.TB, value string)
+        skips where value is empty, called `benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))`.
+        It is read in each file of the package that imports `testing`, its non-test source among
+        them, or in that source alone (`tests` False) for a caller of another directory, with each
+        parameter holding the value its caller hands it, for the gates that keep the caller's test
+        from running: a skip, a testprereq.Require, an end before an assertion (function_gates'
+        `skips`), and its own call that hands such a value to another such helper. An assertion it
+        makes on what it is handed (`if err := op(value); err != nil { t.Fatal(…) }`, a comparison
+        of what it built from the value) is its own check of that value, as such an `if` is inside
+        a block a read guards, and gates nothing. What it returns does not matter: a function that
+        skips before it returns a runner (benchtime.Open) gates its caller all the same."""
+        key = (directory, name, tests)
+        if key in self._value_helpers:
+            return self._value_helpers[key]
+        self._value_helpers[key] = []  # what a call of itself gates on is what it gates on
+        found = []
+        for go_file in self.declaring(directory).get(name, []):
+            if go_file.is_test and not tests:
+                continue
+            for function in self.functions(go_file):
+                if function.name != name or function.receiver or not any(function.params):
+                    continue
+                # A parameter shadows a name of the package.
+                tainted = {held_name: set(held) for held_name, held in self.package_taint(directory).items()}
+                tainted.update({param: {("value", index)} for index, param in enumerate(function.params)
+                                if param not in ("", "_")})
+                self.local_taint(function, tainted)
+                gates = [(variables, prerequisite, fails)
+                         for variables, _, prerequisite, fails, _ in self.function_gates(function, tainted, skips=True)]
+                gates += [(variables, prerequisite, fails)
+                          for variables, _, prerequisite, fails in self.helper_calls(function, tainted)]
+                found += [HelperGate(value[1], prerequisite, fails) for variables, prerequisite, fails in gates
+                          for value in variables if isinstance(value, tuple) and value[0] == "value"]
+        self._value_helpers[key] = found
+        return found
+
+    def function_gates(self, function: GoFunc, tainted: dict | None = None,
+                       skips: bool = False) -> list[tuple[set, int, bool, bool, frozenset[str]]]:
         """(variables, line, prerequisite, fails there, excluded where set) of each gate in a
         function's body: an `if` whose condition holds a read and one of whose branches skips,
         asserts or calls testprereq.Require, or ends the function (a bare `return`, and in TestMain
         an `os.Exit`) before an assertion of the rest of its block (in TestMain, before `m.Run()`);
         a `switch` case the same; and a testprereq.Require whose condition holds a read. The last
         member names each variable of ALWAYS_SET (excluded_where_set) where an `if` always keeps the
-        test or the assertion from running."""
-        if function in self._gates:
+        test or the assertion from running. `tainted` is the names that hold a read: the
+        function's own (taint), whose gates are kept, unless given (value_helpers' parameters).
+        `skips` keeps only the gates that keep the test from running: a branch that skips, calls
+        testprereq.Require or ends before an assertion, and testprereq.Require itself."""
+        if tainted is None:
+            if function not in self._gates:
+                self._gates[function] = self.function_gates(function, self.taint(function))
             return self._gates[function]
-        tainted = self.taint(function)
         tokens = function.body
         found = []
         packages = frozenset(self.imports(function.file.path))
@@ -1843,11 +1956,9 @@ class GoGates:
                     roles = ["skip" if branch_calls & (SKIP_CALLS | {"Require"}) or (ended and ends_before)
                              else "guard" if branch_calls & ASSERT_CALLS else None
                              for branch_calls, ended in zip(each, ends)]
-                    if self.is_gate(calls, header, branches, tainted, packages, constants):
+                    if (self.is_gate(calls, header, branches, tainted, packages, constants) or ends_before) and (
+                            not skips or "skip" in roles):
                         found.append((variables, token.line, "Require" in calls, fails,
-                                      self.where_set(function, header, roles, variables)))
-                    elif ends_before:
-                        found.append((variables, token.line, False, fails,
                                       self.where_set(function, header, roles, variables)))
             elif token.kind == "ident" and token.text == "switch":
                 open_at = header_close(tokens, index + 1)
@@ -1858,7 +1969,8 @@ class GoGates:
                     variables = tag_variables | self.reads_in(function, case_header, tainted)
                     calls = self.branch_calls(function, case_body, packages, tainted)
                     if variables and self.is_gate(calls, tokens[index + 1:open_at] + case_header, [case_body],
-                                                  tainted, packages, constants):
+                                                  tainted, packages, constants) and (
+                            not skips or calls & (SKIP_CALLS | {"Require"})):
                         found.append((variables, token.line, "Require" in calls, fails, frozenset()))
             elif (token.text == "testprereq" and index + 3 < len(tokens) and tokens[index + 1].text == "."
                     and tokens[index + 2].text == "Require" and tokens[index + 3].text == "("):
@@ -1868,7 +1980,6 @@ class GoGates:
                     if variables:
                         found.append((variables, token.line, True, False, frozenset()))
             index += 1
-        self._gates[function] = found
         return found
 
     @staticmethod
@@ -2944,16 +3055,21 @@ TIMEOUT_VALUE_OPTIONS = {"-s", "--signal", "-k", "--kill-after"}
 # [<argument>...]` runs the command in the step's directory and environment, and the job's wait
 # step is its verdict.
 HARNESS_POOL = "harness-pool.sh"
+# The wrapper every Bun test step of ci.yaml's run runs its `bun test` or `bun run` under to keep
+# its JUnit report: `bun_test_run.py <name> bun test|run ...` runs that command unchanged.
+BUN_TEST_RUN = "bun_test_run.py"
 
 
 def unwrapped(words: list[str], env: set[str]) -> list[str]:
     """The command a command's words run, after the words that only start it: the variables set
     before it (`NAME=value`, each name added to env), `env`, `exec`, coreutils `timeout` with its
-    options and its duration, and `harness-pool.sh start` with its --minutes and the name it gives
-    the command, in any order. dispatch-unit-repeat.yaml's lane step runs `exec timeout
+    options and its duration, `harness-pool.sh start` with its --minutes and the name it gives
+    the command, and `bun_test_run.py <name>` before `bun test` or `bun run`, in any order.
+    dispatch-unit-repeat.yaml's lane step runs `exec timeout
     --foreground --signal=TERM --kill-after=60 <seconds> bun run test:repeat …`, so a reader that
     reads only words that start with `bun` reads that step as no test command; envoy-go-checks
-    runs `harness-pool.sh start scripts/approve/ bun test scripts/approve/`."""
+    runs `harness-pool.sh start scripts/approve/ bun test scripts/approve/`, and every Bun test
+    step of ci.yaml's run runs `bun_test_run.py <name> bun test|run …`."""
     while words:
         assignment = INLINE.match(words[0])
         if assignment:
@@ -2971,6 +3087,8 @@ def unwrapped(words: list[str], env: set[str]) -> list[str]:
             while index < len(words) and words[index].startswith("--minutes"):
                 index += 1 if "=" in words[index] else 2
             words = words[index + 1:]
+        elif Path(words[0]).name == BUN_TEST_RUN and len(words) >= 3 and words[2] == "bun":
+            words = words[2:]
         else:
             break
     return words
@@ -3016,11 +3134,21 @@ def step_words(step: RunStep) -> list[list[str]]:
     """The words of each command of a step's script, each `"${NAME[@]}"` word replaced by the
     words a `read -a NAME <<< "$VAR"` before it read from the step's env: blocks (read_array). An
     array read from a variable no env: block sets, or never read, stays the one word it is, so the
-    command that hands it on runs no package script and no file this search can name."""
+    command that hands it on runs no package script and no file this search can name. A standalone
+    `NAME=value` command sets a literal scalar (when value contains no `$`) that expands a bare
+    `"$NAME"` or `"${NAME}"` word in later commands of the same step (ci-job-envoy-client.yaml sets
+    `main=test:main` and `long=test:long` and runs `bun_test_run.py test bun run "$main"`)."""
     arrays: dict[str, list[str]] = {}
+    scalars: dict[str, str] = {}
     found = []
     for command in commands(step.script):
         words = words_of(command)
+        if len(words) == 1:
+            assigned = INLINE.match(words[0])
+            if assigned:
+                value = words[0][assigned.end():]
+                if "$" not in value:
+                    scalars[assigned.group(1)] = value
         read = read_array(words, step.values)
         if read is not None:
             name, held = read
@@ -3031,7 +3159,14 @@ def step_words(step: RunStep) -> list[list[str]]:
         expanded = []
         for word in words:
             array = ARRAY_WORD.match(word)
-            expanded += arrays[array.group(1)] if array and array.group(1) in arrays else [word]
+            if array and array.group(1) in arrays:
+                expanded += arrays[array.group(1)]
+                continue
+            scalar = HERE_VARIABLE.match(word)
+            if scalar and (scalar.group(1) or scalar.group(2)) in scalars:
+                expanded.append(scalars[scalar.group(1) or scalar.group(2)])
+                continue
+            expanded.append(word)
         found.append(expanded)
     return found
 
@@ -3537,10 +3672,14 @@ def script_findings(files: list[str], flows: Workflows, tree: GoTree, go: list[G
             texts += [(f"{step.workdir}/package.json", text)
                       for text in package_script_texts(bun_reader, step.workdir, words, set())]
         modules |= unittest_modules(step, file_set)
+    # The Go files a required go test runs: each file it builds, a test file only where it runs one
+    # of the file's tests or the file holds none (a file of helpers). A test file whose tests it
+    # leaves out by its -run or -skip runs nothing, and a script it names (a skip message's
+    # `scripts/e2e/x.sh starts a nats-server and sets it`) is not run by it.
     reached_files = set()
     for go_run in go:
         for directory in go_run.directories:
-            reached_files.update(f.path for f in tree.by_directory.get(directory, []))
+            reached_files.update(f.path for f in go_run.files(tree, directory) if go_run.runs_file(f))
     # A Bun test's own modules (its relative imports, and theirs) run in its process too: a helper
     # module that spawns a script is that test spawning it.
     resolver = TsTree(files)

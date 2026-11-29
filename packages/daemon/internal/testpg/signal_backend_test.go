@@ -1,7 +1,6 @@
 package testpg_test
 
 import (
-	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -23,10 +22,7 @@ import (
 // admin connection does, to that server's postgres database through testdb.DatabaseURL, whose URL
 // holds none of pgxpool's keys: pgx.Connect sends one to the server, which refuses it.
 func TestTheDSNRoleMayTerminateAnotherRolesBackend(t *testing.T) {
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no server whose login to read")
-	}
+	dsn := testdb.DSN(t)
 	admin, err := testdb.DatabaseURL(dsn, "postgres")
 	if err != nil {
 		t.Fatal(err)

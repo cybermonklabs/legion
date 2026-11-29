@@ -576,7 +576,8 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 // test alone, with LEGION_TEST_PG_DSN and GITHUB_ACTIONS taken out of its environment and PATH an
 // empty directory of the test's, and the case's own settings put back. Each case looks for the
 // first line of the message it wants, since `go test -v` indents the lines after it. The two cases
-// of the pin check with a database need one themselves, and skip without it.
+// of the pin check with a database need one themselves: without it they skip, or fail on GitHub
+// Actions naming ci.yaml's daemon-go job (testdb.DSN).
 func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *testing.T) {
 	const pinTest, leftTest = "TestEveryPoolPinsItsSearchPath", "TestTheClientHoldsUnderEveryLeftSetting"
 	firstLine := func(message string) string {
@@ -603,20 +604,15 @@ func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *te
 			t.Errorf("with no LEGION_TEST_PG_DSN the run = %v; want it to skip naming LEGION_TEST_PG_DSN:\n%s", err, out)
 		}
 	})
-	database := os.Getenv("LEGION_TEST_PG_DSN")
 	t.Run("a database and no docker outside CI", func(t *testing.T) {
-		if database == "" {
-			t.Skip(testdb.SkipMessage)
-		}
+		database := testdb.DSN(t)
 		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database)
 		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
 			t.Errorf("with LEGION_TEST_PG_DSN and no docker on PATH outside CI the run = %v; want it to skip saying so:\n%s", err, out)
 		}
 	})
 	t.Run("a database and no docker on GitHub Actions", func(t *testing.T) {
-		if database == "" {
-			t.Skip(testdb.SkipMessage)
-		}
+		database := testdb.DSN(t)
 		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database, "GITHUB_ACTIONS=true")
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {

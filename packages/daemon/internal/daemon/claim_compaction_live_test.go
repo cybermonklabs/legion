@@ -7,8 +7,7 @@
 // under the real daemon. scripts/e2e/claim-compaction.sh builds this driver with `-tags e2e` and
 // owns the nats-server and the PostgreSQL it runs against.
 //
-// It is a sibling of provider_error_retry_live_test.go and role_prompt_rule_live_test.go, and
-// what the three share is the live-proof
+// It is a sibling of provider_error_retry_live_test.go, and what the two share is the live-proof
 // base that sits beside them (live_agent_proof_test.go): liveAgentProof's reads of a claim and
 // of the daemon's own log, the recording log handler, the model stand-in, the overlay writers,
 // the run's own database and the two plugins packed from this checkout. The local runtime that
@@ -180,7 +179,7 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	if omp == "" {
 		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/claim-compaction.sh requires it", liveOmpPathEnv)
 	}
-	proof := newLiveProof(t, "scripts/e2e/claim-compaction.sh")
+	proof := newLiveProof(t)
 	r := &claimCompactionLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		panes:          map[claim.Token]*compactPane{},
@@ -1684,8 +1683,7 @@ const (
 // request apart (and a `compact`'s summary request as a handoff's, compactSummaryMarker), over
 // the stand-in every such proof shares (live_agent_proof_test.go),
 // which records each request. A step sets each behaviour before it drives the claim, and the two
-// counts of its own are what a step reads back. role_prompt_rule_live_test.go takes this
-// stand-in as it is, at its default, where every turn is answered and no step sets anything.
+// counts of its own are what a step reads back.
 type paneStandin struct {
 	*modelStandin
 

@@ -2107,4 +2107,171 @@ check "unittest-modules: and is named" \
   "$(contains "$out" '^check-test-reach: script: scripts/measure/stream_test.py:1: stream_test.py: ')"
 check "unittest-modules: and not the modules the step names" "$(is "$(contains "$out" 'pg_test.py\|row_test.py')" false)"
 
+
+# A Bun test step wrapped in .github/scripts/bun_test_run.py (every Bun test step of ci.yaml's run,
+# alone or behind harness-pool.sh start, and with a local variable naming the package script, as
+# ci-job-envoy-client.yaml does) runs its bun test or bun run command.
+echo "case: 6 - bun test and bun run behind bun_test_run.py, harness-pool.sh and a step scalar"
+root=$(fixture bun-test-run-wrapper)
+mkdir -p "$root/packages/wrapped"
+cat > "$root/packages/wrapped/package.json" <<'JSON'
+{ "name": "wrapped", "scripts": { "test:main": "bun test main.test.ts" } }
+JSON
+for f in main.test.ts direct.test.ts; do
+  cat > "$root/packages/wrapped/$f" <<'TS'
+import { expect, test } from "bun:test";
+test("runs", () => { expect(1).toBe(1); });
+TS
+done
+required_job "$root" wrapped '    runs-on: ubuntu-24.04
+    steps:
+      - name: Run wrapped bun scripts
+        run: |
+          main=test:main
+          TMPDIR=/tmp ../../.github/scripts/bun_test_run.py test bun run "$main"
+          ../../.github/scripts/harness-pool.sh start direct ../../.github/scripts/bun_test_run.py direct bun test direct.test.ts
+        working-directory: packages/wrapped'
+run_check "$root"
+passes "bun-test-run-wrapper: bun_test_run.py behind env, harness-pool.sh and a step scalar runs its test files"
+
+# A helper of another package of the module, in its non-test source, that skips on the value a
+# test reads and hands it, through a constant of that package, as benchtime.Timing(t,
+# os.Getenv(benchtime.TimingEnv)) is in packages/envoy/internal/dispatch: the call is the test's
+# gate on the variable the constant names in that package's source, not on a constant of the same
+# name its external tests declare. The negative control: the helper that never skips on the value
+# gates nothing. A helper that skips before it returns what it opens (benchtime.Open) gates too.
+echo "case: 3 - a helper of another package that skips on the value a test reads through that package's constant"
+root=$(fixture go-cross-package-helper)
+mkdir -p "$root/packages/envoy/a" "$root/packages/envoy/b"
+cat > "$root/packages/envoy/b/b.go" <<'GO'
+package b
+
+import "testing"
+
+// Name names the variable Gate's callers read.
+const Name = "FIXTURE_CROSS"
+
+// Gate skips t where v, what Name names, is empty.
+func Gate(t testing.TB, v string) {
+	t.Helper()
+	if v == "" {
+		t.Skip(Name + " is unset")
+	}
+}
+GO
+cat > "$root/packages/envoy/b/b_test.go" <<'GO'
+package b_test
+
+import "testing"
+
+const Name = "FIXTURE_NOT_CROSS"
+
+func TestB(t *testing.T) {
+	_ = Name
+}
+GO
+cat > "$root/packages/envoy/a/a_test.go" <<'GO'
+package a
+
+import (
+	"os"
+	"testing"
+
+	"example.com/envoy/b"
+)
+
+func TestCrossesIntoB(t *testing.T) {
+	b.Gate(t, os.Getenv(b.Name))
+}
+GO
+run_check "$root"
+check "go-cross-package-helper: fails" "$(is "$status" 1)"
+check "go-cross-package-helper: names the call's line and the variable b's source names" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/a/a_test.go:11: FIXTURE_CROSS: TestCrossesIntoB gates on it and no row')"
+check "go-cross-package-helper: and not the constant b's external tests declare" \
+  "$(is "$(contains "$out" 'FIXTURE_NOT_CROSS')" false)"
+cat > "$root/packages/envoy/b/b.go" <<'GO'
+package b
+
+import "testing"
+
+// Name names the variable Gate's callers read.
+const Name = "FIXTURE_CROSS"
+
+// Gate logs where v, what Name names, is empty, and runs on.
+func Gate(t testing.TB, v string) {
+	t.Helper()
+	if v == "" {
+		t.Log(Name + " is unset, so the row reads its default")
+	}
+}
+GO
+run_check "$root"
+passes "go-cross-package-helper: a helper that never skips on the value gates nothing"
+cat >> "$root/packages/envoy/b/b.go" <<'GO'
+
+// Runner is what Open opens.
+type Runner struct{ url string }
+
+// Open skips t where url, what Name names, is empty, and opens a runner on it otherwise.
+func Open(t testing.TB, url string) *Runner {
+	t.Helper()
+	if url == "" {
+		t.Skip(Name + " names no database")
+	}
+	return &Runner{url: url}
+}
+GO
+cat >> "$root/packages/envoy/a/a_test.go" <<'GO'
+
+func TestOpensThroughB(t *testing.T) {
+	runner := b.Open(t, os.Getenv(b.Name))
+	_ = runner
+}
+GO
+run_check "$root"
+check "go-cross-package-helper: a helper that skips before it returns a runner fails" "$(is "$status" 1)"
+check "go-cross-package-helper: names that call's line and the variable" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/a/a_test.go:15: FIXTURE_CROSS: TestOpensThroughB gates on it and no row')"
+
+# A script a test file names in its skip message, in a package a required step builds under the
+# file's tag while its -run leaves the file's test out, as ci-job-plugin-pack.yaml's
+# step-models-chain builds packages/daemon/internal/daemon's retro_after_close_live_test.go, whose
+# skip names scripts/e2e/retro-after-close.sh: the file runs nothing there, so the script is
+# reached by no step. Once the step's -run takes the test in, the file runs, and so does the
+# script it names, as this search reads a mention.
+echo "case: 4 - a script named by a test file whose test no required step's -run takes in"
+root=$(fixture script-named-by-unrun-test)
+cat > "$root/scripts/drive-live.sh" <<'SH'
+#!/usr/bin/env bash
+# The live proof of the driver, which runs TestDriverLive.
+echo drive
+SH
+cat > "$root/packages/envoy/unit/driver_live_test.go" <<'GO'
+//go:build e2e
+
+package unit
+
+import "testing"
+
+func TestDriverLive(t *testing.T) {
+	t.Skip("scripts/drive-live.sh starts the stack and runs this driver")
+}
+GO
+go_test_file "$root/packages/envoy/unit/chain_live_test.go" unit e2e TestTheChainLive
+required_job "$root" e2e-chain '    runs-on: ubuntu-24.04
+    steps:
+      - name: The chain
+        run: go test -count=1 -tags e2e -run '"'"'^TestTheChainLive$'"'"' ./unit/
+        working-directory: packages/envoy'
+run_check "$root"
+check "script-named-by-unrun-test: fails" "$(is "$status" 1)"
+check "script-named-by-unrun-test: names the script" \
+  "$(contains "$out" '^check-test-reach: script: scripts/drive-live.sh:1: drive-live.sh: ')"
+check "script-named-by-unrun-test: and the test the step builds and leaves out" \
+  "$(contains "$out" '^check-test-reach: unrun: packages/envoy/unit/driver_live_test.go:[0-9]*: TestDriverLive: ')"
+sed -i "s#-run '^TestTheChainLive\$'#-run '^(TestTheChainLive|TestDriverLive)\$'#" "$root/.github/workflows/ci.yaml"
+run_check "$root"
+passes "script-named-by-unrun-test: once the step runs the test, the script its file names is reached"
+
 summary "check-test-reach.sh"

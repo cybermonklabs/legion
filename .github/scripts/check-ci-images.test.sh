@@ -102,7 +102,7 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
-    "$root/.github/actions/pull-test-images" \
+    "$root/.github/actions/pull-test-images" "$root/.github/actions/kind" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -167,6 +167,21 @@ runs:
       run: |
         image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
         docker pull "$image"
+YAML
+  # The kind job's leak-guard leg, the third shape IMAGE_FROM covers in the real tree: it runs the
+  # worker image by the name its own `docker load` gave it, so this fixture holds that entry to a
+  # command too.
+  cat > "$root/.github/actions/kind/action.yml" <<'YAML'
+name: A leg of the kind job
+description: The leak guard's test of the image the kind-image job built.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        loaded=$(docker load --input "$ARCHIVE")
+        image=$(sed -n 's/^Loaded image: //p' <<<"$loaded")
+        docker run --rm --pull never "$image" true
 YAML
   # The Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone; the row itself is the business of the
@@ -851,7 +866,7 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# scripts/e2e/stage3-devbox-workflow.sh may name mirror.gcr.io, because no CI job runs it. The
+# scripts/e2e/verifiers-staging-token.sh may name mirror.gcr.io, because no CI job runs it. The
 # same line in stage1-skeleton.sh, which the test job runs, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'

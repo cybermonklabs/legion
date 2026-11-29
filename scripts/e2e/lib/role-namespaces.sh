@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034  # the sourcing script uses these variables
 # The POSIX sh programs a live proof runs in an issue pod's `roles` container to reach one role.
-# Sourced by multi-repo-acceptance.sh, and read by the kind tree rig
-# (packages/daemon/internal/daemon/kind_tree_rig_live_test.go) for role_enter_sh and role_kill_sh.
+# Read by the kind tree rig (packages/daemon/internal/daemon/kind_tree_rig_live_test.go) for
+# role_enter_sh and role_kill_sh.
 #
 # An issue pod has one container, `roles`, whose PID 1 is the launcher of every role; each role's
 # generation runs in Linux user, mount, PID and IPC namespaces of its own, whose init is that

@@ -1,17 +1,15 @@
-//go:build e2e
-
 // The harness of this package's live proofs of one issue on an open pull request, whose roles the
 // fake runtime launches and the driver plays over the daemon's worker stream and HTTP routes:
-// behind_entry_fence_live_test.go, conflict_no_takeover_live_test.go,
-// conflict_merger_live_test.go, phase_entry_converge_live_test.go and parent_waits_live_test.go,
-// each built with `-tags e2e` by the script under scripts/e2e/ that bears its name. Each driver
-// embeds liveIssueProof, liveProof (live_proof_test.go) grown for that one issue: the issue's seed
-// and the daemon's boot over the fake runtime; the reads of a claim's token, its launch and the
-// issue's state; each role's agent, as the registered session it is over HTTP (liveSession) and as
-// the turns a step plays on the shim (liveClaimant); GitHub's REST API for the pull request at the
-// head the driver last pushed (liveGitHub); and a push to the issue's branch with GitHub's
-// synchronize, and a push onto the base. firstLine, the cut of a prompt a note prints, is here too,
-// for these drivers and the other e2e ones. What one proof alone drives stays in its driver.
+// conflict_no_takeover_live_test.go and conflict_merger_live_test.go. It carries no build tag, as
+// live_proof_test.go carries none, so it builds with the package's untagged tests and with those
+// still built with `-tags e2e`. Each driver embeds liveIssueProof, liveProof (live_proof_test.go)
+// grown for that one issue: the issue's seed and the daemon's boot over the fake runtime; the
+// reads of a claim's token, its launch and the issue's state; each role's agent, as the registered
+// session it is over HTTP (liveSession) and as the turns a step plays on the shim (liveClaimant);
+// GitHub's REST API for the pull request at the head the driver last pushed (liveGitHub); and a
+// push to the issue's branch with GitHub's synchronize, and a push onto the base. firstLine, the
+// cut of a prompt a note prints, is here too, for these drivers and the other live ones. What one
+// proof alone drives stays in its driver.
 package daemon
 
 import (
@@ -66,12 +64,12 @@ type liveIssueProof struct {
 	seq int64
 }
 
-// newLiveIssueProof readies a proof of one issue over the broker newLiveProof reads, skipping as
-// it does and naming script: the issue is the run's project's first, titled title, and its pull
-// request, on base, is numbered from the run's own suffix.
-func newLiveIssueProof(t *testing.T, script, base, title string) liveIssueProof {
+// newLiveIssueProof readies a proof of one issue over the broker newLiveProof takes: the issue is
+// the run's project's first, titled title, and its pull request, on base, is numbered from the
+// run's own suffix.
+func newLiveIssueProof(t *testing.T, base, title string) liveIssueProof {
 	t.Helper()
-	proof := newLiveProof(t, script)
+	proof := newLiveProof(t)
 	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -453,8 +451,7 @@ func (c *liveClaimant) endTurn() {
 // pull request. It also answers what a launch and a disarm read: any repository, with
 // the proof's base as its default branch. Anything else is answered 404 unless the proof's also
 // answers it, so a read the proof did not foresee fails the step that waited on it rather than
-// reaching github.com. A liveIssueProof starts it with serveGitHub; late_completion_live_test.go,
-// whose panes are real, starts one of its own.
+// reaching github.com. A liveIssueProof starts it with serveGitHub.
 type liveGitHub struct {
 	t      *testing.T
 	url    string

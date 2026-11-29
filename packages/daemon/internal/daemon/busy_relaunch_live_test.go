@@ -34,8 +34,8 @@
 //     tag), and 0 turns the pause off. The memory overlay sets it to 0 (writeOverlays), so each
 //     prompt after a 503 recalls again, as on the pin that read was made on.
 //   - a scripted answer in front of paneStandin (scriptedStandin): a `tool_use` answer, which the
-//     live proofs' shared streamAnthropicToolUse writes (live_agent_proof_test.go; at 7df0a64c,
-//     late_completion_live_test.go) as the plugins' own pane harness scripts one
+//     live proofs' shared streamAnthropicToolUse writes (live_agent_proof_test.go) as the
+//     plugins' own pane harness scripts one
 //     (packages/pi-shared/test/omp-harness.ts, messageStream), so a turn starts a `task` subagent
 //     or an `async` bash job, and a held answer, so a turn — the late turn, a turn of the agent's
 //     own, a subagent's own request — stays open until the step lets it go or the process that
@@ -248,7 +248,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	if omp == "" {
 		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/busy-relaunch-delivery.sh requires it", liveOmpPathEnv)
 	}
-	proof := newLiveProof(t, "scripts/e2e/busy-relaunch-delivery.sh")
+	proof := newLiveProof(t)
 	key := func(n int) string { return fmt.Sprintf("%s-%d", proof.cfg.Project, n) }
 	r := &busyRelaunchLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},

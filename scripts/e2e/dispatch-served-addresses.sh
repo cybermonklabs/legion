@@ -29,8 +29,8 @@
 # BASE_COMMIT defaults to the commit of main that the branch's latest merge of main took (the
 # default below), which is the base the change sits on. A later merge of main into the branch
 # moves the base: set the default below to the main commit that merge took (the merge commit's
-# second parent, `git rev-parse <merge>^2`); scripts/e2e/README.md and .github/e2e-scripts.json
-# name the default and repeat no commit.
+# second parent, `git rev-parse <merge>^2`); scripts/e2e/README.md names the default and repeats
+# no commit.
 # ISSUER_BIN names dev-oidc-issuer; unset, the script builds ./cmd/dev-oidc-issuer.
 # DISPATCH_CLI names the bin/dispatch.ts c-l-cli runs, in a tree whose Bun dependencies are
 # installed; unset, it is this checkout's packages/envoy-client/bin/dispatch.ts. The command's

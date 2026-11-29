@@ -59,7 +59,7 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
                                     "sources it: ci_tools_fetch reads the row's sources and checks the digest"),
     (".github/scripts/go-test.sh", f"{KIND_LEG}: each leg's go test step runs under it"),
     (".github/scripts/go-test.jq", "`.github/scripts/go-test.sh#no_test_failures` reads each jsonfile with it"),
-    (".github/actions/go-test-upload/**", f"{KIND_LEG}: it uploads the leg's jsonfiles through this action"),
+    (".github/actions/go-test-events-upload/**", f"{KIND_LEG}: it uploads the leg's go test events through this action"),
     (".github/actions/setup-bun/**", f"{KIND_LEG}: a runtime leg installs Bun through this action"),
     (".bun-version", "`.github/actions/setup-bun/action.yml#bun-version-file`: oven-sh/setup-bun installs the version "
                      "it pins"),
@@ -92,7 +92,8 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
                                                "reads the operator route's models.yml, overlay.yml and pod.yml under "
                                                "the repository root"),
     ("scripts/e2e/lib/kind-sandbox.sh", f"{KIND_BUILD}: .github/actions/kind/cluster.sh sources it for each piece of the "
-                                        "cluster's set-up, and the build step sources it for kind_retry"),
+                                        f"cluster's set-up, and the build step sources it for kind_retry, as {KIND_LEG}'s "
+                                        "install step does"),
     (".github/scripts/test-fence.sh", f"{KIND_LEG}: its fence step runs it, its test steps run under the shell it "
                                       "installs, legion-test-shell, and its report step runs it again"),
     ("scripts/e2e/leak-guard-image-probe.sh", f"{KIND_LEG}: the leak-guard leg runs it in the image the kind-image job "

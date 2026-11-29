@@ -1,4 +1,4 @@
-// legion: tool - brings the kind rig up on this host, clones a private repository of the fake GitHub from a Burstable pod under gVisor and checks that the node refuses a pull from Docker Hub, logging how long each piece took and the runner's and the node's disk; run from packages/daemon with LEGION_TEST_KIND_IMAGE_ARCHIVE=/path/to/worker-image.oci.tar.zst, its manifest digest in /path/to/worker-image.oci.tar.zst.digest, go test -count=1 -timeout 30m -run '^$' -bench '^BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub$' -benchtime 1x ./internal/kindtest/
+// legion: tool - brings the kind rig up on this host, clones a private repository of the fake GitHub from a Burstable pod under gVisor and checks that the node refuses a pull from Docker Hub, logging how long each piece took and the runner's and the node's disk; run from packages/daemon with LEGION_TEST_KIND_IMAGE_ARCHIVE=/path/to/worker-image.tar, its manifest digest in /path/to/worker-image.tar.digest, go test -count=1 -timeout 30m -run '^$' -bench '^BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub$' -benchtime 1x ./internal/kindtest/
 
 package kindtest_test
 

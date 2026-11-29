@@ -1782,20 +1782,20 @@ func envelopeTopics(items []Envelope) []string {
 	return topics
 }
 
-// A completed scheduled run of cybermonklabs/legion's e2e.yaml on main, the repository's default
-// branch, of the repository's own head and with no pull request, is published twice: on its
-// default-branch topic, which names the run's event, and on its workflow topic. The copy goes first
-// and differs from the workflow envelope in its topic alone, so it carries the same event id and
-// dedupe key. The listener relays a session both stored messages, and the session's client writes
-// one event id and dedupe key once (alreadyWritten in packages/envoy-client), so a session that
-// follows both topics is shown the run once, on the copy's topic, and one that follows the
+// A completed scheduled run of cybermonklabs/legion's nightly-proofs.yaml on main, the repository's
+// default branch, of the repository's own head and with no pull request, is published twice: on
+// its default-branch topic, which names the run's event, and on its workflow topic. The copy goes
+// first and differs from the workflow envelope in its topic alone, so it carries the same event id
+// and dedupe key. The listener relays a session both stored messages, and the session's client
+// writes one event id and dedupe key once (alreadyWritten in packages/envoy-client), so a session
+// that follows both topics is shown the run once, on the copy's topic, and one that follows the
 // workflow topic alone still hears it there.
 func TestGithubEnvelopesDefaultBranchWorkflowRunCopyGoesFirst(t *testing.T) {
 	t.Parallel()
 	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-default-branch-schedule"))
 	want := []string{
-		"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
-		"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
+		"notifications.github.cybermonklabs.legion.default_branch.workflow.nightly-proofs_yaml.completed.schedule",
+		"notifications.github.cybermonklabs.legion.workflow.nightly-proofs_yaml.completed",
 	}
 	if got := envelopeTopics(items); !slices.Equal(got, want) {
 		t.Fatalf("topics = %q, want %q: the default-branch copy first, then the workflow envelope", got, want)
@@ -1825,8 +1825,8 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 		{
 			fixture:       "workflow-run-default-branch-schedule",
 			event:         "schedule",
-			copyTopic:     "notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
-			workflowTopic: "notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
+			copyTopic:     "notifications.github.cybermonklabs.legion.default_branch.workflow.nightly-proofs_yaml.completed.schedule",
+			workflowTopic: "notifications.github.cybermonklabs.legion.workflow.nightly-proofs_yaml.completed",
 		},
 		{
 			fixture:       "workflow-run-default-branch-push",
@@ -1966,7 +1966,7 @@ func topicLengths(topics []string) []int {
 // still empty.
 func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testing.T) {
 	t.Parallel()
-	const workflowTopic = "notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed"
+	const workflowTopic = "notifications.github.cybermonklabs.legion.workflow.nightly-proofs_yaml.completed"
 	if items := workflowRunEnvelopes(githubFixture(t, "workflow-run-default-branch-schedule")); len(items) != 2 {
 		t.Fatalf("the whole body published on %q, want its copy and its workflow envelope", envelopeTopics(items))
 	}
@@ -2807,6 +2807,23 @@ func TestGithubPayloadFields(t *testing.T) {
 				},
 			},
 			want: map[string]string{"head_repo": "stranger/example-repo", "head_sha": "fork-sha"},
+		},
+		{
+			// GitHub sends every action with the pull request as it stands, so a label after an
+			// unmerged close carries `closed`: the action alone says nothing of the state, and
+			// Dispatch stores the state from this field (delivery's recordPullRequestHead).
+			name:  "a pull request labeled after it closed unmerged carries its closed state",
+			event: "pull_request",
+			body: map[string]any{
+				"action":     "labeled",
+				"repository": map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{
+					"number": 27, "state": "closed", "merged": false,
+					"head": map[string]any{"sha": "head-sha", "ref": "feature/payloads"},
+					"base": map[string]any{"ref": "main"},
+				},
+			},
+			want: map[string]string{"action": "labeled", "state": "closed", "merged": "false"},
 		},
 		{
 			name:  "workflow run carries branch, trigger event and pull request facts",

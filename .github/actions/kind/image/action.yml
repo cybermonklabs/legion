@@ -5,15 +5,16 @@ description: >-
   it, from the same context, platform, build arguments, BuildKit and layer cache scope
   (cache-from: type=gha,scope=worker-image, main's cache, read and never written here), the
   Dockerfile's final probe run in full as there, publishing nothing. The one export is BuildKit's
-  OCI layout tar (type=oci) with its layers uncompressed, whose index.json names the image's one
-  manifest; the digest of that manifest goes to worker-image.tar.zst.digest, zstd compresses the
-  tar whole into worker-image.tar.zst, and each leg of the kind job downloads both as the artifact
-  kind-image-worker-image. A kind leg's set-up imports the archive onto its kind node by that
-  digest (.github/actions/kind/cluster.sh), and its pods name the image by the digest file
-  packages/daemon/internal/kindtest reads beside LEGION_TEST_KIND_IMAGE_ARCHIVE, so no registry
-  holds the image and no node pulls it; the leak-guard leg loads it into the runner's Docker. The
-  kind job runs on a merge group and on a dispatch that asks for it, never on a pull request, so
-  no run of it has a worker-image build of its own head to take the image from.
+  docker archive (type=docker), an OCI layout tar whose index.json names the image's one manifest
+  and which holds manifest.json beside it, its layers zstd-compressed at level 3; the digest of
+  that manifest goes to worker-image.tar.digest, and each leg of the kind job downloads both files
+  as the artifact kind-image-worker-image. A kind leg's set-up imports the archive onto its kind
+  node by that digest (.github/actions/kind/cluster.sh), and its pods name the image by the digest
+  file packages/daemon/internal/kindtest reads beside LEGION_TEST_KIND_IMAGE_ARCHIVE, so no
+  registry holds the image and no node pulls it; the leak-guard leg loads it into the runner's
+  Docker, which reads manifest.json. The kind job runs on a merge group and on a dispatch that
+  asks for it, never on a pull request, so no run of it has a worker-image build of its own head
+  to take the image from.
 # why: .github/ci-notes/ci.md#the-kind-image-job
 runs:
   using: composite
@@ -58,12 +59,13 @@ runs:
     # under the same scope and writing none, with LEGION_REVISION and LEGION_CONTRACT_ORDER as that
     # build gives them and the plugin versions left at their pull-request defaults, empty. The two
     # env names keep the run's event out of the metadata the action logs, as that build's comment
-    # says. Its final probe runs in full, as worker-image.yaml's does. The one export is the OCI
-    # layout tar: its layers uncompressed, cached ones included (force-compression), so the zstd
-    # step below compresses the image's own bytes rather than gzip streams it cannot shrink, and
-    # its index.json names the manifest a kind node imports the image by. The tag names the image
-    # the leak-guard leg's `docker load` gives it.
-    - name: Build the worker image into an OCI layout archive
+    # says. Its final probe runs in full, as worker-image.yaml's does. The one export is the docker
+    # archive: an OCI layout tar, whose index.json names the manifest a kind node imports the image
+    # by, with the manifest.json `docker load` reads beside it. Its layers are zstd's at level 3,
+    # cached ones included (force-compression), which a node's import and a `docker load` read as
+    # they are, so no step compresses the archive again. The tag names the image the leak-guard
+    # leg's `docker load` gives it.
+    - name: Build the worker image into a docker archive
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       env:
         BUILDX_METADATA_PROVENANCE: disabled
@@ -74,50 +76,44 @@ runs:
         platforms: linux/amd64
         provenance: false
         push: false
-        outputs: type=oci,dest=${{ runner.temp }}/worker-image.tar,compression=uncompressed,force-compression=true
+        outputs: type=docker,dest=${{ runner.temp }}/worker-image.tar,compression=zstd,compression-level=3,force-compression=true
         tags: legion-worker:kind
         cache-from: type=gha,scope=worker-image
         build-args: |
           LEGION_REVISION=${{ github.sha }}
           LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
 
-    # The layout's index.json names one manifest, the linux/amd64 image with no attestation beside
+    # The archive's index.json names one manifest, the linux/amd64 image with no attestation beside
     # it (provenance: false): its digest goes to the file beside the archive, which the rig reads
     # and the node's import names the image by, and anything else fails here rather than in every
-    # leg. Then the whole archive in one zstd frame, multi-threaded (-T0) with a 1 GiB
-    # long-distance window (--long=30), which finds the files one layer repeats of another. On the
-    # uncompressed layers of main's worker image (6,173 MB), zstd 1.5.5, the runner image's own,
-    # wrote 1,957 MB at level 3 in 69 s of CPU, about 20 s on this runner's four cores; level 6
-    # saved 80 MB more for twice the time on this job, which every kind leg waits on. --rm drops
-    # the uncompressed archive once it is written.
-    - name: Record the image's manifest digest and compress the archive
+    # leg.
+    - name: Record the image's manifest digest
       shell: bash
       env:
         ARCHIVE: ${{ runner.temp }}/worker-image.tar
       run: |
         index=$(tar -xOf "$ARCHIVE" index.json)
-        digest=$(jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end' <<<"$index")
+        digest=$(jq -r 'if (.manifests | length) == 1 and (.manifests[0].mediaType | IN("application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json")) then .manifests[0].digest else "" end' <<<"$index")
         if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-          echo "::error::the OCI layout's index.json names no one manifest digest: $index"
+          echo "::error::the archive's index.json names no one image manifest: $index"
           exit 1
         fi
-        echo "$digest" > "$ARCHIVE.zst.digest"
+        echo "$digest" > "$ARCHIVE.digest"
         echo "the image's manifest digest: $digest"
-        zstd -T0 -3 --long=30 --rm -q "$ARCHIVE" -o "$ARCHIVE.zst"
-        ls -l "$ARCHIVE.zst" "$ARCHIVE.zst.digest"
+        ls -l "$ARCHIVE" "$ARCHIVE.digest"
 
-    # The archive is zstd's already, so the artifact stores it as it is. A day is long enough for
-    # a re-run of the leg that reads it. The name holds no run attempt and the upload overwrites:
-    # `gh run rerun --job <leg>` starts the leg's attempt without this job, and a download by name
-    # reads the run's artifacts of every attempt, so the leg finds the image the first attempt
-    # built; a re-run of this job uploads the same commit's image under the same name.
+    # The layers are zstd's already, so the artifact stores the archive as it is. A day is long
+    # enough for a re-run of the leg that reads it. The name holds no run attempt and the upload
+    # overwrites: `gh run rerun --job <leg>` starts the leg's attempt without this job, and a
+    # download by name reads the run's artifacts of every attempt, so the leg finds the image the
+    # first attempt built; a re-run of this job uploads the same commit's image under the same name.
     - name: Upload the worker image
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: kind-image-worker-image
         path: |
-          ${{ runner.temp }}/worker-image.tar.zst
-          ${{ runner.temp }}/worker-image.tar.zst.digest
+          ${{ runner.temp }}/worker-image.tar
+          ${{ runner.temp }}/worker-image.tar.digest
         compression-level: 0
         retention-days: 1
         if-no-files-found: error

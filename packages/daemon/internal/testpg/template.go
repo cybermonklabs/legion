@@ -54,16 +54,14 @@ var shared struct {
 // Clone is the URL of a database carrying every migration, cloned from this process's template and
 // dropped at the test's end. A pool opened on it holds the `pool_max_conns` LEGION_TEST_PG_DSN
 // names, or four where it names none (testdb.PoolBounded). Without LEGION_TEST_PG_DSN the test is
-// skipped, as testdb.Database's is.
+// skipped, or fails on GitHub Actions naming ci.yaml's daemon-go job, as testdb.Database's does
+// (testdb.DSN).
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	if !shared.main {
 		t.Fatal("testpg.Clone needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testpg.Main(\"<template prefix>\", m.Run)) }. Main's prefix names the one template of this test binary, which no clone's prefix has to equal: a package may clone under prefixes of its own, and does.")
 	}
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(testdb.SkipMessage)
-	}
+	dsn := testdb.DSN(t)
 	shared.once.Do(func() { shared.err = prepare(dsn) })
 	if shared.err != nil {
 		t.Fatal(shared.err)

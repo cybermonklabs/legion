@@ -20,15 +20,14 @@ runs:
   steps:
     # First, since it runs no Go and so waits for neither setup-go nor the cache restore below.
     # What the rig runs beside Go and git is the runner image's own, and nothing installs it:
-    # Docker, kubectl, python3, zstd (gVisor's release is a .tar.zstd, and the image's archive a
-    # .tar.zst), curl, GNU tar and sha512sum, as actions/runner-images' Ubuntu2404-Readme.md lists
-    # them.
+    # Docker, kubectl, python3, zstd (gVisor's release is a .tar.zstd), curl, GNU tar and
+    # sha512sum, as actions/runner-images' Ubuntu2404-Readme.md lists them.
     - name: Start the leg's cluster
       if: inputs.leg != 'leak-guard'
       shell: bash
       env:
         PREPARED: ${{ runner.temp }}/kind-cluster
-        ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar.zst
+        ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
       run: |
         mkdir -p "$PREPARED"
         (

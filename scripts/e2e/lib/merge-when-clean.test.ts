@@ -3,10 +3,10 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-// merge_when_clean and await_merger_merge (lib/workflow.sh) against a fake gh first on PATH.
-// merge_when_clean is the proof human's merge of a pull request the merger does not merge: it
-// reads the pull request's state first and merges by hand only when nothing is armed.
-// await_merger_merge waits for the merger agent's own merge and never merges by hand.
+// await_merger_merge (lib/workflow.sh) against a fake gh first on PATH: it waits for the merger
+// agent's own merge and never merges by hand, reading the merge record (merge_when_clean_read),
+// asserting and recording it (merge_when_clean_record) and naming a timeout
+// (merge_when_clean_timeout), the three helpers the wait shares.
 //
 // The fake answers the merge record's GraphQL query from FAKE_GH_DIR/answers/<n>, one answer per
 // read in the order the proof reads (the last answer repeats), each the nine lines the query's
@@ -15,7 +15,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 // mergeQueueEntry.state, empty where GitHub answers null (`answer` below writes them, and the
 // first test ties that order to the filter). FAKE_GH_READ_FAIL fails the first N reads, as a gh
 // that answered nothing within its timeout; they consume no answer. It records every call, one
-// line each, in FAKE_GH_DIR/calls; `pr merge` is refused with FAKE_GH_MERGE_FAIL's text when set,
+// line each, in FAKE_GH_DIR/calls, so a `pr merge` would show there;
 // the statusCheckRollup read a timeout's message makes answers one queued check, and the branch
 // delete is refused 422 when FAKE_GH_BRANCH_GONE is set, as GitHub refuses a branch its own
 // auto-delete already removed.
@@ -40,7 +40,6 @@ case " $* " in
     [ "$n" -le "$last" ] || n=$last
     cat "$state/answers/$n" ;;
   *" pr merge "*)
-    [ -z "\${FAKE_GH_MERGE_FAIL:-}" ] || { printf '%s\\n' "$FAKE_GH_MERGE_FAIL" >&2; exit 1; }
     echo "✓ Squashed and merged pull request #7" >&2 ;;
   *" pr view "*" statusCheckRollup "*)
     echo '[{"name":"gate","workflow":"fail-on-demand","status":"QUEUED","conclusion":null}]' ;;
@@ -109,13 +108,11 @@ const queued = (position: number, state: string): PullRequest => ({
 
 type Fake = {
   readFail?: number;
-  mergeFail?: string;
   branchGone?: boolean;
   bound?: number;
-  fn?: "merge_when_clean" | "await_merger_merge";
 };
 let runs = 0;
-function run(reads: PullRequest[], flags = "--squash --delete-branch", fake: Fake = {}) {
+function run(reads: PullRequest[], flags = "--delete-branch", fake: Fake = {}) {
   const state = join(dir, `run-${++runs}`);
   mkdirSync(join(state, "answers"), { recursive: true });
   for (const [i, pr] of reads.entries()) {
@@ -123,7 +120,7 @@ function run(reads: PullRequest[], flags = "--squash --delete-branch", fake: Fak
   }
   writeFileSync(join(state, "answers", "count"), String(reads.length));
   writeFileSync(join(state, "calls"), "");
-  const script = `${prelude}${fake.fn ?? "merge_when_clean"} "$repo" 7 ${flags}${record}`;
+  const script = `${prelude}await_merger_merge "$repo" 7 ${flags}${record}`;
   const result = Bun.spawnSync(["bash", "-c", script], {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
@@ -131,7 +128,6 @@ function run(reads: PullRequest[], flags = "--squash --delete-branch", fake: Fak
       LIB: lib,
       FAKE_GH_DIR: state,
       FAKE_GH_READ_FAIL: String(fake.readFail ?? 0),
-      FAKE_GH_MERGE_FAIL: fake.mergeFail ?? "",
       FAKE_GH_BRANCH_GONE: fake.branchGone ? "1" : "",
       MERGE_WHEN_CLEAN_BOUND: String(fake.bound ?? 5),
       MERGE_WHEN_CLEAN_POLL: "0.02",
@@ -152,7 +148,7 @@ function run(reads: PullRequest[], flags = "--squash --delete-branch", fake: Fak
   };
 }
 
-describe("merge_when_clean", () => {
+describe("await_merger_merge", () => {
   test("reads the merge record in one GraphQL query whose filter prints the fake's nine lines", () => {
     const r = run([merged]);
     expect(r.status).toBe(0);
@@ -169,9 +165,10 @@ describe("merge_when_clean", () => {
     );
   });
 
-  test("a pull request already merged is the merger's own: no hand merge, the branch deleted", () => {
-    const r = run([merged]);
+  test("waits through BLOCKED for the merger's merge, never merging by hand", () => {
+    const r = run([blocked, blocked, merged]);
     expect(r.status).toBe(0);
+    expect(r.reads).toHaveLength(3);
     expect(r.merges).toHaveLength(0);
     expect(r.by).toBe("the merger's own merge");
     expect(r.commit).toBe(mergeCommit);
@@ -185,7 +182,7 @@ describe("merge_when_clean", () => {
   });
 
   test("a branch GitHub's auto-delete already removed is fine", () => {
-    const r = run([merged], "--squash --delete-branch", { branchGone: true });
+    const r = run([merged], "--delete-branch", { branchGone: true });
     expect(r.status).toBe(0);
     expect(r.deletes).toHaveLength(1);
     expect(r.stdout).toContain(`branch ${branch} is already gone`);
@@ -193,83 +190,22 @@ describe("merge_when_clean", () => {
   });
 
   test("without --delete-branch the merged pull request keeps its branch", () => {
-    const r = run([merged], "--squash");
+    const r = run([merged], "");
     expect(r.status).toBe(0);
-    expect(r.merges).toHaveLength(0);
     expect(r.deletes).toHaveLength(0);
   });
 
-  test("auto-merge armed: waits for the merge to land with no hand merge", () => {
-    const r = run([autoMerge, autoMerge, autoMerge, merged]);
-    expect(r.status).toBe(0);
-    expect(r.reads).toHaveLength(4);
-    expect(r.merges).toHaveLength(0);
-    expect(r.by).toBe("the merger's own merge");
-    expect(r.commit).toBe(mergeCommit);
-    expect(r.deletes).toHaveLength(1);
-    const armed = r.stdout.split("\n").filter((l) => l.includes("is armed ("));
-    expect(armed).toHaveLength(1);
-    expect(armed[0]).toContain(
-      `(auto-merge enabled at ${enabledAt} (SQUASH); mergeStateStatus BLOCKED): no hand merge`
-    );
-  });
-
-  test("a merge queue entry: the same, naming the position", () => {
-    const r = run([queued(2, "AWAITING_CHECKS"), queued(0, "MERGEABLE"), merged]);
-    expect(r.status).toBe(0);
-    expect(r.reads).toHaveLength(3);
-    expect(r.merges).toHaveLength(0);
-    expect(r.by).toBe("the merger's own merge");
-    expect(r.commit).toBe(mergeCommit);
-    expect(r.stdout).toContain(
-      "(merge queue position 2, AWAITING_CHECKS; mergeStateStatus BLOCKED)"
-    );
-    expect(r.stdout).toContain("(merge queue position 0, MERGEABLE; mergeStateStatus BLOCKED)");
-  });
-
-  test("nothing armed and CLEAN: one hand merge at the head read, then MERGED on re-read", () => {
-    const r = run([blocked, clean, merged]);
-    expect(r.status).toBe(0);
-    expect(r.reads).toHaveLength(3);
-    expect(r.merges).toEqual([
-      `-R sjawhar/legion-smoke pr merge 7 --match-head-commit ${head} --squash --delete-branch`,
-    ]);
-    expect(r.deletes).toHaveLength(0);
-    expect(r.by).toBe("the proof human");
-    expect(r.commit).toBe(mergeCommit);
-    expect(r.stdout).toContain(
-      `sjawhar/legion-smoke#7 reads CLEAN with nothing armed; the proof human merges it by hand at ${head}`
-    );
-    expect(r.stdout).toContain(
-      `sjawhar/legion-smoke#7 merged by the proof human at ${mergeCommit}`
-    );
-  });
-
-  test("the race: a hand merge refused as already merged is the merger's outcome", () => {
-    const r = run([clean, merged], "--squash --delete-branch", {
-      mergeFail: "! Pull request sjawhar/legion-smoke#7 was already merged",
-    });
-    expect(r.status).toBe(0);
-    expect(r.merges).toHaveLength(1);
-    expect(r.reads).toHaveLength(2);
-    expect(r.by).toBe("the merger's own merge");
-    expect(r.commit).toBe(mergeCommit);
-    expect(r.deletes).toHaveLength(1);
-    expect(r.stdout).toContain("the hand merge of sjawhar/legion-smoke#7 was refused");
-    expect(r.stderr).toBe("! Pull request sjawhar/legion-smoke#7 was already merged\n");
-  });
-
-  test("a refused hand merge on a pull request that stays open fails naming what it reads", () => {
-    const r = run([clean, blocked], "--squash --delete-branch", { mergeFail: "gh: HTTP 405" });
+  test("CLEAN with nothing armed is still the merger's to merge: no hand merge, a timeout names it", () => {
+    const r = run([clean], "--delete-branch", { bound: 1 });
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain(
-      "FAIL daemon-merge: sjawhar/legion-smoke#7 is not merged: it reads OPEN, mergeStateStatus BLOCKED, merge commit none"
-    );
-    expect(r.by).toBeUndefined();
+    expect(r.merges).toHaveLength(0);
+    expect(r.deletes).toHaveLength(0);
+    expect(r.stderr).toContain("timed out after");
+    expect(r.stderr).toContain("mergeStateStatus CLEAN");
   });
 
-  test("nothing armed and BLOCKED past the bound fails naming the state and the checks", () => {
-    const r = run([blocked], "--squash --delete-branch", { bound: 1 });
+  test("BLOCKED past the bound fails naming the state and the checks", () => {
+    const r = run([blocked], "--delete-branch", { bound: 1 });
     expect(r.status).toBe(1);
     expect(r.merges).toHaveLength(0);
     expect(r.deletes).toHaveLength(0);
@@ -280,7 +216,7 @@ describe("merge_when_clean", () => {
   });
 
   test("armed past the bound fails naming what is armed", () => {
-    const r = run([autoMerge], "--squash --delete-branch", { bound: 1 });
+    const r = run([autoMerge], "--delete-branch", { bound: 1 });
     expect(r.status).toBe(1);
     expect(r.merges).toHaveLength(0);
     expect(r.stderr).toContain(
@@ -288,55 +224,25 @@ describe("merge_when_clean", () => {
     );
   });
 
+  test("a merge queue entry past the bound fails naming its position", () => {
+    const r = run([queued(2, "AWAITING_CHECKS")], "--delete-branch", { bound: 1 });
+    expect(r.status).toBe(1);
+    expect(r.merges).toHaveLength(0);
+    expect(r.stderr).toContain("merge queue position 2, AWAITING_CHECKS; unsettled checks:");
+  });
+
   test("a read that fails is not yet, with no false ERR line", () => {
-    const r = run([blocked, clean, merged], "--squash --delete-branch", { readFail: 2 });
+    const r = run([blocked, merged], "--delete-branch", { readFail: 2 });
     expect(r.status).toBe(0);
-    expect(r.reads).toHaveLength(5);
-    expect(r.merges).toHaveLength(1);
-    expect(r.by).toBe("the proof human");
+    expect(r.reads).toHaveLength(4);
+    expect(r.merges).toHaveLength(0);
+    expect(r.by).toBe("the merger's own merge");
     expect(r.stderr).not.toContain("FAIL");
     expect(r.stderr).toContain("gh: HTTP 502: Bad Gateway");
   });
 
   test("a pull request closed without a merge fails at once", () => {
-    const r = run([{ state: "CLOSED", mergeStateStatus: "UNKNOWN" }]);
-    expect(r.status).toBe(1);
-    expect(r.reads).toHaveLength(1);
-    expect(r.merges).toHaveLength(0);
-  });
-});
-
-describe("await_merger_merge", () => {
-  const fn = "await_merger_merge" as const;
-
-  test("waits through BLOCKED for the merger's merge, never merging by hand", () => {
-    const r = run([blocked, blocked, merged], "--delete-branch", { fn });
-    expect(r.status).toBe(0);
-    expect(r.reads).toHaveLength(3);
-    expect(r.merges).toHaveLength(0);
-    expect(r.commit).toBe(mergeCommit);
-    expect(r.deletes).toEqual([
-      `api -X DELETE repos/sjawhar/legion-smoke/git/refs/heads/${branch}`,
-    ]);
-  });
-
-  test("CLEAN with nothing armed is still the merger's to merge: no hand merge, a timeout names it", () => {
-    const r = run([clean], "--delete-branch", { fn, bound: 1 });
-    expect(r.status).toBe(1);
-    expect(r.merges).toHaveLength(0);
-    expect(r.deletes).toHaveLength(0);
-    expect(r.stderr).toContain("timed out after");
-    expect(r.stderr).toContain("mergeStateStatus CLEAN");
-  });
-
-  test("without --delete-branch the merged pull request keeps its branch", () => {
-    const r = run([merged], "", { fn });
-    expect(r.status).toBe(0);
-    expect(r.deletes).toHaveLength(0);
-  });
-
-  test("a pull request closed without a merge fails at once", () => {
-    const r = run([{ state: "CLOSED", mergeStateStatus: "UNKNOWN" }], "--delete-branch", { fn });
+    const r = run([{ state: "CLOSED", mergeStateStatus: "UNKNOWN" }], "--delete-branch");
     expect(r.status).toBe(1);
     expect(r.reads).toHaveLength(1);
     expect(r.merges).toHaveLength(0);

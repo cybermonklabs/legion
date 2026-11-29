@@ -71,13 +71,11 @@ const testOperatorToken = "operator-bearer-for-daemon-tests"
 // (testdb.PoolBounded). The daemon has no in-memory mode: what it does on a boot is what its store
 // recorded, and a boot migrates Legion's schema into whatever database it is given, which on a
 // clone of the migrated template finds nothing left to do. A test that sets LEGION_TEST_PG_DSN
-// itself, to a server its own test needs, gets the value it set.
-func testDSN(t *testing.T) string {
+// itself, to a server its own test needs, gets the value it set. Without the variable the test
+// skips, or fails on GitHub Actions naming ci.yaml's daemon-go job (testdb.DSN).
+func testDSN(t testing.TB) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(testdb.SkipMessage)
-	}
+	dsn := testdb.DSN(t)
 	if dsn != processDSN {
 		return dsn
 	}
@@ -90,8 +88,16 @@ func testDSN(t *testing.T) string {
 	return clone
 }
 
-// testClones is each running test's database (testDSN), by its *testing.T.
+// testClones is each running test's database (testDSN), by its testing.TB.
 var testClones sync.Map
+
+// Without LEGION_TEST_PG_DSN, testDSN fails the test on GitHub Actions naming the variable and
+// ci.yaml's daemon-go job, and skips it elsewhere with testdb.SkipMessage, before it clones
+// anything (testdb.DSN).
+func TestTestDSNWithoutAServerFailsOnGitHubActionsAndSkipsElsewhere(t *testing.T) {
+	// Not parallel: it sets LEGION_TEST_PG_DSN and GITHUB_ACTIONS for the whole process (testdb.CheckMissingDSN).
+	testdb.CheckMissingDSN(t, "daemon-go", func(tb testing.TB) { testDSN(tb) })
+}
 
 // shortTempDir is a state directory short enough for the worker stream's unix socket: a socket
 // path is bounded at 108 bytes, and t.TempDir() spells the whole test name. The budget asked of

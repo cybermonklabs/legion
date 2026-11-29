@@ -25,7 +25,8 @@
 # kind_retry COMMAND... runs COMMAND, a read of the network, up to kind_retry_tries times,
 # kind_retry_pause seconds apart: it prints each try that failed, with its status, on standard
 # error, and returns the last try's status when every try failed. Each fetch below goes through
-# it, and so does the kind job's `go mod download` (.github/actions/kind/build).
+# it, and so do the kind job's `go mod download` (.github/actions/kind/build) and its runtime
+# legs' `bun install` (.github/actions/kind).
 # kind_sandbox_install_kind DIR downloads the pinned kind into DIR, held to its sha256, and makes
 # it kind_bin.
 # kind_sandbox_fetch DIR fetches what the rig runs: the pinned kind into DIR/kind
@@ -52,11 +53,10 @@
 # kind_sandbox_install_gvisor FETCHED WORK installs gVisor's release, which kind_sandbox_fetch
 # left in FETCHED, unpacked in WORK, into the node's containerd as the runsc handler with a gvisor
 # RuntimeClass, and holds a runtimeClassName: gvisor pod to gVisor's kernel.
-# kind_sandbox_import_image ARCHIVE DIGEST REPOSITORY imports ARCHIVE, a zstd file wrapping the
-# OCI layout tar of the worker image under test, into the node's containerd as REPOSITORY@DIGEST,
-# DIGEST being the manifest digest the layout's index.json names: zstd decompresses it into the
-# import as the node reads it, so no uncompressed copy lands on this host's disk. It fails, naming
-# what the node holds, where the node then holds no REPOSITORY@DIGEST.
+# kind_sandbox_import_image ARCHIVE DIGEST REPOSITORY imports ARCHIVE, the docker archive of the
+# worker image under test (an OCI layout tar with zstd layers), into the node's containerd as
+# REPOSITORY@DIGEST, DIGEST being the manifest digest the layout's index.json names. It fails,
+# naming what the node holds, where the node then holds no REPOSITORY@DIGEST.
 # kind_sandbox_route_stand_ins ADDRESS GITHUB_PORT GITHUB_PLAIN_PORT SITES_PORT SITE... sends the
 # cluster's pods to ADDRESS:GITHUB_PORT for github.com and api.github.com on 443 and to
 # ADDRESS:GITHUB_PLAIN_PORT on 80, the fake GitHub's plain-HTTP listener, and to ADDRESS:SITES_PORT
@@ -65,8 +65,8 @@
 # each, a selectorless Service whose one endpoint is that address, and a CoreDNS answer naming its
 # cluster IP (kind_github_address, kind_sites_address). CoreDNS (kind_corefile) answers NXDOMAIN
 # for every other name outside cluster.local, with no forward to the runner's resolver, and logs
-# each such answer. The rule reaches pods alone: the node, and containerd's pulls, resolve through
-# Docker's DNS.
+# each such answer. It returns once every CoreDNS pod serves that Corefile (kind_wait_coredns).
+# The rule reaches pods alone: the node, and containerd's pulls, resolve through Docker's DNS.
 # kind_sandbox_check_public_dns runs a pod of the pinned busybox that looks up a public name
 # (kind_public_name) and prints `CHECK kind-dns-public-name: PASS` where the answer is NXDOMAIN, and
 # `CHECK kind-dns-public-name: FAIL: <what it got>` and returns 1 otherwise: the rig's own check
@@ -302,12 +302,42 @@ kind_sandbox_import_image() {
   local archive=$1 digest=$2 repository=$3 held
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the image to import must be named by its manifest digest (sha256:<64 hex>), got $digest"
   [ -f "$archive" ] || fail "no image archive at $archive"
-  zstd --decompress --stdout --long=31 "$archive" |
-    docker exec -i "$kind_node" ctr -n k8s.io images import --base-name "$repository" --digests -
+  docker exec -i "$kind_node" ctr -n k8s.io images import --base-name "$repository" --digests - <"$archive"
   held=$(docker exec "$kind_node" ctr -n k8s.io images ls -q)
   grep -qxF -- "$repository@$digest" <<<"$held" ||
     fail "the node's containerd holds no $repository@$digest after importing $archive; it holds: $(tr '\n' ' ' <<<"$held")"
   note "the node's containerd holds $repository@$digest: $(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$repository@$digest") bytes"
+}
+
+# kind_wait_coredns waits until every CoreDNS pod serves the Corefile kind_sandbox_route_stand_ins
+# restarted it on: the pods are its Deployment's newest ReplicaSet's alone, as many as the
+# Deployment asks for, each Ready and none being deleted, and the kube-dns Service's endpoints are
+# those pods' addresses alone, each ready. `rollout status` returns while an old pod still answers
+# through its lameduck, and a lookup sent there gets the old Corefile's forward (CI run
+# 46242041031). It fails after kind_coredns_wait seconds, naming the pods and endpoints it read.
+kind_coredns_wait=120
+kind_wait_coredns() {
+  local deadline=$((SECONDS + kind_coredns_wait)) revision replicas hash pods ips endpoints
+  revision=$(kind_k -n kube-system get deployment coredns -o go-template='{{index .metadata.annotations "deployment.kubernetes.io/revision"}}')
+  replicas=$(kind_k -n kube-system get deployment coredns -o jsonpath='{.spec.replicas}')
+  hash=$(kind_k -n kube-system get replicaset -l k8s-app=kube-dns \
+    -o go-template='{{range .items}}{{index .metadata.annotations "deployment.kubernetes.io/revision"}} {{index .metadata.labels "pod-template-hash"}}{{"\n"}}{{end}}' |
+    awk -v revision="$revision" '$1 == revision { print $2 }')
+  [ -n "$hash" ] || fail "CoreDNS's Deployment is at revision $revision, and no ReplicaSet of it is"
+  while :; do
+    pods=$(kind_k -n kube-system get pods -l k8s-app=kube-dns \
+      -o go-template='{{range .items}}{{index .metadata.labels "pod-template-hash"}} {{if .metadata.deletionTimestamp}}deleting{{else}}running{{end}} {{range .status.conditions}}{{if eq .type "Ready"}}{{.status}}{{end}}{{end}} {{.status.podIP}}{{"\n"}}{{end}}')
+    ips=$(awk -v hash="$hash" '$1 == hash && $2 == "running" && $3 == "True" && NF == 4 { print $4 " true" }' <<<"$pods" | sort)
+    endpoints=$(kind_k -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns \
+      -o go-template='{{range .items}}{{range .endpoints}}{{$ready := .conditions.ready}}{{range .addresses}}{{.}} {{$ready}}{{"\n"}}{{end}}{{end}}{{end}}' | sort -u)
+    if [ "$(grep -c . <<<"$pods")" = "$replicas" ] && [ "$(grep -c . <<<"$ips")" = "$replicas" ] && [ "$endpoints" = "$ips" ]; then
+      note "every CoreDNS pod serves the new Corefile: $replicas of ReplicaSet hash $hash, at $(cut -d' ' -f1 <<<"$ips" | tr '\n' ' ')"
+      return 0
+    fi
+    [ "$SECONDS" -lt "$deadline" ] ||
+      fail "CoreDNS did not settle on ReplicaSet hash $hash within $kind_coredns_wait s: pods $(tr '\n' ';' <<<"$pods") endpoints $(tr '\n' ';' <<<"$endpoints")"
+    sleep 1
+  done
 }
 
 # kind_stand_in_service NAMESPACE NAME ADDRESS PORT [PLAIN_PORT] applies a selectorless Service
@@ -425,6 +455,7 @@ kind_sandbox_route_stand_ins() {
   # 30 s and its jitter; the restart also drops the cache's answers for the names.
   kind_k -n kube-system rollout restart deployment/coredns
   kind_k -n kube-system rollout status deployment/coredns --timeout=180s
+  kind_wait_coredns
   note "github.com and api.github.com resolve, for the cluster's pods, to $kind_github_address, whose 443 is $address:$github_port and whose 80 is $address:$github_plain_port"
   note "$* resolve, for the cluster's pods, to $kind_sites_address:443, whose endpoint is $address:$sites_port"
   note "CoreDNS answers NXDOMAIN for every other name outside cluster.local, and forwards nothing to the node's resolver"

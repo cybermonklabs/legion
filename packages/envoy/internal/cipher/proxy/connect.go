@@ -154,7 +154,7 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		client.Close()
 		return
 	}
-	cut := &cutConn{Conn: newIdleConn(client, s.idle)}
+	cut := &cutConn{Conn: newIdleConn(client, s.idle, s.clock)}
 	decrypted := tls.Server(cut, &tls.Config{
 		// http/1.1 first and h2 after it, and crypto/tls answers the first protocol of this
 		// list the client offers too, so a client that offers both - net/http's own, curl,
@@ -223,8 +223,8 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	// nothing never ends, and closing the command's side would not wake it. Both wrappers see
 	// the same bytes at the same moment - every byte read from one end is written to the
 	// other - so the window is the one window, counted twice.
-	bounded := newIdleConn(client, s.idle)
-	boundedUpstream := newIdleConn(upstream, s.idle)
+	bounded := newIdleConn(client, s.idle, s.clock)
+	boundedUpstream := newIdleConn(upstream, s.idle, s.clock)
 	ends := bothEnds{client: bounded, upstream: boundedUpstream}
 	s.track(ends)
 	// The one end of this tunnel, whichever copy reaches it first: both connections closed and

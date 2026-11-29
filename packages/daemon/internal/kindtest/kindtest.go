@@ -65,9 +65,9 @@ import (
 )
 
 // The variables the kind job hands the rig. ImageArchiveEnv names the worker image under test as
-// the kind job's image step writes it once (BuildKit's type=oci): one zstd file wrapping the OCI
-// layout tar, whose index.json names the image's one manifest, and beside it, at the archive's
-// path with ".digest" appended (DigestFileSuffix), a file holding that manifest's digest,
+// the kind job's image step writes it once (BuildKit's type=docker): an OCI layout tar with zstd
+// layers, whose index.json names the image's one manifest, and beside it, at the archive's path
+// with ".digest" appended (DigestFileSuffix), a file holding that manifest's digest,
 // sha256:<64 hex>, on one line. Start, or the set-up whose cluster it adopts (PreparedEnv),
 // imports the archive onto the node, and every pod names the image by that digest (Rig.Image).
 // LogDirEnv names the directory each test's evidence goes to, which the job uploads: on every run
@@ -365,7 +365,7 @@ func prepare(t testing.TB) *Rig {
 	}
 	archive := os.Getenv(ImageArchiveEnv)
 	testprereq.Require(t, archive != "", job,
-		"the kind rig starts the worker image under test, which %s names the zstd OCI archive of; it is unset", ImageArchiveEnv)
+		"the kind rig starts the worker image under test, which %s names the docker archive of; it is unset", ImageArchiveEnv)
 	digest, err := imageDigest(archive)
 	testprereq.Require(t, err == nil, job, "the kind rig names the worker image by its manifest digest: %v", err)
 	_, err = os.Stat(runnerTrustStore)

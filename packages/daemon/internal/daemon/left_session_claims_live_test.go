@@ -3,11 +3,11 @@
 // The live proof's driver for dispatch://INFRA-3144's check c-live-proof: the daemon releases the
 // Dispatch claim of a session it has left behind, a move out of the workflow releases the claim of
 // its tree's session, and a release that leaves a claim on purpose says why in the issue's record.
-// scripts/e2e/left-session-claims.sh builds this driver with `-tags e2e` and owns the nats-server it
-// runs against, which it names in LEGION_E2E_NATS_URL; the PostgreSQL is LEGION_TEST_PG_DSN's.
+// It runs by hand, built with `-tags e2e`, against the nats-server LEGION_E2E_NATS_URL names; the
+// PostgreSQL is LEGION_TEST_PG_DSN's.
 //
 // Nothing of the release path is stood in for. The rig is the person-handover proofs'
-// (person_handover_scratch_dispatch_test.go), as register_gate_basis_live_test.go runs it: the real
+// (person_handover_scratch_dispatch_test.go, newPersonHandoverRigOn): the real
 // Dispatch server this checkout builds, on a database of its own, publishing its events on that
 // broker, and the whole daemon (run, through startDaemonLogging) with dispatch_url at it, reading
 // those events. Dispatch judges a session's claim by that session's record in the Envoy registry,
@@ -121,7 +121,7 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker for Dispatch's events, the listener and the daemon's intake; scripts/e2e/left-session-claims.sh starts a nats-server and sets it", liveNATSURLEnv)
+		t.Skipf("%s is unset, so there is no broker for Dispatch's events, the listener and the daemon's intake; start a nats-server with JetStream (nats-server -js) and set it to the server's URL", liveNATSURLEnv)
 	}
 	checkout := liveCLICheckout(t)
 	logs := t.TempDir()

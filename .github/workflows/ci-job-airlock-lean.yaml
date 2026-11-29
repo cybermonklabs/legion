@@ -51,10 +51,12 @@ jobs:
           token: ''
           cache: false
       # The two go tests below run under .github/scripts/go-test.sh.
-      - uses: ./.github/actions/install-gotestsum
-      # No Go cache family: the proxyrules package imports the standard library and internal/fold,
-      # which imports nothing, so this job downloads no module and compiles no third-party code,
-      # as envoy-go-race-api does.
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
+      # No Go test cache family: the proxyrules package imports only the standard library and
+      # internal/fold, which imports only the standard library. The job downloads no Go module.
+      # The gotestsum install uses no Actions cache.
+      # It fetches the release tarball its .github/ci-tools.yaml row pins.
       #
       # elan and the Lean toolchain it installs, under the ELAN_HOME
       # .github/actions/install-elan sets ($RUNNER_TEMP/elan, under the runner's work directory),
@@ -90,11 +92,13 @@ jobs:
       - name: Fuzz the Go airlock against the model
         run: ../../.github/scripts/go-test.sh go test -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/
         working-directory: packages/envoy
-      - name: Upload this job's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: airlock-lean
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

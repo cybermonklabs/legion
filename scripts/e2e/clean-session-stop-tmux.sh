@@ -16,7 +16,7 @@
 #
 # It is not a CI job. It runs a real `legion start` daemon under `runtime: tmux`, real agent
 # processes of both harnesses, and a model route, which a Legion pod has and a hosted runner does
-# not. Its row in .github/e2e-scripts.json is therefore under `elsewhere`.
+# not. No nightly runs it; a person runs it by hand.
 #
 #   LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_FILE=… LEGION_E2E_MODEL_ID=anthropic/… \
 #     LEGION_E2E_CLAUDE_MODEL=… CLEAN_SESSION_STOP_PG_DSN=… \
