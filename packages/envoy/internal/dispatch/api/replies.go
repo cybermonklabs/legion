@@ -588,7 +588,10 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 // myRepliesRead is one read of the caller's Inbox threads, as a route has read it off its own
 // query: the kinds of row, the state, the page, where a Dismissed page resumes and the one thread
 // owner it is narrowed to. GET /api/v1/me/replies (listMyReplies) and GET /api/v2/me/threads
-// (listMyThreadsV2) each read their own query into one and answer what readMyReplies reads.
+// (listMyThreadsV2) each read their own query into one and answer what readMyReplies reads, and
+// GET /api/v1/landing builds two as GET /api/v1/me/replies would read them: the unread count every
+// page draws its badge from (the total of one row of the unread state), and the rows the Inbox
+// page itself draws.
 type myRepliesRead struct {
 	reply, agent bool
 	state        string

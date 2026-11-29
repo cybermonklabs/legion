@@ -123,23 +123,35 @@ func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, base s
 }
 
 // subscribersOf is every session whose Envoy interests deliver the events published under base,
-// newest heartbeat first: what the /api/v1 subscriber lists answer (writeSubscribers), and what
-// GET /api/v2/issues/{key}/subscribers and GET /api/v2/artifacts/{id}/subscribers page. It writes
-// the listener's refusal itself and answers false.
+// newest heartbeat first (loadSubscribers): what the /api/v1 subscriber lists answer
+// (writeSubscribers), and what GET /api/v2/issues/{key}/subscribers and GET
+// /api/v2/artifacts/{id}/subscribers page. It writes the listener's refusal itself and answers
+// false.
 func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base string) ([]subscriber, bool) {
+	result, err := s.loadSubscribers(r.Context(), base)
+	if err != nil {
+		s.writeEnvoyError(w, r, err)
+		return nil, false
+	}
+	return result, true
+}
+
+// loadSubscribers is the read behind the subscriber routes of both versions (subscribersOf):
+// every session the listener holds an interest of that would be delivered an event published
+// under base, newest seen first. A deployment with no listener configured is ENVOY_UNAVAILABLE,
+// as it was when the check stood in the handler. GET /api/v1/landing carries the same list beside
+// the issue or the document its page opens.
+func (s *server) loadSubscribers(ctx context.Context, base string) ([]subscriber, error) {
 	if s.deps.Envoy == nil {
-		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return nil, errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
-	interests, err := s.deps.Envoy.ListInterests(r.Context())
+	interests, err := s.deps.Envoy.ListInterests(ctx)
 	if err != nil {
-		s.writeEnvoyError(w, r, err)
-		return nil, false
+		return nil, err
 	}
-	sessions, err := s.deps.Envoy.Sessions(r.Context())
+	sessions, err := s.deps.Envoy.Sessions(ctx)
 	if err != nil {
-		s.writeEnvoyError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	// Every session the registry holds a record of, whatever its state; the row decides what
 	// the subscriber reads as, so this is no longer the list of the live ones.
@@ -179,7 +191,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 		}
 		return result[left].SessionID < result[right].SessionID
 	})
-	return result, true
+	return result, nil
 }
 
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {

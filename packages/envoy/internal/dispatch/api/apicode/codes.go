@@ -756,4 +756,19 @@ var (
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
 	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
 	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
+
+	// The refusals of GET /api/v1/landing, a cold Dispatch page's one read (landing.go): a route a
+	// merge on main added after /api/v2's freeze, which awaits its /api/v2 route
+	// (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until that route lands.
+	//
+	// LandingInput refuses a landing with no page, a page the dashboard has no landing of, or a
+	// page without the parameters it needs.
+	LandingInput = v1Only("LANDING_INPUT", http.StatusBadRequest)
+	// EventHeadUnavailable and EventHeadReadFailed are the two refusals GET /auth/whoami answers
+	// for an event head it cannot give (the router writes them there, under these names and
+	// statuses), which the landing answers by the same names, since its viewer is what whoami
+	// answers: no event id proven final yet (api.ErrEventHeadUnproven), and a head that could not
+	// be read.
+	EventHeadUnavailable = v1Only("EVENT_HEAD_UNAVAILABLE", http.StatusServiceUnavailable)
+	EventHeadReadFailed  = v1Only("EVENT_HEAD_READ_FAILED", http.StatusServiceUnavailable)
 )

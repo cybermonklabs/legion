@@ -1224,14 +1224,27 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	answer, err := s.artifactTextBody(r, artifact.ID)
+	text, err := s.loadArtifactText(r.Context(), artifact, r.URL.Query().Get("blocks") == "true", wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	WriteJSON(w, http.StatusOK, text)
+}
+
+// loadArtifactText is the read behind the three text routes: a document's markdown and token
+// with the version beside them (documentText), the document's blocks for a caller that asked for
+// them (?blocks=true on those routes), and the markdown's display tree for a caller that asked for
+// the trees (wantsDisplayTrees). A file is 400 NOT_DOCUMENT, as it was when the check stood in the
+// handler. getArtifactText answers it, and GET /api/v1/landing carries it beside the document a
+// page opens.
+func (s *server) loadArtifactText(ctx context.Context, artifact model.Artifact, withBlocks, trees bool) (artifactText, error) {
+	if artifact.Kind != "doc" {
+		return artifactText{}, errorf(apicode.NotDocument, "artifact is not a document")
+	}
+	answer, err := s.documentText(ctx, artifact.ID, withBlocks)
+	if err != nil {
+		return artifactText{}, err
 	}
 	// The tree is built only for a caller that asked for one: the command line and the agent
 	// clients read this route for its markdown, and a tree they discard would cost them the
@@ -1241,18 +1254,12 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// its tree behind the commit that wrote it (docs.Ledger.storeVersionTrees), so a browser
 	// opening a document this process has not served since it started copies those bytes. An
 	// unsettled text is no version's stored markdown, so no commit stored its tree.
-	if wantsDisplayTrees(r) {
-		reader := s.readDisplayTrees(r.Context(), true)
+	if trees {
+		reader := s.readDisplayTrees(ctx, true)
 		reader.text(&answer.MarkdownTree, answer.Markdown)
 		reader.resolve()
 	}
-	WriteJSON(w, http.StatusOK, answer)
-}
-
-// artifactTextBody is what the text routes answer, with the blocks for a request that asked
-// for them with ?blocks=true (documentText).
-func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true")
+	return answer, nil
 }
 
 // documentText is a document's markdown and token, with its blocks beside them where withBlocks
@@ -1316,27 +1323,28 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	// At a cut the blocks are those of the document's newest version then, and the live document
-	// is not read (artifactBlocksAtTheCut).
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		WriteJSON(w, http.StatusOK, blocks)
-		return
-	}
-	blocks, err := s.documentBlocks(r.Context(), artifact.ID)
+	blocks, err := s.loadArtifactBlocks(r.Context(), artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, blocks)
+}
+
+// loadArtifactBlocks is the read behind the three blocks routes: a document's blocks, each with
+// the references it carries and where meaning search stands on it (documentBlocks), or at a cut
+// those of the document's newest version then, when the live document is not read
+// (artifactBlocksAtTheCut). A file is 400 NOT_DOCUMENT, as it was when the check stood in the
+// handler. getArtifactBlocks answers it, and GET /api/v1/landing carries it beside the document a
+// page opens.
+func (s *server) loadArtifactBlocks(ctx context.Context, artifact model.Artifact) ([]model.ArtifactBlock, error) {
+	if artifact.Kind != "doc" {
+		return nil, errorf(apicode.NotDocument, "artifact is not a document")
+	}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return s.artifactBlocksAtTheCut(ctx, artifact.ID)
+	}
+	return s.documentBlocks(ctx, artifact.ID)
 }
 
 // documentBlocks is a document's blocks as GET /api/v1/artifacts/{id}/blocks reports them and as
