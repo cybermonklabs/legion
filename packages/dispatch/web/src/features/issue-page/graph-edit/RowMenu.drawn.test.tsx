@@ -58,7 +58,7 @@ import { DocumentStage, DocumentStages } from "../document-stage";
 import { FocusedNodeProvider } from "../focused-node";
 import { IssueTree } from "../IssueTree";
 import { presetPath } from "../issue-address";
-import { buildIssueTree, type TreeAsk } from "../issue-tree";
+import { buildIssueTree, type TreeAsk, type TreeNode } from "../issue-tree";
 import type { LensAct } from "../lenses/LensMenu";
 import { waitInAct } from "../outline-fixtures";
 import { OutlineWriterProvider } from "../outline-writer";
@@ -68,7 +68,8 @@ import { ProvidersSlot } from "../slots/providers";
 import { StageSlot } from "../slots/stage";
 import { AppProviders, focusedRow, stubReads } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
-import { CHILD_PAGE } from "../tree-fold";
+import { CHILD_PAGE, treeRows } from "../tree-fold";
+import { rowKeyOf } from "../tree-keys";
 import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
 import { treeReferences } from "../useIssueTree";
 import type { OnEditing, OnEditor } from "../useNodeEditing";
@@ -86,11 +87,13 @@ import {
   roomBlock,
   signedIn,
 } from "./graph-edit-fixtures";
-import { newRowsOf } from "./new-rows";
-import { heldRead, readOutlinesAgain, serverRead, useDrawnTree } from "./node-writes";
+import { useMoveKeyBridge } from "./move-keys";
+import { useNewRowEditing } from "./new-row-editing";
+import { newRowsOf, useNewRows } from "./new-rows";
+import { heldRead, readOutlinesAgain, serverRead, useDrawnTree, withNodeAt } from "./node-writes";
 import { ROW_MENU_ATTRIBUTE } from "./RowMenu";
 import { GRAPH_EDIT_META } from "./room-writes";
-import { type NodeDrawnRow, useRowEdits } from "./row-edits";
+import { type NodeDrawnRow, type RowEdit, useRowEdits } from "./row-edits";
 
 /**
  * The node menu of Graph's focused row, drawn in the outline as Graph draws it (`RowMenu.tsx`;
@@ -4473,5 +4476,110 @@ test("two renders give a transcluded row the same edit object", () => {
   view.rerender();
   expect(view.result.current.editOf(second), "the second row's edit was made again").toBe(drawn);
   expect(view.result.current.editOf(own), "the own row's edit was made again").toBe(ownEdit);
+  view.unmount();
+});
+
+/** The outline's own acts, which the probe below gives nothing to do: it folds nothing, draws to
+ *  nowhere, and edits and stops editing no row. One object, as the outline's own acts are. */
+const DOES_NOTHING = (): void => {};
+
+/** Nothing folded, as the probe draws the tree it is given. */
+const NOTHING_FOLDED: ReadonlySet<string> = new Set();
+
+/** What the outline hands each of its rows for the node menu, as `IssueTree.tsx` wires it: the
+ *  room editor of the issue's new rows (`new-row-editing.ts`) and, over it, the `RowEdit` of each
+ *  row the tree `root` draws (`useRowEdits`), by the key the outline knows that row by. A case
+ *  draws it with the tree of one drawing and draws it again with the next one's, which is what a
+ *  move, a delete and a refusal leave the outline with. */
+function useEditsGiven(act: LensAct, root: TreeNode): ReadonlyMap<string, RowEdit | undefined> {
+  const body = useRef<HTMLElement | null>(null);
+  const bridge = useMoveKeyBridge();
+  const newRows = useNewRows(KEY);
+  const rows = useMemo(() => treeRows(root), [root]);
+  const editor = useNewRowEditing({
+    body,
+    bridge,
+    closed: NOTHING_FOLDED,
+    drawTo: DOES_NOTHING,
+    edit: DOES_NOTHING,
+    editing: undefined,
+    issue: KEY,
+    newRows,
+    reader: READER_ACTOR.id,
+    reveal: undefined,
+    root,
+    rows,
+    stopEditing: DOES_NOTHING,
+    unfoldPath: DOES_NOTHING,
+  });
+  const { editOf } = useRowEdits({
+    act,
+    editor,
+    isClosed: false,
+    reveal: undefined,
+    rows,
+    zoomRoot: undefined,
+  });
+  return new Map(
+    rows
+      .filter((row): row is NodeDrawnRow => row.kind === "node")
+      .map((row) => [rowKeyOf(row), editOf(row)])
+  );
+}
+
+/** Which rows a drawing gave an `edit` object they were not handed before it: each row the
+ *  drawing before it drew too, by its key, whose object is not the one it was handed then, and
+ *  each row drawn under a key none of them had, whose object none of them was handed either. */
+function rowsGivenNewEdits(
+  before: ReadonlyMap<string, RowEdit | undefined>,
+  after: ReadonlyMap<string, RowEdit | undefined>
+): string[] {
+  const held = new Set(before.values());
+  return [...after]
+    .filter(([key, edit]) => (before.has(key) ? edit !== before.get(key) : !held.has(edit)))
+    .map(([key]) => key);
+}
+
+// R1 and this issue's: the editor the outline hands its rows is one object for as long as it
+// draws the same issue, so every row keeps through a move the `edit` object it was given before
+// its press, and a row whose own props the move leaves alone is drawn again for nothing. Each
+// drawing builds the tree anew (`IssueTree.tsx`), and what the editor does reads the tree drawn
+// now as it is asked (`new-row-editing.ts`' `latest`) rather than being made again with it.
+test("a move keeps every row's edit object", () => {
+  const act: LensAct = {
+    invocations: new Map(),
+    issueKey: KEY,
+    outline: "graph",
+    standing: { current: undefined },
+  };
+  const client = signedIn();
+  client.setQueryData(outlineQuery(KEY, "graph").queryKey, converted);
+  const drawn = (tree: TreeAnswer): TreeNode => buildIssueTree({ issue: issueDetails(), tree });
+  const view = renderHook(({ root }) => useEditsGiven(act, root), {
+    initialProps: { root: drawn(converted) },
+    wrapper: ({ children }: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const before = view.result.current;
+  expect(before.size, "the outline drew no rows").toBeGreaterThan(1);
+  expect(
+    [...before].filter(([, edit]) => edit === undefined).map(([key]) => key),
+    "these rows were handed no menu"
+  ).toEqual([]);
+  // The same read drawn again, which every answer of a read and every write drawn over it leaves
+  // the outline with: one more tree, of the same rows.
+  view.rerender({ root: drawn(converted) });
+  expect(
+    rowsGivenNewEdits(before, view.result.current),
+    "a drawing of the same rows gave these rows a new edit object"
+  ).toEqual([]);
+  // The Indent itself: the third statement under the second, as the press draws it over the read
+  // (`node-writes.ts`' `withNodeAt`).
+  view.rerender({ root: drawn(withNodeAt(converted, STATEMENT_3, moved.indent.request.body)) });
+  expect(
+    rowsGivenNewEdits(before, view.result.current),
+    "the move gave these rows a new edit object"
+  ).toEqual([]);
   view.unmount();
 });

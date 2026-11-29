@@ -222,8 +222,13 @@ export function useNewRowEditing({
   // The retype waiting for its caret, and what it reads as the editing goes on: the rows drawn,
   // the tree's own editing and the row it edits.
   const retyping = useRef<Retyping | undefined>(undefined);
-  const latest = useRef({ edit, editing, rows, stopEditing });
-  latest.current = { edit, editing, rows, stopEditing };
+  // What the latest drawing gave this hook, read at the act that needs it and held in no list of
+  // deps: the editor it answers is one object while the outline draws the same issue, and so is
+  // each row's `edit` (`row-edits.tsx`' `useRowEdits`, which makes every `RowEdit` again with the
+  // editor). The drawn tree changes at each move, a delete and a refusal, and an act of the
+  // editor's that read it through a dep list would make the editor anew at each of them.
+  const latest = useRef({ edit, editing, root, rows, stopEditing });
+  latest.current = { edit, editing, root, rows, stopEditing };
   // The schema the page gives the editor of the issue's documents, from what Graph's read answers
   // as `view_of`.
   const schema = editorBlockSchema(
@@ -539,7 +544,8 @@ export function useNewRowEditing({
       // row of the node it is made from, by the drawn id that the read's `parent` need not share:
       // the node the read gives that read id, or a new row named by its block id while the read
       // holds none of it (`RowEditor.readIdOf`); and right after the row its place names there.
-      const path = ownPathWhere(root, (each) => (each.readId ?? each.id) === node);
+      // The tree is the one the outline draws as the row is made, read here through `latest`.
+      const path = ownPathWhere(latest.current.root, (each) => (each.readId ?? each.id) === node);
       const under = (entry === "new_under" ? path : path?.slice(0, -1))?.at(-1);
       if (parent === undefined || under === undefined) return;
       const blockId = crypto.randomUUID();
@@ -578,7 +584,7 @@ export function useNewRowEditing({
         ...(words === undefined ? {} : { words }),
       });
     },
-    [body, client, issue, reader, root]
+    [body, client, issue, reader]
   );
 
   // Each render: the focus a refused placing's move dropped comes back to its row, each new row
