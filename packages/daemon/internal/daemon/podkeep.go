@@ -132,8 +132,8 @@ type podWaitHeld struct {
 }
 
 // podWaiter is one wait on an issue's pod that the controller is told of while something holds
-// back the pod's round (tellWaitOnce): key, the claim the wait reaches, by its token, or the
-// role's name for a start whose row reaches no claim; role, the role of the step it is for; and
+// back the pod's round (tellWaitOnce): key, the claim the wait reaches, by its token (a start's,
+// record.WaitingClaim.Token, or an awaiting claim's); role, the role of the step it is for; and
 // made, how the pod was made: before the deployment defined the role of the step, or without the
 // slot of the claim's agent, as runtime.PodLacks found it lacks them (podMade), or before its
 // launchers waited for a new role's credential (launchersWaitedForCredential). Two claims of one
@@ -238,21 +238,18 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 // tellPauseHeldWait tells the controller, once for each hold, of each wait on pod while a project's
 // pause that has ended still holds it (roundClock.held): each start of waiting that waits on the
 // pod (startWait: a slot or role the pod was built without, or a slot whose launcher was built
-// before the credential wait), by the claim it reaches, and each claim of group whose launch waits
+// before the credential wait), by the claim it starts, and each claim of group whose launch waits
 // on the pod (awaitingWaiters). The resume ends the hold of a pod only where a role of it is live
 // (store.Store.EndLivePausePodHold), and a role that waits on the pod is never live in it, so where
 // it is the only role the pause owes a launch in the pod the hold stands until another role of the
 // pod is ready or the pod is deleted, and no round opens meanwhile (section C of INFRA-4333's table
 // of paths). While the pause is open nothing is told: the pause holds every pod of the project, and
 // its resume is what ends the holds. A pause that cannot be read tells nothing this sweep.
-func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, holds podHolds) {
+func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingClaim, holds podHolds) {
 	var waiters []podWaiter
 	for _, w := range waiting {
 		slot, lacking, credential := startWait(s.runtime, s.supervisor, issue, pod, w)
-		key := string(w.Claim)
-		if key == "" {
-			key = string(w.Role)
-		}
+		key := string(w.Token)
 		switch {
 		case lacking != "":
 			waiters = append(waiters, podWaiter{key: key, role: w.Role, made: podMade(slot, w.Role, lacking)})

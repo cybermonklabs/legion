@@ -66,7 +66,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	if fact.Waiting {
 		return intake.Result{}, e.workerSilentWaiting(ctx, tx, issue, fact, now)
 	}
-	return intake.Result{}, e.repairSilence(ctx, tx, issue, read.root, read.run, read.row, fact, now)
+	return intake.Result{}, e.repairSilence(ctx, tx, issue, read.root, read.token, read.run, read.row, fact, now)
 }
 
 // workerSilentWaiting writes the wait notice of a silent worker whose issue the daemon records as
@@ -145,14 +145,16 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	return &phaseWorkerReading{issue: *issue, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, run: run, row: row}, nil
+	return &phaseWorkerReading{issue: *issue, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, token: token, run: run, row: row}, nil
 }
 
-// phaseWorkerReading is what phaseWorkerRecord answers.
+// phaseWorkerReading is what phaseWorkerRecord answers: token is the claim of the agent that
+// works the role's step, whose run run is.
 type phaseWorkerReading struct {
 	issue record.Issue
 	root  record.Issue
 	gate  record.TreeGate
+	token claim.Token
 	run   record.RoleRun
 	row   record.PhaseRow
 }
@@ -190,13 +192,13 @@ type phaseWorkerReading struct {
 // (record.QuietTrees), which is where a recovery is read.
 //
 // The log line goes through warnOnCommit, so a fact that rolls back logs no repair.
-func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root record.Issue, run record.RoleRun, row record.PhaseRow,
+func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root record.Issue, token claim.Token, run record.RoleRun, row record.PhaseRow,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
 	given := run.Claim.GivenEntry
 	behind := OwedEntry(run, root, row.Entry)
 	if behind {
-		if err := e.sendOwedEntry(ctx, tx, issue, fact.Role, row, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, issue, fact.Role, token, row, startMarks{}); err != nil {
 			return err
 		}
 	} else {
@@ -204,7 +206,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root recor
 		if err != nil {
 			return err
 		}
-		if err := e.started(ctx, tx, issue, fact.Role, resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
+		if err := e.started(ctx, tx, issue, fact.Role, reach{claim: token}, resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
 			return err
 		}
 	}

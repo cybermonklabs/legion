@@ -149,10 +149,12 @@ func (p TaskPlace) Started() bool {
 	return p != TaskPlace{}
 }
 
-// Rank orders the places of one task's line: no place first, then each step by its place, then
-// the retro, then the merge. A move back goes to a place of a lower rank, and a step that ran
-// stands at a lower rank than the place the task stands at, whatever phase each runs as: every
-// step of a role the deployment defines runs as step, so only the place tells two of them apart.
+// Rank orders the places of one task's line: no act first, then each step by its place, then the
+// retro, then the merge. It is the one order of a task's places: a move back is a move to a lower
+// rank (workflow's Walk.MovesBack), a step that ran stands at a lower rank than the place the task
+// stands at, whatever phase each runs as (every step of a role the deployment defines runs as
+// step, so only the place tells two of them apart), and the place of a role nearest where a task
+// stands is read by it (NearestPlace).
 func (p TaskPlace) Rank() int {
 	switch p.Kind {
 	case PlaceStep:
@@ -163,6 +165,24 @@ func (p TaskPlace) Rank() int {
 		return math.MaxInt
 	}
 	return 0
+}
+
+// NearestPlace is the place of places, in line order, nearest at: the latest at or before at
+// (Rank), else the first after it; ok false where places is empty. A role can stand at two places
+// of a task, and the one a reader with no run to go by means is the one the task stands at or left
+// last, or, before the first, the first: where a role's row is read and written (rolePlace) and
+// which acceptance the task stands at (workflow's acceptedRoleOn).
+func NearestPlace(places []TaskPlace, at TaskPlace) (TaskPlace, bool) {
+	if len(places) == 0 {
+		return TaskPlace{}, false
+	}
+	nearest := places[0]
+	for _, place := range places {
+		if place.Rank() <= at.Rank() {
+			nearest = place
+		}
+	}
+	return nearest, true
 }
 
 // valid says whether p is a place a task can stand at.
@@ -224,17 +244,11 @@ type PlanStep struct {
 	Type       plan.Type
 	AgentKey   string
 	// Agent is the name of the step's agent, the last part of its claim token, which NameAgents
-	// gives before the step is written and nothing else writes. A step of the key owner holds
-	// none (20261128145833 named every other step a release before the column wrote).
+	// gives before the step is written and nothing else writes. A step of the key owner holds none.
+	// 20261128145833 named every other step a release before the column wrote, except where the
+	// first form of that migration ran: a row it left holds "" and reads as no name, and the third
+	// pass of NameAgents leaves such a step to its fourth.
 	Agent claim.Agent
-	// LeaveSession is the session the claim of the step's agent recorded when the step was
-	// written, where that agent took a name a key's agent held in an earlier generation, so the
-	// claim's session is that key's: every start of the step's agent carries it
-	// (SuperviseRequest.LeaveSession), and the claim leaves it where it still records it
-	// (supervise's revive). Only the project's default steps set it (workflow's
-	// leaveKeySessions), since an owner's version that would give a key's name to another agent
-	// is refused (UnnamedAgents); every other step holds "".
-	LeaveSession string
 }
 
 // PlanAgent is the agent of the step (plan.AgentOf): the agent of its key, which every step of that
@@ -243,14 +257,12 @@ func (s PlanStep) PlanAgent() plan.Agent {
 	return plan.AgentOf(s.Task, s.Position, plan.Step{Role: s.Role, Key: s.AgentKey})
 }
 
-// AgentName is the name of the step's agent: the last part of its claim token, and the one reader
-// of Agent. A step of the key owner has none, since its agent is the tree's architect, whose token
-// names the tree and no name on the issue.
+// AgentName is the name of the step's agent, the last part of its claim token, by the one rule
+// every reader of a stored step names it by (plan.StoredAgentName), and the one reader of Agent:
+// none for a step of the key owner, since its agent is the tree's architect, whose token names the
+// tree and no name on the issue, and the stored name otherwise.
 func (s PlanStep) AgentName() claim.Agent {
-	if s.PlanAgent().Owner() {
-		return ""
-	}
-	return s.Agent
+	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
 // StepToken is the claim token of the agent of step, a step of issue, whose tree is tree, in
@@ -441,9 +453,9 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	for _, step := range steps {
-		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, leave_session)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.LeaveSession); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent)); err != nil {
 			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
 		}
 		// The name a key's agent holds is kept in the lasting record too (KeyNames), with the
@@ -502,7 +514,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	if plan.Tasks, err = scanPlanTasks(rows); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	steps, err := tx.Query(ctx, `select task, position, role, type, agent_key, agent, leave_session
+	steps, err := tx.Query(ctx, `select task, position, role, type, agent_key, agent
 		from plan_steps where issue = $1 and generation = $2 order by task, position`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -510,7 +522,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	defer steps.Close()
 	for steps.Next() {
 		step := PlanStep{Issue: issue, Generation: generation}
-		if err := steps.Scan(&step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent, &step.LeaveSession); err != nil {
+		if err := steps.Scan(&step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		plan.Steps[step.Task] = append(plan.Steps[step.Task], step)
@@ -527,7 +539,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 // version or generation gave it.
 func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]PlanStep, error) {
 	describe := fmt.Sprintf("read every step of the plans of %s", issue)
-	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent, leave_session
+	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent
 		from plan_steps where issue = $1 order by generation, task, position`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -537,7 +549,7 @@ func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]
 	for rows.Next() {
 		step := PlanStep{Issue: issue}
 		var generation int64
-		if err := rows.Scan(&generation, &step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent, &step.LeaveSession); err != nil {
+		if err := rows.Scan(&generation, &step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		step.Generation = uint64(generation)
@@ -758,12 +770,10 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
 			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
 		tasks,
-		// Every column of plan_steps but the generation, leave_session among them: a default step
-		// whose agent took a key's name carries the key's session to leave into the generation it is
-		// carried to, or that agent's first start there resumes the key's session
-		// (TestACarriedPlanHoldsEveryColumnOfItsSteps fails on a column the copy leaves out).
-		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, leave_session)
-			select issue, $3, task, position, role, type, agent_key, agent, leave_session
+		// Every column of plan_steps but the generation (TestACarriedPlanHoldsEveryColumnOfItsSteps
+		// fails on a column the copy leaves out).
+		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			select issue, $3, task, position, role, type, agent_key, agent
 			from plan_steps where issue = $1 and generation = $2`,
 	} {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {

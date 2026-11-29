@@ -184,10 +184,10 @@ func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingTheP
 
 // A claim runs in the slot of its agent (claim.Token.Slot) and on the role of its step, and a
 // launch into a pod the runtime keeps needs both of that pod: the slot's launcher, Secret and
-// volumes, and the role's own resources, its role_config_files overlays among them. A keyed
-// agent's slot and its step's role can be two names, so a launch into a pod built before a role of
-// the deployment waits where the pod lacks either, its text naming the one it lacks, and goes on
-// where it holds both. The wait names the pod by the locator of the launching claim
+// volumes, and the role's own resources, its role_config_files overlays among them. A slot is named
+// by its agent, not by its step's role, so a launch into a pod built before a role of the
+// deployment waits where the pod lacks either, its text naming the one it lacks, and goes on where
+// it holds both. The wait names the pod by the locator of the launching claim
 // (runtime.AwaitingPodRound), its token and not its step's role, so the supervisor keeps that pod
 // on the claim; where the pod lacks the claim's slot, the pod read through that locator, for that
 // slot, drifts on its roles (runtime.DriftRoles), which opens the daemon's round.

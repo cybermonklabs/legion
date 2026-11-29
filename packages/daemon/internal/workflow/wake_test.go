@@ -114,12 +114,25 @@ func seedReleasedClaim(t *testing.T, pool *pgxpool.Pool, role claim.Role, sessio
 // leaves it, serving the run of generation serving (0 for none).
 func seedReleasedClaimOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, session string, serving int64) {
 	t.Helper()
-	token := wakeTokenOf(t, issue, role)
+	seedReleasedTokenOf(t, pool, issue, wakeTokenOf(t, issue, role), role, session, serving)
+}
+
+// seedReleasedToken is seedReleasedClaim's write for the claim token, working role, which can be
+// the claim of a key rather than of role's own token, serving generation serving.
+func seedReleasedToken(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, session string, serving uint64) {
+	t.Helper()
+	seedReleasedTokenOf(t, pool, "LEGION-208", token, role, session, int64(serving))
+}
+
+// seedReleasedTokenOf records the claim token of issue, working role, as a release leaves it,
+// serving the run of generation serving (0 for none).
+func seedReleasedTokenOf(t *testing.T, pool *pgxpool.Pool, issue string, token claim.Token, role claim.Role, session string, serving int64) {
+	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
 		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, $5, 'LEGION-208', $6, $2, 1, $3, '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
 		string(token), string(role), session, serving, wakeProjectToken(t), issue); err != nil {
-		t.Fatalf("seed the released %s claim of %s: %v", role, issue, err)
+		t.Fatalf("seed the released claim %s of %s as the %s: %v", token, issue, role, err)
 	}
 }
 

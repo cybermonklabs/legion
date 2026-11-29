@@ -392,15 +392,15 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
 // issue's open phase's worker arms (the idle release's backstop_minutes; zero arms none, as
 // where the deployment releases no pod), the claim that works an issue's open phase, read in the
-// cancel's transaction (OpenWorker, the workflow's workflow.OpenWorker: at step, the claim the
-// record gives the running step, which can be a keyed agent's beside the role's own claim), and
-// whether such a worker gets a backstop (GetsBackstop), neither of which the store restates. At is
-// required of every cancel, since whether the project is paused is read inside the cancel's own
-// transaction; a cancel made while the project runs reads nothing else of it. For the same reason
-// a cancel whose Backstop is above zero needs both rules, OpenWorker and GetsBackstop, and one
-// that lacks either is refused, naming the rule it lacks, before it reads or writes anything
-// (checkBackstopRules): the release stays marked and no stop, hold or backstop is recorded. Such a
-// cancel would otherwise arm no backstop for a worker that gets one, in silence.
+// cancel's transaction (OpenWorker, the workflow's workflow.OpenWorker: at step, the claim
+// record.WorkerClaim gives the running step), and whether such a worker gets a backstop
+// (GetsBackstop), neither of which the store restates. At is required of every cancel, since
+// whether the project is paused is read inside the cancel's own transaction; a cancel made while
+// the project runs reads nothing else of it. For the same reason a cancel whose Backstop is above
+// zero needs both rules, OpenWorker and GetsBackstop, and one that lacks either is refused, naming
+// the rule it lacks, before it reads or writes anything (checkBackstopRules): the release stays
+// marked and no stop, hold or backstop is recorded. Such a cancel would otherwise arm no backstop
+// for a worker that gets one, in silence.
 //
 // GetsBackstop answers, through tx, whether c, a released claim of the worker of the phase at that
 // its issue stands at, with stepRole the role of its running step, gets a backstop: the rule a
@@ -484,12 +484,12 @@ type ReleaseCancelled struct {
 // issueStanding.stepRole, of its whole claim, ClaimTx, since the run and the entry it serves,
 // supervise.Claim.ServingAt's, and the task it holds are read from what releasedRole does not
 // carry), its backstop, which the record arms only where the stop owes no launch. That worker is
-// a claim (ReleaseCancelPause.OpenWorker), read once for the cancel: at step a keyed agent's claim
-// works the step beside the role's own claim, which gets none. A paused cancel with a backstop
-// always carries both rules, OpenWorker and GetsBackstop: the cancel refused one that lacks either
-// before its transaction (checkBackstopRules). A wake taken since is left open: it is the launch
-// the claim is owed, and its start row runs at the resume. The caller holds the issue's lock and
-// held's row for share.
+// a claim (ReleaseCancelPause.OpenWorker), read once for the cancel: at step, the claim
+// record.WorkerClaim gives the step. Two claims of one issue can hold one role, and the one that
+// works no step gets none. A paused cancel with a backstop always carries both rules, OpenWorker
+// and GetsBackstop: the cancel refused one that lacks either before its transaction
+// (checkBackstopRules). A wake taken since is left open: it is the launch the claim is owed, and
+// its start row runs at the resume. The caller holds the issue's lock and held's row for share.
 func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string, held Pause, claims []releasedRole,
 	standing issueStanding, paused ReleaseCancelPause) error {
 	at := paused.At.UTC()
@@ -710,9 +710,8 @@ type releasedRole struct {
 // stillReleasedClaims are the claims among suspended, the tokens of the claims a release's own
 // stops suspended (issue_releases.suspended), or of the claims its stops that the mark does not
 // record stopped (unrecordedStops), that are still suspended as `released`, in token order. Two
-// claims can hold one role — a keyed agent on a step of another role, beside that role's own claim
-// from an earlier version of the plan — and only the ones the release suspended are its to resume:
-// another claim of the role an earlier release left released is not.
+// claims of one issue can hold one role (record.WorkerClaim), and only the ones the release
+// suspended are its to resume: another claim of the role an earlier release left released is not.
 func stillReleasedClaims(ctx context.Context, tx pgx.Tx, project, issue string, suspended []string) ([]releasedRole, error) {
 	if len(suspended) == 0 {
 		return nil, nil

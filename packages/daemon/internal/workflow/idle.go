@@ -834,10 +834,9 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 // step is the role of the running step the view reads with the issue, pods.IdleView.StepRole),
 // serving the current generation as the owed answer reads the run a claim serves
 // (pods.IdleClaim.ServingGeneration, supervise.Claim.ServingAt): the one shape of claim whose
-// phase reminder holds a pod. Two claims of one issue can hold that role — the agent of a key on
-// its step, beside the role's own claim of an earlier version of the plan — and only the claim the
-// record gives the role's step works the phase (record.WorkerClaim over the role's phases row,
-// pods.IdleView.Phases): the claim the row names while it runs a step, and the role's own token
+// phase reminder holds a pod. Two claims of one issue can hold that role, and only the claim the
+// record gives the role's step works the phase (record.WorkerClaim over the view's phases rows,
+// record.IdlePhaseRows): the claim the row names while it runs a step, and the role's own token
 // otherwise. A reminder due on the other holds no pod. A retro after a close arms the reminder too
 // (api's owedBy owes "the retro after the close of <KEY>"), but its issue is done, so OpenRoleAt
 // names no role and its reminder holds no pod: its agent is released once its turn ends, for a
@@ -847,8 +846,6 @@ func idlePhaseOpen(view pods.IdleView, c pods.IdleClaim) bool {
 	if role != c.Role || c.ServingGeneration != view.Generation {
 		return false
 	}
-	row := view.Phases[role]
-	worker, err := record.WorkerClaim(view.Project, view.Issue, role,
-		[]record.PhaseRow{{Issue: view.Issue, Role: role, Claim: row.Claim, StepTask: row.StepTask}})
+	worker, err := record.WorkerClaim(view.Project, view.Issue, role, record.IdlePhaseRows(view))
 	return err == nil && worker == c.Token
 }

@@ -1064,8 +1064,12 @@ func TestAKeptRowNamingAClaimIsDecidedByThatClaimAndNotByItsRole(t *testing.T) {
 // The cases are each other's control. A predicate that matched any claim on the row's role, as the
 // predicate before this one did, holds the pod where the claim the row reaches failed while another
 // claim of its role is idle (the first, the second and the last case), and holds nothing where the
-// role's own claim is idle on another role's step (the third). The last two turn on the phases row
-// of the role's step: a predicate that read the role's own token alone fails both.
+// role's own claim is idle on another role's step (the third). The last four turn on the phases row
+// of the role's step: a predicate that read the role's own token alone fails them. The last two
+// give the role two rows, one for each step it stands at, as a role at two steps of a task keeps
+// (20261128180707_phase_step_key): the row now, with the highest entry, names the claim the row
+// reaches (record.PhaseRowOf), and a subquery that read every row of the role fails both, with more
+// than one row where one is the most it takes.
 func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
@@ -1080,7 +1084,10 @@ func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 			// phased set is a row a new generation cleared, and no row stands without phased.
 			phased   bool
 			stepTask string
-			holds    bool
+			// earlier puts a row of the role's earlier step, at place 1 and entry 1, naming the
+			// role's own claim beside the keyed agent's row, which then stands at place 3 and entry 3.
+			earlier bool
+			holds   bool
 		}{
 			{name: "the role's own claim failed and a keyed agent's claim on the role is idle",
 				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle},
@@ -1092,6 +1099,10 @@ func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true, stepTask: "a", holds: true},
 			{name: "the role's step is the keyed agent's, whose claim failed, and the role's own claim is idle",
 				ownRole: message.role, ownState: supervise.StateIdle, keyed: supervise.StateFailed, phased: true, stepTask: "a"},
+			{name: "the role stands at two steps, the step now is the keyed agent's, whose claim is idle, and the earlier step's own claim failed",
+				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true, stepTask: "a", earlier: true, holds: true},
+			{name: "the role stands at two steps, the step now is the keyed agent's, whose claim failed, and the earlier step's own claim is idle",
+				ownRole: message.role, ownState: supervise.StateIdle, keyed: supervise.StateFailed, phased: true, stepTask: "a", earlier: true},
 		} {
 			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
 				st := migratedStore(t)
@@ -1108,8 +1119,16 @@ func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 					}
 				}
 				if tc.phased {
-					if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task)
-						values ($1, $2, $3, '', 0, '', $4)`, rootIssue, string(message.role), string(keyed), tc.stepTask); err != nil {
+					place, entry := 0, 0
+					if tc.earlier {
+						place, entry = 3, 3
+						if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
+							values ($1, $2, $3, '', 0, '', $4, 1, 1)`, rootIssue, string(message.role), string(own), tc.stepTask); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
+						values ($1, $2, $3, '', 0, '', $4, $5, $6)`, rootIssue, string(message.role), string(keyed), tc.stepTask, place, entry); err != nil {
 						t.Fatal(err)
 					}
 				}

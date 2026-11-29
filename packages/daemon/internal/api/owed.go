@@ -115,7 +115,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role)
+	position, err := s.handoffPosition(r.Context(), c.Issue)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -156,7 +156,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // owedBy is what claim c owes with its issue's record standing at position, the role that works
 // the issue's phase read from the issue (record.Issue.RoleAt: phase.RoleFor, and at step the role
 // of its running step), and owner the architect that owns c (owningArchitect), which every answer
-// about a recorded issue names, owed or not.
+// about a recorded issue names, owed or not. The role's phases row it reads is the row where the
+// task stands (completionPosition.roleRow): a role that stands at two steps of a task has a row
+// for each, and the step the task stands at is the one whose entry and completion decide.
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
 // completion would have that completion taken by the completion route (answerCompletion), the
@@ -168,14 +170,15 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
 //
 // Where the role's row runs a step of the plan, the role's phase is owed only by the claim that
-// row names (completionPosition's stepClaim, read in the transaction that reads the row), the one
-// rule the completion route refuses a report by (workflow's HANDOFF_NOT_THE_STEPS_WORKER). Two
-// claims of one issue can hold one role — the agent of a key re-roled onto a step of another
-// role, beside that role's own claim — and the row's entry and completion are the step worker's:
-// the other claim of the role owes nothing of the phase, since the completion route refuses its
-// report of the step and the daemon sends it none of the step's work. A row that runs no step
-// names no worker, and a claim of the role is judged by its role, as the completion route judges
-// it.
+// row names (record.NamesItsAgent, the row read in the snapshot that reads the issue), the one
+// rule the completion route refuses a report by (HANDOFF_NOT_THE_STEPS_WORKER,
+// intake.StepsWorkerFence). Two claims of one issue can hold one role (record.WorkerClaim) — the
+// agent of a key re-roled onto a step of another role beside that role's own claim, or a second
+// agent of the role on a step of its own — and the row's entry and completion are the step
+// worker's: the other claim of the role owes nothing of the phase, since the completion route
+// refuses its report of the step and the daemon sends it none of the step's work. A row that runs
+// no step names no worker, and a claim of the role is judged by its role, as the completion route
+// judges it.
 //
 // The record decides, and not what the claim was handed or remembers. The pending delivery is a
 // copy of the workflow's decision taken when the task was queued, and the process's memory of its
@@ -228,8 +231,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     was handed: the issue moved to another role's phase or another step's role, to one no role
 //     works (awaiting_person, awaiting_children, done, held), or its tree closed. A merger in
 //     merging whose pull request is not merged owes the merge, since the merger merges.
-//   - The claim is neither behind nor above the entry its role's phases row stands on
-//     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
+//   - The claim is neither behind nor above the entry its role's phases row where the task stands
+//     is on (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
 //     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).
 //     A claim behind its entry owes nothing: the route refuses its completion
 //     HANDOFF_STALE_ENTRY wherever intake.BehindEntryClause gives a clause, and the daemon sends
@@ -277,12 +280,13 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
 		}
 	}
-	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
+	row := position.roleRow(c.Role)
+	notTheStepsWorker := record.NamesItsAgent(row) && c.Token != "" && c.Token != row.Claim
 	if position.lingers || issue.RoleAt(issue.Phase) != c.Role || notTheStepsWorker {
 		return nothing
 	}
 	serving, entry, _ := claimServes(c, *issue)
-	if !record.PhaseOwed(serving, issue.Generation, entry, position.entry, position.completed,
+	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, *issue, issue.Phase, c.Role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {
 		return nothing

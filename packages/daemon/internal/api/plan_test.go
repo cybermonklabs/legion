@@ -579,10 +579,11 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			perKind, plan.MostReasons + 1, []int{len(words) - plan.MostReasons}, ""},
 		{"209,712 roles nobody defines", []dispatch.DocumentBlock{taskBlock("a", strings.Join(roles, " "))},
 			perKind, plan.MostReasons + 1, []int{len(roles) - 1 - plan.MostReasons}, ""},
-		// Four kinds: a key acceptance does not take at each step, the role acceptance at two
-		// steps, no implementer, and no implementer before each step.
+		// Three kinds: a key acceptance does not take at each step, no implementer, and no
+		// implementer before each step. The steps of key k are one agent, which stands at each step
+		// of the role acceptance, so no second agent starts with that role.
 		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
-			4 * perKind, 2*(plan.MostReasons+1) + 2, []int{steps - plan.MostReasons, steps - plan.MostReasons}, ""},
+			3 * perKind, 2*(plan.MostReasons+1) + 1, []int{steps - plan.MostReasons, steps - plan.MostReasons}, ""},
 		// Three kinds: the plan's tasks, the need of each task, and the one cycle.
 		{"a ring of 40,000 tasks", ring, 3 * perLongKind, 1 + plan.MostReasons + 1 + 1, []int{ringSize - plan.MostReasons}, ""},
 		// The id alone is refused; with steps that each name it, a whole id gave tens of MB.

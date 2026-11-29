@@ -379,6 +379,24 @@ func TestARefusalWhileItsParkedStartRowIsStillFinishingQueuesAStartOnceTheRowEnd
 	r.outboxSettles()
 }
 
+// A rig that boots the daemon again gives its outbox the booted daemon's supervisor
+// (newsPathRig.restartDaemon, olderLauncherRig.restart). The finish of a start row the outbox ran
+// before that asks the supervisor that ran the row, read as the row ends, and reads no field of
+// the outbox beside the later write of it: such a read is a data race, which failed
+// TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt in daemon-go-race. The booted
+// supervisor here holds no claim, so a finish that read it would find no machine of the tester,
+// ask the workflow nothing, and leave the tester with no start; under the race detector the read
+// fails the test as well.
+func TestAStartRowsFinishAsksTheSupervisorThatRanTheRow(t *testing.T) {
+	t.Parallel()
+	r := newPodRefusalRig(t, engineAnswers, pacedTurn)
+	row := r.refusedWhileItsRowFinishes()
+	booted, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	r.runner.settle(context.Background(), row, nil)
+	r.runner.supervisor = booted
+	r.owedEntryQueued()
+}
+
 // A start a refusal queued that ends at a fence while the refusal stands asks the workflow nothing,
 // and the workflow queues a refused claim no start that the outbox would finish without acting. The
 // tester's launch is refused and its owed entry queued, marked with pod-1, whose refusal queued it

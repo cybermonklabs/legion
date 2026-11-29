@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The daemon API schemas read each start of an issue's `startWaitsForPod`, in the state and in an
+  issue's record, as the daemon API entry 20261126055536 (`start-wait-token`) serves it: an object
+  of its `role` and the `token` of the claim it starts, so the start of a second agent of one role,
+  such as `…-implementer-2`, is told from the start of the role's own agent. They also take the
+  bare role of a start, which a daemon below that entry serves, the release before after a rollback
+  among them.
+time: 2026-11-29T01:25:01Z
+custom:
+    Issue: start-wait-token

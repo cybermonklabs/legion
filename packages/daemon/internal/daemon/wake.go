@@ -621,13 +621,13 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // worker of the pod's open phase, the claim the record gives the step of the open phase's role
 // (workflow.OpenWorker, read in a transaction of its own; workflow.OpenRoleOf, which at step is
 // the role of the running step, read with the issue), where that claim stands released and gets
-// one (getsBackstop, told that phase and that role). That claim can be a keyed agent's, whose
-// token names another role, beside the role's own claim of an earlier version of the plan, which
-// works no step and gets none. An architect gets none — nothing of its own is due, and a
-// sub-architect woken for nothing would hold a pod open for the backstop period — and neither does
-// an issue whose phase no role works. The row records now as its arm time, the instant its due
-// time is computed from: the backstop of an issue the daemon records as waiting on another issue
-// is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
+// one (getsBackstop, told that phase and that role). Two claims of one issue can hold one role
+// (record.WorkerClaim), and a claim of the role that works no step gets none. An architect gets
+// none — nothing of its own is due, and a sub-architect woken for nothing would hold a pod open for
+// the backstop period — and neither does an issue whose phase no role works. The row records now as
+// its arm time, the instant its due time is computed from: the backstop of an issue the daemon
+// records as waiting on another issue is measured from it (workflow.WaitSilenceBound,
+// fireDueBackstops).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of

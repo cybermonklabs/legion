@@ -31,8 +31,8 @@ const (
 // EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the
 // issue's close alone (Engine.leave): a phase worker stays live until its issue closes, so no row
 // that only moves the issue between phases suspends anyone. The one other suspension of a claim of
-// an open issue, of a keyed agent's claim whose next step is of another role, is that step's
-// start's, at the claim's turn's end, and no row's (the outbox's reroleForStep).
+// an open issue, of a keyed agent's claim whose next step is of another role or another agent, is
+// that step's start's, at the claim's turn's end, and no row's (the outbox's prepareClaimForStep).
 type EffectKind string
 
 const (
@@ -115,10 +115,10 @@ var stepRows = []struct {
 // the type implementation before it (Walk.returnTarget), or to the earlier step its completion
 // names, and a failed step with neither stops its task. Each row carries the places of
 // its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
-// deployment defines, has a row for each. A row into accepting starts nobody, because accepting's
-// role is the tree's architect; every other row into a phase of the line starts its role. No row
-// carries a status of its own: every status a row writes is its target phase's, which PhaseStatus
-// holds.
+// deployment defines or two steps of one role, has a row for each. A row into accepting starts
+// nobody, because accepting's role is the tree's architect; every other row into a phase of the
+// line starts its role. No row carries a status of its own: every status a row writes is its
+// target phase's, which PhaseStatus holds.
 func TableOf(line []phase.Phase) []Row {
 	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0),
 		Effects: effectsInto(line[0])}}

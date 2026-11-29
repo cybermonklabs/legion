@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
@@ -225,21 +226,6 @@ type HeldRow struct {
 	WaitsOn int64
 }
 
-// WaitingStart is a supervise start row that waits for its issue's live pod
-// (Store.StartsWaitingForPod): the pod was built without the slot of the start's claim or before
-// the deployment defined the role of its step, the start gives its claim another role in a slot whose
-// launcher was built before the credential wait, or the pod refused the launch of the start's claim.
-// Role is the role of its step. Claim is the claim the start reaches when it runs: the claim the
-// row names, else the claim of the worker on Role's step (WorkerClaim), as the outbox's start
-// reaches it, "" only where Role yields no token. QueuedAt is the moment the oldest such row of
-// that role and claim was queued: the wait began no earlier, so the daemon's update round reads it
-// against a decline of the pod (internal/daemon's podKeepStands, waitBegan).
-type WaitingStart struct {
-	Role     claim.Role
-	Claim    claim.Token
-	QueuedAt time.Time
-}
-
 // pauseHold is one shape of outbox row a project's pause holds: every row of kind, or, where op
 // is set, the rows of kind whose supervise op is op.
 type pauseHold struct {
@@ -325,6 +311,10 @@ type OwedStart struct {
 	Role       claim.Role
 	Phase      phase.Phase
 	Generation uint64
+	// Claim is the claim the start names (SuperviseRequest.Claim): the claim it was queued for,
+	// which the outbox acts on. A row the release before wrote names none, and acts on the claim
+	// of the worker on Role's step (WorkerClaim).
+	Claim      claim.Token
 	LeaseToken string
 }
 
@@ -1334,9 +1324,9 @@ type ArchitectStall struct {
 // It is told at exactly the sixth turn in a row and once for each run (supervise.Claim's
 // ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
 // claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
-// architect and its worker fail their turns in the same outage, and two claims can hold one role
-// (a keyed agent on a step of another role, beside that role's own claim) — so neither the issue
-// nor the issue and the role is the key: the claim is.
+// architect and its worker fail their turns in the same outage, and two claims of one issue can
+// hold one role (WorkerClaim) — so neither the issue nor the issue and the role is the key: the
+// claim is.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
 // is the whole tree's and not one agent's. So its key is the issue alone, which is what an
@@ -1370,16 +1360,18 @@ func NoticePerClaim(kind NoticeKind) bool {
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
-// than starting fresh (supervise's RequestIssueClose); "retire_task" takes back the task the
-// role's claim holds for a phase the workflow stopped under its worker (Phase, at the generation
-// and no later than Entry), and stops nothing: the worker keeps its process, its turn and its
-// session (workflow's StopForChildren, supervise.Machine.RetireStoppedTask); "retire_look" takes
-// back the task of one look of the issue's production check (CheckLook, CheckOpenedAt) once that
-// look has ended, and stops nothing either: the claim that ran the look keeps its process, its
-// turn and its session, and Reported says the look ended with the role's report; "pause_stop" is a
-// project pause's stop of one live claim (store's Pause), which stops its process and keeps its
-// session, phase and task as an idle release's stop does, and is its own op because it is bound to
-// its pause (Pause below) and does nothing once that pause has ended.
+// than starting fresh (supervise's RequestIssueClose), but where a start of that run is of another
+// agent than the one whose session the claim holds, which starts in a session of its own
+// (supervise.Claim.SessionAgent); "retire_task" takes back the task the role's claim holds for a
+// phase the workflow stopped under its worker (Phase, at the generation and no later than Entry),
+// and stops nothing: the worker keeps its process, its turn and its session (workflow's
+// StopForChildren, supervise.Machine.RetireStoppedTask); "retire_look" takes back the task of one
+// look of the issue's production check (CheckLook, CheckOpenedAt) once that look has ended, and
+// stops nothing either: the claim that ran the look keeps its process, its turn and its session,
+// and Reported says the look ended with the role's report; "pause_stop" is a project pause's stop
+// of one live claim (store's Pause), which stops its process and keeps its session, phase and task
+// as an idle release's stop does, and is its own op because it is bound to its pause (Pause below)
+// and does nothing once that pause has ended.
 // There is no plain stop: only a close ends a claim from the workflow, so the op states which.
 type SuperviseOp string
 
@@ -1388,9 +1380,10 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
-	// Claim is the claim the request acts on where its producer holds it: a row that stands for
-	// one stored claim of the issue names it. A row that names none acts on the claim of the
-	// worker on Role's step (WorkerClaim), which is what a row the release before wrote reaches.
+	// Claim is the claim the request acts on where its producer holds it: a phase worker's start
+	// names the claim it was queued for (workflow's started), and a row that stands for one stored
+	// claim of the issue names it. A row that names none acts on the claim of the worker on Role's
+	// step (WorkerClaim), which is what a row the release before wrote reaches.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
@@ -1569,6 +1562,23 @@ type SuperviseRequest struct {
 	// to the claim's retry, which forgets the session inside that one decision (supervise's
 	// RequestRetry), so a start that never ran leaves the session where it was.
 	FreshSession bool `json:"freshSession,omitempty"`
+	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
+	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a
+	// step with no key. The workflow writes it on every start of a step's agent of an issue with
+	// plan rows (enter's, the held phase's retry and the send of an owed entry), the retro's naming
+	// the agent that runs it, and on no other start. Where a start names none, of a claim that
+	// records none and has run nothing, whichever try of the start made the claim, the runner takes
+	// the agent the steps give the claim's name (store.ClaimAgentFromSteps, internal/daemon's
+	// startAgent), and nothing writes that agent into the row. The runner hands it to the decision
+	// that brings the claim back (supervise.StartWork.Agent), which leaves the claim's session
+	// behind where it is another agent's (supervise.Claim.SessionAgent) and records this agent as
+	// the agent of the session it begins or takes; a claim that runs another agent's process is
+	// suspended first. A run of the row again once the claim's session is this agent's asks
+	// nothing of the claim. The
+	// release before decodes strictly (DisallowUnknownFields), so the way back of
+	// 20261128190001_claim_session_agent takes the key off each queued supervise row this release
+	// wrote.
+	Agent plan.AgentID `json:"agent,omitempty"`
 	// Linger is the root generation whose linger a tree close expires. A member keeps its
 	// generation across re-admission, so the close acts only while its tree lingers at that root
 	// generation: never in the tree's next run, nor in a later linger of it.
@@ -1679,15 +1689,6 @@ type SuperviseRequest struct {
 	// none. The release before decodes strictly (DisallowUnknownFields), so the way back of
 	// 20261128145833_plan_step_agent deletes the key from each queued row before that release boots.
 	RefusedPod string `json:"refusedPod,omitempty"`
-	// LeaveSession is the session a start's claim must not resume: the session the claim recorded
-	// when the step was written whose agent took a name a key's agent held in an earlier generation
-	// (PlanStep.LeaveSession), which every start of that agent carries. The claim leaves it where it
-	// still records it, so the agent starts in a session of its own, and a claim that runs it is
-	// suspended first (the daemon outbox's start, supervise's revive); a claim that records another
-	// session has left it already, and the start resumes that one. Every other start carries none.
-	// The release before decodes strictly, so the way back of 20261128145833_plan_step_agent deletes
-	// the key from each queued row before that release boots.
-	LeaveSession string `json:"leaveSession,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
@@ -2695,8 +2696,9 @@ const (
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
-	// MergeForwardReview asks the reviewer to read the merge that landed on an issue whose task's
-	// reviewer step already ran, and to approve the new head or request changes.
+	// MergeForwardReview asks the reviewer of the step that started last to read the merge that
+	// landed on an issue where a reviewer step of its task already ran, and to approve the new head
+	// or request changes.
 	MergeForwardReview MergeForwardStep = "review"
 	// MergeForwardWithdrawn tells the implementer that the merge forward it was asked for is no
 	// longer its work: the merger is asked for the same head (workflow's mergeForward), and one
@@ -2853,8 +2855,8 @@ func MergeForwardHolds(pr *PullRequest, issue Issue, at phase.Phase, role claim.
 // forward, it tells the implementer that the merge is no longer its work (MergeForwardWithdrawn).
 //
 // Role is the recipient, and Step the message (mergeForwardRoles says which role each step goes
-// to). Claim is the claim the message reaches: the claim of the worker on Role's step when the
-// workflow wrote the row (the workflow's addressRoles), so a keyed agent working that step is the
+// to). Claim is the claim the message reaches: the claim WorkerClaim gave Role's step when the
+// workflow wrote the row (the workflow's addressRoles), so the agent working that step is the
 // one told; "" for a row the release before wrote, which reaches the claim the record gives Role's
 // step when it runs. Head is the head that conflicted, Landed the head the merge left ("" before it
 // lands), Base the base branch, Phase the phase the issue stays in, PullRequest the pull request's
@@ -3631,9 +3633,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.RefusedPod != "" && value.Op != "start" {
 			return fmt.Errorf("a supervise %s names the refused pod %q; only a start a refused launch queued names one", value.Op, value.RefusedPod)
 		}
-		if value.LeaveSession != "" && value.Op != "start" {
-			return fmt.Errorf("a supervise %s names the session %q to leave; only a start names one", value.Op, value.LeaveSession)
-		}
 		if value.TurnStart != nil && value.Op != "suspend" {
 			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)
 		}
@@ -3743,7 +3742,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
 		// not be today's, so the pair is any pair the daemon counts (phase.MovePairs): two different
-		// workflow phases, or step-step.
+		// workflow phases, step-step, or a phase a step runs as moved back to itself, which a task
+		// that names one role at two steps makes.
 		if !phase.IsMovePair(value.From, value.To) {
 			return fmt.Errorf("a hook prompt names the move back that fired it; %q to %q is no move back", value.From, value.To)
 		}

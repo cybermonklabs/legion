@@ -736,16 +736,17 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 // The worker of the phase the issue stands in, when the landed reaches it - the planner, the
 // tester, the reviewer, the merger or, at step, the role of the running step (mergeForwardWorker,
 // record.MergeForwardWorker) - is told the old head and the new one and to read what the merge
-// changed before it goes on (record.MergeForwardLanded). An issue whose task's reviewer step
-// already ran - that step stands before the place the issue stands at on the walk's line
-// (Walk.passedStep) - stands on a review of the old head, so the reviewer is asked to read the
-// merge and approve the new head or request changes (record.MergeForwardReview), and the record
-// keeps that the review was asked for (ReviewAsked) where a row of that review is queued, which
-// the merger's task (task) and the landed the merger is told in merging
-// (record.MergeForwardMessage.Message) read: a reviewer whose claim runs in the slot of a role the
-// deployment lost is asked nothing, and no merger waits for an approval nobody was asked for. In
-// the default steps that is an issue in accepting, retro or merging. At step the review names the
-// role of the running step, the worker the landed reaches, which it tells beside the architect
+// changed before it goes on (record.MergeForwardLanded). An issue where a reviewer step of its
+// task already ran - its first reviewer step stands before the place the issue stands at on the
+// walk's line (Walk.passedStep) - stands on a review of the old head, so the reviewer of the step
+// that started last (addressRoles) is asked to read the merge and approve the new head or request
+// changes (record.MergeForwardReview), and the record keeps that the review was asked for
+// (ReviewAsked) where a row of that review is queued, which the merger's task (task) and the
+// landed the merger is told in merging (record.MergeForwardMessage.Message) read: a reviewer whose
+// claim runs in the slot of a role the deployment lost is asked nothing, and no merger waits for an
+// approval nobody was asked for. In the default steps that is an issue in accepting, retro or
+// merging. At step the review names the role of the running step, the worker the landed reaches,
+// which it tells beside the architect
 // (record.MergeForwardMessage.Worker), since no phase names that role. A reviewer step still to
 // come reviews the head the issue stands at when it runs, so it is asked nothing now. A task whose
 // plan has no reviewer step stands on no review of the old head, no reviewer step runs for it, and
@@ -853,12 +854,25 @@ func lostRole(role claim.Role, deployment plan.Deployment) bool {
 	return claim.IsDeploymentRole(role) && !deployment.Defines(string(role))
 }
 
-// lostAgent says whether name, the name of a step's agent (record.PlanStep.AgentName), is a role
-// deployment lost (lostRole): the agent runs in the slot of its name, the role of its first step
-// (record.NameAgents), so a pod of the deployment has no slot for it, whatever role its step has
-// now. A step of the key owner has no name, and is never lost this way.
+// lostAgent says whether name, the name of a step's agent (record.PlanStep.AgentName), is named
+// for a role deployment lost (lostRole): the agent runs in the slot of its name, which it takes
+// from the role of its first step (record.NameAgents), so a pod of the deployment has no slot for
+// it, whatever role its step has now. A second or later agent of a role takes a numbered name of
+// that role (claim.NumberedAgentRole), such as `implementer-2`, which is no role itself: it is
+// read against Legion's roles and the roles deployment defines, none of which is lost, so a
+// numbered name of one of them is not lost, and a numbered name of no role the deployment
+// defines, such as that of a role it lost, is lost. A step of the key owner has no name, and is
+// never lost this way.
 func lostAgent(name claim.Agent, deployment plan.Deployment) bool {
-	return name != "" && lostRole(claim.Role(name), deployment)
+	if name == "" || !lostRole(claim.Role(name), deployment) {
+		return false
+	}
+	roles := slices.Clone(claim.Roles)
+	for role := range deployment.Roles {
+		roles = append(roles, claim.Role(role))
+	}
+	_, numbered := claim.NumberedAgentRole(string(name), roles)
+	return !numbered
 }
 
 // lostSlot says whether token's claim runs in a slot (claim.Token.Slot) that is a role deployment

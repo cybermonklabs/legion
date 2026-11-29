@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -1016,6 +1018,119 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	takeHeldTask(ctx, t, machine, implementer)
 	if got := machine.Claim(); got.ServingRetro() != 1 || got.Pending == nil || got.Pending.ID != p.ID {
 		t.Fatalf("the implementer's next turn serves retro run %d on %+v, want run 1 on the retro's task %s", got.ServingRetro(), got.Pending, p.ID)
+	}
+}
+
+// The retro after a close names the agent of the retro's place on the run's walk (workflow's
+// openRetroAfterClose), and that agent can be another than the one whose session the claim it
+// reaches holds (supervise.Claim.SessionAgent), as a key's agent whose name the retro's agent
+// took. Where that claim still runs, in a turn, the retro's start asks it to suspend, as a phase
+// entry's start of another agent does (prepareClaimForStep), and waits on its row while the turn
+// goes on: its task is not handed to the running process, nothing is spawned or resumed, and the
+// claim keeps its session. Once the turn has ended and the suspension has landed, the start's next
+// run brings the claim back in a new session: the runtime spawns the retro's agent, the claim
+// records that agent, and the session it held is left behind as the earlier agent's. The control,
+// a retro start of the agent whose session the claim holds, asks no suspension: its task goes to
+// the running process in that session once the turn ends, with no spawn and no resume. The fault:
+// the retro's task went to the running process, so the retro's agent continued another agent's
+// conversation.
+func TestARetroStartOfAnotherAgentSuspendsTheRunningClaimAndStartsANewSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent stepplan.AgentID
+		fresh bool
+	}{
+		{name: "a retro of another agent than the one whose session the running claim holds", agent: laterAgent, fresh: true},
+		{name: "control: a retro of the agent whose session the running claim holds", agent: earlierAgent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closed := retroClosedChild()
+			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+			token := mustClaimToken(t, closed.Key, claim.RoleImplementer)
+			machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: closed.Tree, Issue: closed.Key,
+				Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+			if err != nil {
+				t.Fatalf("create the implementer of %s: %v", closed.Key, err)
+			}
+			r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+			if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, Exempt: true, Start: supervise.StartWork{Agent: earlierAgent}}); err != nil {
+				t.Fatalf("spawn the earlier agent: %v", err)
+			}
+			readyUp(r.ctx, t, machine, token)
+			if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+				t.Fatalf("start the earlier agent's turn: %v", err)
+			}
+			if got := machine.Claim(); got.State != supervise.StateWorking || got.Session != retroAgentSession || got.SessionAgent != earlierAgent {
+				t.Fatalf("the claim is %s in session %q of agent %q, want it working in %s, %s's: the case's premise",
+					got.State, got.Session, got.SessionAgent, retroAgentSession, earlierAgent)
+			}
+			run := r.openRetroAfterClose(closed, token)
+			row := mustOutboxRow(t, closed.Key, record.SuperviseRequest{Op: "start", Tree: closed.Tree, Role: claim.RoleImplementer,
+				Generation: closed.Generation, RetroRun: run, Task: retroTaskLine(closed), Agent: tc.agent}, time.Now())
+			row.ID = 73
+			spawns, resumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume"))
+			launched := func() (spawned, resumed int) {
+				return len(r.rt.CallsOf("Spawn")) - spawns, len(r.rt.CallsOf("Resume")) - resumes
+			}
+
+			err = r.runner.execute(r.ctx, row)
+			if !tc.fresh {
+				if err != nil {
+					t.Fatalf("the retro start of %s during its own turn = %v, want its task queued behind the turn", tc.agent, err)
+				}
+				if got := machine.Claim(); got.SuspensionHeld {
+					t.Fatalf("the retro start of %s asked its own running claim to suspend, want its task given to the running process", tc.agent)
+				}
+				endTurn(r.ctx, t, machine, token)
+				awaitSent(t, machine)
+				heldRetroTask(t, machine, row.ID, closed, run)
+				if spawned, resumed := launched(); spawned != 0 || resumed != 0 {
+					t.Fatalf("the retro start of %s made %d spawns and %d resumes, want its task given to the running process", tc.agent, spawned, resumed)
+				}
+				if got := machine.Claim(); got.Session != retroAgentSession || got.SessionAgent != earlierAgent {
+					t.Fatalf("after the retro start of %s the claim records session %q of agent %q, want %s kept, %s's",
+						tc.agent, got.Session, got.SessionAgent, retroAgentSession, earlierAgent)
+				}
+				return
+			}
+			if !errors.Is(err, wait.ErrWaiting) {
+				t.Errorf("the retro start of %s during the turn of %s = %v, want a wait for the claim to end its turn", tc.agent, earlierAgent, err)
+			}
+			got := machine.Claim()
+			if !got.SuspensionHeld || got.State != supervise.StateWorking {
+				t.Errorf("after the retro start of %s the claim is %s with a suspension held = %t, want it working with the suspension held for the turn's end",
+					tc.agent, got.State, got.SuspensionHeld)
+			}
+			if got.Pending != nil {
+				t.Errorf("the running claim holds the task %+v, want the retro's task kept from the session of %s", got.Pending, earlierAgent)
+			}
+			if spawned, resumed := launched(); spawned != 0 || resumed != 0 {
+				t.Errorf("the retro start during the turn made %d spawns and %d resumes, want none while the claim runs", spawned, resumed)
+			}
+			if got.Session != retroAgentSession || got.SessionAgent != earlierAgent {
+				t.Errorf("during the turn the claim records session %q of agent %q, want %s still, %s's", got.Session, got.SessionAgent, retroAgentSession, earlierAgent)
+			}
+
+			endTurn(r.ctx, t, machine, token)
+			machine.Wait()
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatalf("the retro start once the turn ended = %v, want the claim started in a new session", err)
+			}
+			if spawned, resumed := launched(); spawned != 1 || resumed != 0 {
+				t.Errorf("the retro start made %d spawns and %d resumes, want one spawn of a new session", spawned, resumed)
+			}
+			got = machine.Claim()
+			if got.SessionAgent != tc.agent || got.Session == retroAgentSession {
+				t.Errorf("after the retro start the claim records session %q of agent %q, want %s left and %s recorded",
+					got.Session, got.SessionAgent, retroAgentSession, tc.agent)
+			}
+			if got.Abandoned.Session != retroAgentSession || got.Abandoned.Agent != earlierAgent {
+				t.Errorf("the claim records the session %q of agent %q as the one it left, want %s, %s's",
+					got.Abandoned.Session, got.Abandoned.Agent, retroAgentSession, earlierAgent)
+			}
+			heldRetroTask(t, machine, row.ID, closed, run)
+		})
 	}
 }
 

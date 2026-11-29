@@ -295,8 +295,8 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, pauseStopRefused(err)
 		}
 		if !owed && issue != nil && p.backstop > 0 {
-			// The open phase's worker is a claim, not a role: at step a keyed agent's claim can work
-			// the step beside the role's own claim (workflow.OpenWorker).
+			// The open phase's worker is a claim, not a role: two claims of one issue can hold one
+			// role; at step, the claim record.WorkerClaim gives the step (workflow.OpenWorker).
 			worker, err := workflow.OpenWorker(ctx, p.records, tx, p.token, *issue)
 			if err != nil {
 				return made, err
@@ -696,9 +696,8 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 //   - failed or retired, or no machine at all: the stop row ends `failed`.
 //
 // The claim is the one the row names (record.SuperviseRequest.Claim, pause.StopRow): two claims of
-// one issue can hold one role — the agent of a key on a step of another role, beside that role's
-// own claim of an earlier version of the plan — so the role alone would stop the other one, or no
-// machine, and leave the claim the pause asked to stop running and its stop row open. A row the
+// one issue can hold one role (record.WorkerClaim), so the role alone would stop the other one, or
+// no machine, and leave the claim the pause asked to stop running and its stop row open. A row the
 // release before wrote names no claim, and stops the claim of the worker on the role's step
 // (workerToken), as every other executor reaches the claim of a row that names a role alone, of the
 // row's issue, or, on a row keyed by the project, of the issue its payload names

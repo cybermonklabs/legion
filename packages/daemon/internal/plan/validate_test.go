@@ -65,6 +65,45 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	}
 }
 
+// A role the plan defines is never named as a second or later agent of another role
+// (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, and its own such agent
+// is never named as a role of the deployment: an agent of each role would hold one claim. Each
+// cause is refused once, naming the role the plan defines. The control is a plan whose roles only
+// look numbered or hold another role's name, which Validate takes.
+func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
+	withBlocks := func(blocks ...string) Plan {
+		p := oneTask("a", "implementer")
+		p.RoleBlocks = blocks
+		return p
+	}
+	held := ", so an agent of each role would hold one claim."
+	for _, tc := range []struct {
+		name string
+		plan Plan
+		d    Deployment
+		want string
+	}{
+		{"a second agent of Legion's planner", withBlocks("planner-2"), builtin,
+			"the plan defines the role planner-2, the name Legion gives a second or later agent of the role planner" + held},
+		{"a second agent of the deployment's role", withBlocks("checker-2"), withRole("checker", TypeTesting),
+			"the plan defines the role checker-2, the name Legion gives a second or later agent of the role checker" + held},
+		{"a third agent of a role the plan defines after it", withBlocks("prober-3", "prober"), builtin,
+			"the plan defines the role prober-3, the name Legion gives a second or later agent of the role prober" + held},
+		{"a role of the deployment named as a second agent of the plan's role", withBlocks("prober"), withRole("prober-2", TypeTesting),
+			"the plan defines the role prober, whose second or later agent Legion would name prober-2, the deployment's role" + held},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if r, want := Validate(tc.plan, tc.d), []Refusal{{Reason: tc.want}}; !reflect.DeepEqual(r, want) {
+				t.Fatalf("Validate =\n%+v\nwant\n%+v", r, want)
+			}
+		})
+	}
+	control := withBlocks("security-reviewer", "planner2", "code-checker", "checker-1", "planner-02")
+	if r := Validate(control, withRole("checker", TypeTesting)); len(r) != 0 {
+		t.Fatalf("Validate(roles no agent of another role takes) = %+v, want none", r)
+	}
+}
+
 // A plan with no task block gives Legion no work, and Validate refuses it with the one reason no
 // later release lifts, so the route answers it as each other plan Legion does not take. The
 // control: a plan of one block with no `steps` is taken.
@@ -142,8 +181,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			{Task: "a", Reason: "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none." + yet},
 			{Task: "a", Reason: "step 2 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
 		}},
-		{name: "a role two times in a task", plan: oneTask("a", "implementer reviewer reviewer"),
-			want: []Refusal{{Task: "a", Reason: "task a names the role reviewer at steps 2 and 3." + yet}}},
 		{name: "acceptance with no key", plan: oneTask("a", "implementer acceptance"),
 			want: []Refusal{{Task: "a", Reason: "step 2 of task a names acceptance with no key, which asks for a fresh agent of the role acceptance." + yet}}},
 		{name: "the key owner on a role but acceptance", plan: oneTask("a", "implementer:owner"),
@@ -174,9 +211,9 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			want: []Refusal{{Task: "f", Reason: "task f names owner." + yet}}},
 		{name: "a part of a task", plan: withTask(Task{ID: "f1", PartOf: "f", Steps: implementer}),
 			want: []Refusal{{Task: "f1", Reason: "task f1 is a part of task f." + yet}}},
-		{name: "two causes in one task", plan: oneTask("a", "reviewer implementer reviewer"), want: []Refusal{
-			{Task: "a", Reason: "task a names the role reviewer at steps 1 and 3." + yet},
-			{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
+		{name: "two causes in one task", plan: oneTask("a", "reviewer:owner implementer"), want: []Refusal{
+			{Task: "a", Reason: "step 1 of task a names the key owner." + yet},
+			{Task: "a", Reason: "step 1 of task a names reviewer:owner, and no step before it names the role implementer, whose pull request reviewer:owner reads; a role of this deployment that reports pass or fail needs none." + yet},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -186,7 +223,7 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		})
 	}
 
-	for _, steps := range []string{"implementer reviewer", "planner implementer tester reviewer acceptance:owner", "implementer acceptance:owner", "implementer", "implementer:cd reviewer"} {
+	for _, steps := range []string{"implementer reviewer", "planner implementer tester reviewer acceptance:owner", "implementer acceptance:owner", "implementer", "implementer:cd reviewer", "implementer reviewer reviewer"} {
 		if r := Supported(oneTask("a", steps), builtin); len(r) != 0 {
 			t.Fatalf("Supported(%s) = %+v, want none", steps, r)
 		}
@@ -279,22 +316,40 @@ func TestValidateRefusesWhatAnElementCannotBe(t *testing.T) {
 	}
 }
 
+// A role can stand at two steps of a task: the steps of one key are one agent, which takes the role
+// of each step it does, so `implementer:a reviewer implementer:a` is taken; and two agents can
+// start with one role, each with a name of its own (`implementer-2`, record.NameAgents), so
+// `implementer reviewer implementer` is taken too. The owner has no name, so `implementer
+// acceptance:owner acceptance` is refused for its keyless acceptance alone. The fault: a second
+// agent of one role refused.
+func TestARoleCanStandAtTwoSteps(t *testing.T) {
+	for _, steps := range []string{"implementer:a reviewer implementer:a", "implementer:a reviewer:b implementer:b",
+		"implementer:a tester:a reviewer implementer:a tester:a", "implementer acceptance:owner reviewer acceptance:owner",
+		"implementer reviewer implementer", "implementer:a implementer:b", "implementer reviewer:a tester:a reviewer",
+		"implementer reviewer implementer implementer"} {
+		p := oneTask("t", steps)
+		if r := append(Supported(p, builtin), Validate(p, builtin)...); len(r) != 0 {
+			t.Fatalf("%s refused: %+v", steps, r)
+		}
+	}
+	want := []Refusal{{Task: "t", Reason: "step 3 of task t names acceptance with no key, which asks for a fresh agent of the role acceptance." + yet}}
+	if r := Supported(oneTask("t", "implementer acceptance:owner acceptance"), builtin); !reflect.DeepEqual(r, want) {
+		t.Fatalf("Supported(implementer acceptance:owner acceptance) =\n%+v\nwant\n%+v", r, want)
+	}
+}
+
 // A task names its steps in any order. The planner stands at any place, and the tester, the
 // reviewer and the owner's acceptance each come after the implementer, in any order among them. A
-// role named at two steps stays refused in this release. The twin: today's line, the steps an
-// issue with no plan rows runs, is taken.
+// second agent of one role is taken as well. The twin:
+// today's line, the steps an issue with no plan rows runs, is taken.
 func TestSupportedTakesStepsInAnyOrder(t *testing.T) {
 	for _, steps := range []string{"implementer reviewer tester", "implementer tester reviewer", "implementer acceptance:owner reviewer",
 		"implementer reviewer acceptance:owner tester", "implementer planner", "planner implementer reviewer", "implementer reviewer planner tester",
-		"planner implementer tester reviewer acceptance:owner"} {
+		"planner implementer tester reviewer acceptance:owner", "implementer tester reviewer tester"} {
 		p := oneTask("a", steps)
 		if r := Refusals(p, builtin); len(r) != 0 {
 			t.Fatalf("%s refused: %+v", steps, r)
 		}
-	}
-	want := Refusal{Task: "a", Reason: "task a names the role tester at steps 2 and 4. This release of Legion does not carry it out yet."}
-	if r := Supported(oneTask("a", "implementer tester reviewer tester"), builtin); len(r) != 1 || r[0] != want {
-		t.Fatalf("got %+v", r)
 	}
 }
 
@@ -388,22 +443,18 @@ func TestAStepThatReadsAPullRequestNamesARoleOfTheDeploymentThatNeedsNone(t *tes
 	}
 }
 
-// A role runs at most one step of a task: a role of the deployment named at two steps is refused
-// as Legion's own roles are, so neither an owner's plan (api's register_plan) nor a project's
-// default steps (config's checkDefaultSteps), the two writers of a task's steps, can name one. The
-// daemon reads the role of the step a task stands at as the step (record.Issue.HoldsQueued, the
-// phases row of a role), which holds only while this does. The control: the same deployment's
-// plan that names the role once, beside another role of the deployment, is taken.
-func TestARoleOfTheDeploymentAtTwoStepsIsRefused(t *testing.T) {
+// A role of the deployment stands at two steps as Legion's own roles do, where one agent does both
+// and where a second agent starts with it, which gets a name of its own, so an owner's plan (api's
+// register_plan) and a project's default steps (config's checkDefaultSteps), the two writers of a
+// task's steps, can each name one.
+func TestARoleOfTheDeploymentStandsAtTwoStepsAsLegionsOwnDo(t *testing.T) {
 	d := withRole("checker", TypeTesting)
 	d.Roles["linter"] = RoleDef{Name: "linter", Type: TypeTesting}
-	want := []Refusal{{Task: "a", Reason: "task a names the role checker at steps 2 and 4." + yet}}
-	if r := Supported(oneTask("a", "implementer checker linter checker"), d); !reflect.DeepEqual(r, want) {
-		t.Fatalf("Supported(implementer checker linter checker) =\n%+v\nwant\n%+v", r, want)
-	}
-	p := oneTask("a", "implementer checker linter")
-	if r := Refusals(p, d); len(r) != 0 {
-		t.Fatalf("Supported(implementer checker linter) = %+v, want none", r)
+	for _, steps := range []string{"implementer checker linter", "implementer checker:c linter checker:c", "implementer checker linter checker"} {
+		p := oneTask("a", steps)
+		if r := Refusals(p, d); len(r) != 0 {
+			t.Fatalf("Supported(%s) = %+v, want none", steps, r)
+		}
 	}
 }
 
@@ -516,19 +567,19 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 			want: slices.Concat(naming("a", numbered("r", MostReasons)...), counting(7))},
 		{name: "roles nobody defines, at the bound", plan: steps(implementer, numbered("r", MostReasons)),
 			want: naming("a", numbered("r", MostReasons)...)},
-		// Each step acceptance:kNNNNN names a key this release does not take on acceptance, and
-		// then the role acceptance is named at two steps.
+		// Each step acceptance:kNNNNN names a key this release does not take on acceptance. The
+		// role acceptance at two steps is no cause: a role can stand at two steps.
 		{name: "keys, past the bound", plan: steps(implementer, keyed("acceptance", numbered("k", past))),
-			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(7), naming("a", "acceptance at steps 2 and 3"))},
+			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(7))},
 		{name: "keys, at the bound", plan: steps(implementer, keyed("acceptance", numbered("k", MostReasons))),
-			want: slices.Concat(naming("a", numbered("k", MostReasons)...), naming("a", "acceptance at steps 2 and 3"))},
-		// The role tester is named at two steps, and then each tester step has no implementer before it.
+			want: naming("a", numbered("k", MostReasons)...)},
+		// Each tester step has no implementer before it.
 		{name: "steps with no implementer before them, past the bound", plan: steps(testers(past), implementer),
-			want: slices.Concat(naming("a", "tester at steps 1 and 2"), naming("a", stepAt(MostReasons)...), counting(7))},
+			want: slices.Concat(naming("a", stepAt(MostReasons)...), counting(7))},
 		{name: "steps with no implementer before them, at the bound", plan: steps(testers(MostReasons), implementer),
-			want: slices.Concat(naming("a", "tester at steps 1 and 2"), naming("a", stepAt(MostReasons)...))},
+			want: naming("a", stepAt(MostReasons)...)},
 		{name: "Supported's kinds and Validate's each have their own bound", plan: steps(implementer, keyed("acceptance", numbered("k", 25)), numbered("r", 25)),
-			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(5), naming("a", "acceptance at steps 2 and 3"),
+			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(5),
 				naming("a", numbered("r", MostReasons)...), counting(5))},
 		// The ring's chain of 22 needs is named by its first MostReasons - 1, a count of the two
 		// left out, and the need that closes it.
@@ -566,9 +617,9 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 
 // Every place that quotes a word of the plan quotes it to at most MostQuotedBytes, cut at the
 // start of a character and marked with the length of the word, and a word at the bound whole:
-// a need, a role nobody defines, a role block's id, a key, a role at two steps and a step that
-// reads a pull request with no implementer before it, each a reason whose task the case holds;
-// one id on two blocks and a step outside the grammar, each an error of the read. And FromBlocks
+// a need, a role nobody defines, a role block's id, a key and a step that reads a pull request
+// with no implementer before it, each a reason whose task the case holds; one id on two blocks
+// and a step outside the grammar, each an error of the read. And FromBlocks
 // takes a task id at steprecord.TaskIDMax and refuses one outside Dispatch's task form with one
 // reason, which states the form and quotes the id the same way. The fault is a reason that quotes
 // a word whole; the control is quoted with its cut taken out, under which each long word is
@@ -597,7 +648,6 @@ func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 		{"a role of 301 bytes", Validate(oneTask("a", "implementer "+role), d), 0, "a", cut(role) + ",", 1},
 		{"a key of 301 bytes", Supported(oneTask("a", "implementer acceptance:"+role), d), 0, "a", cut(role) + ".", 1},
 		{"a role block's id of 301 bytes", Supported(Plan{RoleBlocks: []string{role}, Tasks: []Task{{ID: "a", Steps: []Step{{Role: "implementer"}}}}}, d), 0, "", cut(role) + ".", 1},
-		{"a role of 301 bytes at two steps", Supported(oneTask("a", "implementer "+role+" "+role), d), 0, "a", cut(role) + " at steps 2 and 3.", 1},
 		// A key on a role but acceptance is taken, so the step's reason is the only one. stepReasons
 		// names the whole word `tester:<key>` twice, so its size includes two quotes.
 		{"a step of 308 bytes read before the implementer", Supported(oneTask("a", "tester:"+role+" implementer"), d), 0, "a", cut("tester:"+role) + ",", 2},
@@ -791,17 +841,16 @@ func credentialIn(text string) string {
 // (redact.URLCredentials) before it is cut to MostQuotedBytes, so the cut, and the length its mark
 // gives, are of what the rule left. Each place that quotes a word is given plantedURL: a need, a
 // role nobody defines, a role block's id, a key acceptance does not take (a step of another role
-// may name any key, and acceptance takes owner alone), a role at two steps and a step read before
-// the implementer, each a reason of its task or of the whole plan, and one id on two blocks, a
-// task id outside the form and a step outside the grammar, each an error of the read, which the
-// route answers as a reason of the whole plan. Each case holds the reason's task, the quote of
-// redactedURL cut and marked, and no run of six bytes of plantedUser, and each error of the read
-// names no length of plantedURL, which would give away the length of its credential, where the
-// rule leaves neither a part nor the length of one (redact.URLCredentials). The fault is a cut
-// made before the rule, which can end inside the userinfo, before its "@", where the rule then
-// finds no userinfo; the control is quoted cutting first, under which each quote keeps 120 bytes
-// of plantedUser. The fault of the length is an error that prints the raw word's length beside
-// its quote.
+// may name any key, and acceptance takes owner alone) and a step read before the implementer, each
+// a reason of its task or of the whole plan, and one id on two blocks, a task id outside the form
+// and a step outside the grammar, each an error of the read, which the route answers as a reason of
+// the whole plan. Each case holds the reason's task, the quote of redactedURL cut and marked, and
+// no run of six bytes of plantedUser, and each error of the read names no length of plantedURL,
+// which would give away the length of its credential, where the rule leaves neither a part nor the
+// length of one (redact.URLCredentials). The fault is a cut made before the rule, which can end
+// inside the userinfo, before its "@", where the rule then finds no userinfo; the control is quoted
+// cutting first, under which each quote keeps 120 bytes of plantedUser. The fault of the length is
+// an error that prints the raw word's length beside its quote.
 func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	implementer := Step{Role: "implementer"}
@@ -820,7 +869,6 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 		{"a role nobody defines", Validate(withSteps(implementer, Step{Role: plantedURL}), d), "a", quote},
 		{"a role block's id", Supported(Plan{RoleBlocks: []string{plantedURL}, Tasks: []Task{{ID: "a", Steps: []Step{implementer}}}}, d), "", quote},
 		{"a key acceptance does not take", Supported(withSteps(implementer, Step{Role: "acceptance", Key: plantedURL}), d), "a", quote},
-		{"a role at two steps", Supported(withSteps(implementer, Step{Role: plantedURL}, Step{Role: plantedURL}), d), "a", quote},
 		{"a step read before the implementer", Supported(withSteps(Step{Role: "tester", Key: plantedURL}, implementer), d), "a", cut("tester:" + redactedURL)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

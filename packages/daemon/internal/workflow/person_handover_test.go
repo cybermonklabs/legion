@@ -71,15 +71,9 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.Statu
 // handover of issue from source, the one message admission logs its own under.
 func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source string) int {
 	t.Helper()
-	lines := 0
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "admission: queued a person's handover" &&
-			entry["issue"] == issue && entry["source"] == source {
-			lines++
-		}
-	}
-	return lines
+	return len(jsonLogLines(logged, func(entry map[string]any) bool {
+		return entry["msg"] == "admission: queued a person's handover" && entry["issue"] == issue && entry["source"] == source
+	}))
 }
 
 // A person's approval of the primary document of a parked labelled root the daemon has no record
@@ -509,13 +503,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 			if queued := slices.Contains(statusWrites(t, pool, "LEGION-208"), personHandoverWrite("icebox")); queued != tc.queued {
 				t.Fatalf("the approval at sequence 9 queued the person's handover = %v, want %v", queued, tc.queued)
 			}
-			var warnings []map[string]any
-			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-				var entry map[string]any
-				if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == warning {
-					warnings = append(warnings, entry)
-				}
-			}
+			warnings := jsonLogLines(&logged, func(entry map[string]any) bool { return entry["msg"] == warning })
 			switch {
 			case tc.warned == 0 && len(warnings) != 0:
 				t.Fatalf("the approval logged the refusal %v, want no warning", warnings)

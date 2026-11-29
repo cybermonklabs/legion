@@ -1,9 +1,9 @@
 package api
 
 // 20261125201906 stranded-token: a claim of `GET /legion/v1/state`'s `strandedClaims` names its
-// claim token in a new key, `strandedClaims.*.token`. Two claims of one issue can hold one role, a
-// keyed agent's on another role's step among them, so the issue and the role no longer name one
-// claim; the boot's log line and `legion state` read who suspended each stranded claim by that
+// claim token in a new key, `strandedClaims.*.token`. Two claims of one issue can hold one role
+// (record.WorkerClaim), so the issue and the role no longer name one claim; the boot's log line
+// and `legion state` read who suspended each stranded claim by that
 // token (api.Suspenders), so each takes the move its own suspender calls for. A caller whose
 // contract is below this entry's number is served each stranded claim without the key (the
 // entry's one band): an earlier plugin reads a stranded claim as a strict object and would refuse
@@ -17,19 +17,19 @@ package api
 // release and each resume without these keys (shaping.go's withoutRecordClaims). A claim view of
 // the state and of the issue record names its claim's token, `token` (api.ClaimView), and an issue
 // lists each claim neither its `architect` nor its `workers` shows, with its role, in `otherClaims`
-// (api.Issue.OtherClaims): `workers` holds one entry per role, so the other claim of a role a keyed
-// agent works the step of was absent from the state. A caller below the entry's number is served
-// the issues without either (withoutClaimTokens). A row a pause holds (api.PauseHeldView) that
-// names no claim, a merge-queue message or a row the release before wrote, names in `claim` the
-// worker on its role's step, the claim its executor reaches, where it named the role's own token;
-// the key and its shape are unchanged, so every contract is served it. Every action of the
-// controller's agent door — `POST /legion/v1/claims/fresh-session`, `POST
-// /legion/v1/claims/compact`, and `POST /legion/v1/agents/stop`, `retry`, `suspend` and `resume` —
-// takes a claim's token in a new member, `claim` (api.ClaimRequest, the one type the six share), a
-// claim of the issue that holds the role the body names: the issue and the role reach the claim
-// that works the role's step, and the other claim of that role a notice can name was out of the
-// controller's reach. A plugin sends it only when it names one, since a daemon below the entry's
-// number refuses an unknown member.
+// (api.Issue.OtherClaims): `workers` holds one entry per role, so a second claim of one role was
+// absent from the state. A caller below the entry's number is served the issues without either
+// (withoutClaimTokens). A row a pause holds (api.PauseHeldView) that names no claim, a merge-queue
+// message or a row the release before wrote, names in `claim` the worker on its role's step, the
+// claim its executor reaches, where it named the role's own token; the key and its shape are
+// unchanged, so every contract is served it. Every action of the controller's agent door —
+// `POST /legion/v1/claims/fresh-session`, `POST /legion/v1/claims/compact`, and `POST
+// /legion/v1/agents/stop`, `retry`, `suspend` and `resume` — takes a claim's token in a new
+// member, `claim` (api.ClaimRequest, the one type the six share), a claim of the issue that holds
+// the role the body names: the issue and the role reach the claim that works the role's step, and
+// the other claim of that role a notice can name was out of the controller's reach. A plugin
+// sends it only when it names one, since a daemon below the entry's number refuses an unknown
+// member.
 // `POST /legion/v1/handoff/complete` refuses, at every contract, a completion from a claim of the
 // role that does not work the role's step the record names, `HANDOFF_NOT_THE_STEPS_WORKER`, and
 // the same report from two claims of one role is two completions, so neither is answered

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -361,7 +362,7 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 	for name, words := range map[string]string{
 		"the decline's notice":    podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, made, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true),
 		"the pause hold's notice": podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, roles, made),
-		"the notice with no idle release": podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, claim.RoleTester,
+		"the notice with no idle release": podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, api.ClaimNameInIssue(claim.RoleTester, inChecker),
 			podMade(waitSlot(inChecker, claim.RoleTester), claim.RoleTester, "checker, the slot of the claim's agent")),
 	} {
 		if !strings.Contains(words, "made without checker, the slot of the claim's agent") || strings.Contains(words, "defined checker, the slot") {
@@ -377,8 +378,9 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 // How a wait on an issue's pod says the pod was made (podMade), from what runtime.PodLacks found
 // it lacks: before the deployment defined a role it lacks, the role's own claim's slot among them;
 // without the slot of a key's agent, which the plan names and no deployment defines, alone or with
-// the role of its step; and, where the runtime answers nothing it lacks, before the deployment
-// defined the role alone.
+// the role of its step, and so without the slot of a second agent of one role, a name no role has
+// that the issue's plan gives it (`implementer-2`, claim.NumberedAgentName); and, where the runtime
+// answers nothing it lacks, before the deployment defined the role alone.
 func TestAWaitSaysThePodWasMadeWithoutASlotAndBeforeARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -395,6 +397,8 @@ func TestAWaitSaysThePodWasMadeWithoutASlotAndBeforeARole(t *testing.T) {
 			"without checker, the slot of the claim's agent"},
 		{"the slot and the role", "checker", "auditor", "checker, the slot of the claim's agent, and auditor, the role of its step",
 			"without checker, the slot of the claim's agent, and auditor, the role of its step"},
+		{"the slot of a second agent of one role", claim.NumberedAgentName(claim.RoleImplementer, 2), claim.RoleImplementer,
+			"implementer-2, the slot of the claim's agent", "without implementer-2, the slot of the claim's agent"},
 		{"nothing the runtime answers", claim.Agent(claim.RoleImplementer), checkerRole, "", "before the deployment defined checker, the role of its step"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

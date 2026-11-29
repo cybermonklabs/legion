@@ -138,7 +138,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		},
 		AwaitsPodSince: at.Add(-3 * time.Minute),
 		RegisteredPods: supervise.RegisteredPods{Pods: []string{podUID}, Unknown: true},
-		PluginContract: DaemonAPIVersion(), PluginRelaunchFor: DaemonAPIVersion() - 1, AgentResumeGeneration: 3,
+		PluginContract: DaemonAPIVersion(), PluginRelaunchFor: DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
 		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
 		UpdateRepository: ghrepo.MustParse("acme/widgets"),
 		UpdateOpenedAt:   &openedAt, UpdateTaskedAt: &openedAt, UpdateSignalledAt: &answeredAt,

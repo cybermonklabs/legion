@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -21,10 +22,11 @@ import (
 )
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles).
-// oldLaunchers names each slot whose launcher in the pod of that uid said in its hello no
-// credential wait, as a launcher of an image before that wait says it, until a replacement takes
-// that pod (replaced); nil is a pod whose launchers all wait.
+// deployment: lacks names each such role, and each slot the pod has none of, with the uid of the
+// pod (runtime.IssuePodRoles). A slot is the name its claim's token ends in. oldLaunchers names
+// each slot whose launcher in the pod of that uid said in its hello no credential wait, as a
+// launcher of an image before that wait says it, until a replacement takes that pod (replaced);
+// nil is a pod whose launchers all wait.
 type podRolesRuntime struct {
 	*fake.Runtime
 	lacks        map[claim.Role]string
@@ -179,6 +181,15 @@ func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *test
 			if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], tc.told) {
 				t.Errorf("the pod-wait-held notices = %q, want one that says %q", notices, tc.told)
 			}
+			// The notice names the start as `legion state` names a claim (api.ClaimNameInIssue):
+			// neither claim here is named for the role of its step, so each is named by that role
+			// with its token beside it, and two claims of one role read apart.
+			start := api.ClaimNameInIssue(tc.role, tc.claim)
+			if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) == 1 &&
+				!strings.Contains(notices[0], start) {
+				t.Errorf("the pod-wait-held notice %q does not name the start %q", notices[0],
+					start)
+			}
 		})
 	}
 }
@@ -265,6 +276,16 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 			if !strings.Contains(notices[0], want) {
 				t.Errorf("the notice's reason %q does not name %q", notices[0], want)
 			}
+		}
+		// The start names no claim, so it starts the checker's own claim, which the notice names
+		// by its role alone (api.ClaimNameInIssue).
+		own, err := claim.NewToken("legion", "LEGION-208", "checker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(notices[0], string(own)) {
+			t.Errorf("the notice's reason %q names the checker's own claim by its token %s, "+
+				"want its role alone", notices[0], own)
 		}
 		for _, never := range []string{"remove", "delete"} {
 			if strings.Contains(notices[0], never) {

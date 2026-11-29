@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -47,9 +46,9 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // startWaitsForPodRow is the predicate of a start row that waits because the issue's pod was built
 // without the slot of the start's claim, or before the deployment defined the role of its step
 // (the outbox's roleWaitsForItsPod writes its last error with pods.StartWaitsForPodPrefix, the
-// parameter %s names). Such a start is no delivery the
-// pod waits for: the pod cannot run it, and only its update round or its release lets it start.
-// The view's StartsWaitingForPod lists the roles of such starts (readIdleView).
+// parameter %s names). Such a start is no delivery the pod waits for: the pod cannot run it, and
+// only its update round or its release lets it start. The view's StartsWaitingForPod lists such
+// starts (readIdleView).
 const startWaitsForPodRow = `(kind = 'supervise' and payload->>'op' = 'start' and starts_with(coalesce(last_error, ''), %s))`
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2 and
@@ -116,21 +115,30 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // `outbox`, of a hook prompt or a phase-ended message with no claim on the issue that runs, is
 // starting, or was suspended by an idle release, of the one claim its executor reaches: the claim
 // the row names (record.HookPrompt.Claim, record.PhaseEnded.Claim); else, for a row that names
-// none, the claim record.WorkerClaim gives the row's role: the claim of the role's phases row while
-// that row runs a step of the plan (step_task set), else the role's own claim, whose token names
-// the role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever
-// role that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
-// row's role need not be the claim the row reaches: a row whose named claim, or whose role's own
-// claim, has failed holds no pod, though a keyed agent's claim on that role runs. The phases table
-// keys a row by issue and role, so the subquery reads one row at most. The idle rule leaves such a
-// row out (idleWaitingRow).
+// none, the claim record.WorkerClaim gives the row's role: the claim of the role's phases row now
+// (record.PhaseRowOf: the highest entry, then the later step) while that row runs a step of the
+// plan (step_task set), else the role's own claim, whose token names the role's own agent
+// (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role that claim is on
+// now. A claim takes the role of each step its agent runs, so a claim on the row's role need not be
+// the claim the row reaches: a row whose named claim, or whose role's own claim, has failed holds
+// no pod, though a keyed agent's claim on that role runs. A role that stands at two steps of a task
+// keeps a row for each, so the subquery reads the role's row now alone, the first in
+// phaseRowNowOrder. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue
 		and c.token = coalesce(nullif(outbox.payload->>'claim', ''),
-			(select p.claim from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
-				and p.step_task <> '' and p.claim <> ''),
+			(select case when p.step_task <> '' and p.claim <> '' then p.claim end from phases p
+				where p.issue = outbox.issue and p.role = outbox.payload->>'role'
+				order by ` + phaseRowNowOrder + ` limit 1),
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
+
+// phaseRowNowOrder is the order that puts first a role's row now among its phases rows: the
+// highest entry, then the later step, by task and then place. It is record's order
+// (record.PhaseRowOf, whose statements read record's phaseRowNowOrder), stated again because this
+// package cannot import record, whose tests import this package. Its columns are unqualified, and
+// each statement here that orders by it reads them from the phases rows it orders.
+const phaseRowNowOrder = "entry desc, step_task desc, step_place desc"
 
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
 // a close holds (pods.IdleView.RetroHolds, pods.Standing.RetroHolds): a retro after the close of
@@ -1041,19 +1049,19 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	waitingForPod, err := tx.Query(ctx, fmt.Sprintf(`select payload->>'role' from outbox
-		where issue = $1 and %s order by id`, fmt.Sprintf(startWaitsForPodRow, "$2")), issue, pods.StartWaitsForPodPrefix)
+	waitingForPod, err := tx.Query(ctx, fmt.Sprintf(`select payload->>'role',
+		coalesce(payload->>'claim', '') from outbox where issue = $1 and %s order by id`,
+		fmt.Sprintf(startWaitsForPodRow, "$2")), issue, pods.StartWaitsForPodPrefix)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
-	roles, err := pgx.CollectRows(waitingForPod, pgx.RowTo[string])
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
+	scan := func(row pgx.CollectableRow) (pods.WaitingStart, error) {
+		var role, token string
+		err := row.Scan(&role, &token)
+		return pods.WaitingStart{Role: claim.Role(role), Claim: claim.Token(token)}, err
 	}
-	for _, role := range roles {
-		if !slices.Contains(view.StartsWaitingForPod, claim.Role(role)) {
-			view.StartsWaitingForPod = append(view.StartsWaitingForPod, claim.Role(role))
-		}
+	if view.StartsWaitingForPod, err = pgx.CollectRows(waitingForPod, scan); err != nil {
+		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
 	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds
 		where project = $1 and issue = $2 and not ended order by id desc limit 1), '')`,
@@ -1094,10 +1102,12 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 // phasesOf is issue's phases rows as tx reads them, keyed by role: each role's claim and the task
 // of the plan step its row runs (phases.claim and phases.step_task), what record.WorkerClaim reads
 // of a row, and nil where the issue has none. The idle view carries them (pods.IdleView.Phases),
-// and a claim write's state event reads them (workedRoles). The phases table keys a row by issue
-// and role, so the map holds every row.
+// and a claim write's state event reads them (workedRoles). A role that stands at two steps of a
+// task keeps a row for each, and the map holds one row of a role, the row now (record.PhaseRowOf),
+// the first of the role's rows in phaseRowNowOrder.
 func phasesOf(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]pods.IdlePhase, error) {
-	rows, err := tx.Query(ctx, `select role, claim, step_task from phases where issue = $1`, issue)
+	rows, err := tx.Query(ctx, `select distinct on (role) role, claim, step_task from phases where issue = $1
+		order by role, `+phaseRowNowOrder, issue)
 	if err != nil {
 		return nil, err
 	}

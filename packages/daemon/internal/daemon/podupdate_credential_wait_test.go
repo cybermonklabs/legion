@@ -11,11 +11,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -198,4 +201,89 @@ func TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun(t *testing.T
 		rig.sweepsSettled(3)
 		rig.wantNoRound("three sweeps over a pod whose launcher of the slot implementer makes no credential wait, with no start waiting on it")
 	})
+}
+
+// The start of a second agent of one role waits for the credential wait of the launcher of its own
+// slot, `implementer-2`, and opens its pod's update round over that slot: the sweep reads each start
+// that waits for its pod in the slot of the claim it starts (record.Store.StartsWaitingForPod, record.StartClaimsOf),
+// the claim its row names or, for a row that names none, the claim its step's phases row names,
+// here the tester's step of `…-implementer-2`. The two rows, one naming that claim and one naming
+// none, are one start of one claim, dated by the older row, so the pod's reading carries one
+// reason of runtime.DriftCredentialWait, naming the slot implementer-2. The control is the pod
+// whose launcher of the slot implementer, the role's own, makes no credential wait while the
+// second agent's waits: the start is not read in the role's slot, and the reading carries no
+// reason.
+func TestASecondAgentsStartThatWaitsForItsSlotsCredentialOpensTheRound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		old  claim.Agent
+		want runtime.DriftReasons
+	}{
+		{"the second agent's slot makes no credential wait", "implementer-2", runtime.DriftReasons{{Kind: runtime.DriftCredentialWait,
+			Text: credentialWaitReason(claim.RoleTester, "implementer-2", "pod-1")}}},
+		{"control: only the role's own slot makes no credential wait", claim.Agent(claim.RoleImplementer), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
+			putOutboxIssue(t, pool, records, issue)
+			second := agentClaimToken(t, issue.Key, "implementer-2")
+			putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: second, StepTask: "t", StepPlace: 3, Entry: 3})
+			st := outboxTreeStore(t, pool, issue.Tree)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup.deps.Runtime = podRolesRuntime{Runtime: rt, oldLaunchers: map[claim.Agent]string{tc.old: "pod-1"}}
+			sup.deps.Store, sup.store = st, st
+			// The second agent's claim is one the daemon supervises (waitingStartDrift asks the
+			// supervisor for it), and the architect's claim records the process in the pod.
+			if _, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+				t.Fatalf("create the claim of %s: %v", second, err)
+			}
+			architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+			if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
+				Locator: podUpdateLocator(architect, issue.Key, "pod-1")}); err != nil {
+				t.Fatal(err)
+			}
+			waits := pods.StartWaitsForPodPrefix + "tester of " + issue.Key + ": the pod pod-1 was built before " + launchersWaitedForCredential +
+				"; its update round or its release replaces it"
+			for _, named := range []claim.Token{second, ""} {
+				row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Claim: named,
+					Phase: phase.Testing, Entry: 3, Task: "Test it.", Generation: 1}, time.Now())
+				if _, err := pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+					values ($1, $2, $3, 1, now() + interval '1 day', $4)`, string(row.Kind), row.Issue, row.Payload, waits); err != nil {
+					t.Fatalf("store the waiting start row that names %q: %v", named, err)
+				}
+			}
+			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion"}, log: quietLogger(),
+				runtime: sup.deps.Runtime, supervisor: sup}
+			waiting, err := s.startsWaitingForPod(ctx, issue.Key)
+			if err != nil {
+				t.Fatalf("read the starts that wait for their pod: %v", err)
+			}
+			// The two rows are one start, dated by the older of them (record.WaitingClaim.QueuedAt), the
+			// moment the update round reads a decline of the pod against (waitBegan).
+			var oldest time.Time
+			if err := pool.QueryRow(ctx, `select min(created_at) from outbox where issue = $1`, issue.Key).Scan(&oldest); err != nil {
+				t.Fatal(err)
+			}
+			if got := waiting[issue.Key]; len(got) != 1 || got[0].Role != claim.RoleTester || got[0].Token != second || !got[0].QueuedAt.Equal(oldest) {
+				t.Fatalf("the starts that wait for the pod = %v, want the one start of the tester as %s queued at %s: the two rows start the one claim",
+					got, second, oldest)
+			}
+			claims, err := sup.Claims(ctx)
+			if err != nil {
+				t.Fatalf("read the claims: %v", err)
+			}
+			drift := s.groupDrift(ctx, issue.Key, claims, waiting[issue.Key])
+			if drift.reading != podRead || !slices.Equal(drift.reasons, tc.want) {
+				t.Errorf("the sweep reads the pod as %+v, want the reasons %+v", drift, tc.want)
+			}
+		})
+	}
 }

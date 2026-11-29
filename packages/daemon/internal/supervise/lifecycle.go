@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -37,31 +38,15 @@ import (
 // phase and run alone, never by the role of the step, since at the phase step the role it brings
 // back ran another step of the task (record.BroughtBackHolds).
 //
-// LeaveSession is the session the start's claim must not resume (record.SuperviseRequest's
-// LeaveSession): the session of a key's agent, recorded by the claim of a name that agent held,
-// which a step's agent of a later generation took (workflow's leaveKeySessions). The claim leaves
-// it where it still records it, so that agent starts in a session of its own (revive); a claim
-// that records another session has left it already, and resumes that one.
+// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
+// plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
+// leaves the claim's session behind first where it is another agent's, and records Agent as the
+// agent of the session it begins or takes (Claim.SessionAgent, revive).
 type StartWork struct {
-	Phase        phase.Phase
-	Generation   uint64
-	BringsBack   bool
-	LeaveSession string
-}
-
-// Leaves is whether start asks the claim to leave the session it records now (StartWork's
-// LeaveSession): the one test of it, which the machine's own resume and retry ask before they
-// refuse a session the claim does not hold (resumeByRule, retry) and the outbox's start asks
-// before it suspends a claim that still runs that session (internal/daemon's suspendToLeave).
-func (m *Machine) Leaves(start StartWork) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.leaves(start)
-}
-
-// leaves is Leaves under the machine's lock, which every caller inside the machine already holds.
-func (m *Machine) leaves(start StartWork) bool {
-	return start.LeaveSession != "" && m.claim.Session == start.LeaveSession
+	Phase      phase.Phase
+	Generation uint64
+	BringsBack bool
+	Agent      plan.AgentID
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
@@ -86,26 +71,29 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 
 // revive binds an explicitly spawned, resumed or retried claim to the open tree epoch before
 // launching. In-lifetime recovery only rechecks the bound epoch (checkLaunch), so an old launch
-// cannot cross a cleanup confirmation into a later admission. exempt is whether the request that
-// asked for it is one the wake pacing never makes wait (exemptWake); every caller reads it from
-// its own event, so a request that carries no such field is paced. place is the place the
-// request's caller already took for this launch in the pacing (RequestSpawn.Place), nil for every
-// request that took none (launchAfter). start is the work a workflow start brings the claim back
-// for, which its caller has judged already (startHolds) and the launch judges again where a park
-// it waits in ends (startLeftWhileParked).
-//
-// A start that leaves the session the claim records (leaves, StartWork's LeaveSession) forgets it
-// once the admission has bound the claim, so the launch spawns a fresh agent, as retry's fresh
-// session does: no agent but the key whose session it is resumes it. Whether the claim may clear
-// it is asked first (mayForget), and a refusal there, as a refused admission, leaves the claim
-// exactly as it was. Every caller reaches it with a claim that runs nothing — queued, suspended,
-// failed or retired — since the outbox suspends a running claim first (internal/daemon's
-// suspendToLeave), so the forget writes no record of a process that still runs.
+// cannot cross a cleanup confirmation into a later admission. request names the decision that
+// brings the claim back, for a refusal and the line. exempt is whether the request that asked
+// for it is one the wake pacing never makes wait (exemptWake); every caller reads it from its own
+// event, so a request that carries no such field is paced. place is the place the request's
+// caller already took for this launch in the pacing (RequestSpawn.Place), nil for every request
+// that took none (launchAfter). start is the work a workflow start brings the claim back for,
+// which its caller has judged already (startHolds) and the launch judges again where a park it
+// waits in ends (startLeftWhileParked).
 //
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
-// it was (retry, whose failure record and budgets go there).
+// it was (retry, whose failure record, budgets and new session go there).
+//
+// The admission is also where the claim's session passes to start's agent, and it is decided here
+// alone, for every decision that brings the claim back: a session that is another agent's
+// (SessionOfAnotherAgent) is left behind, so the launch spawns start's agent in a session of its
+// own, and start's agent is recorded as the agent of the session the launch begins or takes
+// (Claim.SessionAgent). A session the claim does not hold is left only once its role no longer
+// leads to the process under it (mayForget), which is judged before the admission; until then the
+// decision is refused and the claim left as it was. A refused admission leaves the session and the
+// record of its agent as they were, as it leaves the rest of the claim, so the agent that session
+// is of still resumes it at its own next start.
 //
 // The claims it starts — spawned, resumed, retried, a suspended claim given a task — record no
 // process, so its launch lets none go and records nothing of one (noEnd). Each was raised by a
@@ -119,19 +107,20 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // answers, which keep their handling: a reserved cleanup, a lifecycle that is absent, its row
 // missing among them, or one whose cleanup is confirmed is returned as it is, the claim left
 // exactly as it was. A failure the rule owes owes nothing: nothing of this decision has reached
-// memory before the admission lands (admitted runs after it), so memory is what the row holds.
+// memory before the admission lands — the forget of another agent's session, the record of
+// start's agent and admitted all run after it — so memory is what the row holds.
 //
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
-func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
-	leave := m.leaves(start)
-	if leave {
-		if err := m.mayForget(ctx, "start"); err != nil {
+func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
+	another := m.claim.SessionOfAnotherAgent(start.Agent)
+	if another {
+		if err := m.mayForget(ctx, request); err != nil {
 			return err
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, exempt, start, admitted)
+		m.reviveAfterWindow(until, request, exempt, start, admitted)
 		return nil
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
@@ -159,30 +148,94 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 	}
 	m.recorded(ctx, nil)
 	m.claim.TreeEpoch = bound.TreeEpoch
+	if another {
+		held := m.claim.SessionAgent
+		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
+			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
+		// The session it drops is recorded as the earlier agent's (AbandonedSession.Agent), so the
+		// new agent's first task tells it as another agent's (abandonedTask), as it tells one that
+		// agent lost before this start, where the claim holds no session to drop.
+		m.forgetSession(fmt.Sprintf("the step it was started for is another agent's (%s) than the one whose session it held (%s)",
+			start.Agent, held))
+		// The cause of a forget the machine keeps is the earlier agent's too, where its fresh
+		// session never registered (Machine.lostCause): the new agent's launch is built with none.
+		m.lostCause = ""
+	}
+	if start.Agent != "" {
+		m.claim.SessionAgent = start.Agent
+	}
 	if admitted != nil {
 		admitted()
-	}
-	// A retry in a new session has forgotten the session in admitted already (retry), so the start
-	// has nothing left to leave.
-	if leave && m.leaves(start) {
-		m.log.Info("supervise: the start leaves the session a key's agent ran in, so it spawns a fresh agent", "session", m.claim.Session)
-		m.forgetSession("its step's agent took a name a key's agent held in an earlier generation, so it starts in a session of its own: this session was that key's")
 	}
 	return m.launchAfter(ctx, false, exempt, true, place, noEnd, start)
 }
 
+// SessionOfAnotherAgent is whether the claim's session is the session of another agent than agent,
+// the agent of the step a start is a run of (StartWork.Agent): both are recorded and they differ.
+// A start that names no agent, and a claim that records none, take the session the claim holds.
+func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
+	return otherAgent(c.SessionAgent, agent)
+}
+
+// otherAgent is whether held, an agent a claim recorded, and agent are two agents: both are
+// recorded, since "" names none (plan.AgentID), and they differ.
+func otherAgent(held, agent plan.AgentID) bool {
+	return agent != "" && held != "" && held != agent
+}
+
+// TakeSessionFor records agent, the agent of the step a start is a run of (StartWork.Agent), as
+// the agent of the session of a claim that runs a process and records no agent (SessionAgent ""):
+// a claim a release before the record started, or one an operator's spawn started for no step.
+// The start's task goes to that process, so the session is that agent's from here, and a later
+// start of another agent finds it so (SessionOfAnotherAgent) and starts its own agent in a new
+// session. Without it every agent whose start reached the running claim would share its session.
+// A claim that runs nothing is left alone: the decision that brings it back records the agent
+// once the claim is admitted (revive), and a refused admission leaves the record as it was. So is
+// a claim that records an agent, and a start that names none. Its one caller is the outbox's start,
+// under the machine's lock taken here, after the start's own record (StartedBy).
+//
+// The start read its step or its look from the record before this lock, so it asks with its
+// standing (Standing), judged here under the lock before anything is recorded where no earlier act
+// of the start has passed it: a step its issue has left since, by a move or a later entry, or a
+// look that has ended since, is ErrStepLeft, and the claim records no agent. Recorded for a stale
+// start, the agent would hold the session though its task is never delivered, and the next start,
+// of the agent whose session it is, would find another agent's and start a new session.
+//
+// The record is a claim write (persist), under the rule every claim write keeps: while a read of
+// the claim's row is owed after a refused write it answers a wait and records nothing
+// (rereadWait), and a write the store refuses ends the section by building the machine again over
+// the claim's row (unlock, settleRefusal), so memory holds no agent the store does not.
+func (m *Machine) TakeSessionFor(ctx context.Context, agent plan.AgentID) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if agent == "" || m.claim.SessionAgent != "" || m.claim.RunsNothing() {
+		return nil
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return fmt.Errorf("record the agent %s of the session of claim %s: %w", agent, m.claim.Token, err)
+	}
+	m.log.Info("supervise: a running claim that recorded no agent of its session takes the agent of the start that reached it",
+		"agent", agent, "session", m.claim.Session, "state", m.claim.State)
+	m.claim.SessionAgent = agent
+	return m.persist(ctx)
+}
+
 // reviveAfterWindow is a revive that met the window after a refused claim write's read. Its
 // admission reaches no store before until, the window's end, and a launch with no admission starts
-// nothing, so the revive is made again then, as the request asked it (exempt, admitted), over the
-// claim as the request found it: the state is put back first, so the admission writes what the
-// request's own would have written, and one the tree lifecycle refuses leaves the claim exactly as
-// it was (revive). Until then the claim waits launching with no process (relaunchLater), as a
-// launch whose launching write the window held waits (writeTry): a second request finds a launch
-// under way, as it would with no window, a stop ends the wait (letGo), a suspension is held and
-// ends it at its turn (holdSuspendUntilReady, relaunchAgain), and a restart, which loses the wait
-// with the rest of memory, takes the claim up from its row. The place in the pacing a request
-// carried is given up as its decision ends (leaveUntaken), and the launch takes a place of its own
-// at its turn.
+// nothing, so the revive is made again then, as the request asked it (request, exempt, start,
+// admitted), over the claim as the request found it: the state is put back first, so the admission
+// writes what the request's own would have written, and one the tree lifecycle refuses leaves the
+// claim exactly as it was (revive). Whether the session is another agent's is judged again then,
+// over the claim the window's end finds, as the request's own revive judges it. Until then the
+// claim waits launching with no process (relaunchLater), as a launch whose launching write the
+// window held waits (writeTry): a second request finds a launch under way, as it would with no
+// window, a stop ends the wait (letGo), a suspension is held and ends it at its turn
+// (holdSuspendUntilReady, relaunchAgain), and a restart, which loses the wait with the rest of
+// memory, takes the claim up from its row. The place in the pacing a request carried is given up
+// as its decision ends (leaveUntaken), and the launch takes a place of its own at its turn.
 //
 // The request is answered with no error, since its launch is the machine's to make now. A wait
 // would leave the launch to the requester, and a request the daemon posts to the machine has none
@@ -190,13 +243,13 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 // decisionFailed), which is what the boot's spawn of a released launch met. A launching write the
 // window holds back needs nothing of this: its launch is tried again at the probe interval from
 // that try (writeTry, relaunchAtProbe), which is past the window's end already.
-func (m *Machine) reviveAfterWindow(until time.Time, exempt bool, start StartWork, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
-		"state", found, "writesWaitUntil", until)
+		"request", request, "state", found, "writesWaitUntil", until)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
-		return m.revive(ctx, exempt, nil, start, admitted)
+		return m.revive(ctx, request, exempt, nil, start, admitted)
 	})
 }
 
@@ -526,10 +579,17 @@ func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
 // and the first prompt its agent takes says such a token is no longer its to use (roleChangedTask).
 //
 // The start read the step or the look from the record before this lock, so it asks with its
-// standing (Standing), judged here under the lock: a step its issue has left since, by a move back
-// or a later entry, or a look that has ended since, is ErrStepLeft, and the claim keeps the role it
-// holds. A role is never stored for work the record no longer asks for, whatever reaches the claim
-// next.
+// standing (Standing), and the first act of the start to pass that standing under a machine's lock
+// commits the start. Where Rerole is that first act, a step its issue has left since, by a move
+// back or a later entry, or a look that has ended since, is ErrStepLeft, and the claim keeps the
+// role it holds. Where a suspension the start asked for landed at once, that suspension committed
+// the start and Rerole judges nothing: a move that committed in between leaves the claim with the
+// step's role all the same, StartWork then refuses to bring it back for the step the issue left
+// (startHolds, through Deps.PhaseHolds), and the next start of the claim's agent gives the claim
+// the role of its own step. The role is a claim write (persist), under the rule every claim write
+// keeps: while a read of the claim's row is owed after a refused write it answers a wait and
+// changes nothing (rereadWait), and a write the store refuses ends the section by building the
+// machine again over the claim's row (unlock, settleRefusal).
 func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	m.mu.Lock()
 	defer m.unlock()
