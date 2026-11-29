@@ -223,9 +223,7 @@ func seedPullRequestSettings(t *testing.T, builds *twoBuilds) {
 
 // publishMergedPullRequest publishes a GitHub-shaped message, a merge of pull request number of
 // acme/deploy by octocat, on notifications.github.acme.deploy.pr.<number>, with delivery as its
-// message id, and answers the sequence the stream stored it at. The row reads off those sequences
-// where the durable delivered from to the build that took it over after each hand-over
-// (deliveredFrom), and names a message's sequence beside each repeat of it.
+// message id, and answers the sequence the stream stored it at.
 //
 // The payload names the head -- its repository, its branch and its commit -- as
 // publishMergedPullRequests does in multiprocess_test.go, so that handling it once settles the
@@ -384,30 +382,18 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 }
 
 // handOver is one stop of the process holding the events durable and the take-over that follows
-// it: which build stopped and which took over, the hand-over's two times, the durable's ack floor
-// just before the stop (floor, when floorRead says its read did not fail), the first stream
-// sequence the durable delivered to the taking build after the stop began (deliveredFrom), the
-// messages the stopping process logged handing back, and the durable's in-flight window, which
-// bounds the messages the hand-over may have had handled twice.
-//
-// The two times are when the stop began (stopBegan), read just before the stopping process is
-// signalled, and when the stopping process had exited (exited), read after that exit. The
-// stopping process releases its hold before it exits (shutdown). The taking build can take the
-// durable over and handle messages in that gap. It can hold nothing before the stopping process
-// is signalled, so stopBegan is no later than the release, and every handling of the taking
-// build's after the hand-over comes after stopBegan; every handling the stopping process did comes
-// before exited.
-//
-// The row reports the messages the stopping process logged handing back (handBackMessages); the
-// stop's hand-back of a message no handler had begun logs none of those lines.
+// it: which build stopped and which took over, when the stop began (stopBegan) and when the
+// stopping process had exited (exited), the durable's ack floor just before the stop (floor, when
+// floorRead says its read did not fail), the lowest sequence the taking build handled after the
+// stop began (start, deliveredFrom), the messages the stopping process logged handing back, and
+// the durable's in-flight window, the most repeats the row allows the hand-over.
 //
 // A message at or below the floor read just before the stop was acknowledged before the stop
-// began, and no take-over of either build has a reason to deliver it again: a repeat of one that
-// the hand-over delivered fails the row. A failed read before the stop fails the row as well
-// (publishAcrossStop), and leaves the hand-over no floor to check its repeats against, while every
-// other check of them still runs.
+// began: a repeat of one that the hand-over delivered fails the row. A failed read before the
+// stop fails the row as well (publishAcrossStop), and leaves the hand-over no floor to check its
+// repeats against, while every other check of them still runs.
 //
-// start is read where the durable delivered, never off its config: a kept durable keeps the
+// start is read off the handlings, never off the durable's config: a kept durable keeps the
 // OptStartSeq it was created with, which says nothing of where it delivers from after the
 // hand-over.
 type handOver struct {
@@ -428,7 +414,7 @@ func (h handOver) floorText() string {
 	return "ack floor " + strconv.FormatUint(h.floor, 10)
 }
 
-// delivered is what a report says the durable delivered to the taking build after the hand-over.
+// delivered is what a report says of start (deliveredFrom).
 func (h handOver) delivered() string {
 	if h.start == math.MaxUint64 {
 		return "none of the row's messages"
@@ -436,11 +422,9 @@ func (h handOver) delivered() string {
 	return "from sequence " + strconv.FormatUint(h.start, 10)
 }
 
-// deliveredFrom is the first stream sequence the durable delivered to over's taking build after
-// the hand-over, read once every message is handled: the lowest of sequences among the messages
-// done records that build handling after over's stop began (stopBegan), so a handling between the
-// stopping process's release of its hold and that process's exit counts too. A taking build that
-// handled none of them was delivered none, and the start is then past every sequence.
+// deliveredFrom is the lowest stream sequence among the messages done records over's taking
+// build handling after over's stop began (stopBegan), or past every sequence when that build
+// handled none of them.
 func deliveredFrom(over handOver, done map[int][]handling, sequences map[int]uint64) uint64 {
 	start := uint64(math.MaxUint64)
 	for number, handlings := range done {
@@ -457,8 +441,8 @@ func deliveredFrom(over handOver, done map[int][]handling, sequences map[int]uin
 // as handlings, a second time, whichever half published it: the one whose stopping build did the
 // first handling before its process had exited (exited) and whose taking build did the second
 // after its stop began (stopBegan). Both handlings can lie between those two times, since the
-// taking build can take the durable over once the stopping process has released its hold, before
-// that process exits. It answers false for any other handlings.
+// taking build can take the durable over before the stopping process has exited. It answers false
+// for any other handlings.
 func deliveredAgainBy(overs []handOver, handlings []handling) (int, bool) {
 	if len(handlings) != 2 {
 		return 0, false
@@ -485,10 +469,9 @@ func deliveredAgainBy(overs []handOver, handlings []handling) (int, bool) {
 // Nothing reads a durable from holder's stop until standby has bound it. A take-over of this
 // tree's that creates the durable again deletes it first (delivery.heldDurable.finishTakeOver), so
 // between those two calls the durable does not exist, and standby can be in that gap as holder's
-// process exits: holder lets go of its hold before it exits, and standby's next poll takes the
-// hold and the durable. The window, and the consumer info that gives the hand-over its ack floor
-// and the failure's log its read (readEventsDurable), are therefore read while holder still
-// delivers, and the consumer info again once standby has bound the durable.
+// process exits. The window, and the consumer info that gives the hand-over its ack floor and the
+// failure's log its read (readEventsDurable), are therefore read while holder still delivers, and
+// the consumer info again once standby has bound the durable.
 // A failed read just before the stop fails the row, naming its error, and leaves the hand-over no
 // ack floor; the row goes on, so its failure still reports every other finding.
 func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, standby *dispatchProcess) handOver {
@@ -615,13 +598,11 @@ func pullRequestNumbers(first, count int) []int {
 // messages are each handled, the set of their delivery ids the set handled, across a graceful
 // stop of the build that holds the intake: this tree first, then the previous build.
 //
-// A hand-over is where a repeat can come from, and the durable's in-flight window is what bounds
-// it. Four handlers run at once (the durable's MaxAckPending), each finishing in its own time, so
-// when a holder's process exits it may not have had every message it was delivered acknowledged,
-// and a take-over delivers some of them again (takeOverStart's doc states how many a take-over of
-// this tree's does). Each message delivered again may be handled a second time, by the build that
-// took the durable over, as soon as the stopping process has released its hold, which it does
-// before it exits (handOver).
+// Four handlers run at once (the durable's MaxAckPending), each finishing in its own time, so when
+// a holder's process exits it may not have had every message it was delivered acknowledged, and a
+// take-over delivers some of them again (takeOverStart's doc states how many a take-over of this
+// tree's does). Each message delivered again may be handled a second time, by the build that took
+// the durable over, even before the stopping process has exited (deliveredAgainBy).
 //
 // So a repeat is allowed only where the row can show it came from a hand-over: its first handling
 // is the stopping build's before that process exited, its second the taking build's after that
@@ -630,14 +611,11 @@ func pullRequestNumbers(first, count int) []int {
 // more of them at one hand-over than the durable's in-flight window. Every other repeat fails the
 // row -- a message handled twice by one build, a third handling, two handlings no hand-over
 // accounts for, and above all a repeat of a message at or below that floor, which was
-// acknowledged before the stop began and which no take-over of either build has a reason to
-// deliver again. A failed read of the durable before a stop fails the row as well, and leaves that
-// hand-over no floor to check its repeats against, while every other check of the row still runs.
-// A message no build handled fails the row too. For each hand-over the row reports that floor,
-// where the durable delivered from to the taking build after it (deliveredFrom) and the messages
-// the stopping process logged handing back (handedBackNumbers). A failure of the row also logs the
-// events durable's consumer info as read at each bind of it and just before each stop of its
-// holder, and the `dispatch delivery:` lines of every process the row started
+// acknowledged before the stop began. A failed read of the durable before a stop fails the row as
+// well, and leaves that hand-over no floor to check its repeats against, while every other check
+// of the row still runs. A message no build handled fails the row too. A failure of the row also
+// logs the events durable's consumer info as read at each bind of it and just before each stop of
+// its holder, and the `dispatch delivery:` lines of every process the row started
 // (messagesRow.logOnFailure).
 //
 // The delivery durables' filter, ack wait, ack bound and generation, and the stream's age,
@@ -727,8 +705,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// Read last, after both restarts, so a message either hand-over delivered again and had
 	// handled again is counted. A handling a stopping process abandoned is one of them: it is
 	// counted at its read of the first commit, which it made, and NATS delivers that message again,
-	// so the build that took the durable over handles it once more -- a repeat the hand-over's
-	// in-flight window bounds.
+	// so the build that took the durable over handles it once more.
 	time.Sleep(5 * time.Second)
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}
@@ -766,11 +743,11 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	}
 	for index, over := range handOvers {
 		slices.Sort(again[index])
-		t.Logf("the hand-over from the %s to the %s, its stop begun at %s and the %s's process exited at %s: the durable had %s just before the stop and delivered %s to the %s after the stop began; the %s logged handing back %v; handled again by the %s, against an in-flight window of %d: %v",
+		t.Logf("the hand-over from the %s to the %s, its stop begun at %s and the %s's process exited at %s: the durable had %s just before the stop; handled %s by the %s after the stop began; the %s logged handing back %v; handled again by the %s, against an in-flight window of %d: %v",
 			over.stopping, over.taking, over.stopBegan.Format("15:04:05.000"), over.stopping, over.exited.Format("15:04:05.000"), over.floorText(), over.delivered(), over.taking,
 			over.stopping, slices.Sorted(maps.Keys(over.handedBack)), over.taking, over.window, again[index])
 		if len(again[index]) > over.window {
-			t.Errorf("the hand-over from the %s had %d message(s) handled again, more than the durable's in-flight window of %d: the take-over delivered again more than the stopping process can have had unacknowledged (the durable delivered %s to the %s after it)",
+			t.Errorf("the hand-over from the %s had %d message(s) handled again, more than the durable's in-flight window of %d: the take-over delivered again more than the stopping process can have had unacknowledged (handled %s by the %s after it)",
 				over.stopping, len(again[index]), over.window, over.delivered(), over.taking)
 		}
 	}

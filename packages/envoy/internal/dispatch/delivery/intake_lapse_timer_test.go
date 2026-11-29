@@ -47,12 +47,12 @@ const lapseSlack = 250 * time.Millisecond
 // The ordering is forced. The holder's lease pool holds its renewals from one that landed
 // (heldRenewals), so its hold runs down; the standby's run starts so that a poll of it reads the
 // hold armedLeft before its lapse; and the row then lets the one renewal waiting go, which lands
-// after that read's answer and before the lapse, and before the holder's own loss deadline. The
-// holder's renewals after that one wait again until the standby's next poll has read, so the
-// timer's read finds the time that one renewal gave the hold. The standby's next poll would read
-// the renewed hold before the timer fires and arm to it (armedLeft), so the row fails that poll's
-// read (holdReads), and the timer keeps the lapse the read before it found, as run says a failed
-// read does. The row fails rather than prove nothing when any of that missed.
+// after that read's answer and before the lapse, and before the holder's own loss deadline. No
+// renewal after that one lands before the timer's read, so that read finds the time that one
+// renewal gave the hold. The standby's next poll would read the renewed hold before the timer
+// fires and arm to it (armedLeft), so the row fails that poll's read (holdReads), and the timer
+// keeps the lapse the read before it found, as run says a failed read does. The row fails rather
+// than prove nothing when any of that missed.
 //
 // What keeps the holder is the attempt's own read of the hold, and behind it the take's condition
 // in Postgres (duty.TryHold): a standby whose timer path ignores what its read found still takes
