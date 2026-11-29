@@ -140,15 +140,11 @@ test("the visual review's guard stops a planted live-socket frame and a planted 
     const unsubscribeRefusal = "an unsubscribe frame names its sub";
     // The server refuses an unsubscribe with no sub after it reads all earlier frames on this
     // socket. That reply lets the row check for a refusal of the planted frame without a timer.
-    const live = await page.evaluate(
+    const refusals = await page.evaluate(
       async ({ frame, unsubscribeRefusal }) => {
         const socket = new WebSocket(new URL("/ws/live", location.href));
         try {
-          const { promise, resolve, reject } = Promise.withResolvers<{
-            sentOnOpenSocket: boolean;
-            refusals: string[];
-          }>();
-          let sentOnOpenSocket = false;
+          const { promise, resolve, reject } = Promise.withResolvers<string[]>();
           const refusals: string[] = [];
           socket.addEventListener("error", () => reject(new Error("the probe socket failed")));
           socket.addEventListener("close", () =>
@@ -158,12 +154,10 @@ test("the visual review's guard stops a planted live-socket frame and a planted 
             const reply = JSON.parse(String(data)) as { type: string; message?: string };
             if (reply.type !== "error" || reply.message === undefined) return;
             refusals.push(reply.message);
-            if (reply.message === unsubscribeRefusal) resolve({ sentOnOpenSocket, refusals });
+            if (reply.message === unsubscribeRefusal) resolve(refusals);
           });
           socket.addEventListener("open", () => {
-            const wasOpen = socket.readyState === WebSocket.OPEN;
             socket.send(frame);
-            sentOnOpenSocket = wasOpen;
             socket.send(JSON.stringify({ type: "unsubscribe" }));
           });
           return await promise;
@@ -173,7 +167,6 @@ test("the visual review's guard stops a planted live-socket frame and a planted 
       },
       { frame, unsubscribeRefusal }
     );
-    expect(live.sentOnOpenSocket, "the page sent the planted frame on an open socket").toBe(true);
     const logout = await page.evaluate(async () => {
       try {
         return (await fetch("/auth/logout", { method: "POST" })).status;
@@ -185,7 +178,7 @@ test("the visual review's guard stops a planted live-socket frame and a planted 
     // Replay the original cookie so the check reads the server's session, not the page's jar.
     expect((await fetch(whoami, { headers })).status).toBe(200);
     expect(logout).toBe("stopped");
-    expect({ refusals: live.refusals, stopped: writes.stopped }).toEqual({
+    expect({ refusals, stopped: writes.stopped }).toEqual({
       refusals: [unsubscribeRefusal],
       stopped: [
         `a live socket frame that is no subscribe or unsubscribe: ${frame}`,

@@ -66,6 +66,24 @@ export function distinctKeys(writes: readonly KeyedWrite<unknown>[]): (string | 
   return [...new Set(writes.map((write) => write.key))];
 }
 
+/** The first write sent under each key, in first-sent order. */
+export function firstWritePerKey<T extends KeyedWrite<unknown>>(writes: readonly T[]): T[] {
+  const seen = new Set<string | undefined>();
+  return writes.filter(({ key }) => {
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** The first answer the page gets to a `method` request to `path`. */
+export function answerTo(page: Page, method: string, path: string): Promise<Response> {
+  return page.waitForResponse(
+    (response) =>
+      response.request().method() === method && new URL(response.url()).pathname === path
+  );
+}
+
 /** The first answer the page gets to a `method` request to `path` that Dispatch replayed from a
  *  key it already answered (`Idempotency-Replayed: ?1`). */
 export function replayed(page: Page, method: string, path: string): Promise<Response> {
@@ -174,47 +192,37 @@ export function keptWrites(page: Page): Promise<number> {
  *  Install this after other matching routes so it records attempts before they hold or drop them. */
 export async function watchStoredPuts(
   page: Page,
-  path: string | RegExp
+  pattern: string | RegExp
 ): Promise<KeyedWrite<unknown>[]> {
   const writes: KeyedWrite<unknown>[] = [];
-  await page.route(
-    (url) => (typeof path === "string" ? url.pathname === path : path.test(url.pathname)),
-    async (route) => {
-      const request = route.request();
-      if (request.method() !== "PUT") return route.fallback();
-      const key = await page.evaluate(
-        ({ path, body }) => {
-          const keys: string[] = [];
-          for (const [name, json] of Object.entries(sessionStorage)) {
-            if (!name.startsWith("dispatch.write:")) continue;
-            const entry: KeptWrite = JSON.parse(json);
-            if (
-              entry.sent &&
-              (entry.state.status === "sending" || entry.state.status === "late") &&
-              entry.request?.method === "PUT" &&
-              entry.request.path === path &&
-              "body" in entry.request &&
-              JSON.stringify(entry.request.body) === body
-            ) {
-              keys.push(entry.key);
-            }
+  await page.route(pattern, async (route) => {
+    const request = route.request();
+    if (request.method() !== "PUT") return route.fallback();
+    const key = await page.evaluate(
+      ({ path, body }) => {
+        const keys: string[] = [];
+        for (const [name, json] of Object.entries(sessionStorage)) {
+          if (!name.startsWith("dispatch.write:")) continue;
+          const entry: KeptWrite = JSON.parse(json);
+          if (
+            entry.sent &&
+            (entry.state.status === "sending" || entry.state.status === "late") &&
+            entry.request?.method === "PUT" &&
+            entry.request.path === path &&
+            "body" in entry.request &&
+            JSON.stringify(entry.request.body) === body
+          ) {
+            keys.push(entry.key);
           }
-          return keys.length === 1 ? keys[0] : undefined;
-        },
-        { body: request.postData(), path: new URL(request.url()).pathname }
-      );
-      writes.push({ input: request.postDataJSON(), key });
-      return route.fallback();
-    }
-  );
+        }
+        return keys.length === 1 ? keys[0] : undefined;
+      },
+      { body: request.postData(), path: new URL(request.url()).pathname }
+    );
+    writes.push({ input: request.postDataJSON(), key });
+    return route.fallback();
+  });
   return writes;
-}
-
-/** The answer to a matching PUT, which the page sees only on the retry if its first was dropped. */
-export function putAnswer(page: Page, path: string): Promise<Response> {
-  return page.waitForResponse(
-    (response) => response.request().method() === "PUT" && new URL(response.url()).pathname === path
-  );
 }
 
 /** The shell's one account of the writes Dispatch has not confirmed yet that no composer shows

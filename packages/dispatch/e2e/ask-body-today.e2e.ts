@@ -35,6 +35,7 @@ import {
 } from "./dashboard-seed";
 import { literal } from "./dashboard-support";
 import { documentEditor } from "./editor";
+import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
@@ -752,13 +753,7 @@ test("Change answer on a recorded answer puts the focus on the answer form", asy
 
   const first = card.locator(ANSWER);
   await expect(first).toHaveValue("After review.");
-  await expect
-    .poll(() =>
-      first.evaluate((field) =>
-        document.activeElement === field ? "answer field" : document.activeElement?.tagName
-      )
-    )
-    .toBe("answer field");
+  await expect.poll(() => focusLabel(first, "answer field")).toBe("answer field");
 });
 
 function decisionRoots(page: Page, entry: AskTodayDecision, inMargin: boolean): Locator {

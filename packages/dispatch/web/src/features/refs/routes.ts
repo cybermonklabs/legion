@@ -1059,12 +1059,6 @@ export function documentItemPath(
   if (item.blockID !== undefined) {
     return `${buildReferencePath(route)}${blockFragment(item.blockID)}`;
   }
-  if (route.kind === "artifact") {
-    return buildIssuePath({ ...route, item });
-  }
-  if (route.kind === "document") {
-    return buildProjectPath({ ...route, item });
-  }
   return addressPath(buildReferencePath(route), new URLSearchParams({ [item.kind]: item.id }));
 }
 

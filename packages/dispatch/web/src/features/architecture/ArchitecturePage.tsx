@@ -63,12 +63,7 @@ function rowAround(node: Element | null): HTMLElement | null {
 
 type PaneView = AttachmentView | "no-work";
 
-const VIEWS: Record<string, PaneView> = {
-  none: "none",
-  "no-work": "no-work",
-  retired: "retired",
-  unassigned: "unassigned",
-};
+const VIEWS: readonly PaneView[] = ["none", "no-work", "retired", "unassigned"];
 
 /** Rewrites the pane's URL state; `null` deletes a parameter, `undefined` leaves it alone. */
 type UpdatePaneState = (changes: { component?: string | null; view?: PaneView | null }) => void;
@@ -83,7 +78,7 @@ function usePaneState(): {
   const [searchParams, setSearchParams] = useSearchParams();
   const component = searchParams.get(ARCHITECTURE_COMPONENT_PARAM);
   const viewParam = searchParams.get("view");
-  const view = viewParam !== null && Object.hasOwn(VIEWS, viewParam) ? VIEWS[viewParam] : null;
+  const view = VIEWS.find((one) => one === viewParam) ?? null;
   const update: UpdatePaneState = useCallback(
     (changes) => {
       setSearchParams((current) => {

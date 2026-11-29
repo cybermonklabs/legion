@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 /** The element holding the keyboard focus in `page`, read once: its tag and its name as a reader
  *  hears it - its own `aria-label`, else its first label, else its placeholder, else the first 40
@@ -22,4 +22,13 @@ export function focusHolder(page: Page): Promise<{ name: string; takesText: bool
       active?.textContent?.trim().slice(0, 40);
     return { name: `${active?.tagName.toLowerCase()} "${named}"`, takesText };
   });
+}
+
+/** The locator's label while it holds focus, or the tag of the element that holds it instead. */
+export function focusLabel(locator: Locator, label: string): Promise<string | undefined> {
+  return locator.evaluate(
+    (element, name) =>
+      document.activeElement === element ? name : document.activeElement?.tagName,
+    label
+  );
 }

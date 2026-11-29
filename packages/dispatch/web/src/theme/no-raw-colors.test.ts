@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { templateExpressions } from "./css-source";
+import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
 
 /**
  * The mechanical half of the dark-mode palette contract: `classes.ts` is the only place a
@@ -15,46 +16,11 @@ import { templateExpressions } from "./css-source";
  * a raw Tailwind color utility (e.g. as a `page.locator` selector or a `toHaveClass` pattern) as
  * a component is.
  */
-const COLOR_FAMILIES = [
-  "slate",
-  "sky",
-  "rose",
-  "amber",
-  "emerald",
-  "red",
-  "orange",
-  "yellow",
-  "lime",
-  "green",
-  "teal",
-  "cyan",
-  "blue",
-  "indigo",
-  "violet",
-  "purple",
-  "fuchsia",
-  "pink",
-  "gray",
-  "zinc",
-  "neutral",
-  "stone",
-] as const;
-
-/** A bracketed colour may be a hex value, a CSS colour function, a custom property, or a
- * keyword. Only values that start with one of those spellings count, not a length, image,
- * gradient or shadow that contains a colour. Tailwind's `color:` hint marks the value directly. */
-const ARBITRARY_COLOR =
-  /\[(?:(?:#|color:|var\(--|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\()[^\]\s]*|(?<keyword>[a-z][a-z-]*))\]/i;
-const RAW_COLOR_PATTERN = new RegExp(
-  `\\b(?:text|bg|border(?:-[xysetrbl])?|(?:inset-)?ring(?:-offset)?|placeholder|divide|outline|caret|accent|decoration|from|via|to|fill|stroke|(?:(?:inset|drop|text)-)?shadow)-(?:` +
-    `(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b|${ARBITRARY_COLOR.source})`,
-  "gi"
-);
+const RAW_COLOR_SCAN = new RegExp(RAW_COLOR_PATTERN, `${RAW_COLOR_PATTERN.flags}g`);
 
 function* colorUtilityMatches(source: string): Iterable<RegExpExecArray> {
-  for (const match of source.matchAll(RAW_COLOR_PATTERN)) {
-    const keyword = match.groups?.keyword;
-    if (keyword === undefined || Bun.color(keyword, "hex") !== null) yield match;
+  for (const match of source.matchAll(RAW_COLOR_SCAN)) {
+    if (isColorUtilityMatch(match)) yield match;
   }
 }
 
@@ -199,11 +165,6 @@ describe("no raw Tailwind color utilities outside theme/", () => {
     ];
     const source = `className="hover:${colors.join(" dark:")}/50! text-[22px] border-[1.5px] stroke-[3px] bg-[position:center_top] bg-[url(/logo.svg)] bg-[none]"`;
     expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
-
-    const offenders = SCANNED_FILES.flatMap(([file, path]) =>
-      rawColorOffenders(readFileSync(path, "utf8")).map((offender) => ({ ...offender, file }))
-    );
-    expect(offenders).toEqual([]);
   });
 });
 

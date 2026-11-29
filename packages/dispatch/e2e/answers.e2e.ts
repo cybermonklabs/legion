@@ -12,6 +12,7 @@ import {
   listMyAnswers,
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
+import { focusLabel } from "./focus";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -80,13 +81,7 @@ test("Show more keeps the focus while the next page of answers is read", async (
 
   const read = await held;
   await expect(more).toHaveText("Loading…");
-  await expect
-    .poll(() =>
-      more.evaluate((button) =>
-        document.activeElement === button ? "Show more" : document.activeElement?.tagName
-      )
-    )
-    .toBe("Show more");
+  await expect.poll(() => focusLabel(more, "Show more")).toBe("Show more");
   await expect(more).toHaveAttribute("aria-disabled", "true");
   await read.continue();
   await expect(answerRows(page)).toHaveCount(51);
@@ -113,13 +108,7 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
 
   const first = card.getByRole("radio", { name: "Ship", exact: true });
   await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
-  await expect
-    .poll(() =>
-      first.evaluate((input) =>
-        document.activeElement === input ? "Ship" : document.activeElement?.tagName
-      )
-    )
-    .toBe("Ship");
+  await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
 });
 
 // SLOW(>=2s): Two people need two contexts: alice's answers page and bob's empty one are the same

@@ -37,7 +37,7 @@ import {
   session,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
-import { pendingWrites } from "./keyed-writes";
+import { answerTo, pendingWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -480,9 +480,7 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     await expect(inboxPane(page).getByText(nextQuestion, { exact: true })).toBeVisible();
     await expect(picker).toHaveCount(0);
 
-    const refusal = page.waitForResponse(
-      (response) => response.url().endsWith(path) && response.request().method() === "PATCH"
-    );
+    const refusal = answerTo(page, "PATCH", path);
     release.resolve();
     expect((await refusal).status()).toBe(422);
 

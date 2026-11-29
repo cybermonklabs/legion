@@ -27,10 +27,9 @@ import type * as P from "./palette";
  * Deliberately out of scope, and why:
  * - A text composite with no background-setting ancestor anywhere in its own file (e.g. a `<p>`
  *   rendered straight into whatever the *caller* wraps it in) inherits a background this test
- *   cannot see without full cross-file component-tree analysis. These are recorded as
- *   `UNRESOLVED_FILES` below for visibility, not failed — the export's own name (`OnCanvas`,
- *   `OnSurface`, `OnSurfaceMuted`) documents the developer's intent, and `palette.test.ts`
- *   already verifies that composite against the background its name claims.
+ *   cannot see without full cross-file component-tree analysis. The scan skips these
+ *   compositions. `palette.test.ts` verifies each composite against the background its name
+ *   claims (`OnCanvas`, `OnSurface`, `OnSurfaceMuted`).
  * - `checkboxAccent` sets a checkbox's `accent-color`, not text color — WCAG contrast math for
  *   text doesn't apply to it, so it's excluded from the text-composite set entirely.
  * - `disclosureButtonText`'s resting state deliberately reuses `TEXT_DISABLED`'s WCAG-exempt
@@ -368,21 +367,11 @@ function findOffenders(file: string, findings: readonly Finding[]): Offender[] {
 }
 
 const offenders: Offender[] = [];
-const unresolved: { file: string; line: number; textIdentifier: string }[] = [];
 
 for (const file of componentFiles) {
   const relativePath = file.slice(WEB_SRC_ROOT.length + 1);
   const source = readFileSync(file, "utf8");
   const findings = scanFile(file, source);
-  for (const finding of findings) {
-    if (finding.bgIdentifiers.length === 0) {
-      unresolved.push({
-        file: relativePath,
-        line: finding.line,
-        textIdentifier: finding.textIdentifier,
-      });
-    }
-  }
   offenders.push(...findOffenders(relativePath, findings));
 }
 

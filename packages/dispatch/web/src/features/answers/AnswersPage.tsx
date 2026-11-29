@@ -218,12 +218,13 @@ export function AnswersPage(): ReactNode {
   const openChange = (askId: string) => {
     // The thread read can outlast the press. Give its form the focus once, unless the reader
     // has moved it elsewhere in the meantime.
-    let from: Element | null = document.activeElement ?? document.body;
+    const from = document.activeElement;
+    let taken = false;
     setChanging({
       askId,
       takeFocus: () => {
-        const take = from !== null && (focusOnDocument() || document.activeElement === from);
-        from = null;
+        const take = !taken && (focusOnDocument() || document.activeElement === from);
+        taken = true;
         return take;
       },
     });

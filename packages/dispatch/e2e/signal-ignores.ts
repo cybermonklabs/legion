@@ -46,10 +46,10 @@ export function ignoredAtStart(signal: NodeJS.Signals): boolean | undefined {
 }
 
 /** The harness arms a stop listener for `signal` if the startup mask says it was not ignored.
- *  If the mask cannot be read, the harness keeps its old SIGINT and SIGTERM listeners.
- *  It does not add a SIGHUP listener that could override an ignore inherited from `nohup`.
- *  It does not add a SIGQUIT listener that could override an ignore inherited from a
- *  non-interactive shell's `&` job. */
+ *  If the mask cannot be read, the harness arms SIGINT and SIGTERM, as it did before reading
+ *  the mask. A non-interactive shell's `&` job starts with SIGINT and SIGQUIT ignored.
+ *  The fallback arms no SIGQUIT listener, which could override that job's inherited ignore.
+ *  It arms no SIGHUP listener, which could override an ignore inherited from `nohup`. */
 export function armsStopListener(signal: NodeJS.Signals): boolean {
   const ignoredThen = ignoredAtStart(signal);
   if (ignoredThen === undefined) return signal === "SIGINT" || signal === "SIGTERM";

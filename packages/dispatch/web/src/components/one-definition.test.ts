@@ -67,7 +67,7 @@ const SHARED_MARKS: readonly Mark[] = [
 ];
 
 const HAND_JOINED_QUERY: Mark = {
-  what: "writes a query parameter by hand — use `URLSearchParams` and `lib/page-address.ts`'s `addressPath`, or `URL`",
+  what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
   // A separator follows a path literal, a template interpolation (possibly with a path
   // suffix), or `+` opening a string. It can also start a query-only template. An interpolation
   // can supply the parameter name or the separator itself.
@@ -94,6 +94,14 @@ const API_QUERY_EXCEPTIONS = [
   },
 ] as const;
 
+/** The line, counted from 1, where each match starts in the stripped source. */
+function matchingLines(code: string, pattern: RegExp): number[] {
+  return Array.from(
+    code.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)),
+    ({ index }) => code.slice(0, index).split("\n").length
+  );
+}
+
 function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
   const refused: string[] = [];
   for (const { file, text, reason } of API_QUERY_EXCEPTIONS) {
@@ -105,12 +113,12 @@ function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
     // Exempt one occurrence without shifting the lines for any remaining matches.
     code = code.replace(text, text.replace(/[^\n]/g, " "));
   }
-  const pattern = new RegExp(HAND_JOINED_QUERY.pattern.source, "g");
-  for (const { index } of code.matchAll(pattern)) {
-    const line = code.slice(0, index).split("\n").length;
-    refused.push(`${relativePath}:${line} ${HAND_JOINED_QUERY.what}`);
-  }
-  return refused;
+  return [
+    ...refused,
+    ...matchingLines(code, HAND_JOINED_QUERY.pattern).map(
+      (line) => `${relativePath}:${line} ${HAND_JOINED_QUERY.what}`
+    ),
+  ];
 }
 
 /** The feature directories whose whole address is `lib/page-address.ts`'s: the pages this change
@@ -353,12 +361,7 @@ function codeRefusals(relativePath: string, code: string): string[] {
     ? [...SHARED_MARKS, ...ADDRESS_MARKS]
     : SHARED_MARKS;
   const found = marks
-    .flatMap(({ pattern, what }) =>
-      Array.from(code.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)), (match) => ({
-        line: code.slice(0, match.index).split("\n").length,
-        what,
-      }))
-    )
+    .flatMap(({ pattern, what }) => matchingLines(code, pattern).map((line) => ({ line, what })))
     .sort((left, right) => left.line - right.line)
     .map(({ line, what }) => `${relativePath}:${line} ${what}`);
   return [...found, ...tableImportRefusals(relativePath, code)];

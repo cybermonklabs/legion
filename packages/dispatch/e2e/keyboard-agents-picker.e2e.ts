@@ -12,8 +12,9 @@ import {
 import { createAgentMessage, createMessage, listComments, patchIssue } from "./api";
 import { openFromSidebar } from "./editor";
 import {
-  distinctKeys,
+  answerTo,
   dropFirstAnswer,
+  firstWritePerKey,
   type KeyedWrite,
   keyedWrite,
   runClockUntil,
@@ -855,10 +856,7 @@ test.describe("agents page", () => {
       // Typed, not filled: the composer tracks its mention and delivery as the keys arrive, and
       // a `fill` of the same text sends neither (measured).
       const send = async (text: string, path: string) => {
-        const answered = page.waitForResponse(
-          (response) =>
-            response.request().method() === "POST" && new URL(response.url()).pathname === path
-        );
+        const answered = answerTo(page, "POST", path);
         await field.click();
         await page.keyboard.press("End");
         await page.keyboard.type(text);
@@ -891,10 +889,10 @@ test.describe("agents page", () => {
       await expect(field).toHaveValue("");
 
       // Every send is keyed, each under a key of its own.
-      const keys = distinctKeys(sends);
-      expect(sends.length).toBeGreaterThan(keys.length);
+      const firstSends = firstWritePerKey(sends);
+      expect(sends.length).toBeGreaterThan(firstSends.length);
       const key = expect.any(String);
-      expect(keys.map((key) => sends.find((send) => send.key === key))).toEqual([
+      expect(firstSends).toEqual([
         {
           input: { body: `${plannerMention} first`, delivery: "aside" },
           key,

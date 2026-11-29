@@ -26,9 +26,9 @@ import {
   session,
 } from "./keyboard-inbox";
 import {
+  answerTo,
   distinctKeys,
   dropFirstAnswer,
-  putAnswer,
   runClockUntil,
   watchStoredPuts,
 } from "./keyed-writes";
@@ -51,9 +51,6 @@ function snoozeRequest(page: Page, askId: string) {
       new URL(request.url()).pathname === `/api/v1/me/asks/${askId}/snooze`
   );
 }
-
-// The count includes a write to any ask the reader did not pick.
-const snoozePaths = /^\/api\/v1\/me\/asks\/[^/]+\/snooze$/;
 
 // The rows below are keyboard work on the Inbox list: marks, bulk snoozes, the refusals they
 // come back with, and where the focus lands after each. None of them reads a width, a box or a
@@ -488,7 +485,8 @@ test.describe("inbox selection", () => {
       const bar = page.getByRole("group", { name: "Selected rows" });
       const path = `/api/v1/me/asks/${live.id}/snooze`;
       const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
-      const writes = await watchStoredPuts(page, snoozePaths);
+      // Count writes to any ask, including one the reader did not pick.
+      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
 
       await markFromKeyboard(page, 2);
       await expect(bar).toContainText("2 selected");
@@ -506,7 +504,7 @@ test.describe("inbox selection", () => {
       // own picker with it, so focus is back on the page and `h` is the bar's.
       await page.mouse.move(0, 0);
       await page.keyboard.press("h");
-      const retry = putAnswer(page, path);
+      const retry = answerTo(page, "PUT", path);
       await bar.getByRole("combobox", { name: "Snooze selected asks" }).selectOption("next-week");
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);
@@ -539,7 +537,7 @@ test.describe("inbox selection", () => {
         await held.promise;
         return route.fallback();
       });
-      const writes = await watchStoredPuts(page, snoozePaths);
+      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
 
       await markFromKeyboard(page, 2);
       const bar = page.getByRole("group", { name: "Selected rows" });
@@ -559,7 +557,7 @@ test.describe("inbox selection", () => {
       await page.keyboard.press("ArrowDown");
       expect(distinctKeys(writes)).toHaveLength(2);
 
-      const retry = putAnswer(page, path);
+      const retry = answerTo(page, "PUT", path);
       held.resolve();
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);

@@ -1,5 +1,6 @@
 import { createComment, createIssue, createMessage, createProject, putIssueState } from "./api";
 import { holdFirstRequest } from "./editor";
+import { focusLabel } from "./focus";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -230,13 +231,7 @@ test("Load older keeps the focus while the older Activity rows are read", async 
 
   const read = await held;
   await expect(older).toHaveText("Loading…");
-  await expect
-    .poll(() =>
-      older.evaluate((button) =>
-        document.activeElement === button ? "Load older" : document.activeElement?.tagName
-      )
-    )
-    .toBe("Load older");
+  await expect.poll(() => focusLabel(older, "Load older")).toBe("Load older");
   await expect(older).toHaveAttribute("aria-disabled", "true");
   await read.continue();
   await expect(created).toBeVisible();
