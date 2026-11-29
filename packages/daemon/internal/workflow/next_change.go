@@ -74,7 +74,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if check != nil && check.Open() {
-		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun); err != nil {
+		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, ""); err != nil {
 			return err
 		}
 	}
@@ -492,8 +492,9 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (changeMerged), at GitHub's merged_at where the snapshot holds it and at now otherwise, and
 // whether the merger's completion of the generation that merged is still owed
 // (Issue.MergerCompletionOwed): the merger was started on its step (an entry's task stands on its
-// phases row) and its completion has not landed. Both entries into verifying from a merge take
-// it, the table's (enterVerifying) and a lingering tree's (closeMerged).
+// phases row) and its completion has not landed, and with the check an earlier run of the issue
+// left open closed, replaced by this merge (closeEarlierCheck). Both entries into verifying from a
+// merge take it, the table's (enterVerifying) and a lingering tree's (closeMerged).
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, now time.Time) (record.Issue, *record.WaitChangeEnd, error) {
 	at := issue.Merge.MergedAt
 	if at.IsZero() {
@@ -501,6 +502,9 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	issue, ended, err := e.changeMerged(ctx, tx, issue, pr, at)
 	if err != nil {
+		return issue, nil, err
+	}
+	if err := e.closeEarlierCheck(ctx, tx, issue); err != nil {
 		return issue, nil, err
 	}
 	merger, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleMerger)
@@ -725,11 +729,27 @@ func withChangeReasons(reason string, carried []record.Defect) string {
 }
 
 // firstStartAt is where the working copy of issue's first start of a next change starts
-// (record.StartAt): the issue's branch, legion/<KEY>, and the base its last pull request merged
-// into, or its recorded default branch where the snapshot names none. Only the gate's opening of a
-// generation that is a next change (record.OnNextChange) names one; every other move names none.
+// (nextChangeStartAt). Only the gate's opening of a generation that is a next change names one;
+// every other move names none. A start that replaces that first start in the outbox before it runs
+// carries it too (record.Store.EnqueueStart), and so do the two starts that hand the role that
+// first entry again where its claim was never given it, which name it of their own (owedStartAt):
+// the held phase's retry (restart) and the send of an owed entry (sendOwedEntry).
 func firstStartAt(trigger TriggerKind, issue record.Issue) *record.StartAt {
-	if trigger != TriggerGateOpened || !record.OnNextChange(issue) {
+	if trigger != TriggerGateOpened {
+		return nil
+	}
+	return nextChangeStartAt(issue)
+}
+
+// nextChangeStartAt is where the working copy of a start of issue's next change starts
+// (record.StartAt): the issue's branch, legion/<KEY>, and the base its last pull request merged
+// into, or its recorded default branch where the snapshot names none. It is nil where the issue
+// stands on no next change (record.OnNextChange) or knows no base, since the shim fetches both
+// before it moves the working copy (workspace.StartAtBranch). Both rules that name a place read
+// it here, so they name the same one: the change's first start (firstStartAt) and a start that
+// hands the role that first entry again (owedStartAt).
+func nextChangeStartAt(issue record.Issue) *record.StartAt {
+	if !record.OnNextChange(issue) {
 		return nil
 	}
 	base := issue.Merge.Base
@@ -740,4 +760,69 @@ func firstStartAt(trigger TriggerKind, issue record.Issue) *record.StartAt {
 		return nil
 	}
 	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base}
+}
+
+// owedStartAt is where the working copy of a start that hands role the entry its phases row, row,
+// already names starts: the place the next change's first start names (nextChangeStartAt) where
+// that entry is still the first worker entry of issue's next change and role's claim was never
+// given it, and nil otherwise. The two starts that hand a role an entry its row already names read
+// it: the held phase's retry (restart), which reads row before it writes its own given task on it,
+// and the send of an owed entry (sendOwedEntry). Either can be the change's first start to run,
+// because the first start can leave the outbox without reaching its claim and leave no row a later
+// start could take its place over from (record.Store.EnqueueStart): an operator's `legion claims
+// stop` of the worker while that start waits for a slot, and the admission pass that then ends the
+// start because the stop outlived it (admit's stopOutlivedStart), before the operator's `legion
+// claims retry`. A start that names no place starts the worker on whatever working copy it holds,
+// the generation that merged, and nothing else moves it to the branch the merge moved.
+//
+// Its terms, each a fact of the record:
+//   - The issue stands on a next change and knows a base, as the first start's place asks
+//     (nextChangeStartAt): no other generation has a branch the merge moved to start at.
+//   - row's given task is of the entry it stands on in the issue's generation
+//     (record.PhaseRow.Given), which the change's first start wrote beside the entry it raised
+//     (enter), and no other worker's row of the issue holds a given task of that generation. The
+//     change's start emptied every row's given task with the rest of the generation it cleared and
+//     kept each row's entry (record.Store.ClearChangeGeneration), so at the change's first worker
+//     entry the row of that start alone holds one, and once the change hands another worker its
+//     task, that worker's row holds one too. The architect's row is passed over, since it is no
+//     worker's: the given task is written for phase workers alone (record.GivenTask).
+//   - role's claim was never given that entry (GivenEntry below row's entry), read from the claim
+//     the start reaches, which reads as given nothing where the store holds none. A claim that was
+//     given the entry ran the start that names the place, so its working copy stands there.
+//
+// A start that names the place where it was not needed is safe: the shim changes nothing where the
+// working copy already stands on the branch's commit, and elsewhere starts a new working copy on
+// that commit and keeps the old one as it was (workspace.StartAtBranch, steps 3 and 4). The rows
+// and the claim are read only once the issue's record and row say the entry may be the change's
+// first, so a start of any other generation reads nothing more.
+func (e *Engine) owedStartAt(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, row record.PhaseRow) (*record.StartAt, error) {
+	at := nextChangeStartAt(issue)
+	if at == nil || row.Given.Entry != row.Entry || row.Given.Generation != issue.Generation {
+		return nil, nil
+	}
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range rows {
+		if other.Role != role && other.Role != claim.RoleArchitect && other.Given.Generation == issue.Generation {
+			return nil, nil
+		}
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return nil, err
+	}
+	token, err := claim.NewToken(project, issue.Key, role)
+	if err != nil {
+		return nil, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
+	if err != nil {
+		return nil, err
+	}
+	if GivenEntry(run) >= row.Entry {
+		return nil, nil
+	}
+	return at, nil
 }

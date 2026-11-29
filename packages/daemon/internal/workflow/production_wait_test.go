@@ -75,7 +75,7 @@ func (r *waitRig) report(issue string, look int, verdict, summary string, wake *
 		r.t.Fatalf("the look's task names look %d of the check opened %s, want look %d of the check opened %s", named.CheckLook, named.CheckOpenedAt,
 			look, r.check(issue).OpenedAt)
 	}
-	return r.fact(intake.CheckReport{Issue: issue, Look: look, Verdict: verdict, Summary: summary, WakeAt: wake})
+	return r.fact(intake.CheckReport{Issue: issue, Look: look, OpenedAt: named.CheckOpenedAt, Verdict: verdict, Summary: summary, WakeAt: wake})
 }
 
 // lastLook comes to the check's bound and starts its last look. A look still open first ends at

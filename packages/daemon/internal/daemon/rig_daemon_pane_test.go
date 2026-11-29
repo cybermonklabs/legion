@@ -179,7 +179,7 @@ func (r *rigRuntime) LaunchBound() time.Duration {
 	return max(r.first.LaunchBound(), r.second.LaunchBound())
 }
 
-func (r *rigRuntime) PodDrift(ctx context.Context, k runtime.Known) ([]string, error) {
+func (r *rigRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	return r.holder(k.Claim).PodDrift(ctx, k)
 }
 
