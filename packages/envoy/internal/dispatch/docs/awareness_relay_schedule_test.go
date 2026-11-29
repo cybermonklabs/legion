@@ -45,6 +45,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -206,6 +207,9 @@ func (p *relayProcess) holdsRoomForReaders(room string) bool { return room == sc
 func (p *relayProcess) coalesceAwareness(flush func()) { p.flushes = append(p.flushes, flush) }
 
 func (p *relayProcess) awarenessWindows() awarenessWindows { return p.windows }
+
+// log is the default logger at each line, as a service given no logger writes (logTo).
+func (p *relayProcess) log() *slog.Logger { return logTo(nil) }
 
 // countAwarenessChange counts nothing: a schedule runs no test hooks.
 func (p *relayProcess) countAwarenessChange(string, uint64, awarenessChange) {}
@@ -606,7 +610,7 @@ func (s *relaySchedule) begin(op relayOp) {
 		s.note(action)
 	case opPurge:
 		s.start(action, nil, func() {
-			reclaimAwarenessSlots(scheduleRoom, process.aw)
+			reclaimAwarenessSlots(nil, scheduleRoom, process.aw)
 		})
 	case opFlush:
 		if len(process.flushes) == 0 {

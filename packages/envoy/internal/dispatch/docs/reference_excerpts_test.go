@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"sync"
@@ -242,12 +243,28 @@ func backoffAttempts(t *testing.T, database *store.Store, document string) (vers
 // database's own when nil).
 func newExcerptService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
 	t.Helper()
-	return newExcerptServiceOn(t, database, persistence, nil)
+	return newExcerptServiceTo(t, database, persistence, nil)
 }
 
+// newExcerptServiceTo is newExcerptService writing its lines to logger (Deps.Logger), its loop's
+// lease lines among them; nil writes them where the default logger points as each is written.
+func newExcerptServiceTo(t *testing.T, database *store.Store, persistence VersionedStore, logger *slog.Logger) *Service {
+	t.Helper()
+	return newExcerptServiceWith(t, Deps{Store: database, Persistence: persistence, Logger: logger})
+}
+
+// newExcerptServiceOn is newExcerptService on serviceClock (Deps.Clock).
 func newExcerptServiceOn(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: serviceClock})
+	return newExcerptServiceWith(t, Deps{Store: database, Persistence: persistence, Clock: serviceClock})
+}
+
+// newExcerptServiceWith builds the excerpt tests' service from deps, with the events, origins and
+// an hour's settle delay every one of them takes, and shuts it down through the shared wait.
+func newExcerptServiceWith(t *testing.T, deps Deps) *Service {
+	t.Helper()
+	deps.Events, deps.Origins, deps.Settle = events.NewBroker(), testOrigins, time.Hour
+	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
