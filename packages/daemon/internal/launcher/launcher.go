@@ -658,8 +658,8 @@ type request struct {
 }
 
 // child is the generation this role is running: in the controller's pod the shim itself, in an
-// issue pod the role-init that is the shim's own namespaces' init, with the pipe it reports the
-// shim's wait status on.
+// issue pod the role-init that is the first process of the shim's own namespaces, with the pipe it
+// reports the shim's wait status on.
 type child struct {
 	generation uint64
 	pid        int
@@ -683,7 +683,39 @@ type child struct {
 	// stopBy is when the stop under way, if any, gives up on the child: the end of its grace
 	// (endGeneration), which bounds the keeper's last save. Guarded by manager.mu.
 	stopBy time.Time
+	// user is, in a microVM pod's container, role-init's user namespace, opened just after it
+	// started (manager.start), which every process of the role runs in or under and none can
+	// leave: the launcher's sweep finds the role's processes by it (sweep). Held open, the
+	// namespace outlives every process of the role, so no namespace made later takes its number
+	// while the generation lasts. It is nil in any other pod, where the launcher could not open
+	// it, and once wait has swept the role and let it go (release). userMu guards it: a sweep
+	// holds the lock for its whole run, so the release never closes the descriptor under one.
+	user   *os.File
+	userMu sync.Mutex
 	done   chan struct{}
+}
+
+// sweep kills every process of the generation's role in a microVM pod's container, role-init
+// included (sweepUserNamespace), and answers once none is left. It does nothing where the child
+// holds no user namespace.
+func (c *child) sweep() error {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+	if c.user == nil {
+		return nil
+	}
+	return sweepUserNamespace(c.user)
+}
+
+// release lets go of the role's user namespace once nothing of the generation needs it: after
+// wait's sweep, the last.
+func (c *child) release() {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+	if c.user != nil {
+		_ = c.user.Close()
+		c.user = nil
+	}
 }
 
 // manager serves one role: its own daemon connection, its own launcher id, its own token and
@@ -994,6 +1026,20 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	// A microVM role's processes are found at its end by role-init's user namespace (child.user),
+	// opened at once: role-init cannot have left it, and before this lock is let go the reaper
+	// cannot have reaped role-init, so the number still names it even if it has already exited.
+	// A namespace that cannot be held leaves the role without that sweep: it is said, and
+	// role-init's own end, which kills every process of the role, and the kill of role-init at the
+	// end of a stop's grace are what is left.
+	if m.namespaced && m.cfg.MicroVM {
+		user, err := os.Open("/proc/" + strconv.Itoa(active.pid) + "/ns/user")
+		if err != nil {
+			m.logf("launcher: generation %d of role %s: hold role-init's user namespace, which the launcher ends the role's processes by: %v", command.Generation, m.role, err)
+		} else {
+			active.user = user
+		}
+	}
 	m.child = active
 	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
 	m.requests[command.ID] = request{body: body, result: result}
@@ -1068,15 +1114,25 @@ func reapingShim(argv []string) []string {
 // the process and its output copies are done, the last line the generation left unfinished is
 // written out, so it is neither lost nor joined to the next generation's first.
 //
-// The generation's session database proxy is closed only once its process is gone, so the child is
-// served through the whole of its stop grace however the stop arrives, the daemon's stop or the
-// container's own SIGTERM; and after every process of the generation has ended (its PID namespace's
-// init gone in an issue pod, cleanExitedGeneration in the controller's PID 1), and so every
-// connection they held. A Claude Code child's keeper makes its last save between the two
-// (claudeKeeper.finish), until the stop's grace less the proxy's drain is over, so that save and
-// the keeper's own connection are done before the proxy closes. Close is bounded by sessionDrain
-// however many holders remain: off PID 1 cleanExitedGeneration returns at once and a socket holder
-// outside the child's process group outlives it, and Close closes that holder's connection once
+// In a microVM pod's container no PID namespace ends the role with role-init, and whatever ended
+// role-init — its own end, the launcher's sweep at the end of a stop's grace, the guest kernel's
+// out-of-memory kill, a role process's kill, a crash — the role's processes are swept before the
+// exit is reported (child.sweep): every process of role-init's user namespace and those nested
+// under it is killed, and the descriptor that held that namespace is let go only then. cmd.Wait
+// waits at most roleNamespaceDrain for the generation's output once role-init has exited
+// (newRoleProcess), since a process of the role that outlived role-init holds its pipes until the
+// sweep that follows.
+//
+// The generation's session database proxy is closed only once its process is gone, so the child
+// is served through the whole of its stop grace however the stop arrives, the daemon's stop or the
+// container's own SIGTERM; and after every process of the generation has ended (its PID
+// namespace's init gone in a gVisor issue pod, the sweep in a microVM one, cleanExitedGeneration
+// in the controller's PID 1), and so every connection they held. A Claude Code child's keeper
+// makes its last save between the two (claudeKeeper.finish), until the stop's grace less the
+// proxy's drain is over, so that save and the keeper's own connection are done before the proxy
+// closes. Close is bounded by sessionDrain however many holders remain: off PID 1
+// cleanExitedGeneration returns at once and a socket holder outside the child's process group
+// outlives it, and Close closes that holder's connection once
 // the drain is over rather than wait on it. It is closed before the generation's directory goes, so
 // nothing is left listening over a socket that has been removed, and between generations nothing is
 // bound at all. active.done is closed last, so endGeneration, and with it Run's stopActive, returns
@@ -1098,6 +1154,11 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	}
 	if !m.namespaced {
 		m.cleanExitedGeneration()
+	} else if m.cfg.MicroVM {
+		if err := active.sweep(); err != nil {
+			m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, err)
+		}
+		active.release()
 	}
 	exit := exitOf(cmd.ProcessState, active.generation)
 	switch {

@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -597,25 +598,36 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 }
 
 // runRoleShim runs the generation's shim as this init's own child, in a nested user namespace as
-// the image's unprivileged user with no capability outside it. In a gVisor pod role-init stays the
-// role's PID 1: it reaps the orphans the role leaves behind, reports the shim's own wait status,
-// and ends the namespace with its own exit. A microVM pod's role-init runs in the container's PID
-// namespace, where no namespace of the role's ends with it; it is the child subreaper of the
-// role's processes instead (roleInit), so the orphans the role leaves come to it all the same, and
-// it reports the shim's own wait status. What follows of the stop describes a gVisor pod's
-// role-init, the init of its PID namespace. A generation ends down one of two paths, and on either
-// of them every process of the role is asked to leave before anything is killed.
+// the image's unprivileged user with no capability outside it. role-init reaps the orphans the
+// role leaves behind and reports the shim's own wait status. In a gVisor pod it stays the role's
+// PID 1, and the role's processes are every process of its PID namespace. A microVM pod's
+// role-init runs in the container's PID namespace, where no namespace of the role's ends with it;
+// it is the child subreaper of the role's processes instead (roleInit), so the orphans the role
+// leaves come to it all the same, and the role's processes are its descendants by parent chain in
+// the container's /proc (roleDescendants), which no process of the role can leave. A generation
+// ends down one of two paths, and on either of them every process of the role is asked to leave
+// before anything is killed.
 //
 // On the launcher's stop (stop's end, held since role-init began) role-init forwards it to every
-// process of the role as SIGTERM, once, and the shim has the launcher's stop grace to end; the
-// launcher's SIGKILL of role-init at the end of that grace ends the namespace with it, without
-// asking, and is the only other signal the launcher sends.
+// process of the role as SIGTERM, once, and the shim has the launcher's stop grace to end. In a
+// gVisor pod the launcher's SIGKILL of role-init at the end of that grace ends the namespace with
+// it, without asking, and is the only other signal the launcher sends; in a microVM pod the
+// launcher's sweep at the end of the grace kills role-init and every process of the role's user
+// namespace instead (endGeneration).
 //
 // A shim that exits on its own is the other path, and there is no stop and no grace on it: role-
 // init sends that SIGTERM itself once it has reported the shim's status, and waits up to
-// roleNamespaceDrain for the role's processes to go before the SIGKILL below ends the namespace.
+// roleNamespaceDrain for the role's processes to go before the SIGKILL below ends them.
 // Without it a git or a jj the role left running would be killed outright and leave its lock in
 // the issue's shared clone, which stops every jj command of every role of the pod.
+//
+// On either path role-init then kills what is left. In a gVisor pod one kill(-1) does it and the
+// kernel ends the PID namespace with its init. A microVM pod's role-init has no namespace to end:
+// it sends SIGKILL to every descendant and reaps, until it has none, and only then returns
+// (killDescendants). Every signal a microVM role-init sends goes through a pidfd opened on its
+// process, sent only once a fresh reading of the process's parent chain, made after the open,
+// still reaches role-init (signalDescendant): a number the kernel handed to another process since
+// the listing is never signalled, and no other role's process or the launcher's ever is.
 //
 // The shim runs in role-init's own process group, not one of its own. Oh My Pi and every process
 // it starts without a group of its own are in the shim's group, and an orphan they leave (a `cmd
@@ -630,21 +642,22 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 // In role-init's group every such orphan is reaped by a parent in its own group, which takes
 // nothing from the count, and the group's one member with a parent outside it is role-init
 // itself, whose parent is the launcher: the group cannot read as orphaned while role-init lives.
-// Nothing here signals the shim's group: role-init, as its namespace's PID 1, signals every
-// process of the role with kill(-1) (signalGeneration), and the launcher signals role-init alone
-// (signalChild). A process of the role can signal the group itself, and role-init is in it: with
-// kill(0), or with the group's number, which is 1 in the role's PID namespace, role-init's own
-// pid, so `kill -- -<pgid>` there is kill(-1), which reaches every process of the role but
-// role-init. What a signal to the group does to role-init: SIGTERM and SIGINT start its stop, as
-// the launcher's stop does, SIGTERM to the whole role and no drain after the shim's exit; SIGCHLD
-// asks for a reap; each other signal the Go runtime ends a process on when it is sent
-// (roleInitDropped, SIGHUP and SIGQUIT among them) role-init catches and drops, so it ends only
-// the processes that take it as theirs, and role-init reports the shim's status and drains the
-// role as it does for any shim that exits on its own (`legion worker-shim` takes SIGHUP as its
-// stop). It catches them rather than ignoring them: an ignored signal stays ignored across exec,
-// in the shim and in Oh My Pi, and a caught one goes back to its default there. Every other
-// signal the Go runtime takes no action on. Oh My Pi sends no signal to its own group in its
-// normal run (its embedded shell refuses kill 0).
+// Nothing here signals the shim's group: role-init signals every process of the role, with kill(-1)
+// as a gVisor pod's PID 1 (signalGeneration) and through pidfds as a microVM pod's
+// (signalDescendants), and the launcher signals role-init alone (signalChild). A process of the
+// role can signal the group itself, and role-init is in it: with kill(0), or with the group's
+// number, which in a gVisor pod is 1 in the role's PID namespace, role-init's own pid, so `kill --
+// -<pgid>` there is kill(-1), which reaches every process of the role but role-init, and which in
+// a microVM pod is role-init's own pid in the container's. What a signal to the group does to
+// role-init: SIGTERM and SIGINT start its stop, as the launcher's stop does, SIGTERM to the whole
+// role and no drain after the shim's exit; SIGCHLD asks for a reap; each other signal the Go
+// runtime ends a process on when it is sent (roleInitDropped, SIGHUP and SIGQUIT among them)
+// role-init catches and drops, so it ends only the processes that take it as theirs, and
+// role-init reports the shim's status and drains the role as it does for any shim that exits on
+// its own (`legion worker-shim` takes SIGHUP as its stop). It catches them rather than ignoring
+// them: an ignored signal stays ignored across exec, in the shim and in Oh My Pi, and a caught
+// one goes back to its default there. Every other signal the Go runtime takes no action on. Oh My
+// Pi sends no signal to its own group in its normal run (its embedded shell refuses kill 0).
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
@@ -661,6 +674,22 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("role-init: start the role's shim: %w", err)
 	}
+	// What the role's processes are, by sandbox: every process of a gVisor role's PID namespace,
+	// whose PID 1 this is, and a microVM role-init's descendants (roleDescendants). A reap leaves
+	// each process of skip, the shim while its own wait reads it, to that wait.
+	self := os.Getpid()
+	terminate := func() error {
+		if cfg.MicroVM {
+			return signalDescendants(self, syscall.SIGTERM)
+		}
+		return signalGeneration(cmd.Process.Pid, syscall.SIGTERM)
+	}
+	reap := func(skip ...int) (bool, error) {
+		if cfg.MicroVM {
+			return reapDescendants(self, skip...)
+		}
+		return reapNamespace(skip...)
+	}
 	ended := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ended) }()
 	stopped := stop.Done()
@@ -670,34 +699,34 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		case <-ended:
 			running = false
 		case <-exits:
-			if _, err := reapNamespace(cmd.Process.Pid); err != nil {
+			if _, err := reap(cmd.Process.Pid); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
 			}
 		case sig := <-dropped:
 			roleLogf(cfg, "role-init: dropped a signal sent to the role's process group (%v): it ends only the processes of the role that take it", sig)
 		case <-stopped:
-			// Every process of the role, a detached one included: this is its PID 1. The stop is
-			// forwarded once: the channel goes to nil so this arm, ready for good once the stop's
-			// end is closed, stops being chosen, and stopArrived is what the drain below reads.
+			// Every process of the role, a detached one included. The stop is forwarded once: the
+			// channel goes to nil so this arm, ready for good once the stop's end is closed, stops
+			// being chosen, and stopArrived is what the drain below reads.
 			stopped, stopArrived = nil, true
-			if err := signalGeneration(cmd.Process.Pid, syscall.SIGTERM); err != nil {
+			if err := terminate(); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
 			}
 		}
 	}
 	reportStatus(cfg, cmd.ProcessState)
-	// The role's processes are asked to leave before the kill below takes the namespace: a git or
-	// a jj the shim left running, killed outright, leaves its lock behind in the issue's shared
-	// clone. Where the launcher's stop arrived its SIGTERM is that signal, sent once and already
+	// The role's processes are asked to leave before the kill below takes them: a git or a jj the
+	// shim left running, killed outright, leaves its lock behind in the issue's shared clone.
+	// Where the launcher's stop arrived its SIGTERM is that signal, sent once and already
 	// answered through the stop grace, so this path is the one where no stop came, and no role of
 	// a container's stop pays this wait twice. A stop that arrives during the wait does not cut
 	// it short: every process it waits for has this init's SIGTERM in hand, and ending the wait
 	// there would send the SIGKILL below to a git a few milliseconds after it was asked to leave,
 	// which is the one thing this wait exists to prevent. It holds the container's stop up by
 	// nothing worth having: roleNamespaceDrain is two seconds, inside the shortest stop grace the
-	// daemon allows, and the wait ends the moment the namespace is empty.
+	// daemon allows, and the wait ends the moment the role has no process left.
 	if !stopArrived {
-		if err := signalGeneration(cmd.Process.Pid, syscall.SIGTERM); err != nil {
+		if err := terminate(); err != nil {
 			roleLogf(cfg, "role-init: %v", err)
 		}
 		// Each pass reaps as it counts, so the zombies this init adopts as the role's processes
@@ -708,7 +737,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		began := time.Now()
 		drained := began.Add(roleDrainBound)
 		for draining := true; draining; {
-			remaining, err := reapNamespace()
+			remaining, err := reap()
 			switch {
 			case err != nil:
 				roleLogf(cfg, "role-init: %v", err)
@@ -725,9 +754,299 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		}
 		ticks.Stop()
 	}
-	// Nothing of the role outlives its report. The kernel ends a PID namespace with its init, and
-	// this kill makes that certain before the launcher admits the role's next generation.
+	// Nothing of the role outlives its report.
+	if cfg.MicroVM {
+		killDescendants(cfg, self)
+		return nil
+	}
+	// The kernel ends a PID namespace with its init, and this kill makes that certain before the
+	// launcher admits the role's next generation.
 	_ = syscall.Kill(-1, syscall.SIGKILL)
+	return nil
+}
+
+// descendant is one process of a microVM role-init's subtree as one listing of /proc read it: its
+// pid, its parent's, and whether it is live, which a zombie (state Z, or X as it goes) is not.
+type descendant struct {
+	pid, parent int
+	live        bool
+}
+
+// roleDescendants is every process of the container's /proc whose parent chain reaches self, a
+// microVM role-init: the role's processes while role-init lives, since as their child subreaper it
+// is handed every orphan of theirs and none can leave its subtree (roleInit). It is one listing,
+// each process's stat read once (statStateParentAndGroup), and a process whose stat cannot be
+// read, gone between the listing and the read, is in no answer. A chain is followed for at most as
+// many steps as the listing holds processes, so no reading of a parent in between can make it
+// loop.
+func roleDescendants(self int) ([]descendant, error) {
+	pids, err := procPIDs("/proc")
+	if err != nil {
+		return nil, fmt.Errorf("list the role's processes: %w", err)
+	}
+	read := make(map[int]descendant, len(pids))
+	for _, pid := range pids {
+		if state, ppid, _, ok := statStateParentAndGroup("/proc", pid); ok {
+			read[pid] = descendant{pid: pid, parent: ppid, live: state != "Z" && state != "X"}
+		}
+	}
+	var found []descendant
+	for _, process := range read {
+		at := process.parent
+		for steps := 0; at > 1 && at != self && steps < len(read); steps++ {
+			at = read[at].parent
+		}
+		if at == self && process.pid != self {
+			found = append(found, process)
+		}
+	}
+	return found, nil
+}
+
+// descends reads pid's parent chain afresh, a stat at a time, and reports whether it reaches
+// ancestor within steps: the check signalDescendant makes once it holds a pidfd on pid.
+func descends(pid, ancestor, steps int) bool {
+	for at := pid; steps > 0; steps-- {
+		_, ppid, _, ok := statStateParentAndGroup("/proc", at)
+		switch {
+		case !ok:
+			return false
+		case ppid == ancestor:
+			return true
+		case ppid <= 1:
+			return false
+		}
+		at = ppid
+	}
+	return false
+}
+
+// signalDescendant sends sig to pid, a descendant of self's in an earlier listing of steps
+// processes, through a pidfd opened on it, and only once a fresh reading of its parent chain made
+// after the open still reaches self. The pidfd names the process that held the number at the open
+// and no other, so what the reading finds is that process, or a process that has taken the number
+// since that one exited, which the signal through the pidfd then cannot reach: a number the
+// kernel handed to a process outside the role since the listing is never signalled. A process
+// gone before the open, or before the signal, is passed over.
+func signalDescendant(self, pid, steps int, sig syscall.Signal) error {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open role process %d: %w", pid, err)
+	}
+	defer unix.Close(fd)
+	if !descends(pid, self, steps) {
+		return nil
+	}
+	if err := unix.PidfdSendSignal(fd, sig, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("signal role process %d: %w", pid, err)
+	}
+	return nil
+}
+
+// signalDescendants sends sig to every live descendant of self's, a microVM role-init, once, each
+// through its own pidfd (signalDescendant). Every process is tried: the first failure is answered
+// once the rest have had their signal.
+func signalDescendants(self int, sig syscall.Signal) error {
+	listed, err := roleDescendants(self)
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, process := range listed {
+		if !process.live {
+			continue
+		}
+		if err := signalDescendant(self, process.pid, len(listed)+1, sig); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// reapDescendants is a microVM role-init's reap pass: it reaps each exited child of self's but
+// skip's, the shim while its own wait reads it, and answers whether a live descendant is left,
+// from one listing (roleDescendants). Each child is reaped by its own pid, so the shim's exit is
+// never taken from its wait, and no clone that sends no SIGCHLD is ever reaped (reapListed).
+func reapDescendants(self int, skip ...int) (bool, error) {
+	listed, err := roleDescendants(self)
+	if err != nil {
+		return false, err
+	}
+	remaining := false
+	for _, process := range listed {
+		if process.parent == self && !process.live && !slices.Contains(skip, process.pid) {
+			if _, err := syscall.Wait4(process.pid, nil, syscall.WNOHANG, nil); err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.EINTR) {
+				return false, fmt.Errorf("reap role process %d: %w", process.pid, err)
+			}
+		}
+		remaining = remaining || process.live && !slices.Contains(skip, process.pid)
+	}
+	return remaining, nil
+}
+
+// killDescendants is a microVM role-init's end: SIGKILL to every live descendant through its
+// pidfd, a reap, and again every namespaceReapPoll until role-init has no descendant at all, a
+// zombie included, so nothing of the role outlives role-init's own exit, which the launcher reads
+// as the generation's end. A process that leaves the subtree cannot: an orphan comes to role-init,
+// its subreaper, and is killed and reaped here. A listing it cannot read, or a kill it cannot
+// send, ends it, logged once, and the launcher's sweep after role-init's exit ends what is left
+// (manager.wait).
+func killDescendants(cfg RoleInitConfig, self int) {
+	for {
+		listed, err := roleDescendants(self)
+		if err != nil {
+			roleLogf(cfg, "role-init: %v", err)
+			return
+		}
+		if len(listed) == 0 {
+			return
+		}
+		for _, process := range listed {
+			if !process.live {
+				continue
+			}
+			if err := signalDescendant(self, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
+				roleLogf(cfg, "role-init: %v", err)
+				return
+			}
+		}
+		if _, err := reapDescendants(self); err != nil {
+			roleLogf(cfg, "role-init: %v", err)
+			return
+		}
+		time.Sleep(namespaceReapPoll)
+	}
+}
+
+// nsGetParent is NS_GET_PARENT, _IO(0xb7, 0x2) (include/uapi/linux/nsfs.h): the ioctl that opens
+// the parent of the user namespace a descriptor holds.
+const nsGetParent = 0xb702
+
+// namespaceParent opens the parent of the user namespace file holds (NS_GET_PARENT). The kernel
+// refuses it, with EPERM, for a parent outside the caller's own user namespace and those under
+// it.
+func namespaceParent(file *os.File) (*os.File, error) {
+	fd, err := unix.IoctlRetInt(int(file.Fd()), nsGetParent)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), "parent user namespace"), nil
+}
+
+// inUserNamespace reports whether the live process at pid runs in the user namespace role, a
+// stat of its namespace file, or in one nested under it: the namespace /proc/<pid>/ns/user opens,
+// or one of the parents NS_GET_PARENT opens above it, up to the first the kernel refuses with
+// EPERM, which is above this process's own. A process that is gone, a zombie, or one whose
+// namespace the kernel will not show this process, is in none. Any other refusal is an error: a
+// kernel that answers NS_GET_PARENT with ENOTTY, as gVisor does, cannot say which processes are
+// in a nested namespace, and a sweep that took that for no is one that leaves them running.
+func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
+	if state, _, _, ok := statStateParentAndGroup("/proc", pid); !ok || state == "Z" || state == "X" {
+		return false, nil
+	}
+	file, err := os.Open("/proc/" + strconv.Itoa(pid) + "/ns/user")
+	if err != nil {
+		return false, nil
+	}
+	defer func() { _ = file.Close() }()
+	// More than the 32 levels of user namespaces the kernel allows.
+	for range 33 {
+		var each unix.Stat_t
+		if err := unix.Fstat(int(file.Fd()), &each); err != nil {
+			return false, fmt.Errorf("read the user namespace of process %d: %w", pid, err)
+		}
+		if each.Dev == role.Dev && each.Ino == role.Ino {
+			return true, nil
+		}
+		parent, err := namespaceParent(file)
+		if errors.Is(err, unix.EPERM) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read the parent of the user namespace of process %d: %w", pid, err)
+		}
+		_ = file.Close()
+		file = parent
+	}
+	return false, nil
+}
+
+// sweepUserNamespace is the launcher's end of a microVM pod's role: SIGKILL to every process whose
+// user namespace is user's, the namespace the launcher cloned role-init into, or one nested under
+// it, role-init included, and again every namespaceReapPoll until a listing of /proc finds none
+// left live. No process of the role can leave that subtree: a process can leave its process
+// group, its session, its mount and its IPC namespace, and can only make user namespaces under its
+// own. The launcher owns user, so it may read the namespace of every process in it, and every
+// process outside it is in another role's, the launcher's own or one above, which the walk stops
+// at (inUserNamespace). Each is signalled through a pidfd opened on it, and only once a reading of
+// its namespace made after the open still places it in user's subtree, so a number the kernel has
+// handed to a process outside the role is never signalled. user is held open for the whole sweep,
+// so no namespace made since takes its number. The processes it kills that reparented to the
+// launcher, PID 1 of the container, are reaped by its orphan reaper (reapOrphans), and the zombies
+// they leave meanwhile are no process of the role's. A pass that could not place a process kills
+// every process it did place and then answers the first such failure, since no later pass could
+// say the role is gone.
+func sweepUserNamespace(user *os.File) error {
+	var role unix.Stat_t
+	if err := unix.Fstat(int(user.Fd()), &role); err != nil {
+		return fmt.Errorf("read the role's user namespace: %w", err)
+	}
+	self := os.Getpid()
+	for {
+		pids, err := procPIDs("/proc")
+		if err != nil {
+			return fmt.Errorf("list the role's processes: %w", err)
+		}
+		found := false
+		var unplaced error
+		for _, pid := range pids {
+			if pid == self {
+				continue
+			}
+			in, err := inUserNamespace(pid, role)
+			if err != nil {
+				unplaced = cmp.Or(unplaced, err)
+				continue
+			}
+			if !in {
+				continue
+			}
+			found = true
+			if err := killInUserNamespace(pid, role); err != nil {
+				return err
+			}
+		}
+		if unplaced != nil {
+			return unplaced
+		}
+		if !found {
+			return nil
+		}
+		time.Sleep(namespaceReapPoll)
+	}
+}
+
+// killInUserNamespace sends SIGKILL to pid through a pidfd opened on it, once a reading of its
+// user namespace made after the open still places it in role's subtree (sweepUserNamespace). A
+// process gone in between is passed over.
+func killInUserNamespace(pid int, role unix.Stat_t) error {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open role process %d: %w", pid, err)
+	}
+	defer unix.Close(fd)
+	if in, err := inUserNamespace(pid, role); err != nil || !in {
+		return err
+	}
+	if err := unix.PidfdSendSignal(fd, syscall.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("kill role process %d: %w", pid, err)
+	}
 	return nil
 }
 

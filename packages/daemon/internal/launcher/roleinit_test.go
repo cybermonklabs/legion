@@ -786,10 +786,6 @@ type roleHold struct {
 	userUnread, unreadable string
 }
 
-// nsGetParent is NS_GET_PARENT, _IO(0xb7, 0x2) (include/uapi/linux/nsfs.h): the ioctl that opens
-// the parent of the user namespace a descriptor holds.
-const nsGetParent = 0xb702
-
 // holdRole opens the namespaces of role-init at pid (roleHold), each named by its link, and keeps
 // those the stage does not share. It checks, on the role's own user namespace, that the kernel
 // answers its parent with the stage's user namespace: where it does not (gVisor shows no real
@@ -852,17 +848,6 @@ func (hold roleHold) close() {
 	for _, file := range hold.files {
 		_ = file.Close()
 	}
-}
-
-// namespaceParent opens the parent of the user namespace file holds (NS_GET_PARENT). The kernel
-// refuses it, with EPERM, for a parent outside the caller's own user namespace and those under
-// it.
-func namespaceParent(file *os.File) (*os.File, error) {
-	fd, err := unix.IoctlRetInt(int(file.Fd()), nsGetParent)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), "parent user namespace"), nil
 }
 
 // sameNamespace says whether two namespace descriptors hold one namespace: the same inode of the

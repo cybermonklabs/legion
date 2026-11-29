@@ -376,17 +376,20 @@ func requireLauncherNamespace(command string) error {
 const roleStatusFD = 3
 
 // roleNamespaceDrain bounds the wait role-init gives a role whose shim exited on its own: the
-// span between the SIGTERM it sends over the role's namespace and the SIGKILL that ends the
-// namespace, which is the only time anything the role left running has to finish what it was
-// doing. Two seconds, because what the wait is there for is a git or a jj whose index or
-// operation lock is held across a write of a few files, which it finishes in milliseconds, and
-// the wait ends the moment the namespace is empty, so the bound is paid only by a process that
-// ignores SIGTERM or hangs on it. It is a constant and no flag of role-init and no setting of the
-// pod, so no deployment can set it to a span that holds the launcher's next generation up.
+// span between the SIGTERM it sends to every process of the role and the SIGKILL that ends them —
+// a gVisor role's namespace with its init, a microVM role's descendants one by one — which is the
+// only time anything the role left running has to finish what it was doing. Two seconds, because
+// what the wait is there for is a git or a jj whose index or operation lock is held across a
+// write of a few files, which it finishes in milliseconds, and the wait ends the moment the role
+// has no process left, so the bound is paid only by a process that ignores SIGTERM or hangs on
+// it. It is a constant and no flag of role-init and no setting of the pod, so no deployment can
+// set it to a span that holds the launcher's next generation up.
 //
 // It costs the role's next generation nothing the daemon waits on: the launcher reads the status
 // pipe and only then waits on role-init (manager.wait), so the daemon learns the role's exit
-// before this wait begins, and only the generation's own teardown spends it.
+// before this wait begins, and only the generation's own teardown spends it. It also bounds how
+// long the launcher waits for a microVM role-init's output once role-init has exited
+// (newRoleProcess).
 const roleNamespaceDrain = 2 * time.Second
 
 // roleDrainBound is the bound runRoleShim's wait takes: roleNamespaceDrain, which nothing of the
@@ -581,7 +584,11 @@ type roleProcess struct {
 }
 
 // newRoleProcess builds a generation's role-init over cfg, with env the generation's environment
-// and stdout and stderr the role's own prefixed writers.
+// and stdout and stderr the role's own prefixed writers. A microVM role-init's wait reads its
+// output for at most roleNamespaceDrain once role-init has exited: a process of the role that
+// outlives role-init, which no PID namespace ends with it there, holds role-init's stdout and
+// stderr, and the launcher's sweep that ends such a process runs once that wait has returned
+// (manager.wait).
 func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) (*roleProcess, error) {
 	attr, err := roleNamespaceAttr(cfg.MicroVM)
 	if err != nil {
@@ -601,6 +608,9 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{write}
 	cmd.SysProcAttr = attr
+	if cfg.MicroVM {
+		cmd.WaitDelay = roleNamespaceDrain
+	}
 	return &roleProcess{cmd: cmd, status: read, write: write}, nil
 }
 

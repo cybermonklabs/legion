@@ -5,6 +5,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"os"
 	"syscall"
 )
 
@@ -16,6 +17,9 @@ var errRoleNamespacesNeedLinux = errors.New("launcher: a role's own namespaces n
 func roleNamespaceAttr(bool) (*syscall.SysProcAttr, error) { return nil, errRoleNamespacesNeedLinux }
 
 func roleInit(context.Context, RoleInitConfig) error { return errRoleNamespacesNeedLinux }
+
+// No microVM role runs here to sweep (roleNamespaceAttr refuses every role).
+func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
 
 // The deletions' own namespace is the same machinery, so it refuses the same way: a sweep that
 // cannot contain its deletions deletes nothing (volumedelete.go).
