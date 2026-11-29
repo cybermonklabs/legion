@@ -2335,8 +2335,14 @@ The look task gives that time in RFC3339 with its stored microseconds.
 State, the caller's role and whether a phase task is pending do not decide which call it is.
 Without the field the request completes a phase.
 A done issue refuses that phase call with `CHECK_LOOK_NOT_SERVED` and names the missing field; it records nothing.
-With the field the route first refuses a missing, closed or different check (`CHECK_NOT_OPEN`), then another role (`CHECK_ROLE_MISMATCH`), then a look the claim has not served (`CHECK_LOOK_NOT_SERVED`), before it applies any fact.
-A served look stays on the claim through phase tasks until another look replaces it, so its report can arrive after a phase task was queued.
+Since the release whose look report gives its look id, a check report also gives `lookId` (the tool's `look_id`), the secret id that only the task of its look gives, and the route takes the report's look from that id, never from the turn the claim is in ([Rolling back the release whose look report gives its look id](#rolling-back-the-release-whose-look-report-gives-its-look-id)).
+Before it applies any fact, the route refuses a missing, closed or different check (`CHECK_NOT_OPEN`), then another role (`CHECK_ROLE_MISMATCH`), then a report with no `lookId` (`400 CHECK_LOOK_ID_REQUIRED`), then a `lookId` that is not the id of the check's current look (`409 CHECK_LOOK_NOT_OPEN`).
+The same `409` answers a report on a look that an older daemon started, until the next boot of that release gives the look an id and a new task.
+It also answers a report with the look id of a task that the boot replaced, since the boot gives the look a new look id with its new task.
+`CHECK_LOOK_ID_REQUIRED`, `CHECK_LOOK_NOT_OPEN` and the `CHECK_NOT_OPEN` of an open check that opened at another time name the number of the current look.
+No answer holds a look id.
+A phase completion that gives `lookId` gets `400 CHECK_LOOK_ID_UNEXPECTED` and records nothing.
+The claim keeps the look it last served through phase tasks until a later look replaces it (`serving_check_look`), and the report route reads none of it.
 The check route runs no phase effects.
 A late phase completion needs this run's started task (`EntryTask`), not merely an entry counter or claim, and its fresh handoff is still required.
 A carried run keeps its task; a cleared generation removes it.
@@ -2360,6 +2366,91 @@ WHERE c.issue = i.key
 
 `TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone` runs this exact SQL against a running issue, a done issue and an issue of another project.
 It checks the reset's scope; it does not claim to exercise the previous daemon's completion route.
+
+#### Rolling back the release whose look report gives its look id
+
+This release gives each look of a production check a secret look id, which only the task of that look gives the checking role.
+A check report gives that id back as `lookId`, and the route takes the report's look from it ([Rolling back the release whose check report names its check](#rolling-back-the-release-whose-check-report-names-its-check) gives the refusals).
+A look's task ends when its look ends: the start of a look carries the look's id as `lookId`, and a supervise row of the op `retire_look` ends the task where its look ends.
+A check outlives a child's re-entry, and it closes `not_run` when a later merge replaces it or when the run leaves with no merge.
+Its migration `20261127171352_production_check_look_id` adds five columns, null on every row it finds: `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`.
+
+Each boot of this release gives a look id and a new task of that look, through a start that carries `lookReissue`, to each open look that has no id of its own: a look that an older daemon started, or a look whose check holds an id made for another look or for the check that a later merge replaced (`ProductionCheck.CurrentLookID`).
+It does the same for each open look of an issue out of the workflow that has a task with no look id or another one: a pending task of that look on the checking role's claim whose delivery holds such an id, or a start of that look queued for that role that carries such an id.
+It gives no new look id where a task of that look gives the current id, since that task reaches the checking role.
+The look of an issue that runs again keeps its id, and its checking role reports with that id.
+The boot also gives each open check that has no `opened_generation` the generation of its issue, less one where the issue is in the workflow.
+So the run's leave with no merge closes the check of an issue that runs again, however that leave reaches the record, the listing's reconcile after the boot among them, and no open look of it is left that needs a task.
+
+**Four things of this release need SQL before the earlier image runs on this database.**
+
+- The release before decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`) and knows neither `lookId` nor `lookReissue`, so it fails a supervise row that carries either at every attempt.
+  A start without the two keys runs under the release before as a start of its look.
+  Its task still gives the look id and asks for `look_id`, and so does the task of a delivery that a claim holds (`pending_task_deliveries.task`).
+  The earlier plugin's `handoff_complete` accepts no field that it does not know, so it refuses a report that gives `look_id`, and the checking role then sends the report again without it.
+
+- The release before knows no op `retire_look`, so it fails such a row at every attempt too.
+  The row holds nothing that the release before can run.
+
+- The release before closes a child's check at the child's re-entry, and no leave of a run closes a check under it.
+  So the check of a child that runs again, which this release keeps open, would stay open under the release before and would start looks again after the child's next leave.
+  The block closes each such check `not_run`, as the release before would have closed it at the re-entry.
+
+- The release before's upsert of a new check names only its own columns, so it leaves `opened_generation` of the check it replaces in place.
+  At the roll forward this release would then read the new check as opened in the generation of the check it replaced, so the block clears the column on every check of the project.
+
+The block keeps every look id, with the look and the check instance it was made for, and leaves to the boot of the roll forward each look that needs a new look id.
+Whether a look needs one depends on the state of its issue at the roll forward, and the block runs before it, so the block cannot know that state.
+A cleared id would lose the report of a root that runs again then, whether the root ran again when the block ran or a person re-admitted it after: the checking role of that root can hold the look id from the task of the look, and a report with that id counts while the root runs.
+The release before's one write of a delivery names no look id, so it leaves a new delivery with no look id, or with the look id of the delivery that it replaces.
+It writes a task of a look only when it starts a new look, or when it runs a start of a look that this release queued and the block took `lookId` off, whose text is this release's and gives the look id that the start carried.
+A start gives its task once, so a delivery that the release before writes holds no look id, or an id that its task does not give.
+At the roll forward this release sends a look's task only while the look id its delivery holds is the current look's, so it drops such a task, and the boot gives the look a new look id and a new task where this section's paragraph on the boot says.
+The operator's claim view withholds the look id of each look-id line of a task's text, whatever look id the delivery holds, so a delivery that holds no look id shows none.
+
+Stop every daemon of the database.
+Then run the block below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session ([Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand)), once for each project that rolls back, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
+Then pin the earlier daemon, with its matching plugin and worker image, for each project that rolls back, and start the daemon of every other project of the database again on this release.
+A rollback past the release whose check report names its check runs this block first, then that section's reset.
+
+```sql
+begin;
+-- The look id and the reissue mark on each supervise row one project still has queued.
+update outbox set payload = payload - 'lookId' - 'lookReissue'
+where kind = 'supervise' and (payload ? 'lookId' or payload ? 'lookReissue')
+  and split_part(issue, '-', 1) = '<PROJECT>';
+-- The end of a look's task, on each supervise row one project still has queued.
+delete from outbox where kind = 'supervise' and payload->>'op' = 'retire_look'
+  and split_part(issue, '-', 1) = '<PROJECT>';
+-- The open check of each child of one project that runs again.
+update production_checks as c set closed_at = now(), outcome = 'not_run', look_open = false
+from issues as i
+where c.issue = i.key and c.closed_at is null
+  and i.project = '<PROJECT>' and i.key <> i.tree
+  and i.phase <> 'done' and i.status not in ('triage', 'icebox', 'backlog', 'done');
+-- The generation each check of one project opened in.
+update production_checks set opened_generation = null
+where opened_generation is not null and project = '<PROJECT>';
+commit;
+```
+
+A child that runs again is an issue that is not the root of its tree (`key <> tree`) and that is in the workflow (`record.InWorkflow`): its status is none of `record.OutOfWorkflowStatuses`, and its phase is short of `done`.
+A root in the workflow keeps its open check, as it does under the release before, and so do a done issue and a parked one.
+The outbox and the production checks are one table each for every project's daemon on the database, so each statement takes the rows of the project that rolls back alone: `split_part(issue, '-', 1)` is a queued row's project, since a project key holds no hyphen, and a check carries its project.
+A daemon that stays on this release keeps its own look ids, reissue marks, `retire_look` rows and generations.
+A second run of the block changes nothing.
+
+The header of `20261127171352_production_check_look_id.up.sql` carries this same block.
+
+The block drops none of the five columns and deletes no version row, so the roll forward applies nothing.
+The release before names none of the five columns in a statement, so it writes none of them.
+Its upsert of the check that a later merge opens, and its start of the next look of a check, leave each look id that the block kept as this release wrote it.
+Such a look id names no look: this release reads an id as the current look's only for the look number and the check instance it was made for (`ProductionCheck.CurrentLookID`), so the first boot of the roll forward gives that look a new look id and a new task, as this section's paragraph on the boot says.
+Until then, the release before takes a report's look from the turn the claim is in, as it did before this release.
+
+`internal/store`'s `TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain` runs the header's block over queued rows of two projects with and without the two keys, `retire_look` rows, and the checks, each with a look id, of a child that runs again, of a done child, of a parked child, of a root in the workflow, of a child whose check closed already, of a done root whose check is open, of a done root whose check closed, and of another project's done root and child.
+It holds that the block keeps the look id of every check of both projects, open or closed, the done and parked issues' among them.
+`internal/textcheck`'s `TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide` holds the header's block to this block, so change the two in one commit.
 
 #### Rolling back the release whose cap counts issues
 
@@ -2701,6 +2792,7 @@ A `400` from the route is final: the daemon ends the row and logs one ERROR line
 **The session of an ended claim keeps its role for a time.**
 It keeps its role until the daemon's publication of the end lands.
 The claim write that ends the claim queues that publication in its own transaction, so the end and its publication commit together or not at all.
+When a claim changes while the daemon sends the set of its issue, the daemon sends the new set as soon as that send ends, not when the send's 30 s outbox lease lapses.
 An end whose claim write failed with an error that the daemon owes, such as a lost connection, is published only when the daemon makes that write again, at the claim's next decision, because until then the store still holds the claim live.
 In that time, a process whose stop failed can still write with the pane's Dispatch bearer, because a failed claim and a suspended claim can let go of such a process.
 An end whose claim write failed and is not owed leaves the daemon's memory ended and its store live, and the set follows the store (dispatch://INFRA-4099).
@@ -2709,8 +2801,11 @@ Such ends include a suspension, a stop or a failure whose claim write the databa
 
 **Who can write the set.**
 The route takes a write that names the actor `legion-daemon:<project>`, and with Dispatch's `DISPATCH_LEGION_STATUS_SCOPE` on only one from the daemon's own broker token.
-Before the airlock, Dispatch takes the session that a bearer caller names, so with that setting off any caller whose Dispatch credential proves no session of its own can name that actor: the deployment's shared token, and a person's own agent token whatever its scopes.
-The airlock closes that case.
+With that setting off, Dispatch takes the actor from a credential that acts for no person, which names it in the body: the deployment's shared token, or a pod's service-account token.
+It also takes it from the daemon's own broker token, which holds `legion-status` and proves that session.
+It refuses a credential that acts for a person, whatever session it names: a sign-in, a person's own agent token whatever its scopes, or a broker token that holds `person` (`403 ROLE_HOLDER_FORBIDDEN`), and a broker token that proves the daemon's session and holds no `legion-status`.
+So every pane that holds the shared token can still name that actor.
+The airlock closes that case: once the daemon writes on a Dispatch token of its own, no pane holds a credential the daemon writes with.
 
 **A row of the new kind can stay through a rollback.**
 An earlier release puts the kind in no outbox lane, so it never runs such a row.
@@ -2729,6 +2824,29 @@ After such a release is live, an earlier daemon publishes nothing, and each new 
 So roll Dispatch back first, to the release before that one, and then roll back the daemon.
 With `DISPATCH_LEGION_STATUS_SCOPE` on, Dispatch also reads the set to let an architect's status write through (R26), and an earlier daemon leaves each stored set as it stands, so turn that setting off before such a rollback.
 The kind check keeps the name after the rollback, and the rollback needs no statement for it: an earlier release never writes the kind, so the check refuses nothing that release writes.
+
+#### Rolling back the release that takes the role of a result from its session
+
+From this Dispatch release, a result's stored role is the role that the recording session holds on the recording issue, as the daemon last published it (`issue_role_holders`, above), and never the role that the request names (dispatch://INFRA-3994).
+A session or a person that holds no role of the issue records its result with no role, the empty string.
+Its migration `20261128161114_check_results_no_role` widens the role check of `check_results` to take the empty string, `not valid`, so it reads no stored row and rewrites none.
+
+**Deploy it after the daemon publishes.**
+Deploy this Dispatch release only after `GET /api/v1/issues/<KEY>/role-holders` on each running Legion issue lists the session of each running role.
+Before that, each Legion role session records its results with no role, and the answer of each write tells it so.
+A session whose role changed waits for the daemon's next publication to land, and in that time Dispatch takes the role from the set it holds: a new session records with no role, and the session of an ended claim keeps its role ("The session of an ended claim keeps its role for a time", above).
+
+**A named role is counted.**
+Callers still send a role until the plugins drop `--role`.
+Dispatch stores none of them and refuses none, and counts each write that names one in `envoy_dispatch_result_roles_named_total` on `/metrics`, labelled `held="yes"` or `held="no"`, and logs it as `dispatch: a result write named its role`.
+A later release refuses a body that names a role once the counter rises nowhere and the logs hold no such line for 72 hours; a restart sets the counter back to 0, so the log line is the read that spans restarts.
+
+**Rolling back.**
+Dispatch goes back to the earlier build with no statement.
+The widened check stays, and the earlier build never writes the empty role.
+The rows with the empty role stay: the earlier build prints such a result as `recorded by .` and a standing pass of it as `from `, a fault of the display alone.
+While the earlier build serves, the role each request names is stored again, as before this release.
+Do not put the narrower check back: it refuses each row with the empty role.
 
 #### Rolling out and rolling back the release that publishes the daemon's state events
 
@@ -4468,6 +4586,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261126110259_merge_holds_changed, of cybermonklabs/legion#4065, writes the outbox's kind check again with `merge_holds_changed` added to the list of 20261122154643 and touches none of the six either, so the block holds over it, and a rollback to a release before it takes the steps of its own section, [Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold](#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold).
 20261126163320_state_events, of dispatch://INFRA-3931, writes the outbox's kind check again after 20261126110259_merge_holds_changed does, with the three state kinds added to that migration's list, `conflict_confirm`, `merge_forward`, `design_changes`, `pending_basis_seed`, `reparent_seed` and `merge_holds_changed` among it, and adds the tables `state_publication` and `state_admission_blocks`, the columns `outbox.state_seq`, `outbox.state_at` and `outbox.state_tx`, and the commit trigger that fills them; it touches none of the six, so the block holds over it and leaves what it adds standing, and a rollback to a release before it takes the steps of its own section, [Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events).
 20261126164240_run_retros, of dispatch://INFRA-5602, adds the table `run_retros` and the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, writes the outbox's kind check again after 20261126163320_state_events does, with `retro_bound` added to that migration's list, the three state kinds and `merge_holds_changed` among it, reads `phases.entry_raised_at` in its fill and writes none of the six, so the block holds over it; a rollback to a release before it takes the steps of its own section first, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which delete the queued rows the release before cannot decode, drop the table and the two columns and delete its version row, with every daemon of the database stopped: `outbox`, `claims` and `pending_task_deliveries` hold the rows of every project that shares the database.
+20261127171352_production_check_look_id, of dispatch://INFRA-3518, adds `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the five columns standing, which the earlier release names in no statement; a rollback to a release before it takes the steps of its own section first, with every daemon of the database stopped: [Rolling back the release whose look report gives its look id](#rolling-back-the-release-whose-look-report-gives-its-look-id) says what that section's block does and why, and the migration's own header carries that block.
 20261127193428_claim_left, of dispatch://INFRA-3144, adds `issues.claim_left`, null on every issue it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, a key the release before refuses as one it does not know, drops the column and deletes its version row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
@@ -4561,7 +4680,14 @@ A merger that the daemon asked to merge the base forward in `merging` owes that 
 A claim behind the entry its phase is on, or serving no run of the issue's current generation, owes nothing until the task of that entry reaches it.
 The end-of-turn reminder of both harnesses asks this route at each turn's end and keeps no phase of its own ([Idle release](#idle-release) says when a reminder is due).
 It reminds only a claim the answer says owes work, and a read that fails or gets no answer within 3 seconds reminds no one (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`).
-The reminder tells a worker whose `handoff_complete` the daemon refuses `HANDOFF_NOT_CURRENT_PHASE`, `CHECK_NOT_OPEN` or `CHECK_LOOK_NOT_OPEN` to do nothing more for that work, since the daemon sends any next task itself (`owedReminder`, `packages/pi-shared/src/phase-stall.ts`).
+The reminder tells a worker whose `handoff_complete` the daemon refuses `HANDOFF_NOT_CURRENT_PHASE` to do nothing more for that work, since the daemon sends any next task itself (`owedReminder`, `packages/pi-shared/src/phase-stall.ts`).
+A check report refused `CHECK_NOT_OPEN` gets one of two answers, and the reminder gives each its own instruction.
+Each answer comes in the route's words (`checkReport`, `packages/daemon/internal/api/handoff.go`) or, when the check changes between the route's read and the fact's transaction, in the engine's (`checkReported`, `packages/daemon/internal/workflow/check.go`).
+When the answer says that the issue has no open production check, the reminder tells that worker to do nothing more for that report.
+When the answer names an open check that opened at another time than the report's `check_opened_at` (for example, a check that a later merge opened), the reminder tells that worker to report again with `check_opened_at` and `look_id` from its newest task of that check's current look, which the answer names, and to do nothing more for that report when it holds no task of that look, since the daemon sends any next task of the check itself.
+The reminder keys each instruction on what the answer means, not on its words, as `owedReminder`'s doc comment says.
+A worker whose only task is of the check that a later merge replaced holds no task of the open check until the daemon sends it.
+A check report refused `CHECK_LOOK_NOT_OPEN` gave a look id that is not the id of the current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`), so the reminder tells that worker to report again with `check_opened_at` and `look_id` from its newest task of the current look that the answer names when that task gives a `look_id` other than the one it gave, and otherwise to do nothing more for that report, since the daemon sends any next task of the check itself.
 A `HANDOFF_ALREADY_RECORDED` answer while the reminder still comes means the daemon keeps the refusal of an earlier completion under that key and took none, so the reminder tells that worker to read its record with `read_record` and the refusal its first completion got, write a new version of its handoff and complete naming it, or tell its architect if its phase writes no handoff.
 A plugin below that entry's number calls no such route, and nothing else of the claim wire changes.
 `packages/contracts/src/legion-api.ts` holds the two bodies as `LegionOwedRequest` and `LegionOwedResponse`.
@@ -9791,6 +9917,7 @@ The wakes are these:
 - a phase start, task, backward move, notice, merge-forward message, hook prompt, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
 
 - a CI settlement the daemon records for the head of the issue's pull request, while a phase worker of the pod has its phase open (the Envoy listener's settlement fact: the daemon reads no check run of its own, and its own reads of a pull request run at the moments [Running Legion](https://cybermonklabs.github.io/legion/legion/running-legion/) names).
+  While the issue stands in `accepting`, which no worker holds, the settlement wakes the architect that owns the acceptance instead: the issue's own architect while its claim holds its role, a released claim included, else the nearest one above it whose claim does, else the tree root's; its task names the settlement, the pull request and the `sign_off` or move back it owes, and the architect gets no `CI settled` role message of it.
   One head can settle more than once as its checks finish, and each settlement wakes a released pod at most once;
 
 - a message published to the role topic of a role of the pod, which the Envoy listener reports to the daemon, one sent with `keep: false` included.
@@ -9831,7 +9958,7 @@ The wakes are these:
 
 - the backstop, `runtime.kubernetes.idle_release.backstop_minutes` after the release (60 minutes by default), for each phase worker of the pod whose phase is open.
   It stands in for a wait that raises no event of its own: a Dispatch topic the role subscribed to, CI of a repository that is not the issue's, a deploy run, a Kubernetes Job.
-  An architect gets no backstop, since every wake of an architect is a daemon task or notice or a message.
+  An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`.
   Nor does a phase worker that owes its phase nothing: its completion of the phase's entry is recorded while the issue stays in the phase, a merge forward holds it, its merged pull request finished merging, it is behind that entry or still serves an earlier run, by the rule of the daemon's answer of what a claim owes (`record.PhaseOwed`, read by `armBackstops`, `internal/daemon/wake.go`).
   Such a worker is OSSV-732's reviewer, whose approval stood while GitHub held the merge for a code-owner review; a backstop would wake it every `backstop_minutes` to do nothing.
   Any work such a worker gets later comes as a task or a message of the daemon's, which wakes the pod once it is sent: admission's owed-entry repair sends the entry's task to a worker behind its entry that holds no task of the issue's run and phase that no turn has confirmed.
