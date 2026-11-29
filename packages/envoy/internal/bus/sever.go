@@ -14,7 +14,7 @@ import (
 // errSevered is the answer to every dial of a connection Sever has ended.
 var errSevered = errors.New("bus: the connection was severed")
 
-// severableDialer is the nats.CustomDialer of every connection the bus dials (connectWithContext).
+// severableDialer is the nats.CustomDialer of every connection the bus dials (connectTrying).
 // It dials as that connection would otherwise, directly or through the SOCKS5 proxy, and keeps a
 // weak reference to the socket of each net.Conn it hands nats.go, so that sever can end the
 // connection without nats.go's connection lock (Client.Sever). It keeps every socket it handed out
