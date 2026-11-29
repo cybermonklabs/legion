@@ -15,16 +15,16 @@
 // boots it over the rig of an earlier release's store (newEarlierReleaseRig,
 // deployment_roles_test.go), stopped below the migration of the roles a plan defines.
 //
-// Dispatch's block schema is at version 9 in this release: its manifest reads plan_role from
-// version 9 and creates it only from version 10 (pmdoc/schema/blocks.json), so the release ships
+// Dispatch's block schema is at version 12 in this release: its manifest reads plan_role from
+// version 12 and creates it only from version 13 (pmdoc/schema/blocks.json), so the release ships
 // the daemon's read of the roles a stored plan defines, and Dispatch refuses a write that adds a
 // role block. Each test that writes one first has that write refused (planRoleRefused: 400
-// INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since 9 on the plan_role node of
+// INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since 12 on the plan_role node of
 // Dispatch's store and waits until Dispatch serves plan_role as creatable
 // (makePlanRoleCreatable), and runs its own assertions on that store. This models a store whose
-// manifest creates plan_role at version 9, not a real version-10 build. The refusal's control, run
-// by hand: creatable_since 9 on plan_role in migration
-// 20261128235000_graph_supertags_plan_role.up.sql, the node the server installs its schema from;
+// manifest creates plan_role at version 12, not a real version-13 build. The refusal's control, run
+// by hand: creatable_since 12 on plan_role in migration
+// 20261129160000_graph_supertags_plan_role.up.sql, the node the server installs its schema from;
 // the upload is then taken 201 and planRoleRefused fails naming that answer.
 package daemon
 
@@ -73,15 +73,15 @@ func planWithProber(model string, block bool) string {
 }
 
 // planRoleRefusal is what this build's Dispatch says of a write that adds a plan_role block to a
-// document that holds none. Its manifest reads plan_role from block schema version 9 and creates
-// it only from version 10 (pmdoc/schema/blocks.json), so the write is refused
+// document that holds none. Its manifest reads plan_role from block schema version 12 and creates
+// it only from version 13 (pmdoc/schema/blocks.json), so the write is refused
 // (pmdoc.refuseUncreatable), and an upload route answers that refusal 400 INVALID_MARKDOWN
 // (docs.uploadedInput).
 const planRoleRefusal = `this Dispatch build reads typed block "plan_role" but cannot write it yet`
 
 // planRoleCreatableAt is the version from which the store's manifest creates plan_role once
-// makePlanRoleCreatable has written it: this build's own version, 9, where blocks.json says 10.
-const planRoleCreatableAt = 9
+// makePlanRoleCreatable has written it: this build's own version, 12, where blocks.json says 13.
+const planRoleCreatableAt = 12
 
 // planRoleRefused is a person uploading markdown, which adds a plan_role block, as the document
 // name onto the walk's issue through Dispatch's route (POST /api/v1/issues/{key}/artifacts), as
@@ -123,8 +123,8 @@ func (r *deploymentRolesRig) planRoleRefused(name, markdown string) string {
 // (pmdoc/schemanodes.Read), and waits until GET /api/v1/schema/blocks serves plan_role as a type
 // this build creates. The write fires the store's trigger on the channel dispatch_block_schema
 // (migration 20261109051232), on which the server's installer reads the nodes again
-// (schemanodes.Installer) and installs them at version 9 (pmdoc.Install), where a creatable_since
-// of 9 is one this build creates; no restart and no interval is waited for.
+// (schemanodes.Installer) and installs them at version 12 (pmdoc.Install), where a creatable_since
+// of 12 is one this build creates; no restart and no interval is waited for.
 func (r *deploymentRolesRig) makePlanRoleCreatable() {
 	t := r.t
 	t.Helper()
@@ -134,7 +134,7 @@ func (r *deploymentRolesRig) makePlanRoleCreatable() {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	// This models a store whose manifest creates plan_role at version 9, not a real version-10 build.
+	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
 	tag, err := conn.Exec(ctx, `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb($1::int))
 		where kind = 'supertag' and id = 'plan_role'`, planRoleCreatableAt)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -193,7 +193,7 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 
 	r.on(runs)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	// This models a store whose manifest creates plan_role at version 9, not a real version-10 build.
+	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
 	r.makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", runs, status, body)
@@ -247,7 +247,7 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 
 	r.on(listed)
 	r.planRoleRefused("plan.md", critic(deploymentCheckerModel))
-	// This models a store whose manifest creates plan_role at version 9, not a real version-10 build.
+	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
 	r.makePlanRoleCreatable()
 	addressing := lastLaunch(t, r.rt, r.token(claim.RoleArchitect)).Prompt.Addressing
 	if want := ModelsFragment([]string{deploymentCheckerModel}); !strings.Contains(addressing, want) {
@@ -289,7 +289,7 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 
 	r.on(kept)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	// This models a store whose manifest creates plan_role at version 9, not a real version-10 build.
+	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
 	r.makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", kept, status, body)

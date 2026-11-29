@@ -1,7 +1,7 @@
 -- This migration inserts the type node plan_role, its attribute nodes plan_role/type and
 -- plan_role/model and their tuples, and sets the attributes of the five other block type supertag
 -- nodes (callout, ask, requirement, plan_task and check) to what
--- 20261128205540_graph_supertags_plan_task_owner left on them, the version moved from 8 to 9. That
+-- 20261128205540_graph_supertags_plan_task_owner left on them, the version moved from 8 to 12. That
 -- migration sorts below this one, so every store runs it first. Those rows are type nodes, and
 -- nothing but a migration writes a type node: no route and no command writes one (cmd/dispatch's
 -- requireNoRouteOrCommandWritesAType), and no migration between 20261128205540 and this one
