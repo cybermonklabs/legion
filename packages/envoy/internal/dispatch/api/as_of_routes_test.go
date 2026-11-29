@@ -429,12 +429,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		values []string
 		// query, when it is set, is the request's query as it is sent, in place of values:
 		// url.Values.Encode would escape what makes it malformed.
-		query string
-		// future, when it is set, sends as_of one second after the database's now(), read just
-		// before each attempt. The gate compares as_of with a now it reads itself, later, so an
-		// attempt it let through only once the database's clock had reached as_of proves
-		// nothing, and is sent again with a new as_of.
-		future  bool
+		query   string
 		wantCut string
 	}{
 		{name: "not a time", values: []string{"yesterday"}},
@@ -446,7 +441,6 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		{name: "a percent sign that escapes nothing", query: asOfParameter + "=" + pastText + "%"},
 		{name: "an escape that is no hex", query: asOfParameter + "=%zz"},
 		{name: "a semicolon", query: asOfParameter + "=" + pastText + ";x"},
-		{name: "one second after the database's now", future: true},
 		{
 			name:    "nine fractional digits, taken rounded down",
 			values:  []string{past.Format("2006-01-02T15:04:05") + ".999999999Z"},
@@ -454,25 +448,6 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.future {
-				testwait.Until(t, "the gate to read an as_of one second after the database's now() while it is still later "+
-					"than its own now() (the last attempt)", func() (string, bool) {
-					sent := databaseNow(t, database.Pool).Add(time.Second)
-					query := url.Values{asOfParameter: {sent.UTC().Format(time.RFC3339Nano)}}.Encode()
-					response, recorder := send(query)
-					if len(recorder.runs) != 0 {
-						if now := databaseNow(t, database.Pool); !now.Before(sent) {
-							late := fmt.Sprintf("the query %q ran the handler, and the database's now() read after it, %s, is at or past it",
-								query, now.UTC().Format(time.RFC3339Nano))
-							t.Logf("%s: the attempt proves nothing; sending again", late)
-							return late, false
-						}
-					}
-					requireRefused(t, query, response, recorder)
-					return query, true
-				})
-				return
-			}
 			query := row.query
 			if query == "" {
 				query = url.Values{asOfParameter: row.values}.Encode()
@@ -488,4 +463,26 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 			requireRefused(t, query, response, recorder)
 		})
 	}
+	// This subtest sends as_of one second after the database's now(), read just before each
+	// attempt. The gate compares as_of with a now it reads itself, later, so an attempt it let
+	// through only once the database's clock had reached the as_of sent proves nothing, and is sent
+	// again with a new as_of.
+	t.Run("one second after the database's now", func(t *testing.T) {
+		testwait.Until(t, "the gate to read an as_of one second after the database's now() while it is still later "+
+			"than its own now() (the last attempt)", func() (string, bool) {
+			sent := databaseNow(t, database.Pool).Add(time.Second)
+			query := url.Values{asOfParameter: {sent.UTC().Format(time.RFC3339Nano)}}.Encode()
+			response, recorder := send(query)
+			if len(recorder.runs) != 0 {
+				if now := databaseNow(t, database.Pool); !now.Before(sent) {
+					late := fmt.Sprintf("the query %q ran the handler, and the database's now() read after it, %s, is at or past the as_of sent",
+						query, now.UTC().Format(time.RFC3339Nano))
+					t.Logf("%s: the attempt proves nothing; sending again", late)
+					return late, false
+				}
+			}
+			requireRefused(t, query, response, recorder)
+			return query, true
+		})
+	})
 }
