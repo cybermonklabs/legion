@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,11 +45,12 @@ func (k *fakeLiveKind) start(ctx context.Context, stream liveStreamer, sub strin
 	ctx, cancel := context.WithCancel(ctx)
 	running := &fakeLiveSubscription{
 		sub: sub, view: view, resume: resume, holdsPerson: stream.Holds(model.ScopePerson), cancel: cancel,
-		done: make(chan struct{}), firstQueued: make(chan struct{}),
+		done: make(chan struct{}), firstQueued: make(chan struct{}), goroutine: make(chan uint64, 1),
 	}
 	event := json.RawMessage(`{"pad":"` + strings.Repeat("x", k.pad) + `"}`)
 	go func() {
 		defer close(running.done)
+		running.goroutine <- goroutinetest.ID()
 		for n := 1; k.frames < 0 || n <= k.frames; n++ {
 			if err := stream.SendWait(ctx, LiveEventFrame{Type: "event", Sub: sub, ID: strconv.Itoa(n), Event: event}); err != nil {
 				running.err = err
@@ -103,6 +105,8 @@ type fakeLiveSubscription struct {
 	// firstQueued closes once the subscription's first frame is on the stream queue: its first
 	// SendWait has answered nil.
 	firstQueued chan struct{}
+	// goroutine receives the id of the subscription's goroutine (goroutinetest.ID) as it starts.
+	goroutine chan uint64
 }
 
 func (f *fakeLiveSubscription) stop() {
@@ -533,13 +537,6 @@ func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	}
 }
 
-// slowStreamWhy is why TestASlowStreamWaitsAndNeverClosesTheSocket holds a span before it reads
-// what the subscription queued: a SendWait that did not wait for room would let the subscription's
-// own goroutine go on queueing.
-const slowStreamWhy = "a SendWait that did not wait for room would let the subscription's goroutine go on queueing: no state the " +
-	"test reads tells that goroutine blocked in SendWait from one about to return from it, the socket does real network " +
-	"I/O, which synctest cannot wait on, and no later action of the test's is ordered after that goroutine's next send"
-
 // A page that reads nothing holds back an events subscription, which waits for room in the stream
 // queue rather than dropping frames or closing the socket; once the page reads again it is sent
 // every frame, in order. The writer is held inside its first write, as a page that reads nothing
@@ -557,14 +554,31 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	held.hold(t)
 	client.send(t, liveSubscribe("slow", eventsView(), ""))
 	running := events.next(t, "the slow events subscription")
+	goroutine := testwait.Receive(t, "the slow subscription's goroutine id", running.goroutine)
 	socket := rig.sockets(t, 1)[0]
 	held.waitHeld(t, socket)
 
 	// The held writer took the first frame, and the stream queue holds as many after it as it can:
-	// a subscription that waits for room has queued those and no more.
-	testwait.Span(t, 300*time.Millisecond, slowStreamWhy)
-	if sent, holds := running.sent.Load(), 1+int64(cap(socket.stream)); sent > holds {
+	// a subscription that waits for room has queued those and no more, and its goroutine is parked
+	// in SendWait's select for the next, which it leaves only once the writer takes a frame, the
+	// subscription stops or the socket ends. One that did not wait would go on queueing, and the
+	// wait fails at once on a count past that room, or on the goroutine's return.
+	holds := 1 + int64(cap(socket.stream))
+	awaitParked(t, "the slow subscription's goroutine", goroutine, "select", "api.(*liveSubscriptionStream).SendWait", func() string {
+		select {
+		case <-running.done:
+			return fmt.Sprintf("the slow subscription's goroutine returned, SendWait answering %v, where it was to wait for room", running.err)
+		default:
+		}
+		if sent := running.sent.Load(); sent > holds {
+			return fmt.Sprintf("the subscription queued %d frames while the page read nothing, past the %d the held writer and the stream queue hold: it never waited", sent, holds)
+		}
+		return ""
+	})
+	if sent := running.sent.Load(); sent > holds {
 		t.Fatalf("the subscription queued %d frames while the page read nothing, past the %d the held writer and the stream queue hold: it never waited", sent, holds)
+	} else if sent < holds {
+		t.Fatalf("the subscription waited for room having queued %d frames, short of the %d the held writer and the stream queue hold", sent, holds)
 	}
 	if socket.overflowed() {
 		t.Fatal("a full stream queue overflowed the socket")

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -83,10 +84,20 @@ type goingRoutesRig struct {
 // fires only when a test moves it. A run's window and its writes' deadline (startGoingRun) and a
 // stream's deadline (streamGoingAnswer) are armed on that clock, so none of them ends inside a
 // test's steps however long a loaded machine takes over them. Whether a run is past its ends_at is
-// the database's own reading (goingRunStateOf), which no clock of the server's holds.
+// the database's own reading (goingRunStateOf), which no clock of the server's holds. A stream's
+// wait between two reads (goingStreamPoll) runs on the wall clock (Deps.GoingStreamPollClock nil),
+// so a stream still polls while nothing moves the held fake.
 func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 	t.Helper()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held()})
+	return newGoingRoutesRigPolledOn(t, answerer, nil)
+}
+
+// newGoingRoutesRigPolledOn is newGoingRoutesRig whose streams wait between two reads on polls
+// (Deps.GoingStreamPollClock), clock.Real() where it is nil: a row that passes a clocktest fake
+// moves each stream to its next read itself.
+func newGoingRoutesRigPolledOn(t *testing.T, answerer Answerer, polls clock.Clock) goingRoutesRig {
+	t.Helper()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held(), goingStreamPollClock: polls})
 	return goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 }
 
@@ -417,15 +428,23 @@ func (s *goingStreamSink) text() string {
 // lock asks for that order rather than waiting for it to happen: the ending is written and held
 // uncommitted, so every frames read answers nothing, and committed only once the state read is
 // waiting on going_requests, so the state it answers holds an ending no frames read could have
-// seen. The stream's own deadline is armed on the rig's held clock and ends inside no step of the
-// row (newGoingRoutesRig), but each poll also asks the database whether the run is past its
-// ends_at, by the database's now() (goingRunStateOf), which no fake holds: a poll that read it so
-// would end the run itself with the deadline's error in the place of the row's ending. So the run's
-// ends_at is staged pastTheRun ahead of the database's now() before the stream opens, and no poll
-// reads the run past it however long the row's steps take.
+// seen. The stream's wait between two reads runs on a fake (Deps.GoingStreamPollClock), so the
+// row picks the poll the lock meets: the stream's first poll, which found nothing past frame 2,
+// has armed its wait before the lock is taken, and the row moves the fake to that wait only once
+// the ending is held, so the second poll's state read is the one that waits on the lock. A state
+// that holds an ending the reader has not reached sends the stream to read again at once, arming
+// no wait, so a wait armed after the commit says the state read missed the ending, and the row
+// would prove nothing. The stream's own deadline is armed on the rig's held clock and ends inside
+// no step of the row (newGoingRoutesRig), but each poll also asks the database whether the run is
+// past its ends_at, by the database's now() (goingRunStateOf), which no fake holds: a poll that
+// read it so would end the run itself with the deadline's error in the place of the row's ending.
+// So the run's ends_at is staged pastTheRun ahead of the database's now() before the stream opens,
+// and no poll reads the run past it however long the row's steps take.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
-	rig := newGoingRoutesRig(t, nil)
+	start := time.Now()
+	polls := clocktest.New(start)
+	rig := newGoingRoutesRigPolledOn(t, nil, polls)
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
 	if err != nil {
@@ -452,7 +471,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		defer close(served)
 		rig.handler.ServeHTTP(sink, request)
 	}()
-	testwait.Receive(t, "the stream's headers (its first flush)", sink.flushed)
+	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(goingStreamPoll))
 
 	ending, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
@@ -468,6 +487,9 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	`, run.ID, contracts.GoingEventEnd); err != nil {
 		t.Fatalf("store the ending: %v", err)
 	}
+	// The stream's second poll: its frames read answers nothing, and its state read waits on the
+	// lock.
+	polls.Advance(goingStreamPoll)
 	testwait.Until(t, "the stream's state read waiting on going_requests (the waiters pg_locks holds)", func() (int, bool) {
 		var waiting int
 		if err := rig.database.Pool.QueryRow(ctx, `
@@ -483,7 +505,18 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		t.Fatalf("commit the ending: %v", err)
 	}
 
-	testwait.Receive(t, "the stream's end once its run's ending committed", served)
+	testwait.Until(t, "the stream's end once its run's ending committed (the waits it armed since)", func() ([]time.Time, bool) {
+		armed := polls.Armed()
+		select {
+		case <-served:
+			return armed, true
+		default:
+		}
+		if len(armed) > 0 {
+			t.Fatalf("the stream armed another wait (%v) once the ending committed: the state read the lock held did not answer the ending, so no ending fell between the stream's two reads", armed)
+		}
+		return armed, false
+	})
 	want := "id: 3\nevent: " + contracts.GoingEventEnd + "\ndata: {\"items\":0,\"words\":2}\n\n"
 	if got := sink.text(); got != want {
 		t.Fatalf("the stream wrote %q, want the ending %q: the frame a run ended on reaches the reader waiting for it", got, want)

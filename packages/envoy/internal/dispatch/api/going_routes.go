@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -34,7 +36,9 @@ import (
 // goingStreamPoll is how often an open stream reads the record for frames the run has stored
 // since its last read. The frames are rows, so a reader learns of one by reading: this is the
 // delay a reader may see on a frame, and at a few reads a second over a run's window it is a
-// handful of reads per open stream.
+// handful of reads per open stream. The wait between two reads runs on Deps.GoingStreamPollClock,
+// clock.Real() where that is nil, so a test that holds a fake there moves each stream to its next
+// read rather than waiting the poll out.
 const goingStreamPoll = 200 * time.Millisecond
 
 // goingStreamGrace is how long past a run's ends_at a stream and the writes of a run may still
@@ -353,6 +357,10 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, done := s.clock().WithDeadline(r.Context(), until)
 	defer done()
+	// The wait between two reads (goingStreamPoll) runs on the poll's own clock
+	// (Deps.GoingStreamPollClock), clock.Real() where that is nil, and not on the server's: a test
+	// that holds the server's clock still has its streams poll.
+	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, after)
 		if err != nil {
@@ -407,7 +415,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(goingStreamPoll):
+			case <-polls.After(goingStreamPoll):
 			}
 		}
 	}

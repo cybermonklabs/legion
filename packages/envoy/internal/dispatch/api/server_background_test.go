@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -83,12 +82,14 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	stream := newGatedStream()
 	close(stream.gate)
 	running := served.startEventsSubscription(ctx, stream, "feed", nil)
-	t.Cleanup(running.stop)
+	t.Cleanup(func() {
+		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.stop)
+	})
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
 		return relaySubscribers(served.eventRelay) == 1
 	})
 	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "api.(*eventStreamRelay).wait", func() {
-		running.stop()
+		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.stop)
 		waitUntil(t, "the stopped subscription leaves the relay", func() bool {
 			return relaySubscribers(served.eventRelay) == 0
 		})
@@ -130,10 +131,10 @@ func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *se
 // the live sockets' handlers, (*deliveryHub).wait and (*eventStreamRelay).wait for the hub's and
 // the relay's goroutines. Parked there, the background wait returns only once that WaitGroup's
 // count falls to zero, which only the end of every goroutine it counts brings, so the goroutine's
-// state is the proof that the wait holds, read rather than waited out over a span. The state is
-// read from one dump of every goroutine (goroutinetest.Traces), by the waiting goroutine's own id,
-// so another test's background wait is never taken for this one. A background wait that does not
-// wait there returns without parking, and the row fails at once, saying what still ran (still).
+// state is the proof that the wait holds, read rather than waited out over a span (awaitParked, by
+// the waiting goroutine's own id, so another test's background wait is never taken for this one).
+// A background wait that does not wait there returns without parking, and the row fails at once,
+// saying what still ran (still).
 func backgroundWaitBlockedIn(t *testing.T, served *server, in, still string) <-chan struct{} {
 	t.Helper()
 	ids, waited := make(chan uint64, 1), make(chan struct{})
@@ -143,29 +144,15 @@ func backgroundWaitBlockedIn(t *testing.T, served *server, in, still string) <-c
 		served.waitBackground()
 	}()
 	id := testwait.Receive(t, "the background wait's goroutine to start", ids)
-	parked := fmt.Sprintf("goroutine %d [sync.WaitGroup.Wait", id)
-	testwait.Until(t, "the background wait parked in sync.WaitGroup.Wait inside "+in+" (its goroutine's trace)", func() (string, bool) {
+	awaitParked(t, "the background wait", id, "sync.WaitGroup.Wait", in, func() string {
 		select {
 		case <-waited:
-			t.Fatalf("the background wait returned while %s", still)
+			return "the background wait returned while " + still
 		default:
+			return ""
 		}
-		trace := goroutineTrace(id)
-		return trace, strings.HasPrefix(trace, parked) && strings.Contains(trace, in+"(")
 	})
 	return waited
-}
-
-// goroutineTrace is the trace of the goroutine whose id is id (goroutinetest.ID), read from one
-// dump of every goroutine, or "" once that goroutine has returned.
-func goroutineTrace(id uint64) string {
-	header := fmt.Sprintf("goroutine %d [", id)
-	for _, trace := range goroutinetest.Traces() {
-		if strings.HasPrefix(trace, header) {
-			return trace
-		}
-	}
-	return ""
 }
 
 // A server with no lifetime is refused where it is built, not left running the hub, the relay and

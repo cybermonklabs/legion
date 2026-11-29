@@ -231,6 +231,13 @@ type Deps struct {
 	// nor LiveSocketClock, so a test that holds a socket's reads or moves the server's clock still
 	// has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
+	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
+	// between two reads of the record for the frames its run stored since the last
+	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// another, a clocktest fake it moves to each poll a stream has armed. It is not Clock, so a
+	// test that holds the server's clock, as the going routes' rig does, still has its streams
+	// poll on the wall clock.
+	GoingStreamPollClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
