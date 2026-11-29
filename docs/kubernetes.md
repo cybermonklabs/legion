@@ -10629,7 +10629,8 @@ These rules pass over it:
   A launch that the pause owes such a role keeps the pod until the round's bound.
   Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.
   A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.
-  Where a launch waits for that round, the daemon tells the controller once, by an update-stalled notice that names the pod, the waiting roles and what the read found, and the sweep opens no other round over the pod while that read stands; a read that failed is tried again an hour after it (`recordPodKept` and `podHolds.keptForWaitingLaunch`).
+  Where a launch waits for that round, the daemon tells the controller by an update-stalled notice that names the pod, the waiting roles and what the read found, and tells it again only when a later read of the pod finds something else (a read that failed, then one that finds work); neither a silent keep nor the architect's notice of the same pod keeps that notice back (`recordDecline`, `internal/store/idle.go`).
+  Once the controller was told, the sweep opens no other round over the pod while that read stands; a read that failed is tried again an hour after it (`recordPodKept` and `podHolds.keptForWaitingLaunch`).
   A person decides what becomes of the work: push it from the pod's disk, then ask for the pod's round again with `replace_pod`.
   The round's bound moves later by the time the pod was held, and a hold that ended at the resume or at a role's ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
   So a round replaces no pod while a role of it whose launch the pause held still waits its turn in the pacing, and the roles get what was left of the round's grace from that let-out.

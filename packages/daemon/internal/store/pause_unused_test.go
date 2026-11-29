@@ -194,6 +194,52 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	want("with a launch owed to a tester with no claim", false, nil)
 }
 
+// The update round's keep of a held pod that a launch waits on is the controller's decline
+// (claim.RoleController), and whether the controller was told of the pod is read apart from whether
+// the architect was (recordDecline). Each step records a Kept decline of one pod in turn and reads
+// whether it queued its message: a silent keep tells nobody and keeps no notice back; the
+// controller is told once for each result of the pod, and again where the result changes; the
+// architect's notice of the pod and the controller's keep each other back in neither order.
+func TestTheControllersKeepNoticeIsToldApartFromTheArchitects(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	at := pausedAt
+	for _, step := range []struct {
+		name    string
+		role    claim.Role
+		reason  string
+		commits int
+		tells   bool
+		silent  bool
+	}{
+		{name: "a silent keep", role: claim.RoleArchitect, reason: pods.DeclineUnpushedWork, commits: 1, silent: true},
+		{name: "the controller's first notice of the pod", role: claim.RoleController, reason: pods.DeclineUnpushedWork, commits: 1, tells: true},
+		{name: "the controller, the same result again", role: claim.RoleController, reason: pods.DeclineUnpushedWork, commits: 1},
+		{name: "the architect's notice of the same pod", role: claim.RoleArchitect, reason: pods.DeclineUnpushedWork, commits: 1, tells: true},
+		{name: "the architect's notice again", role: claim.RoleArchitect, reason: pods.DeclineUnpushedWork, commits: 1},
+		{name: "the controller after the architect's notice", role: claim.RoleController, reason: pods.DeclineUnpushedWork, commits: 1, tells: true},
+		{name: "the controller, a failed read", role: claim.RoleController, reason: pods.DeclineWorkspaceUnread, tells: true},
+		{name: "the controller, a failed read again", role: claim.RoleController, reason: pods.DeclineWorkspaceUnread},
+		{name: "the controller, work found after it", role: claim.RoleController, reason: pods.DeclineUnpushedWork, commits: 2, tells: true},
+	} {
+		at = at.Add(time.Minute)
+		decline := IdleReleaseDecline{At: at, Role: step.role, Reason: step.reason, Head: "head", Commits: step.commits,
+			PodUID: "pod-a", Kept: true}
+		if !step.silent {
+			decline.Message = &IdleReleaseRow{Kind: "role_message",
+				Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"` + step.name + `"}`)}
+		}
+		queued, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, decline)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if queued != step.tells {
+			t.Errorf("%s: queued its message = %t, want %t", step.name, queued, step.tells)
+		}
+	}
+}
+
 // A later pause opens no second hold over a hold that stands, so what the later pause does to the
 // pod is the standing hold's to read: the launch it owes the architect keeps the pod used, is named
 // among the hold's owed roles with its let-out, and keeps the claims-only read of the pod to the

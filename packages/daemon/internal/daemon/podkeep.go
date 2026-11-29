@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -83,11 +84,13 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 //
 // An unused post-pause disk records a silent keep: no role is woken only to end the hold. Where a
 // launch waits on the round over this pod (awaitsRoundPod), which only the round's replacement lets
-// go into a pod, the keep tells the controller instead, by an update-stalled notice that names the
-// pod, the waiting claims and what the read found (waitingLaunchKept): the store queues it once for
-// each pod (store's recordDecline), and the sweep opens no other round over the pod while the read
-// stands (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise a
-// live open-phase worker is told by a role message when the read succeeds; the architect receives a
+// go into a pod, the keep is the controller's decline instead (claim.RoleController) and carries an
+// update-stalled notice to it that names the pod, the waiting claims and what the read found
+// (waitingLaunchKept). The store queues that notice in the decline's own transaction unless the
+// controller was told of the same pod and the same result already, whatever any role was told
+// (store's recordDecline); and the sweep opens no other round over the pod while that read stands
+// (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise a live
+// open-phase worker is told by a role message when the read succeeds; the architect receives a
 // workspace-kept notice in every other case. The store deduplicates each message by the work or pod
 // it names.
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, issuePhase phase.Phase) (bool, error) {
@@ -111,6 +114,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 			if err != nil {
 				return false, fmt.Errorf("encode the controller's notice of %s's kept pod: %w", issue, err)
 			}
+			decline.Role = claim.RoleController
 			decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 		}
 		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)

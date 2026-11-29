@@ -115,12 +115,15 @@ type PausePodHold struct {
 	// may run (claimMayRun) or whose role a pause still owes a launch, by token. A round reads the
 	// hold as unused where each of them waits for that round to replace the pod (internal/daemon's
 	// podHolds.awaited). Decline is the issue's decline on record (idle_release_declines, as the
-	// idle view reads it) beside such a hold, and the zero pods.IdleDecline otherwise: the sweep
-	// opens no round over the pod again while a read of its disk since the pause keeps it
-	// (internal/daemon's podHolds.keptForWaitingLaunch).
+	// idle view reads it) beside such a hold, and the zero pods.IdleDecline otherwise; ControllerTold
+	// is whether that row is the controller's: its role is the controller, and the controller was
+	// told of its pod (recordDecline). The sweep opens no round over the pod again while a read of
+	// its disk since the pause keeps it and the controller was told (internal/daemon's
+	// podHolds.keptForWaitingLaunch), so no silent keep holds the round back unannounced.
 	ClaimsOnlySince time.Time
 	ClaimsOnly      []claim.Token
 	Decline         pods.IdleDecline
+	ControllerTold  bool
 }
 
 const pausePodHoldColumns = `id, pause_id, project, issue, held_at, ended_at, coalesce(ended_why, '')`
@@ -322,7 +325,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue")+`
 					then `+holdEnded+` end,
 				k.kept,
-				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed
+				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
+				d.role = '`+string(claim.RoleController)+`' and d.told_pod is not null
+					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid)
 			from project_pause_pod_holds h
 			join project_pauses p on p.id = h.pause_id
 			left join lateral (select max(case when r.queued and r.first_turn_at is null and r.closed_at is null
@@ -349,9 +354,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 			var owedRoles, kept []string
 			var reason, declinePod *string
 			var startedRow *int64
-			var work *bool
+			var work, controllerTold *bool
 			if err := rows.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end, &letOut, &owedRoles, &unused,
-				&claimsOnly, &kept, &declinedAt, &checkedAt, &reason, &startedRow, &declinePod, &work); err != nil {
+				&claimsOnly, &kept, &declinedAt, &checkedAt, &reason, &startedRow, &declinePod, &work, &controllerTold); err != nil {
 				return err
 			}
 			h.End, h.EndedAt, h.LetOut = PausePodHoldEnd(end), orZero(ended), orZero(letOut)
@@ -371,6 +376,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				if declinedAt != nil {
 					h.Decline = pods.IdleDecline{At: *declinedAt, CheckedAt: orZero(checkedAt), Reason: *reason,
 						StartedRow: *startedRow, PodUID: *declinePod, Work: *work}
+					h.ControllerTold = *controllerTold
 				}
 			}
 			holds = append(holds, h)

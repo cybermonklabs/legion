@@ -15,9 +15,10 @@ body: |-
     replaces the pod only after the same read. The same holds for a held pod that only a launch
     waiting for that round needs, which before waited for ever: the launch was refused until the
     round replaced the pod, and the pause held the round for the launch. Where the read keeps such
-    a pod, the daemon tells the controller once, by an update-stalled notice that names the pod,
-    the waiting roles and what the read found, and opens no other round over the pod while that
-    read stands; a read that failed is tried again an hour later. A held pod that a claim records
+    a pod, the daemon tells the controller by an update-stalled notice that names the pod, the
+    waiting roles and what the read found, again only when a later read finds something else,
+    and once it has told the controller it opens no other round over the pod while that read
+    stands; a read that failed is tried again an hour later. A held pod that a claim records
     is still refused `POD_HELD_BY_PAUSE` while more than such a launch needs it, and one that no
     claim records is refused `NO_POD` while its hold is still needed. A role woken after such a
     replacement or release is told that its pod went, not that it was kept.

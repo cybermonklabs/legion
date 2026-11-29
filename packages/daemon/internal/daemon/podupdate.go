@@ -354,15 +354,17 @@ func (h podHolds) awaited(group []supervise.Claim) podHolds {
 }
 
 // keptForWaitingLaunch is whether a hold awaited reads as unused stands on pod, and a read of the
-// pod's disk since that hold's pause ended keeps it: the issue's decline on record
-// (store.PausePodHold.Decline) was read in this pod, or in a pod the runtime could not name, at
-// or after the pause's end, and found work that origin lacks or failed; for a read that failed,
-// pods.DeclineUnreadRetry has not passed since (pods.IdleDecline.RetryDue). A round over such a
+// pod's disk since that hold's pause ended keeps it, of which the controller was told: the issue's
+// decline on record (store.PausePodHold.Decline) was read in this pod, or in a pod the runtime
+// could not name, at or after the pause's end, and found work that origin lacks or failed; for a
+// read that failed, pods.DeclineUnreadRetry has not passed since (pods.IdleDecline.RetryDue); and
+// the row is the controller's, whose update-stalled notice of the pod was queued in the
+// transaction that wrote it (store.PausePodHold.ControllerTold, recordPodKept). A round over such a
 // pod keeps it again (roundKeeps), and the launch still waits, so the sweep opens no round over it
-// while this holds (reconcileIssuePodUpdate): one round's keep told the controller once
-// (recordPodKept), and a round reopened at each sweep would spend the project's round limits and
-// a launcher's read for nothing. The controller's request still opens one (requestPodUpdate), and
-// a round open over the pod goes on.
+// while this holds (reconcileIssuePodUpdate): a round reopened at each sweep would spend the
+// project's round limits and a launcher's read for nothing. A silent keep, which told nobody, holds
+// nothing back: the next round's keep tells the controller. The controller's request still opens
+// a round (requestPodUpdate), and a round open over the pod goes on.
 func (h podHolds) keptForWaitingLaunch(pod string, now time.Time) bool {
 	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool {
 		decline := hold.Decline
@@ -371,7 +373,7 @@ func (h podHolds) keptForWaitingLaunch(pod string, now time.Time) bool {
 			checked = decline.At
 		}
 		return hold.EndedAt.IsZero() && !hold.ClaimsOnlySince.IsZero() && hold.UnusedSince.Equal(hold.ClaimsOnlySince) &&
-			!decline.At.IsZero() && (decline.PodUID == "" || decline.PodUID == pod) &&
+			hold.ControllerTold && !decline.At.IsZero() && (decline.PodUID == "" || decline.PodUID == pod) &&
 			!checked.Before(hold.ClaimsOnlySince) && !decline.RetryDue(now)
 	})
 }
