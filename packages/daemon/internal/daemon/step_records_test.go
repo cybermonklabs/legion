@@ -413,8 +413,8 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 // The record of a member of a tree: a child's acceptance is the work of the child's own architect,
 // the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
 // its step 5 names that architect, with the session its claim holds and the model that answered it
-// last (dispatch://INFRA-4382, part P1). The child stands in reviewing under the walk's root, on a
-// pull request of its own; a person's approval moves it to accepting.
+// last. The child stands in reviewing under the walk's root, on a pull request of its own; a
+// person's approval moves it to accepting.
 //   - The child's own architect holds its role: a launch an earlier daemon began, which the boot
 //     relaunches. It signs the child off through its own route while its last answer waits on its
 //     claim's feed (heldRequest), so the record's model is the one its stream read ahead of the

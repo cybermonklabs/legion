@@ -119,6 +119,10 @@ type owedStep struct {
 // ended it; or an owner-step of that run is still queued (record.Store.OwnerStepPending), which
 // tells the owner when it publishes, so a second would only repeat it. An owner-step of another
 // run holds back nothing: the executor finishes it undelivered when it runs.
+//
+// The run is read again after the queue is: under READ COMMITTED, the finish of a queued
+// owner-step can commit between the two reads, and the run the first read returned then lacks
+// the end of its notice that finish wrote, so the owner would be told again at once.
 func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
 	if !record.InWorkflow(issue) {
 		return owedStep{}, false, nil
@@ -131,18 +135,27 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !ok {
 		return owedStep{}, false, nil
 	}
+	isOpen := func(run record.IssueStepRun) bool {
+		return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
+	}
 	runs, err := e.store.StepRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return owedStep{}, false, err
 	}
-	open := slices.IndexFunc(runs, func(run record.IssueStepRun) bool {
-		return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
-	})
+	open := slices.IndexFunc(runs, isOpen)
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	if pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, stepRun(step.place, runs[open].Starts)); err != nil || pending {
+	starts := runs[open].Starts
+	if pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, stepRun(step.place, starts)); err != nil || pending {
 		return owedStep{}, false, err
+	}
+	if runs, err = e.store.StepRuns(ctx, tx, []string{issue.Key}); err != nil {
+		return owedStep{}, false, err
+	}
+	open = slices.IndexFunc(runs, func(run record.IssueStepRun) bool { return isOpen(run) && run.Starts == starts })
+	if open < 0 {
+		return owedStep{}, false, nil
 	}
 	task, err := e.resumeTaskOn(ctx, tx, issue, w)
 	if err != nil {
@@ -482,21 +495,21 @@ const (
 	repairedFailedLine = "workflow: the boot starts again the owner a release before left failed at its acceptance"
 )
 
-// ownersAcceptanceRepair is the repair, at the first wake tick after the boot, of each acceptance
-// of an owner that a release before this one left with no owner at work
+// ownersAcceptanceRepair is the repair, at each boot after its boot fact (intake.DaemonBooted), of
+// each acceptance of an owner that a release before this one left with no owner at work
 // (intake.OwnersAcceptanceRepair). It reads each issue of the project in the workflow that stands
-// at its owner's acceptance (ownersAcceptance), outside a lingering tree, with that acceptance's
-// run open:
+// at its owner's acceptance (ownersAcceptance), outside a lingering tree:
 //
-//   - A run whose stored agent is not the owner (record.OwnerClaim): the release before started it
-//     under the architect above the issue (its acceptingAgent). That run ends stopped, and run 2
-//     of the acceptance starts under the owner (startStandingStep, whose start ends the run its
-//     place held), so Dispatch keeps run 1 with the agent it named and its end, and run 2 names the
-//     owner. The owner is told run 2 as one owner-step, with the task of the acceptance
+//   - An open run whose stored agent is not the owner (record.OwnerClaim): the release before
+//     started it under the architect above the issue (its acceptingAgent). That run ends stopped,
+//     and run 2 of the acceptance starts under the owner (startStandingStep, whose start ends the
+//     run its place held), so Dispatch keeps run 1 with the agent it named and its end, and run 2
+//     names the owner. The owner is told run 2 as one owner-step, with the task of the acceptance
 //     (resumeTaskOn). The record is never rewritten in place.
-//   - An owner whose claim failed with no start of it queued: the release before told the architect
-//     above of the failure and started nothing at the acceptance. The one restart of a failed owner
-//     queues a start of the claim (restartFailedOwner), and the owner is told its acceptance once
+//   - An owner whose claim failed with no start of it queued, whatever the acceptance's run: the
+//     release before told the architect above of the failure and started nothing at the
+//     acceptance. The one restart of a failed owner queues a start of the claim
+//     (restartFailedOwner), and the owner is told its acceptance once where its run is open
 //     (tellOwedStep), unless an owner-step of the run is still queued (owedOwnersStep), as run 2's
 //     is where the first repair ran too. An owner held for OpenAI's cyber-policy refusal is left
 //     held, as claimFailed leaves it (noStartOfItsOwn): its start is a person's or the controller's.
@@ -533,10 +546,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if start.Run != record.RunOpen {
-			continue
-		}
-		if start.Agent != string(owner) {
+		if start.Run == record.RunOpen && start.Agent != string(owner) {
 			if err := e.restartOwnersRun(ctx, tx, issue, w, step, start.Agent); err != nil {
 				return err
 			}

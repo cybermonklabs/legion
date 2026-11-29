@@ -896,8 +896,8 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 // another key, (c) no step implementer, (d) a review step before any implementer and (f) an
 // acceptance with no step before it. Family (a) has no row of a role of the deployment or of a
 // role a plan defines: this release's configuration defines no role, and plan.Supported refuses
-// every role block, so no plan defines one. The part of dispatch://INFRA-4382 that takes the
-// owner's plans turns this list into the plans taken.
+// every role block, so no plan defines one. A later release that takes the owner's plans turns
+// this list into the plans taken.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each registration taken.

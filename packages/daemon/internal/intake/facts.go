@@ -1929,13 +1929,13 @@ type CutoverMergerRepair struct{}
 
 func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
 
-// OwnersAcceptanceRepair is the repair, at the first wake tick after each boot, of the owners'
-// acceptances that a release before this one left with no owner at work (dispatch://INFRA-4382,
-// part P1): an acceptance whose open run that release started under the architect above the
-// issue, and an owner whose claim failed at its acceptance with no start of it queued, since that
-// release told the architect above and started nothing (workflow's ownersAcceptanceRepair). It is
-// never decoded from an event. The daemon applies it under an id of that tick's own moment
-// (`owners-acceptance-repair:<project>:<moment>`); a second apply finds nothing more to repair.
+// OwnersAcceptanceRepair is the repair, at each boot after its DaemonBooted, of the owners'
+// acceptances that a release before this one left with no owner at work: an acceptance whose open
+// run that release started under the architect above the issue, and an owner whose claim failed at
+// its acceptance with no start of it queued, since that release told the architect above and
+// started nothing (workflow's ownersAcceptanceRepair). It is never decoded from an event. The
+// daemon applies it under an id of the boot (`owners-acceptance-repair:<project>:<boot>`) and
+// retries it until it lands; a second apply finds nothing more to repair.
 type OwnersAcceptanceRepair struct{}
 
 func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }

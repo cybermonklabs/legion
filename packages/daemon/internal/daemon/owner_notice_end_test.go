@@ -27,7 +27,7 @@ import (
 // it mints applied through the engine at at.
 func (r *acceptanceRig) sweep(at, stepped time.Time) {
 	r.t.Helper()
-	engine := r.engine(at)
+	engine := ownerEngine(r.t, r.st, r.records, at)
 	r.sweepWith(at, stepped, func(ctx context.Context, facts []sweptFact) error {
 		for _, fact := range facts {
 			if _, err := intake.ApplyFact(ctx, r.pool, "supervise", fact.ID, fact.Fact, engine); err != nil {
@@ -81,8 +81,7 @@ func (r *acceptanceRig) runner(clock *heldClock, publisher outboxNotices) *outbo
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
 		r.t.Fatalf("supervise the owner's claim: %v", err)
 	}
-	return &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: publisher, supervisor: sup,
-		project: "legion", now: clock.Now}
+	return ownerRunner(r.pool, r.records, publisher, sup, clock.Now)
 }
 
 // laterFinish is the record store with each finish of an outbox row moved by later: clock moves on
@@ -107,12 +106,7 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 // starts is how many starts of LEGION-208's architect the outbox holds: a relaunch of the owner.
 func (r *acceptanceRig) starts() int {
 	r.t.Helper()
-	var starts int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
-		r.issue.Key).Scan(&starts); err != nil {
-		r.t.Fatalf("count the owner's starts: %v", err)
-	}
-	return starts
+	return architectStarts(r.t, r.pool, r.issue.Key)
 }
 
 // noticeEnded is the moment the last owner-step of run starts of LEGION-208's acceptance ended
@@ -158,10 +152,10 @@ func ownerStepOf(task string, starts int64, resends int) record.Notice {
 // deletes nothing: the end stays T1, and the first pass after T1 plus the bound queues exactly one.
 //
 // The controls: an owner's silence whose event id and start do not name the end of the last notice
-// of the run, as at ed23d08a, queues none after the first telling; an end written at the publish,
-// before the row's finish, fails the delayed finish, since the pass at T0 plus the bound tells;
-// and an end written whatever the finish's delete removed fails the stale lease, since the end
-// holds T2 and the first pass after T1 plus the bound tells nothing.
+// of the run, as the release before had it, queues none after the first telling; an end written at
+// the publish, before the row's finish, fails the delayed finish, since the pass at T0 plus the
+// bound tells; and an end written whatever the finish's delete removed fails the stale lease, since
+// the end holds T2 and the first pass after T1 plus the bound tells nothing.
 func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -251,9 +245,9 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 //
 // The controls: a pass that tells while an owner-step of the open run is queued queues a second
 // notice; an owner's silence whose event id and start do not name the end of the last notice, as
-// at ed23d08a, queues none after the end of the first; and a handler that does not read the end of
-// the run's notice in its transaction, as at ed23d08a, tells at the delayed fact, before T plus the
-// bound.
+// the release before had it, queues none after the end of the first; and a handler that does not
+// read the end of the run's notice in its transaction, as the release before had it, tells at the
+// delayed fact, before T plus the bound.
 func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -296,7 +290,7 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 			t.Fatalf("the sweep while the notice waits minted %+v, want the owner's silence", minted)
 		}
 		r.deliver(left, &outboxPublisher{})
-		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", minted[0].ID, minted[0].Fact, r.engine(left.Add(time.Minute))); err != nil {
+		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", minted[0].ID, minted[0].Fact, ownerEngine(t, r.st, r.records, left.Add(time.Minute))); err != nil {
 			t.Fatalf("apply the delayed fact %s: %v", minted[0].ID, err)
 		}
 		if told, _ := r.told(); told != 0 {
@@ -409,10 +403,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	at := time.Now().UTC().Truncate(time.Second)
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
-		Title: "root", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "U", LastDispatchSeq: 1}
-	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
-		Parent: new("LEGION-208"), Title: "child", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}
+	root, child := ownerRoot(phase.Accepting, "needs_review"), ownerChild()
 	key := root.Key
 	switch shape {
 	case endAtOwn:
@@ -438,16 +429,11 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	}
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
 	for run := int64(1); run <= starts; run++ {
-		status := "ended"
+		status := record.RunEnded
 		if run == starts {
-			status = "open"
+			status = record.RunOpen
 		}
-		if _, err := pool.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-			values ($1, 'default', 'step', 5, $2, $3, $4, $5, jsonb_build_object('generation', 1))
-			on conflict (issue, task, kind, place) do update set starts = excluded.starts, run = excluded.run`,
-			key, run, string(architect), status, at.Add(-time.Hour)); err != nil {
-			t.Fatalf("seed run %d of %s's acceptance: %v", run, key, err)
-		}
+		seedAcceptanceRun(t, pool, key, "default", run, architect, status, at.Add(-time.Hour))
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if state != "" {
@@ -461,8 +447,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 
 // runner is the outbox on the case's clock, with publisher answering each publish.
 func (c *endCase) runner(publisher outboxNotices) *outbox {
-	return &outbox{log: quietLogger(), pool: c.pool, dispatchProject: "LEGION", records: c.records, notices: publisher, supervisor: c.sup,
-		project: "legion", now: c.clock.Now}
+	return ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
 }
 
 // deliver queues notice, an owner-step of run 1, and runs the outbox once over it, which finishes
@@ -679,10 +664,7 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
-		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-	child := record.Issue{Key: upgradeChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
-		Parent: new("LEGION-208"), Title: "child", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}
+	root, child := ownerRoot(phase.Implementing, "in_progress"), ownerChild()
 	putOutboxIssue(t, pool, records, root)
 	putOutboxIssue(t, pool, records, child)
 	st := outboxTreeStore(t, pool, root.Key)
@@ -697,24 +679,18 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 	if agentIsAbove {
 		agent = r.above
 	}
-	if _, err := pool.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-		values ($1, 'default', 'step', 5, 1, $2, 'open', $3, jsonb_build_object('generation', 1))`, upgradeChild, string(agent), r.at.Add(-time.Hour)); err != nil {
-		t.Fatalf("seed the open run of the child's acceptance: %v", err)
-	}
+	seedAcceptanceRun(t, pool, upgradeChild, "default", 1, agent, record.RunOpen, r.at.Add(-time.Hour))
 	return r
 }
 
-// engine is the workflow engine over the rig's store at the moment at (ownerEngine).
-func (r *upgradeRig) engine(at time.Time) *workflow.Engine {
+// boot is the repair of the owners' acceptances at the boot numbered boot of the daemon at at, as
+// runBooted applies it after that boot's fact (repairOwnersAcceptances).
+func (r *upgradeRig) boot(at time.Time, boot int64) {
 	r.t.Helper()
-	return ownerEngine(r.t, r.st, r.records, at)
-}
-
-// tick is one wake tick of the booted daemon at at, the first after its boot where first is set.
-func (r *upgradeRig) tick(at time.Time, first bool) {
-	r.t.Helper()
-	w := &workflowRuntime{pool: r.pool, idleStore: r.st, projectID: "legion", log: quietLogger(), handlers: []intake.Handler{r.engine(at)}}
-	w.wakeTick(r.ctx, at, first)
+	w := &workflowRuntime{pool: r.pool, dispatchProject: "LEGION", log: quietLogger(), handlers: []intake.Handler{ownerEngine(r.t, r.st, r.records, at)}}
+	if err := w.repairOwnersAcceptances(r.ctx, boot); err != nil {
+		r.t.Fatalf("repair the owners' acceptances at boot %d: %v", boot, err)
+	}
 }
 
 // ownerSteps is each owner-step of the child the outbox holds, in order.
@@ -740,12 +716,7 @@ func (r *upgradeRig) ownerSteps() []record.Notice {
 // starts is how many starts of the child's own architect the outbox holds.
 func (r *upgradeRig) starts() int {
 	r.t.Helper()
-	var starts int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'architect'`, upgradeChild).Scan(&starts); err != nil {
-		r.t.Fatalf("count the starts of the child's architect: %v", err)
-	}
-	return starts
+	return architectStarts(r.t, r.pool, upgradeChild)
 }
 
 // stepRecords is the last write the outbox holds of each step record of the child's acceptance,
@@ -777,19 +748,19 @@ func (r *upgradeRig) stepRecords() map[string]record.StepRecord {
 
 // A store that the release before wrote holds a child at acceptance:owner whose open run's stored
 // agent is the root's architect, as that release's acceptingAgent named it, and the start record
-// of that run is in Dispatch already. After the boot, the first wake tick ends that run as stopped,
-// starts run 2 of the acceptance under the child's own architect, and queues one owner-step to it
-// with the task of the acceptance. The sign_off of the child's own architect ends run 2. The step
-// records Dispatch holds are run 1, which names the root's architect and ended stopped, and run 2,
-// which names the child's own architect and was ended by its acceptance. A later tick repairs
-// nothing more.
+// of that run is in Dispatch already. After the boot fact, the boot's repair ends that run as
+// stopped, starts run 2 of the acceptance under the child's own architect, and queues one
+// owner-step to it with the task of the acceptance. The sign_off of the child's own architect ends
+// run 2. The step records Dispatch holds are run 1, which names the root's architect and ended
+// stopped, and run 2, which names the child's own architect and was ended by its acceptance. A
+// later boot repairs nothing more.
 //
 // The control: the correction made in place, with the stored agent rewritten on the same run:
 // Dispatch then holds one run, which names the root's architect.
 func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade(t *testing.T) {
 	t.Parallel()
 	r := newUpgradeRig(t, supervise.StateIdle, true)
-	r.tick(r.at, true)
+	r.boot(r.at, 1)
 	start, err := func() (record.StepStart, error) {
 		var start record.StepStart
 		err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -800,16 +771,16 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 		return start, err
 	}()
 	if err != nil || start.Starts != 2 || start.Run != record.RunOpen || start.Agent != string(r.own) {
-		t.Fatalf("after the first tick the acceptance's row is %+v (%v), want run 2 open under %s", start, err, r.own)
+		t.Fatalf("after the boot the acceptance's row is %+v (%v), want run 2 open under %s", start, err, r.own)
 	}
-	engine := r.engine(r.at)
+	engine := ownerEngine(t, r.st, r.records, r.at)
 	if told := r.ownerSteps(); len(told) != 1 || told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 2 ||
 		told[0].Reason != resumeTaskOf(t, r.pool, engine, upgradeChild) {
-		t.Fatalf("the first tick told the owner-steps %+v, want one of run 2 with the task of the acceptance", told)
+		t.Fatalf("the boot told the owner-steps %+v, want one of run 2 with the task of the acceptance", told)
 	}
-	r.tick(r.at.Add(time.Minute), true)
+	r.boot(r.at.Add(time.Minute), 2)
 	if told := r.ownerSteps(); len(told) != 1 {
-		t.Fatalf("a later boot's tick left the owner-steps %+v, want the one", told)
+		t.Fatalf("a later boot's repair left the owner-steps %+v, want the one", told)
 	}
 	var entry record.StepEntry
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -834,25 +805,44 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 
 // A store that the release before wrote holds a child at acceptance:owner whose own architect's
 // claim is failed: that release applied the failure and told the architect above, and queued no
-// start of it. After the boot, the first wake tick queues exactly one start of that claim and one
-// owner-step of the open acceptance with its task, and no act of the operator runs. A later tick,
-// and the first tick of a later boot, add nothing.
+// start of it. After the boot fact, the boot's repair queues exactly one start of that claim, with
+// no act of the operator, in two rows: where the acceptance's run is open, it also queues one
+// owner-step of that run with the task of the acceptance; where the run ended, it queues no
+// owner-step, since no run is owed one. A retry of the same boot, and a later boot, add nothing.
 //
-// The control: the boot with no repair of a failed owner queues no start, and the owner stays
-// failed.
+// The controls: the boot with no repair of a failed owner queues no start, and the owner stays
+// failed; and a repair that skips each acceptance whose run is not open fails the row of the ended
+// run.
 func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.T) {
 	t.Parallel()
-	r := newUpgradeRig(t, supervise.StateFailed, false)
-	r.tick(r.at, true)
-	told := r.ownerSteps()
-	if r.starts() != 1 || len(told) != 1 || told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 1 ||
-		told[0].Reason != resumeTaskOf(t, r.pool, r.engine(r.at), upgradeChild) {
-		t.Fatalf("the first tick queued %d starts and the owner-steps %+v, want one start and one owner-step of run 1 with the task of the acceptance",
-			r.starts(), told)
-	}
-	r.tick(r.at.Add(time.Minute), false)
-	r.tick(r.at.Add(2*time.Minute), true)
-	if starts, told := r.starts(), r.ownerSteps(); starts != 1 || len(told) != 1 {
-		t.Fatalf("later ticks left %d starts and the owner-steps %+v, want the one of each", starts, told)
+	for _, tc := range []struct {
+		name string
+		run  record.StepRun
+		told int
+	}{
+		{name: "an open run", run: record.RunOpen, told: 1},
+		{name: "a run that ended", run: record.RunEnded, told: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUpgradeRig(t, supervise.StateFailed, false)
+			if _, err := r.pool.Exec(r.ctx, `update step_starts set run = $1 where issue = $2`, string(tc.run), upgradeChild); err != nil {
+				t.Fatalf("set the run of the child's acceptance: %v", err)
+			}
+			r.boot(r.at, 1)
+			told := r.ownerSteps()
+			if r.starts() != 1 || len(told) != tc.told {
+				t.Fatalf("the boot queued %d starts and the owner-steps %+v, want one start and %d owner-steps", r.starts(), told, tc.told)
+			}
+			if tc.told == 1 && (told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 1 ||
+				told[0].Reason != resumeTaskOf(t, r.pool, ownerEngine(t, r.st, r.records, r.at), upgradeChild)) {
+				t.Fatalf("the boot told the owner-step %+v, want one of run 1 with the task of the acceptance", told[0])
+			}
+			r.boot(r.at.Add(time.Minute), 1)
+			r.boot(r.at.Add(2*time.Minute), 2)
+			if starts, again := r.starts(), r.ownerSteps(); starts != 1 || len(again) != tc.told {
+				t.Fatalf("later boots left %d starts and the owner-steps %+v, want the one start and %d owner-steps", starts, again, tc.told)
+			}
+		})
 	}
 }

@@ -407,14 +407,13 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 	}
 }
 
-// Every publish of the daemon opts out of the listener's hand-off (dispatch://INFRA-4382, part
-// P1): its body carries "handoff": false, so the listener hands no notice to a stopped agent's
-// daemon (optedOutOfHandoff, packages/envoy/cmd/listener). A handed-off notice answers 200, and the
-// outbox records an owner-step that a 200 answers as told (ownerStepTold), although no turn of the
-// owner heard it. The daemon's publishers are Publish, which answers the holder the listener
-// stored the message for (the PublishTo of #5162 at ed23d08a), and PublishKept. A stand-in
-// listener records each request body as it came, so a body with no handoff field fails as a body
-// with handoff: true does.
+// Every publish of the daemon opts out of the listener's hand-off: its body carries "handoff":
+// false, so the listener hands no notice to a stopped agent's daemon (optedOutOfHandoff,
+// packages/envoy/cmd/listener). A handed-off notice answers 200, and the outbox records an
+// owner-step that a 200 answers as told (ownerStepTold), although no turn of the owner heard it.
+// The daemon's publishers are Publish, which answers the holder the listener stored the message
+// for, and PublishKept. A stand-in listener records each request body as it came, so a body with
+// no handoff field fails as a body with handoff: true does.
 func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 	const topic = "notifications.role.legion-demo-architect"
 	for _, tc := range []struct {

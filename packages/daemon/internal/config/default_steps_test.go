@@ -132,8 +132,8 @@ func ownerKeyedSteps(role string, typ plan.Type) []string {
 // its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with another key, (c) no
 // step implementer, (d) a review step before any implementer and (f) an acceptance with no step
 // before it. A project's default_steps names no role a plan defines, and this release's
-// configuration defines no role of the deployment, so family (a) has no row of either. The part of
-// dispatch://INFRA-4382 that takes the owner's plans turns this list into the plans taken.
+// configuration defines no role of the deployment, so family (a) has no row of either. A later
+// release that takes the owner's plans turns this list into the plans taken.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each row load.

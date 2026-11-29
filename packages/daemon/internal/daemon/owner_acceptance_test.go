@@ -56,9 +56,7 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "U",
-		LastDispatchSeq: 1}
+	issue := ownerRoot(phase.Accepting, "needs_review")
 	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Key)
 	r := &acceptanceRig{t: t, ctx: ctx, pool: pool, records: records, st: st, issue: issue,
@@ -77,8 +75,7 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 		reminder = &at.reminder
 	}
 	r.exec(`update claims set step_at = $1, activity_next_reminder_at = $2 where token = $3`, at.stepped, reminder, string(r.token))
-	r.exec(`insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-		values ($1, $2, 'step', 5, 1, $3, 'open', $4, jsonb_build_object('generation', 1))`, issue.Key, r.task, string(r.token), at.started)
+	seedAcceptanceRun(t, pool, issue.Key, r.task, 1, r.token, record.RunOpen, at.started)
 	return r
 }
 
@@ -113,15 +110,8 @@ func (r *acceptanceRig) exec(sql string, args ...any) {
 	}
 }
 
-// engine is the workflow engine of the daemon over the rig's store at the moment at, with the
-// pod tables, as the daemon builds it (engineConfig), and ownerBound as worker_silence_minutes.
-func (r *acceptanceRig) engine(at time.Time) *workflow.Engine {
-	r.t.Helper()
-	return ownerEngine(r.t, r.st, r.records, at)
-}
-
 // ownerEngine is the workflow engine of the owner's tests over records and st's pod tables, at the
-// moment at, with the silence bound ownerBound.
+// moment at, as the daemon builds it (engineConfig), with the silence bound ownerBound.
 func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Time) *workflow.Engine {
 	t.Helper()
 	tables, err := st.PodRecordsOf("LEGION")
@@ -130,6 +120,49 @@ func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Ti
 	}
 	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger())
+}
+
+// ownerRoot is LEGION-208, a root of its own, standing in phase at with status.
+func ownerRoot(at phase.Phase, status string) record.Issue {
+	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "root", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 1}
+}
+
+// ownerChild is LEGION-209, the child of LEGION-208, at its acceptance.
+func ownerChild() record.Issue {
+	return record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Parent: new("LEGION-208"), Title: "child", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
+		Rank: "V", LastDispatchSeq: 1}
+}
+
+// seedAcceptanceRun writes run starts of key's acceptance, step 5 of task, begun at started under
+// agent, as the place's latest run, in state run.
+func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts int64, agent claim.Token, run record.StepRun, started time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
+		values ($1, $2, 'step', 5, $3, $4, $5, $6, jsonb_build_object('generation', 1))
+		on conflict (issue, task, kind, place) do update set starts = excluded.starts, run = excluded.run`,
+		key, task, starts, string(agent), string(run), started); err != nil {
+		t.Fatalf("seed run %d of %s's acceptance: %v", starts, key, err)
+	}
+}
+
+// ownerRunner is the daemon's executor over pool and records on the clock now, with publisher
+// answering each publish and sup supervising the owner's claim.
+func ownerRunner(pool *store.Pool, records record.Store, publisher outboxNotices, sup *supervisor, now func() time.Time) *outbox {
+	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+		project: "legion", now: now}
+}
+
+// architectStarts is how many starts of key's architect the outbox holds: a relaunch of the owner.
+func architectStarts(t *testing.T, pool *store.Pool, key string) int {
+	t.Helper()
+	var starts int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+		and payload->>'role' = 'architect'`, key).Scan(&starts); err != nil {
+		t.Fatalf("count the starts of %s's architect: %v", key, err)
+	}
+	return starts
 }
 
 // release arms the backstops the release of LEGION-208's pod arms (outbox.armBackstops), with a
@@ -176,7 +209,7 @@ func (r *acceptanceRig) fire(at time.Time) time.Time {
 	}
 	for id, due := range open {
 		if _, err := intake.ApplyFact(r.ctx, r.pool, "wake", fmt.Sprintf("pod-backstop:%d", id),
-			intake.PodBackstopDue{ID: id, Issue: r.issue.Key, Role: claim.RoleArchitect}, r.engine(at)); err != nil {
+			intake.PodBackstopDue{ID: id, Issue: r.issue.Key, Role: claim.RoleArchitect}, ownerEngine(r.t, r.st, r.records, at)); err != nil {
 			r.t.Fatalf("fire the owner's backstop: %v", err)
 		}
 		return due
@@ -362,7 +395,7 @@ func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 				stepped: base.Add(-3 * time.Hour), started: base.Add(-2 * time.Hour), planRows: tc.planRows})
 			at := base.Add(time.Minute)
 			w := &workflowRuntime{pool: r.pool, idleStore: r.st, projectID: "legion", log: quietLogger(),
-				handlers: []intake.Handler{r.engine(at)}}
+				handlers: []intake.Handler{ownerEngine(t, r.st, r.records, at)}}
 			w.wakeTick(r.ctx, at, true)
 			if told, wakes := r.told(); told != 1 || wakes != 1 {
 				t.Fatalf("the first tick after the boot queued %d owner-steps and %d wakes of the owner, want one of each", told, wakes)
@@ -417,7 +450,7 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	ready := func(r *acceptanceRig, id string, launch uint64) {
 		t.Helper()
 		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", id, intake.ClaimReady{Issue: r.issue.Key, Role: claim.RoleArchitect, Launch: launch},
-			r.engine(base)); err != nil {
+			ownerEngine(t, r.st, r.records, base)); err != nil {
 			t.Fatalf("apply the owner's ready %s: %v", id, err)
 		}
 	}
@@ -469,7 +502,7 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 		r := newOwnerRig(t, idle)
 		mark(r, ownerToldMarkOf(1, "ses-owner"))
 		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", "owner-failed", intake.ClaimFailed{Issue: r.issue.Key, Role: claim.RoleArchitect,
-			Reason: "the launch failed", Cause: supervise.CauseDied}, r.engine(base)); err != nil {
+			Reason: "the launch failed", Cause: supervise.CauseDied}, ownerEngine(t, r.st, r.records, base)); err != nil {
 			t.Fatalf("apply the owner's failure: %v", err)
 		}
 		ready(r, "ready-2", 2)

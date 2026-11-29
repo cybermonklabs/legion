@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -188,6 +189,48 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 	})
 }
 
+// finishingStore is the record store with a finish of a queued owner-step that commits, on a
+// connection of its own, just before the owed read asks whether that owner-step is still queued:
+// the end of the run's notice at end, as the outbox's finish writes it with the row's delete.
+type finishingStore struct {
+	record.Store
+	pool *pgxpool.Pool
+	end  time.Time
+}
+
+func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step record.NoticeStep) (bool, error) {
+	if err := store.Transact(ctx, s.pool, func(ctx context.Context, finish pgx.Tx) error {
+		return s.Store.MarkOwnerStepEnded(ctx, finish, issue, step, s.end)
+	}); err != nil {
+		return false, err
+	}
+	return s.Store.OwnerStepPending(ctx, tx, issue, step)
+}
+
+// The owner of an acceptance is idle past the bound since its step, and the last owner-step of its
+// run finishes, a minute before the pass, between the pass's read of the run and its read of the
+// queue. The pass reads the run again after the queue, so it sees that end, judges the owner within
+// the bound since it, tells nothing and leaves the fact unspent.
+//
+// The control: an owed read that keeps the run its first read returned tells the owner again at
+// once.
+func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := acceptingRoot(t, pool)
+	seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+	now := stepClock.Add(time.Hour)
+	engine := engineAt(now)
+	engine.store = finishingStore{Store: engine.store, pool: pool, end: now.Add(-time.Minute)}
+
+	if result := applyOwned(t, pool, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
+		t.Fatalf("the pass after the finish = %+v, want the fact left unspent", result)
+	}
+	if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
+		t.Fatalf("the pass after the finish told %+v, want nothing", told)
+	}
+}
+
 // The silence handler reads the owner's report by the rule it reads a worker's
 // (ReportExplainsQuiet): a report whose next reminder is due after the pass explains the owner's
 // quiet, and the pass tells nothing; the same report read after that reminder explains nothing,
@@ -226,8 +269,8 @@ func TestAnOwnerWhoseReportExplainsItsWaitIsToldOnlyAfterThatBound(t *testing.T)
 // (TellOwedStepAfterCatchUp). Where an owner-step of the run is still queued, the hand-over queues
 // the catch-up and no second owner-step.
 //
-// The control: HandOverKept that queues the catch-up alone, as at ed23d08a, queues no owner-step in
-// the first row.
+// The control: HandOverKept that queues the catch-up alone, as the release before did, queues no
+// owner-step in the first row.
 func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -383,8 +426,7 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
 // does the same as the first: no count of restarts stops it. A claim whose session no store holds
 // gets the same plain start of the same claim, which the outbox's start runs in a fresh session.
 //
-// The control: a restart bounded at three, as #5162 counted it (OwnerRestarts), queues no start at
-// the fourth failure.
+// The control: a restart bounded at three queues no start at the fourth failure.
 func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -422,8 +464,8 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 // the plain start of that same claim and one worker-died, with its copy to the controller, whose
 // reason says the daemon starts it again now. The fourth failure does the same as the first.
 //
-// The control: the notice-only branch of claimFailed for a tree's architect, as at ed23d08a, queues
-// no start.
+// The control: the notice-only branch of claimFailed for a tree's architect, as the release before
+// had it, queues no start.
 func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

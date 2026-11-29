@@ -233,10 +233,10 @@ export default function legionExtension(pi: PiApi): void {
     const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
     return role !== undefined && role !== "architect";
   };
-  // An architect whose own issue stands in accepting is the owner of that acceptance
-  // (dispatch://INFRA-4382): its session arms the phase reminder after a `WAITING` answer, as a
-  // phase worker's does, so its activity report holds the time of its next reminder
-  // (`nextReminderAt`), which the daemon reads before it tells the owner its acceptance again. The
+  // An architect whose own issue stands in accepting is the owner of that acceptance: its session
+  // arms the phase reminder after a `WAITING` answer, as a phase worker's does, so its activity
+  // report holds the time of its next reminder (`nextReminderAt`), which the daemon reads before it
+  // tells the owner its acceptance again. The
   // daemon's record of the claim's own issue says whether it stands there, read at each turn end
   // of an architect (`readOwnerAccepting`) within the owed read's bound; a read that fails counts
   // as no acceptance. At every other place an architect's report holds no such time. The owed

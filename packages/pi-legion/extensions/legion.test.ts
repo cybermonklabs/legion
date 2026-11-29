@@ -2742,12 +2742,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
     });
 
-    // dispatch://INFRA-4382, part P1: the owner of an acceptance is the architect of the issue
-    // whose acceptance it is. Its session arms the phase reminder after a WAITING answer, as a
-    // phase worker's does, so its report holds the time of its next reminder, which the daemon
-    // reads before it tells the owner its acceptance again. An architect at another place reports
-    // no such time. The control is a build that reports no time for any architect: the row at
-    // accepting fails.
+    // The owner of an acceptance is the architect of the issue whose acceptance it is. Its session
+    // arms the phase reminder after a WAITING answer, as a phase worker's does, so its report holds
+    // the time of its next reminder, which the daemon reads before it tells the owner its
+    // acceptance again. An architect at another place reports no such time. The control is a build
+    // that reports no time for any architect: the row at accepting fails.
     for (const [phase, wake] of [
       ["accepting", expect.any(String)],
       ["retro", null],

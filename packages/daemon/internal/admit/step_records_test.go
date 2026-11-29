@@ -339,8 +339,7 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 // suspended. The promotion queues a start of it in the transaction that starts the new run, so
 // each write of its record names that architect. An operator's suspension, which no start wakes
 // before the operator's resume, changes nothing of that: the new run names the member's own
-// architect too, never the tree's (dispatch://INFRA-4382, part P1; before it, such a run named the
-// tree's architect).
+// architect too, never the tree's (the release before named the tree's architect).
 func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
 	for _, tc := range []struct {

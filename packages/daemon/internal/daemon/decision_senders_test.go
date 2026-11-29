@@ -70,7 +70,7 @@ var storedTaskReaders = map[string]string{
 // its publish with keep, which every executor publishes through, and the two of notify.Publisher,
 // which those call. A function that hands one of them a record.Notice it holds publishes that
 // notice: the queued notice's delivery (the outbox's deliverNotice) does, through publishTo, since
-// an owner-step records whom it reached (dispatch://INFRA-4382, part P1).
+// an owner-step records whom it reached.
 var envoyPublishes = []string{
 	"(*" + senderModule + "daemon.outbox).publish",
 	"(*" + senderModule + "daemon.outbox).publishTo",

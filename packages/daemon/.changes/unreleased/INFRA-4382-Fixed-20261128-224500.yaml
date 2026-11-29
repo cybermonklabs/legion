@@ -15,9 +15,9 @@ body: |-
     run's last `owner-step`, the moment its row left the queue, told or not, so a notice that
     reached no turn, or that the listener refused, is told once more after the bound.
     A child's or a root's own architect that fails at its acceptance is started again at once,
-    each time, until the architect above or the controller stops the task. The first wake tick
-    after the boot also repairs an acceptance that an earlier release left with no owner at work,
-    and a daemon that releases no pod (tmux, or `idle_minutes: 0`) runs that repair at its boot:
+    each time, until the architect above or the controller stops the task. Each boot, after its
+    boot fact, also repairs an acceptance that an earlier release left with no owner at work, and
+    tries that repair again until it lands:
     a run it started under the architect above ends `stopped` and starts again under the owner,
     and an owner it left failed is started again; each repair is told to the owner.
     Each telling again logs `workflow: the owner of an acceptance that no turn heard is told it

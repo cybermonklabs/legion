@@ -92,14 +92,11 @@ func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
 // tickWakes fires the backstops that came due and warns about the resumes that are stuck, on the
 // daemon's own period (wakeTick). It runs only where release runs: with no idle period and no
 // store there is no released pod to wake and no resume to measure. Its first tick after the boot
-// also repairs the owners' acceptances a release before left with no owner at work
-// (repairOwnersAcceptances) and arms the backstop of each owner that release released at its
-// acceptance with none (armMissedOwnerBackstops). Where release does not run (tmux, or
-// `idle_minutes: 0`), the repair of the owners' acceptances is applied at once instead, since
-// it needs no released pod, and nothing else of this tick runs.
+// also arms the backstop of each owner that a release before released at its acceptance with none
+// (armMissedOwnerBackstops). The repair of the owners' acceptances runs at the boot, where release
+// runs and where it does not (runBooted).
 func (w *workflowRuntime) tickWakes(ctx context.Context) {
 	if w.idlePeriod <= 0 || w.idleStore == nil {
-		w.repairOwnersAcceptances(ctx, w.clockNow().UTC())
 		return
 	}
 	interval := w.idleTick
@@ -120,28 +117,15 @@ func (w *workflowRuntime) tickWakes(ctx context.Context) {
 	}
 }
 
-// wakeTick is one tick of tickWakes at now: on the first tick after the boot, the repair of the
-// owners' acceptances (repairOwnersAcceptances) and of their backstops (armMissedOwnerBackstops),
-// then the backstops that came due and the resumes that are stuck.
+// wakeTick is one tick of tickWakes at now: on the first tick after the boot, the arm of the
+// backstops a release before left out (armMissedOwnerBackstops), then the backstops that came due
+// and the resumes that are stuck.
 func (w *workflowRuntime) wakeTick(ctx context.Context, now time.Time, first bool) {
 	if first {
-		w.repairOwnersAcceptances(ctx, now)
 		w.armMissedOwnerBackstops(ctx, now)
 	}
 	w.fireDueBackstops(ctx, now)
 	w.warnStuckResumes(ctx, now)
-}
-
-// repairOwnersAcceptances applies the repair of the acceptances a release before this one left
-// with no owner at work (intake.OwnersAcceptanceRepair, workflow's ownersAcceptanceRepair): a run
-// that release started under the architect above the issue, and an owner it left failed with no
-// start queued. It is applied under an id of now, so each boot's first tick applies it once; a
-// failed apply is logged, and the next boot applies it again.
-func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context, now time.Time) {
-	id := "owners-acceptance-repair:" + w.projectID + ":" + now.UTC().Format(time.RFC3339Nano)
-	if _, err := intake.ApplyFact(ctx, w.pool, "wake", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
-		w.log.Warn("wake: could not repair the owners' acceptances a release before left", "error", err)
-	}
 }
 
 // armMissedOwnerBackstops arms, due at now, the backstop of each owner of an acceptance whose
