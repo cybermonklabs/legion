@@ -15,6 +15,7 @@ import (
 // is open, naming that child, and leaves the issue as it stood; the field beside a status other
 // than retro or done is 400 INVALID_ISSUE.
 func TestAV2AcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	parent, child := createListedIssues(t, handler, "CORE", 1)[0], createListedIssues(t, handler, "SIDE", 1)[0]
 	// The test writes the link itself rather than through the route, as main's own test of the

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
-import { checkFacts, resultFacts } from "./check-facts";
+import { checkFacts, resultFacts } from "./check-node-facts";
 import { nodeFactLabel, RESULT_STANDS_WORDS } from "./page-words";
 
 /** The commit the result ran at, which is also the one its check compares results with. */
