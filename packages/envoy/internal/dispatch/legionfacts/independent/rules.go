@@ -78,16 +78,16 @@ const (
 )
 
 // parts is "hours by phase": one part per column of the board, each holding the daemon's phases
-// that fall in it, and `other` for an hour of the work time in a phase no column names. Retro has
-// a column of its own, merging holds merging and awaiting merge alone (dispatch://INFRA-1077's
+// that fall in it, and `other` for an hour of the work time in a phase no column names. Retro has a
+// column of its own, merging holds merging and awaiting merge alone (dispatch://INFRA-1077's
 // b74df7a79b), `verifying` has a column of its own after merging for a merged issue whose close
-// waits for its checks (cybermonklabs/legion#5558), `awaiting_children` has a column of its own
-// for a parent waiting on its open children (dispatch://INFRA-3320), and `step` has a column of
-// its own between reviewing and accepting for an issue at a step of a role the deployment
-// defines, giving the board fourteen columns. Such a step is a phase the daemon reports, so an
-// hour at it is the step's and never `other`, of whichever type the deployment gave the step:
-// neither testing nor reviewing holds it. Any hour of `awaiting_children` while a child is
-// working is already removed with the root's child wait, so that part holds the rest.
+// waits for its checks, `awaiting_children` has a column of its own for a parent waiting on its
+// open children (dispatch://INFRA-3320), and `step` has a column of its own between reviewing and
+// accepting for an issue at a step of a role the deployment defines, giving the board fourteen
+// columns. Such a step is a phase the daemon reports, so an hour at it is the step's and never
+// `other`, of whichever type the deployment gave the step: neither testing nor reviewing holds it.
+// Any hour of `awaiting_children` while a child is working is already removed with the root's child
+// wait, so that part holds the rest.
 var parts = []struct {
 	id     string
 	phases []string

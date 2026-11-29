@@ -222,9 +222,9 @@ func (r *retroRig) mark(t *testing.T) int64 {
 	return id
 }
 
-// closeOnChecks is what closes key once its merge stood it in verifying at run (INFRA-5580): the
-// outbox's read of its checks, which finds no check and no child and opens the production check,
-// the tester's pass of that check's first look, and the read after the pass, which closes it.
+// closeOnChecks is what closes key once its merge stood it in verifying at run: the outbox's read
+// of its checks, which finds no check and no child and opens the production check, the tester's
+// pass of that check's first look, and the read after the pass, which closes it.
 func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64) {
 	t.Helper()
 	issueStandsIn(t, r.pool, key, phase.Verifying)
@@ -625,17 +625,16 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 // carries the retro's task; the implementer's claim is spared, with any checking role, so no
 // IssueSuspend takes the pod; the retro's step row starts under that claim, and the run's record
 // opens the retro with its bound, 24 hours after that start. A close of a run that had its retro —
-// one that passed, one that moved the work back, one after an earlier close of the run — owes
-// none, nor does a close of an issue Legion never started; such a close stops the claims as it
-// did before. A merged issue closes on its checks once its production check closed in verifying
-// (INFRA-5580), so that close spares no checking role and writes the one IssueSuspend; one whose
-// next change ended before its retro owes that change's run its retro there, and the retro's end
-// writes the suspension at the tree's run, which a root's next change leaves. An issue parked in
-// backlog, icebox or triage and then closed gets its retro at the close, never at the park. A
-// retro running at the close keeps its turn and its step row; one whose start is queued and not
-// delivered goes out with no phase on the same step row. The owning architect's done on a child
-// whose work merged is set back, since its checks decide its close (D16), so a person closes such
-// a child here.
+// one that passed, one that moved the work back, one after an earlier close of the run — owes none,
+// nor does a close of an issue Legion never started; such a close stops the claims as it did
+// before. A merged issue closes on its checks once its production check closed in verifying, so
+// that close spares no checking role and writes the one IssueSuspend; one whose next change ended
+// before its retro owes that change's run its retro there, and the retro's end writes the
+// suspension at the tree's run, which a root's next change leaves. An issue parked in backlog,
+// icebox or triage and then closed gets its retro at the close, never at the park. A retro running
+// at the close keeps its turn and its step row; one whose start is queued and not delivered goes
+// out with no phase on the same step row. The owning architect's done on a child whose work merged
+// is set back, since its checks decide its close (D16), so a person closes such a child here.
 func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	t.Parallel()
 	parks := []string{"backlog", "icebox", "triage"}
@@ -1027,8 +1026,8 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.runTo(t, "LEGION-208", phase.Merging)
 			r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "head", MergedAt: retroOpened})
 			issueStandsIn(t, r.pool, "LEGION-208", phase.Verifying)
-			// The merger's completion never came, so the change starts in the hour after the merge
-			// (changeDue), at the read of the failed check then.
+			// The merger's completion never came, so the change starts only once the hour after the
+			// merge has passed (changeDue), at the read of the failed check then.
 			r.at(time.Hour + time.Minute)
 			r.readChecks("read-the-fail:LEGION-208", "LEGION-208", 1, failing("c-after", "merge-42"))
 			r.at(time.Hour + 2*time.Minute)
@@ -2240,6 +2239,48 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			}
 			assertTreeCloses(t, h.pool, hour, tc.closes)
 		})
+	}
+}
+
+// The end of a child's retro after its close, the last open retro of a closed, lingering tree,
+// takes the root's pod and the child's own (suspendRootPod, stopIssueAfterRetro), each by an
+// IssueSuspend at the tree's run, which store.IssueSuspension acts on. The root here had a next
+// change before its close, which raised its own generation to 2 and left its tree's run at 1, so
+// a suspension that named the root's generation as the tree's run would be dropped and the pod
+// would wait for a backstop.
+func TestTheEndOfAChildsRetroSuspendsTheRootsPodAtTheTreesRun(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, child, root, phase.Admitted, 43)
+	r.runTo(t, child, phase.Implementing)
+	r.person(t, child, "done")
+	r.person(t, root, "done")
+	lingering(t, r.pool, root)
+	if result := r.report(t, root, 1); result.Refusal != nil {
+		t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
+	}
+	// The root's next change before its close: its own generation raised, its tree's run kept.
+	if _, err := r.pool.Exec(t.Context(), `update issues set generation = 2, tree_generation = 1 where key = $1`, root); err != nil {
+		t.Fatalf("raise the root's generation past its tree's run: %v", err)
+	}
+	r.at(10 * time.Minute)
+	mark := r.mark(t)
+	if result := r.report(t, child, 3); result.Refusal != nil {
+		t.Fatalf("the report of the child's retro was refused: %+v", result.Refusal)
+	}
+	for _, tc := range []struct {
+		key        string
+		generation uint64
+	}{{root, 2}, {child, 3}} {
+		if got := rowsSince(t, r.pool, tc.key, string(record.OutboxKindIssueSuspend), mark); len(got) != 1 {
+			t.Fatalf("issue_suspend rows of %s at the end of the child's retro = %d, want one", tc.key, len(got))
+		}
+		suspensions := issueSuspensions(t, r.pool, tc.key)
+		if last := suspensions[len(suspensions)-1]; last.Generation != tc.generation || last.TreeGeneration != 1 {
+			t.Fatalf("%s's suspension at the end of the child's retro = %+v, want its generation %d and the tree's run 1", tc.key, last, tc.generation)
+		}
 	}
 }
 

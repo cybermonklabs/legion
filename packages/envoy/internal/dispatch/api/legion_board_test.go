@@ -328,13 +328,12 @@ func TestTheMergingColumnHoldsMergingAndAwaitingMerge(t *testing.T) {
 	}
 }
 
-// TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn: a merged issue whose close
-// waits for the checks of its Verification document stands in `verifying`
-// (cybermonklabs/legion#5558), and its card is in the Verifying column of its own, between
-// Merging and Waiting on children, for the whole wait. The merge no longer closes the issue, so
-// this is where an operator sees the work that waits after it: a card under Merging would say
-// the merger still holds it, and before this column such an issue was on no card at all, its
-// wait counted in no column of the board.
+// TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn: a merged issue whose close waits
+// for the checks of its Verification document stands in `verifying`, and its card is in the
+// Verifying column of its own, between Merging and Waiting on children, for the whole wait. The
+// merge no longer closes the issue, so this is where an operator sees the work that waits after it:
+// a card under Merging would say the merger still holds it, and before this column such an issue
+// was on no card at all, its wait counted in no column of the board.
 func TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
