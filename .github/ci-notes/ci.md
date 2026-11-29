@@ -1802,6 +1802,25 @@ ci-ok-report step's, the step every job ci-ok judges ends with. The script's fet
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
 
+## The priority-conflicts job's budget
+
+The check step carries the script's whole arithmetic, since its `run:` is one call of it: its
+four ladders, the label read's two pages (7 open pull requests carried the label on 2026-11-26,
+and the script fails past 200) and the read of the queue's branches at 5 x 30 + 150 = 300 s
+each, the fetch's at 5 x 70 + 150 = 500 s, and its measured run, 149 s. The script took that
+from a development pod on 2026-11-26 with all seven taken as approved, 6 s of it the fetch and
+the rest the merges; its 18 runs in CI took 8 s at most (job 139937626624), each finding no
+priority pull request approved or queued. 2 x 300 + 500 + 300 + 149 = 1549 s -> 26 min.
+
+The job's budget (.github/ci-budgets.md#the-budgets-note) is its measured run, 154 s, plus its
+slowest retried step alone, the ci-ok report at 2460 s (ci-budgets.md's Budgets note, "The ci-ok
+report"), above the check step's four ladders, 1400 s. The measured run is the 13 s of the
+slowest of its 18 successful runs on 2026-11-26 (job 139937626624; none of them fetched, as no
+priority pull request was approved or queued), with that run's 8 s check step replaced by the
+149 s the check step measures. The time before the report step is 152 s, that run's 3 s before
+its check step and the 149 s, and the report step's rounded limit is 43 minutes, 2580 s, so that
+note's larger sum is 152 + 2580 = 2732 s -> 46 min.
+
 ## What the changes job selects, and the two terms every job carries
 
 Selects the jobs that read what this change touched. Skipped on a draft pull request, so no
