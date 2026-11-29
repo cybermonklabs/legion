@@ -142,3 +142,31 @@ func requireParentListsChildEntry(t *testing.T, handler http.Handler, parent, ch
 		t.Errorf("the coverage answer of %s lists under %s the entries %+v, want the check %s through serves, marked with %s", parent, requirement, entries, address, child)
 	}
 }
+
+// requireTreeReadPlacement fails unless the tree read of CORE-1 answers the node address under
+// the block node parent, with a serves tuple to each block node of targets and to no other: the
+// read states both facts of a node whose parent is no longer a requirement it serves, and does not
+// answer it back under one of the requirements it serves.
+func requireTreeReadPlacement(t *testing.T, handler http.Handler, what, address, parent string, targets ...string) {
+	t.Helper()
+	read := treeRead(t, handler, "CORE-1", "", "alice", false)
+	node, _ := read.node(t, refs.BlockNodeKind, address)
+	if node.Parent == nil || node.Parent.Kind != refs.BlockNodeKind || node.Parent.ID != parent {
+		t.Errorf("the tree read of CORE-1 answers %s under %+v, want %s/%s, the parent its move gave it", what, node.Parent, refs.BlockNodeKind, parent)
+	}
+	var serves []string
+	for _, tuple := range read.Tuples {
+		if tuple.Kind == servesTupleKind && tuple.From == treeEnd(refs.BlockNodeKind, address) {
+			serves = append(serves, tuple.To.Kind+"/"+tuple.To.ID)
+		}
+	}
+	want := make([]string, len(targets))
+	for index, target := range targets {
+		want[index] = refs.BlockNodeKind + "/" + target
+	}
+	slices.Sort(serves)
+	slices.Sort(want)
+	if !slices.Equal(serves, want) {
+		t.Errorf("the tree read of CORE-1 answers %s serving %v, want %v", what, serves, want)
+	}
+}

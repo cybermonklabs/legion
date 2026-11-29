@@ -40,12 +40,15 @@
 # doc_checkpoints out of the catalog of the upgraded database and out of a database this head's
 # migrations build from zero (a database of its own beside it, migrated by a boot of this head and
 # dropped again), finds them equal, and finds each table's foreign key to artifacts (id) in both.
+# It finds the upgraded catalog equal to the one the earlier release's migrations left, read after
+# that server stopped and before this head booted over its rows, so a change this branch's
+# migrations make to the three tables, which the database built from zero holds as well, fails.
 #
 # A node whose parent is in an issue above. The person writes, in C's tree, a criterion whose
 # parent names P's comment. A write naming it through P's tree artifact is refused 409
-# NODE_IN_OTHER_ISSUE naming C, and the write in C's own tree takes; both trees read the new text,
-# P's marking it read-only and C's. C's ?view=spec answers it after the nodes of C's own walk, C's
-# spec digest moves for the write, and P's stays as it was.
+# NODE_IN_OTHER_ISSUE, its message naming C as the node's issue, and the write in C's own tree
+# takes; both trees read the new text, P's marking it read-only and C's. C's ?view=spec answers it
+# after the nodes of C's own walk, C's spec digest moves for the write, and P's stays as it was.
 #
 # The socket speaks the Hocuspocus framing the browser's provider speaks, through the Bun program
 # e2e/acceptance/issue-room-peer.ts, which lib-tree.sh's tree_peer_start runs, driven line by line.
@@ -190,6 +193,24 @@ issue_room_socket_status() {
     "$base/ws/doc/$1?schema_version=$schema" 2>"$work/curl")" || socket_status="curl failed: $(<"$work/curl")"
 }
 
+# issue_room_catalog URL NAME: the columns of the three stored tables and their foreign keys, out
+# of the catalog of the database URL names, in $work/NAME.columns and $work/NAME.keys.
+issue_room_catalog() {
+  baseline_psql "$1" -X -q -At -c "
+    select table_name || '.' || column_name || ' ' || ordinal_position || ' ' || data_type || ' '
+           || is_nullable || ' ' || coalesce(column_default, '')
+    from information_schema.columns
+    where table_schema = 'public' and table_name in ($tables)
+    order by table_name, ordinal_position" >"$work/$2.columns" 2>"$work/psql" ||
+    fail "$section" "read the columns of the stored tables in the $2 database" "psql: $(<"$work/psql")"
+  baseline_psql "$1" -X -q -At -c "
+    select conrelid::regclass::text || ' ' || pg_get_constraintdef(oid)
+    from pg_constraint
+    where contype = 'f' and conrelid::regclass::text in ($tables)
+    order by 1" >"$work/$2.keys" 2>"$work/psql" ||
+    fail "$section" "read the foreign keys of the stored tables in the $2 database" "psql: $(<"$work/psql")"
+}
+
 # --- setup: the earlier release over an emptied database --------------------------------------
 
 section=setup
@@ -260,6 +281,9 @@ expect "$section" "$closed is done" '"done"' .status
 corpus_wait_settled "$section"
 pass "$section" "the earlier release wrote $parent (in flight), $child (its child) and $closed (done), each with three documents"
 baseline_stop_server
+# The catalog the earlier release's migrations left, before this head's boot migrates the same
+# database: the shape section compares the upgraded catalog with it.
+issue_room_catalog "$database_url" baseline
 sections=$((sections + 1))
 
 # --- upgrade: this head over those rows, and the conversion --------------------------------------
@@ -452,23 +476,6 @@ sections=$((sections + 1))
 # --- shape: the three stored tables keep their shape -------------------------------------------
 
 section=shape
-# issue_room_catalog URL NAME: the columns of the three stored tables and their foreign keys, out
-# of the catalog of the database URL names, in $work/NAME.columns and $work/NAME.keys.
-issue_room_catalog() {
-  baseline_psql "$1" -X -q -At -c "
-    select table_name || '.' || column_name || ' ' || ordinal_position || ' ' || data_type || ' '
-           || is_nullable || ' ' || coalesce(column_default, '')
-    from information_schema.columns
-    where table_schema = 'public' and table_name in ($tables)
-    order by table_name, ordinal_position" >"$work/$2.columns" 2>"$work/psql" ||
-    fail "$section" "read the columns of the stored tables in the $2 database" "psql: $(<"$work/psql")"
-  baseline_psql "$1" -X -q -At -c "
-    select conrelid::regclass::text || ' ' || pg_get_constraintdef(oid)
-    from pg_constraint
-    where contype = 'f' and conrelid::regclass::text in ($tables)
-    order by 1" >"$work/$2.keys" 2>"$work/psql" ||
-    fail "$section" "read the foreign keys of the stored tables in the $2 database" "psql: $(<"$work/psql")"
-}
 issue_room_catalog "$database_url" upgraded
 catalog_url="${database_prefix}/${database_name}_catalog${database_query}"
 baseline_psql "$database_server" -q -c "drop database if exists \"${database_name}_catalog\" with (force)" \
@@ -494,6 +501,13 @@ for table in doc_updates doc_snapshots doc_checkpoints; do
     fail "$section" "$table keeps its foreign key to artifacts (id)" "its keys: $(paste -sd ';' "$work/upgraded.keys")"
 done
 pass "$section" "each of doc_updates, doc_snapshots and doc_checkpoints keeps its foreign key to artifacts (id)"
+diff "$work/baseline.columns" "$work/upgraded.columns" >"$work/baseline-columns.diff" ||
+  fail "$section" "doc_updates, doc_snapshots and doc_checkpoints hold the columns the earlier release's migrations gave them" \
+    "$(head -n 20 "$work/baseline-columns.diff")"
+diff "$work/baseline.keys" "$work/upgraded.keys" >"$work/baseline-keys.diff" ||
+  fail "$section" "doc_updates, doc_snapshots and doc_checkpoints keep the foreign keys the earlier release's migrations gave them" \
+    "$(head -n 20 "$work/baseline-keys.diff")"
+pass "$section" "doc_updates, doc_snapshots and doc_checkpoints are untouched by shape: the upgraded database holds the columns and foreign keys the earlier release's held before this head booted over it"
 sections=$((sections + 1))
 
 # --- above: a node whose parent is in an issue above -------------------------------------------
@@ -519,6 +533,8 @@ tree_person_send POST "/api/v1/artifacts/$parent_tree/edits" "$(jq -cn --arg b "
 tree_want 409 "$section" "a write naming $above_address through $parent's tree is refused"
 expect "$section" "the refusal is NODE_IN_OTHER_ISSUE and names $child" true \
   --arg c "$child" '.code == "NODE_IN_OTHER_ISSUE" and ((.error // "") | contains($c))'
+expect "$section" "the refusal names $child as the node's issue" true \
+  --arg c "$child" '(.error // "") | contains("is a node of issue " + $c + ",")'
 tree_person_send POST "/api/v1/artifacts/$child_tree/edits" \
   "$(jq -cn '{ops: [{op: "replace", find: "The child wants its own words.", with: "The child wants its own words, written in its own room."}]}')"
 tree_want 200 "$section" "$person_login rewrites the criterion in $child's own tree"

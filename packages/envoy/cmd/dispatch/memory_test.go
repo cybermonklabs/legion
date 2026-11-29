@@ -985,12 +985,12 @@ func TestVersionsCannotLeaveALiveStateTooLargeToDecode(t *testing.T) {
 // structs in one. Versions of the spec, alternating 16,000 paragraphs and 16,000 headings as
 // TestVersionsCannotLeaveALiveStateTooLargeToDecode writes them, take the room to that cap, where
 // the version that would pass it is refused. The heaviest document of list items the element limit
-// admits fits an issue room alone; uploaded as the plan and then as the Verification document, the
-// first of the two whose seed would take the room past the cap is refused with 413 CAP_EXCEEDED
-// naming it, and stores nothing: the room keeps the updates it held and the issue holds no document
-// of that name. Every document of the issue still reads. Without that refusal both seeds are taken,
-// and no document of the issue loads (the room's load fails "decode the folded state: crdt: invalid
-// update").
+// admits, uploaded as the plan, is refused with 413 CAP_EXCEEDED naming the cap and stores nothing:
+// the room keeps the updates it held and the issue holds no document of that name. Every document
+// of the issue still reads, and the same document is taken as the plan of an issue whose room holds
+// its spec alone, so it fits a room alone. A Verification document follows the plan, so a build
+// that takes the plan fails here too. Without the refusal both seeds are taken, and no document of
+// the issue loads (the room's load fails "decode the folded state: crdt: invalid update").
 func TestARoleDocumentCannotLeaveItsIssueRoomTooLargeToDecode(t *testing.T) {
 	memory := newMemoryHarness(t)
 	server := memory.start(t)
@@ -1074,6 +1074,19 @@ func TestARoleDocumentCannotLeaveItsIssueRoomTooLargeToDecode(t *testing.T) {
 			t.Errorf("after the refused %s the issue room holds %d updates and the issue %d documents of that name, want the %d it held and none", name, held, named, before)
 		}
 		loads()
+		// The seed refused is the plan's, the first of the two, and the plan fits an issue room
+		// alone: an issue whose room holds its spec alone takes the same document as its plan.
+		if name != "plan.md" {
+			t.Errorf("%s was refused after plan.md was taken, want plan.md, which would take the issue room past ygo's decode cap, refused", name)
+		}
+		alone := server.createIssue(t, "A room the plan fits alone", "Before.\n")
+		answer, err = server.tryUploadNamed("json", alone.Key, "plan.md", heaviest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer.status != http.StatusCreated {
+			t.Errorf("plan.md answered %d %.300s in %s, whose room holds its spec alone, want 201: the plan fits an issue room alone", answer.status, answer.body, alone.Key)
+		}
 		return
 	}
 	t.Fatal("the plan and the Verification document were both taken, want the seed that would take the issue room past ygo's decode cap refused")
