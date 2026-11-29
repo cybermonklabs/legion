@@ -6,14 +6,25 @@
 // amend it, dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6 and
 // dispatch://INFRA-2918/comment/28ffdd9c-b789-44a7-b9dc-8d5d8054f35c): the host's speed and each
 // moment's judged time (speedOf, judge, judgedByRule), the first screen (inFirstScreen,
-// screenPaint) and a section box's size (boxChange); and the first payload's split by frame, eval
+// screenPaint) and a section box's size (boxChange); the first payload's split by frame, eval
 // item and member (splitPayload), every text of it measured on the wire in one call (payloadTexts,
-// wireOf), and its lines at sizes an injected measure gives (payloadSplitLines).
+// wireOf), and its lines at sizes an injected measure gives (payloadSplitLines); and a split run's
+// CPU profile of the first paint, recorded through the DevTools protocol (startProfile,
+// stopProfile), each frame placed in its source through a source map (sourceMapLookup,
+// sourceFileName, sourceMapsOf), its samples within the window summed by function and by source
+// file (profileOf), and its lines (profileLines), over a profile written by hand.
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
+  type BrowserContext,
   boxChange,
   busyIn,
+  type CallFrame,
+  type CDPSession,
+  type CpuProfile,
   chromiumAtLeast,
   codeCacheOf,
   cpuOf,
@@ -23,15 +34,26 @@ import {
   type MeasureWire,
   MODULE_CACHE_CHROMIUM,
   mainThreadTasks,
+  type Page,
   type PayloadFrame,
+  PROFILE_INTERVAL_US,
   partsText,
   payloadSplitLines,
   payloadTexts,
+  profileLines,
+  profileOf,
   type SectionPaint,
+  type SourceLookup,
+  type SourcePlace,
   screenPaint,
+  sourceFileName,
+  sourceMapLookup,
+  sourceMapsOf,
   speedFields,
   speedOf,
   splitPayload,
+  startProfile,
+  stopProfile,
   type WireBytes,
   wireOf,
 } from "./lib";
@@ -89,6 +111,8 @@ describe("mainThreadTasks", () => {
   test("every task of the page's main thread from its navigation, each by part and by what started it", () => {
     const read = mainThreadTasks(trace, PATH);
     expect(read?.events).toBe(trace.traceEvents.length);
+    // The navigation's start in the trace's clock, which a CPU profile's window is set in.
+    expect(read?.origin).toBe(1_000_000);
     expect(read?.tasks).toEqual([
       {
         at: 10,
@@ -627,5 +651,318 @@ describe("splitPayload", () => {
     expect(lines.at(-1)).toBe(
       `tab payload split total ${head} frames=3 raw_bytes=4327 wire_l1_bytes=1015 deflate_l6_bytes=813`
     );
+  });
+});
+
+/** A source map's mappings from each line's segments, each [generated column, source, line,
+ *  column, name] from 0 (the generated column alone for a segment of no source), in the Source Map
+ *  Revision 3 Proposal's Base64 VLQ: each field the change from the segment before's, the
+ *  generated column's from the line's start. */
+function mappingsOf(lines: readonly (readonly (readonly number[])[])[]): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const vlq = (field: number) => {
+    let value = field < 0 ? -field * 2 + 1 : field * 2;
+    let out = "";
+    do {
+      const digit = value % 32;
+      value = Math.floor(value / 32);
+      out += alphabet[value > 0 ? digit + 32 : digit];
+    } while (value > 0);
+    return out;
+  };
+  const before = [0, 0, 0, 0, 0];
+  return lines
+    .map((segments) => {
+      before[0] = 0;
+      return segments
+        .map((segment) =>
+          segment
+            .map((field, place) => {
+              const change = field - (before[place] ?? 0);
+              before[place] = field;
+              return vlq(change);
+            })
+            .join("")
+        )
+        .join(",");
+    })
+    .join(";");
+}
+
+describe("the first paint's CPU profile", () => {
+  const SCRIPT = "http://127.0.0.1:58111/assets/index-abc.js";
+  /** A frame of a chunk where V8 places a function, at `column` on its first line. */
+  const frameAt = (functionName: string, column: number, url = SCRIPT): CallFrame => ({
+    functionName,
+    scriptId: "12",
+    url,
+    lineNumber: 0,
+    columnNumber: column,
+  });
+  /** A frame of no script: one of V8's states, or a function of Chromium's own. */
+  const noScript = (functionName: string): CallFrame => ({
+    functionName,
+    scriptId: "0",
+    url: "",
+    lineNumber: -1,
+    columnNumber: -1,
+  });
+
+  test("V8's profile through the DevTools protocol, sampled every 100 µs, read once stopped", async () => {
+    const sent: [string, unknown][] = [];
+    const profile: CpuProfile = { nodes: [], startTime: 0, endTime: 0 };
+    const session: CDPSession = {
+      send: async (method, params) => {
+        sent.push([method, params]);
+        return method === "Profiler.stop" ? { profile } : {};
+      },
+    };
+    const context = { newCDPSession: async () => session } as unknown as BrowserContext;
+    expect(await startProfile(context, {} as Page)).toBe(session);
+    expect(await stopProfile(session)).toBe(profile);
+    expect(PROFILE_INTERVAL_US).toBe(100);
+    expect(sent).toEqual([
+      ["Profiler.enable", undefined],
+      ["Profiler.setSamplingInterval", { interval: 100 }],
+      ["Profiler.start", undefined],
+      ["Profiler.stop", undefined],
+      ["Profiler.disable", undefined],
+    ]);
+    const refused = {
+      newCDPSession: async () => {
+        throw new Error("Target closed");
+      },
+    } as unknown as BrowserContext;
+    expect(await startProfile(refused, {} as Page)).toBeNull();
+  });
+
+  // A chunk as a build minifies it: renderWithHooks, recursive, renamed `s`; useEvalsView, an arrow
+  // function, renamed `l`; a class renamed `u` whose method the build did not rename; and an
+  // anonymous arrow function. Its map points each segment into one of two sources.
+  const code =
+    "function s(e){return e>0?s(e-1):0}var l=e=>{return e},u=class{foldDays(r){return[1].map(n=>n+r)}};";
+  const at = (text: string) => code.indexOf(text);
+  const map = {
+    version: 3,
+    sources: ["src/hooks.ts", "src/folder.ts"],
+    names: ["renderWithHooks", "useEvalsView", "n", "Folder", "k"],
+    mappings: mappingsOf([
+      [
+        [0, 0, 0, 7],
+        [at("s(e)"), 0, 0, 16, 0],
+        [at("s(e-1)"), 0, 2, 20, 0],
+        [at("var"), 0, 5, 0],
+        [at("l="), 0, 5, 6, 1],
+        // The parameter, which the map names too.
+        [at("e=>"), 0, 5, 22, 2],
+        [at("u="), 1, 0, 6, 3],
+        [at("foldDays"), 1, 1, 2],
+        [at("n=>"), 1, 2, 26, 4],
+        // The last `;`, which points into no source.
+        [code.length - 1],
+      ],
+    ]),
+  };
+
+  test("a map's mappings are the Base64 VLQ the Revision 3 Proposal writes", () => {
+    // As @jridgewell/sourcemap-codec's encode writes the same segments.
+    expect(map.mappings).toBe("AAAO,SAASA,gBAEIA,SAGpB,IAAMC,EAAgBC,cCLhBC,QACJ,0BACwBC,S");
+  });
+
+  test("a frame lies at its function's line in its source, named as its source names it where the build renamed it", () => {
+    const lookup = sourceMapLookup(map, code, (source) => `named:${source}`);
+    // V8 places a function declaration at its `(`, after the name the map gives the source's.
+    expect(lookup(frameAt("s", at("(e){")))).toEqual({
+      file: "named:src/hooks.ts",
+      line: 1,
+      name: "renderWithHooks",
+    });
+    // And an arrow function at its parameter, whose own name in the map is not the function's.
+    expect(lookup(frameAt("l", at("e=>")))).toEqual({
+      file: "named:src/hooks.ts",
+      line: 6,
+      name: "useEvalsView",
+    });
+    // A method the build did not rename keeps V8's name, and an anonymous function has none.
+    expect(lookup(frameAt("foldDays", at("(r)")))).toEqual({
+      file: "named:src/folder.ts",
+      line: 2,
+      name: null,
+    });
+    expect(lookup(frameAt("", at("n=>")))).toEqual({
+      file: "named:src/folder.ts",
+      line: 3,
+      name: null,
+    });
+    // A segment of no source, a line the map has none of and a function of no script are unmapped.
+    expect(lookup(frameAt("", code.length - 1))).toBeNull();
+    expect(lookup({ ...frameAt("s", at("(e){")), lineNumber: 1 })).toBeNull();
+    expect(lookup(noScript("(program)"))).toBeNull();
+  });
+
+  test("a source file is named from its package on, else below the repository's root", () => {
+    expect(
+      sourceFileName(
+        "/repo/node_modules/.bun/react-dom@19.2.8+0f58469d5b3bd39f/node_modules/react-dom/cjs/react-dom-client.production.js",
+        "/repo"
+      )
+    ).toBe("react-dom/cjs/react-dom-client.production.js");
+    expect(sourceFileName("/repo/packages/dispatch/web/src/features/evals/Tab.tsx", "/repo")).toBe(
+      "packages/dispatch/web/src/features/evals/Tab.tsx"
+    );
+    expect(sourceFileName("/elsewhere/src/one.ts", "/repo")).toBe("/elsewhere/src/one.ts");
+  });
+
+  test("the served app's maps, moved beside it, place a chunk's frames in its sources", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalbench-maps-"));
+    try {
+      const root = join(dir, "repo");
+      const dist = join(root, "packages/dispatch/web/dist");
+      const maps = join(dir, "maps");
+      mkdirSync(join(dist, "assets"), { recursive: true });
+      mkdirSync(join(maps, "assets"), { recursive: true });
+      writeFileSync(join(dist, "assets/index-abc.js"), code);
+      // The sources as the build writes them, from the chunk's directory in the dist.
+      writeFileSync(
+        join(maps, "assets/index-abc.js.map"),
+        JSON.stringify({
+          ...map,
+          sources: [
+            "../../src/hooks.ts",
+            "../../../../../node_modules/.bun/folder@1.0.0/node_modules/folder/index.js",
+          ],
+        })
+      );
+      const lookup = sourceMapsOf(dist, maps, root);
+      expect(lookup(frameAt("s", at("(e){")))).toEqual({
+        file: "packages/dispatch/web/src/hooks.ts",
+        line: 1,
+        name: "renderWithHooks",
+      });
+      expect(lookup(frameAt("", at("n=>")))).toEqual({
+        file: "folder/index.js",
+        line: 3,
+        name: null,
+      });
+      // A chunk with no map, a script not loaded over HTTP and a function of no script.
+      expect(lookup(frameAt("s", 10, "http://127.0.0.1:58111/assets/other.js"))).toBeNull();
+      expect(lookup(frameAt("s", 10, "__playwright_evaluation_script__"))).toBeNull();
+      expect(lookup(noScript("parse"))).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The page's chunk: a component (renamed `Ek`) under which React's renderWithHooks (renamed `s`)
+  // recurs once and calls beginWork, which the build did not rename; a function no map covers; and
+  // V8's states. Times are in microseconds of the profile's clock.
+  const places = new Map<number, SourcePlace>([
+    [100, { file: "packages/dispatch/web/src/features/evals/Tab.tsx", line: 12, name: "EvalsTab" }],
+    [
+      200,
+      { file: "react-dom/cjs/react-dom-client.production.js", line: 4000, name: "renderWithHooks" },
+    ],
+    [300, { file: "react-dom/cjs/react-dom-client.production.js", line: 5000, name: null }],
+  ]);
+  const lookup: SourceLookup = (frame) =>
+    frame.url === SCRIPT ? (places.get(frame.columnNumber) ?? null) : null;
+  const profile: CpuProfile = {
+    nodes: [
+      { id: 1, callFrame: noScript("(root)"), children: [2, 3, 4, 5, 9] },
+      { id: 2, callFrame: noScript("(program)") },
+      { id: 3, callFrame: noScript("(idle)") },
+      { id: 4, callFrame: noScript("(garbage collector)") },
+      { id: 5, callFrame: frameAt("Ek", 100), children: [6] },
+      { id: 6, callFrame: frameAt("s", 200), children: [7] },
+      { id: 7, callFrame: frameAt("s", 200), children: [8] },
+      { id: 8, callFrame: frameAt("beginWork", 300) },
+      { id: 9, callFrame: frameAt("x", 999) },
+    ],
+    startTime: 1_000_000,
+    endTime: 1_012_000,
+    // Taken at 1_000_100 (before the window), 1_000_500 (at its start), 1_001_500, 1_003_500,
+    // 1_004_000, 1_005_500, 1_006_500, 1_009_000 (held past its end) and 1_011_000 (after it).
+    samples: [2, 8, 7, 5, 9, 4, 3, 2, 8],
+    timeDeltas: [100, 400, 1000, 2000, 500, 1500, 1000, 2500, 2000],
+  };
+  const FROM = 1_000_500;
+  const TO = 1_010_500;
+  const REACT = "react-dom/cjs/react-dom-client.production.js";
+  const TAB = "packages/dispatch/web/src/features/evals/Tab.tsx";
+
+  test("the window's samples by function and by file: self time, total time with a recursion counted once, and an unmapped function", () => {
+    expect(profileOf(profile, FROM, TO, lookup)).toEqual({
+      // Seven samples within the window, each held to the next; the last cut at the window's end.
+      samples: 7,
+      sampledMs: 10,
+      idleMs: 2.5,
+      programMs: 1.5,
+      gcMs: 1,
+      unmappedMs: 1.5,
+      startMs: -0.5,
+      endMs: 11.5,
+      functions: [
+        // Its own 2 ms, and beginWork's 1 ms beneath it once, though it is twice on that stack.
+        { fn: "renderWithHooks", src: `${REACT}:4000`, file: REACT, selfMs: 2, totalMs: 3 },
+        {
+          fn: "x",
+          src: "assets/index-abc.js:1:1000",
+          file: "assets/index-abc.js",
+          selfMs: 1.5,
+          totalMs: 1.5,
+        },
+        { fn: "beginWork", src: `${REACT}:5000`, file: REACT, selfMs: 1, totalMs: 1 },
+        { fn: "EvalsTab", src: `${TAB}:12`, file: TAB, selfMs: 0.5, totalMs: 3.5 },
+      ],
+      files: [
+        { file: REACT, selfMs: 3, totalMs: 3 },
+        { file: "assets/index-abc.js", selfMs: 1.5, totalMs: 1.5 },
+        { file: TAB, selfMs: 0.5, totalMs: 3.5 },
+      ],
+    });
+  });
+
+  test("the lines: each function, each file, and the total", () => {
+    const head = "case=84d-compare rate=stated";
+    expect(profileLines(head, profileOf(profile, FROM, TO, lookup), 10)).toEqual([
+      `tab paint profile ${head} kind=fn rank=1 self_ms=2.0 total_ms=3.0 fn="renderWithHooks" src=${REACT}:4000`,
+      `tab paint profile ${head} kind=fn rank=2 self_ms=1.5 total_ms=1.5 fn="x" src=assets/index-abc.js:1:1000`,
+      `tab paint profile ${head} kind=fn rank=3 self_ms=1.0 total_ms=1.0 fn="beginWork" src=${REACT}:5000`,
+      `tab paint profile ${head} kind=fn rank=4 self_ms=0.5 total_ms=3.5 fn="EvalsTab" src=${TAB}:12`,
+      `tab paint profile ${head} kind=file rank=1 self_ms=3.0 total_ms=3.0 file=${REACT}`,
+      `tab paint profile ${head} kind=file rank=2 self_ms=1.5 total_ms=1.5 file=assets/index-abc.js`,
+      `tab paint profile ${head} kind=file rank=3 self_ms=0.5 total_ms=3.5 file=${TAB}`,
+      `tab paint profile ${head} kind=total sampled_ms=10.0 idle_ms=2.5 program_ms=1.5 gc_ms=1.0 samples=7 ` +
+        "interval_us=100 until_ms=10.0 profile_from_ms=-0.5 profile_to_ms=11.5 unmapped_ms=1.5",
+    ]);
+    expect(profileLines(head, null, null)).toEqual([
+      `tab paint profile ${head} kind=total sampled_ms=none idle_ms=none program_ms=none gc_ms=none samples=none ` +
+        "interval_us=100 until_ms=none profile_from_ms=none profile_to_ms=none unmapped_ms=none",
+    ]);
+  });
+
+  test("the lines name the 40 functions and the 30 files of most self time", () => {
+    // 45 functions, each in a chunk of its own, each sampled once for 1 ms.
+    const many: CpuProfile = {
+      nodes: [
+        { id: 1, callFrame: noScript("(root)"), children: [...Array(45).keys()].map((n) => n + 2) },
+        ...[...Array(45).keys()].map((n) => ({
+          id: n + 2,
+          callFrame: frameAt(`f${n}`, 0, `http://127.0.0.1:58111/assets/c${n}.js`),
+        })),
+      ],
+      startTime: 0,
+      endTime: 45_000,
+      samples: [...Array(45).keys()].map((n) => n + 2),
+      timeDeltas: [...Array(45).keys()].map((n) => (n === 0 ? 0 : 1000)),
+    };
+    const lines = profileLines(
+      "case=28d rate=stated",
+      profileOf(many, 0, 45_000, () => null),
+      45
+    );
+    expect(lines.filter((line) => line.includes(" kind=fn "))).toHaveLength(40);
+    expect(lines.filter((line) => line.includes(" kind=file "))).toHaveLength(30);
+    expect(lines.at(-1)).toContain(" sampled_ms=45.0 ");
   });
 });

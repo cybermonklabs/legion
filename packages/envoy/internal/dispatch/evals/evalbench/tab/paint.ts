@@ -92,6 +92,27 @@
 // was (`frame:<view>`, the task whose handler read that frame; `react`, one that ended a commit;
 // else what started it, lib.ts's mainThreadTasks).
 //
+// A split run's `RESULT tab paint profile` lines name the code that runs the first paint's script:
+// V8's CPU profile of the timed load's main thread through the DevTools protocol, sampled every
+// 100 µs (lib.ts's startProfile), started before its navigation and stopped once every section has
+// drawn and the paint's statements are read, of which only the samples from the navigation to the
+// first paint count (the main line's `until_ms`, set in the clock of the load's trace, which the
+// profile's samples share; lib.ts's profileOf). Each sampled function is mapped to its source file
+// and line through the source maps job.sh builds a split run's web app with (Vite's `--sourcemap
+// hidden`, which leaves each script the page runs as a plain build makes it, with no comment that
+// names its map) and moves out of what the server serves: --web-dist names the built app and
+// --source-maps the directory of its maps, laid out as the app is (lib.ts's sourceMapsOf). The
+// lines are a `kind=fn` line for each of the 40 functions of most self time, with its total time,
+// each sample counted once however often the function recurs in it, its name as its source names
+// it (`fn`, a JSON string) and its place (`src=<file>:<line>`); a `kind=file` line for each of the 30
+// source files of most self time, a package's named from the package on, so React's own frames
+// count under React's files (`react-dom/cjs/…`); and a `kind=total` line: the time sampled and of
+// it idle, Chromium's own work outside script and garbage collection, and the self time no map
+// covers (lib.ts's profileLines). A function no map covers keeps V8's name and is placed in its
+// script (`src=<chunk>:<line>:<column>`): a run that names no maps places every function so. The
+// profile costs the timed load time of its own, as the split's other instruments do; a plain run
+// records none.
+//
 // The first payload is counted in the bytes the server's live socket sends. Each frame is one
 // message of gorilla/websocket's permessage-deflate, compressed alone (no context takeover) at its
 // default level, flate.BestSpeed, and sent without the flush's last four bytes (api/live_socket.go,
@@ -118,7 +139,8 @@
 //
 //   bun paint.ts --url <server> --database <url> --project INFRA --case <84d-compare|28d|84d-author> \
 //     --profile <dir> --measure <the built measure command> [--restarts <dir>] [--fresh-profile 1] \
-//     [--both-ways 1] [--split 1 --server-log <file>] [--rate stated|ten] \
+//     [--both-ways 1] [--split 1 --server-log <file> [--web-dist <dir> --source-maps <dir>]] \
+//     [--rate stated|ten] \
 //     [--node <node>] [--instance-type <machine type>] \
 //     [--quiet 30] [--catalog 65] [--timeout 120] [--author <login>] \
 //     [--sections cards,legion,ci,deploys,logged] [--login alice]
@@ -167,7 +189,7 @@
 // a FAIL, and the step exits 3 (lib.ts's MISSED_EXIT) when any FAIL was printed; the boot's, the
 // split's, the payload split's, the narrowed read's and the RECORD lines' fields judge nothing.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import {
   type Browser,
@@ -178,6 +200,7 @@ import {
   busyWithin,
   type CodeCache,
   type Counted,
+  type CpuProfile,
   chromiumAtLeast,
   counted,
   database,
@@ -200,6 +223,7 @@ import {
   latest,
   launchReader,
   logSize,
+  type MainThread,
   MODULE_CACHE_CHROMIUM,
   mark,
   ms,
@@ -210,6 +234,8 @@ import {
   partsText,
   payloadSplitLines,
   payloadTexts,
+  profileLines,
+  profileOf,
   queryOf,
   REFERENCE_INDEX,
   type Rect,
@@ -221,14 +247,18 @@ import {
   result,
   type SectionPaint,
   type Size,
+  type SourceLookup,
   screenPaint,
   serverLines,
   serverLogOf,
   signIn,
+  sourceMapsOf,
   speedFields,
   speedOf,
   splitOf,
   splitPayload,
+  startProfile,
+  stopProfile,
   switchOf,
   type Task,
   type TaskPart,
@@ -256,6 +286,22 @@ const freshProfile = switchOf(given, "fresh-profile");
 const bothWays = switchOf(given, "both-ways");
 const split = splitOf(given);
 const serverLog = serverLogOf(given, split);
+/** A split run's source maps (the header): the built app the server serves (--web-dist) and the
+ *  directory its maps lie in (--source-maps), named together; where neither is named, each
+ *  function of the first paint's CPU profile is placed in its script. A plain run names neither. */
+const webDist = given.get("web-dist");
+const sourceMaps = given.get("source-maps");
+if ((webDist === undefined) !== (sourceMaps === undefined))
+  throw new Error("--web-dist and --source-maps are named together or not at all");
+if (webDist !== undefined && !split)
+  throw new Error(
+    "--web-dist and --source-maps are read by a split run alone (--split 1), which records the first paint's CPU profile"
+  );
+// Each source file is named below the repository's root, the checkout this step is in.
+const sourceLookup: SourceLookup =
+  webDist === undefined || sourceMaps === undefined
+    ? () => null
+    : sourceMapsOf(webDist, sourceMaps, resolve(import.meta.dir, "../../../../../../.."));
 const node = given.get("node") ?? "";
 const instanceType = given.get("instance-type") ?? "";
 /** The measure command, whose `deflate` counts the first payload's bytes on the wire (the header). */
@@ -476,8 +522,9 @@ if (speed === null)
 /** What one load's navigation read: when the step called it and when it saw every section drawn
  *  (0 where they did not all draw), where `readDatabase` the database's statements then and once
  *  the narrowed cards drew (none for a load that reads no database), the instrument's record and
- *  the screen, and from the load's trace its main thread and its compiles, with the CPU
- *  throttling the page ran under (`throttled`, null where it ran with none). */
+ *  the screen, from the load's trace its main thread and its compiles, with the CPU throttling the
+ *  page ran under (`throttled`, null where it ran with none), and where it was profiled V8's CPU
+ *  profile of its main thread (`cpuProfile`, null where it was not or Chromium answered none). */
 interface Navigation {
   called: number;
   paintedAt: number;
@@ -486,22 +533,27 @@ interface Navigation {
   atNarrowed: Counted[] | null;
   record: Instrumented;
   screen: Screen;
-  main: { events: number; tasks: Task[] } | null;
+  main: MainThread | null;
   cache: CodeCache | null;
   throttled: number | null;
+  cpuProfile: CpuProfile | null;
 }
 
 /** Navigates `page` of `one` to the tab, traced (lib.ts's TRACE_CATEGORIES) from just before its
- *  navigation until every section is drawn and, in the author case, the narrowed cards. `whose`
- *  names the load in what `missed` prints where a wait ran out. */
+ *  navigation until every section is drawn and, in the author case, the narrowed cards; where
+ *  `profiled` (a split run's timed load, the header), with V8's CPU profile of its main thread
+ *  from before its tracing began until every section is drawn and the paint's statements are read.
+ *  `whose` names the load in what `missed` prints where a wait ran out. */
 async function navigate(
   one: Reader,
   page: Page,
   whose: string,
   missed: (line: string) => void,
   readDatabase: boolean,
-  throttled: number | null
+  throttled: number | null,
+  profiled: boolean
 ): Promise<Navigation> {
+  const profiler = profiled ? await startProfile(one.context, page) : null;
   await one.browser.startTracing(page, { categories: TRACE_CATEGORIES, screenshots: false });
   const called = Date.now();
   await page.goto(`${base}${path}`, { waitUntil: "commit", timeout: timeoutMs });
@@ -518,6 +570,9 @@ async function navigate(
   }
   const paintReadAt = Date.now();
   const atPaint = readDatabase ? await counted(db) : [];
+  // Stopped after that reading, which it does not delay; the first paint's samples alone count
+  // (lib.ts's profileOf).
+  const cpuProfile = profiler === null ? null : await stopProfile(profiler);
   const screen = await screenOf(page);
   let atNarrowed: Counted[] | null = null;
   if (chosen.narrowed && paintedAt > 0) {
@@ -548,6 +603,7 @@ async function navigate(
     main,
     cache,
     throttled,
+    cpuProfile,
   };
 }
 
@@ -612,7 +668,15 @@ async function recordLoad(
   missed: (line: string) => void
 ): Promise<RecordedLoad> {
   await Bun.sleep(quietMs);
-  const navigation = await navigate(one, page, `the ${name} load's`, missed, false, throttled);
+  const navigation = await navigate(
+    one,
+    page,
+    `the ${name} load's`,
+    missed,
+    false,
+    throttled,
+    false
+  );
   const bundle = await bundleOf(page);
   await page.close();
   const moments = momentsOf(navigation);
@@ -694,10 +758,11 @@ result(
 );
 
 // The paint: pg_stat_statements reset, the timed navigation, every section drawn, and
-// pg_stat_statements read then; the server's log is read from here on (navigate).
+// pg_stat_statements read then; the server's log is read from here on (navigate). A split run
+// profiles it (the header).
 const logFrom = serverLog === undefined ? 0 : logSize(serverLog);
 await resetStatements(db);
-const timed = await navigate(hot, page, "the", fail, true, null);
+const timed = await navigate(hot, page, "the", fail, true, null, split);
 const { called, paintedAt, paintReadAt, atPaint, atNarrowed, record, screen, main } = timed;
 const hotBundle = await bundleOf(page);
 const boot = await bootOf(page);
@@ -1135,6 +1200,24 @@ if (split) {
     );
   }
   result(`tab paint main case=${which} rate=${rate} ${mainFields.join(" ")}`);
+
+  // The first paint's CPU profile (the header): its samples from the navigation to the first
+  // paint, the main line's until_ms, in the clock of the trace's navigation start.
+  const { cpuProfile } = timed;
+  const firstPaintProfile =
+    cpuProfile === null || main === null || firstPaint === null
+      ? null
+      : profileOf(cpuProfile, main.origin, main.origin + firstPaint * 1000, sourceLookup);
+  if (firstPaintProfile === null)
+    mark(
+      `paint case=${which}: the first paint's CPU profile ${cpuProfile === null ? "was not recorded" : "has no window, since the first paint or the trace's navigation is unread"}`
+    );
+  else if (webDist === undefined)
+    mark(
+      `paint case=${which}: no source maps were named (--web-dist, --source-maps), so each function of the first paint's CPU profile is placed in its script`
+    );
+  for (const line of profileLines(`case=${which} rate=${rate}`, firstPaintProfile, firstPaint))
+    result(line);
 }
 
 if (chosen.narrowed) {

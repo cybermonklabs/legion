@@ -99,7 +99,9 @@
 #                          downloaded from Chrome for Testing's public bucket
 #   run.sh's EVALBENCH_PORT, EVALBENCH_CATCHUP, EVALBENCH_QUIET, EVALBENCH_CATALOG,
 #   EVALBENCH_PAINT_RUNS, EVALBENCH_TAB_QUIET, EVALBENCH_TAB_CATALOG, EVALBENCH_RECOMPUTE_ARGS,
-#   EVALBENCH_SPLIT, EVALBENCH_FRESH_PROFILE and EVALBENCH_BOTH_WAYS pass through.
+#   EVALBENCH_SPLIT, EVALBENCH_FRESH_PROFILE and EVALBENCH_BOTH_WAYS pass through. With
+#   EVALBENCH_SPLIT=1 the tab's web app is built with source maps too, which this script moves
+#   out of the dist the server serves into EVALBENCH_WEB_MAPS (EVALBENCH_WORK/web-maps) for run.sh.
 set -euo pipefail
 
 mode=${1:-}
@@ -334,12 +336,33 @@ if [ "$mode" = tab ]; then
     echo "FAIL job.sh: bun install failed, so the tab is not measured"
     exit 1
   }
-  (cd "$source_dir/packages/dispatch" && bun run build:contracts >"$work/web-build.log" 2>&1 && bun run build:web >>"$work/web-build.log" 2>&1) || {
+  # A split run's web app is built with source maps (Vite's `--sourcemap hidden`, which writes each
+  # chunk's map beside it and no comment in the chunk that names it, so each script the page runs
+  # is the one a plain run's build makes), and each map is moved out of the dist the server serves
+  # into EVALBENCH_WEB_MAPS, laid out as the dist is: the server stores every file of the dist's
+  # assets at its start, each at most 8 MiB (routes.MaxRetainedAssetSize), and the maps are
+  # tab/paint.ts's alone, which places its first paint's CPU profile in the app's sources with
+  # them (run.sh's tab).
+  web_build_flags=()
+  if [ "${EVALBENCH_SPLIT:-0}" = 1 ]; then
+    web_build_flags=(--sourcemap hidden)
+  fi
+  (cd "$source_dir/packages/dispatch" && bun run build:contracts >"$work/web-build.log" 2>&1 && bun run build:web "${web_build_flags[@]}" >>"$work/web-build.log" 2>&1) || {
     tail -n 40 "$work/web-build.log"
     echo "FAIL job.sh: the web app did not build, so the tab is not measured"
     exit 1
   }
   export EVALBENCH_WEB_DIST=$source_dir/packages/dispatch/web/dist EVALBENCH_DISPATCH_DIR=$source_dir/packages/dispatch
+  if [ "${EVALBENCH_SPLIT:-0}" = 1 ]; then
+    export EVALBENCH_WEB_MAPS=$work/web-maps
+    maps=0
+    while read -r map; do
+      mkdir -p "$EVALBENCH_WEB_MAPS/$(dirname "$map")"
+      mv "$EVALBENCH_WEB_DIST/$map" "$EVALBENCH_WEB_MAPS/$map"
+      maps=$((maps + 1))
+    done < <(cd "$EVALBENCH_WEB_DIST" && find . -name '*.map' -type f)
+    mark "moved the web app's $maps source maps out of $EVALBENCH_WEB_DIST into $EVALBENCH_WEB_MAPS"
+  fi
   export EVALBENCH_TAB=$here/tab
   # k4 and k19 run on the Chrome for Testing build they name, pinned by version: Playwright's own
   # Chromium (156) lacks the fix for Chromium issue 547300514, so its module scripts never consume

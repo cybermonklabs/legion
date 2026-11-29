@@ -73,7 +73,9 @@
 # instrument, and each of the two steps (--split 1) reads its process's log (--server-log): the
 # lines that time the refresher's pages, the live hub's reads of the change log and its
 # recomputes, and each frame a socket writes, which the paint's split and the drive's trace of its
-# slowest writes state.
+# slowest writes state. A split run's paint.ts also records V8's CPU profile of each case's timed
+# load and places its first paint's script time in the app's sources through the source maps
+# job.sh builds the split run's web app with (EVALBENCH_WEB_MAPS; tab/paint.ts's header).
 #
 # The tab's browser times are judged by INFRA-979's ruling on the first screen and the machine
 # (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its rulings of 2026-11-29
@@ -149,6 +151,10 @@
 #   EVALBENCH_TAB_QUIET, EVALBENCH_TAB_CATALOG   tab/paint.ts's --quiet and --catalog, seconds (30, 65)
 #   EVALBENCH_TAB, EVALBENCH_DISPATCH_DIR, EVALBENCH_WEB_DIST   tab: the evalbench/tab directory,
 #                         packages/dispatch, and the built web app the server serves
+#   EVALBENCH_WEB_MAPS    tab, a split run: the directory job.sh moved the web app's source maps
+#                         to, laid out as EVALBENCH_WEB_DIST is, through which tab/paint.ts places
+#                         its first paint's CPU profile in the app's sources (--web-dist and
+#                         --source-maps); unset, it places each function in its script
 #   EVALBENCH_RECOMPUTE_ARGS  tab: more flags for tab/recompute.ts (its phases' sizes)
 #   EVALBENCH_SPLIT       tab: 1 for a split run (the tab's header above), 0 or unset for a plain one
 #   EVALBENCH_FRESH_PROFILE   tab: 1 for the checks' negative control, each load of a case on a
@@ -267,6 +273,11 @@ if [ "$command" = tab ]; then
   fresh_profile=${EVALBENCH_FRESH_PROFILE:-0} both_ways=${EVALBENCH_BOTH_WAYS:-0}
   one_or_zero EVALBENCH_FRESH_PROFILE "$fresh_profile"
   one_or_zero EVALBENCH_BOTH_WAYS "$both_ways"
+  # A split run's paint.ts reads the web app's source maps where job.sh made them (the header).
+  source_map_flags=()
+  if [ "$split" = 1 ] && [ -n "${EVALBENCH_WEB_MAPS:-}" ]; then
+    source_map_flags=(--web-dist "$web_dist" --source-maps "$EVALBENCH_WEB_MAPS")
+  fi
 fi
 
 # split_flags_of LOG sets split_flags, a tab step's flags of the split (the header): --split, and in
@@ -437,7 +448,7 @@ if [ "$command" = tab ]; then
     bun "$EVALBENCH_TAB/paint.ts" --url "$url" --database "$database_url" --project INFRA --case "$paint_case" --rate "$mode" \
       --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --profile "$profile" --restarts "$restarts" \
       --measure "$EVALBENCH_MEASURE" --fresh-profile "$fresh_profile" --both-ways "$both_ways" \
-      --node "${EVALBENCH_NODE:-}" --instance-type "${EVALBENCH_INSTANCE_TYPE:-}" "${split_flags[@]}" &
+      --node "${EVALBENCH_NODE:-}" --instance-type "${EVALBENCH_INSTANCE_TYPE:-}" "${split_flags[@]}" "${source_map_flags[@]}" &
     paint_pid=$!
     # Each load but the first is the first reader of a server started again under it: two
     # restarts, before the warm run and before the timed load, and one more for the both-ways run.

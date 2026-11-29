@@ -11,6 +11,9 @@
 // The split's instruments (each step's `--split 1`) explain a run's numbers and cost the page and
 // the server time of their own: a plain run, which judges every bound, runs none of them (the
 // architect's ruling on T33's split, dispatch://INFRA-2918/comment/b286546b-9d3c-4361-a987-dc1b3fdc4018).
+// Among them is V8's CPU profile of a split run's timed load (startProfile), whose samples to the
+// first paint count by function and by source file (profileOf), each frame mapped to its source
+// through the source maps of the split run's web build (sourceMapsOf).
 //
 // The rule the times are judged by is INFRA-979's ruling on the first screen and the machine
 // (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0) as its rulings of 2026-11-29
@@ -29,9 +32,9 @@
 // keeps one profile on disk (launchReader), so a load after two others of the tab runs the code V8
 // stored for the app's scripts, which the load's trace shows (codeCacheOf). Only the both-ways run,
 // which judges nothing, slows a page's CPU (throttle).
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { SQL } from "bun";
 
 /** The flags of a command line, `--name value` each. */
@@ -1126,12 +1129,21 @@ function navigated(trace: unknown, path: string): Navigated | null {
   return origin === undefined ? null : { events, origin };
 }
 
+/** A load's main thread from its trace (mainThreadTasks): how many events the trace holds, when
+ *  the navigation started in the trace's clock (`origin`, in microseconds: the clock V8 stamps a
+ *  CPU profile of the page with, profileOf's window), and each task the thread ran from then on. */
+export interface MainThread {
+  events: number;
+  origin: number;
+  tasks: Task[];
+}
+
 /** A load's main thread (mainThreadTasks) and its compiles (codeCacheOf) from one reading of its
  *  trace, each null where the trace marks no navigation of `path`. */
 export function traceOf(
   trace: unknown,
   path: string
-): { main: { events: number; tasks: Task[] } | null; cache: CodeCache | null } {
+): { main: MainThread | null; cache: CodeCache | null } {
   const read = navigated(trace, path);
   return read === null
     ? { main: null, cache: null }
@@ -1144,18 +1156,15 @@ export function traceOf(
  * (navigationOf), and each task is one the thread ran from then on, outside any other (Chromium
  * nests a task in a task where one runs another), each time in milliseconds from that start,
  * which is the page's `performance.timeOrigin`. Null where the trace marks no such navigation.
- * `events` counts the trace's events.
+ * `events` counts the trace's events, and `origin` is the navigation's start in the trace's clock.
  */
-export function mainThreadTasks(
-  trace: unknown,
-  path: string
-): { events: number; tasks: Task[] } | null {
+export function mainThreadTasks(trace: unknown, path: string): MainThread | null {
   const read = navigated(trace, path);
   return read === null ? null : tasksOf(read);
 }
 
 /** mainThreadTasks of a trace already read. */
-function tasksOf({ events, origin }: Navigated): { events: number; tasks: Task[] } {
+function tasksOf({ events, origin }: Navigated): MainThread {
   const spans = spansOf(
     events.filter((event) => event.pid === origin.pid && event.tid === origin.tid)
   );
@@ -1184,7 +1193,7 @@ function tasksOf({ events, origin }: Navigated): { events: number; tasks: Task[]
       started: startedBy(inside, parts),
     });
   }
-  return { events: events.length, tasks };
+  return { events: events.length, origin: origin.ts, tasks };
 }
 
 /** How long `tasks` ran within [from, to), milliseconds from the navigation, and that time by
@@ -1325,6 +1334,524 @@ export async function signIn(context: BrowserContext, base: string, login: strin
       `the dev sign-in answered ${answer.status()}, not a redirect with the session cookie`
     );
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The first paint's CPU profile (a split run's)
+
+/** How often V8's CPU profiler samples the page's main thread in a split run's timed load, in
+ *  microseconds (paint.ts's header): Profiler.setSamplingInterval's `interval`. */
+export const PROFILE_INTERVAL_US = 100;
+
+/** How many functions and how many source files a profile's lines name, those of most self time
+ *  first (profileLines). */
+const PROFILE_FUNCTIONS = 40;
+const PROFILE_FILES = 30;
+
+/** One frame of a V8 CPU profile, the DevTools protocol's Runtime.CallFrame: the function's name
+ *  (empty for an anonymous one), its script's id ("0" for a function of no script) and address
+ *  (empty for a script that has none), and where the function starts in the script, its line and
+ *  column from 0 (-1 for a function of no script). V8 places a function after its name, at its
+ *  parameters: the `(` of `function s(e)`, the `e` of `s=e=>…`. */
+export interface CallFrame {
+  functionName: string;
+  scriptId: string;
+  url: string;
+  lineNumber: number;
+  columnNumber: number;
+}
+
+/** A V8 CPU profile as the DevTools protocol's Profiler.stop answers it (Profiler.Profile): its
+ *  nodes, each a frame with the ids of the nodes it called; when it started and ended, in
+ *  microseconds of the clock Chromium stamps a trace's events with (MainThread's `origin`); and its
+ *  samples, each the id of the node the thread was in, with the time since the sample before it
+ *  (the first's since the start). */
+export interface CpuProfile {
+  nodes: { id: number; callFrame: CallFrame; children?: number[] }[];
+  startTime: number;
+  endTime: number;
+  samples?: number[];
+  timeDeltas?: number[];
+}
+
+/** The frames V8's profiler records outside the page's script, a function of no script each, by
+ *  the part of the profile's total they count toward (ProfileWindow): Chromium's own work on the
+ *  thread, the thread idle, and V8's garbage collection; `(root)`, every stack's bottom, toward
+ *  none of them. */
+const PROFILE_STATES: Readonly<Record<string, "programMs" | "idleMs" | "gcMs" | null>> = {
+  "(program)": "programMs",
+  "(idle)": "idleMs",
+  "(garbage collector)": "gcMs",
+  "(root)": null,
+};
+
+/** Starts V8's CPU profile of `page`'s main thread through a DevTools session of `context`,
+ *  sampled every PROFILE_INTERVAL_US: a split run's timed load alone, before its navigation
+ *  (paint.ts's header). The session holds the profile until stopProfile reads it; null where
+ *  Chromium refused it. */
+export async function startProfile(
+  context: BrowserContext,
+  page: Page
+): Promise<CDPSession | null> {
+  try {
+    const session = await context.newCDPSession(page);
+    await session.send("Profiler.enable");
+    await session.send("Profiler.setSamplingInterval", { interval: PROFILE_INTERVAL_US });
+    await session.send("Profiler.start");
+    return session;
+  } catch (error) {
+    mark(`V8's CPU profile was refused: ${String(error).slice(0, 200)}`);
+    return null;
+  }
+}
+
+/** Stops the profile startProfile began in `session` and answers it; null where Chromium answered
+ *  none. */
+export async function stopProfile(session: CDPSession): Promise<CpuProfile | null> {
+  try {
+    const { profile } = (await session.send("Profiler.stop")) as { profile: CpuProfile };
+    await session.send("Profiler.disable");
+    return profile;
+  } catch (error) {
+    mark(`V8's CPU profile was not read: ${String(error).slice(0, 200)}`);
+    return null;
+  }
+}
+
+/** Where a frame of the app's scripts lies in its sources (SourceLookup): the source file
+ *  (sourceFileName), the line its function starts on, from 1, and the function's name there
+ *  where the build renamed it (sourceMapLookup), null where it did not. */
+export interface SourcePlace {
+  file: string;
+  line: number;
+  name: string | null;
+}
+
+/** What maps a profile's frame to the app's sources, null where no source map covers it. */
+export type SourceLookup = (frame: CallFrame) => SourcePlace | null;
+
+/** The name a profile's lines give the source file at `path`, as a source map resolves it: a
+ *  package's file from the package's name on, after the path's last `node_modules/`
+ *  (`react-dom/cjs/react-dom-client.production.js`), so React's own frames count under React's
+ *  files; any other relative to `root`, the repository's root, where it lies below it
+ *  (`packages/dispatch/web/src/…`); else the path as it is. */
+export function sourceFileName(path: string, root: string): string {
+  const packages = path.lastIndexOf("/node_modules/");
+  if (packages >= 0) return path.slice(packages + "/node_modules/".length);
+  const below = relative(root, path);
+  return below === "" || below.startsWith("..") || isAbsolute(below) ? path : below;
+}
+
+/** Each base64 digit's value in a source map's mappings (the Source Map Revision 3 Proposal's
+ *  Base64 VLQ), by its character's code; -1 for a character that is none. */
+const BASE64_DIGITS = (() => {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const digits = new Int8Array(128).fill(-1);
+  for (let place = 0; place < alphabet.length; place++) digits[alphabet.charCodeAt(place)] = place;
+  return digits;
+})();
+
+/** What ends a segment of a source map's mappings, and what ends a line of the generated script. */
+const SEGMENT_END = ",".charCodeAt(0);
+const LINE_END = ";".charCodeAt(0);
+
+/** How many numbers segmentsOf stores for each segment: its generated column, and its source,
+ *  the source's line and column and its name, each from 0, -1 where the segment holds none. */
+const SEGMENT = 5;
+
+/** The segments of a source map's `mappings`, decoded (the Revision 3 Proposal's Base64 VLQ): for
+ *  each line of the generated script, from 0, its segments in the order written, which is their
+ *  columns', SEGMENT numbers each. */
+function segmentsOf(mappings: string): number[][] {
+  let line: number[] = [];
+  const lines = [line];
+  let column = 0;
+  let source = 0;
+  let sourceLine = 0;
+  let sourceColumn = 0;
+  let name = 0;
+  /** The fields of the segment read so far, each its change from the segment before's. */
+  const fields: number[] = [];
+  let value = 0;
+  let shift = 0;
+  const close = () => {
+    if (fields.length === 0) return;
+    const [columnBy = 0, sourceBy = 0, lineBy = 0, sourceColumnBy = 0, nameBy = 0] = fields;
+    const mapped = fields.length >= 4;
+    const named = fields.length >= 5;
+    column += columnBy;
+    if (mapped) {
+      source += sourceBy;
+      sourceLine += lineBy;
+      sourceColumn += sourceColumnBy;
+    }
+    if (named) name += nameBy;
+    line.push(
+      column,
+      mapped ? source : -1,
+      mapped ? sourceLine : -1,
+      mapped ? sourceColumn : -1,
+      named ? name : -1
+    );
+    fields.length = 0;
+  };
+  for (let at = 0; at < mappings.length; at++) {
+    const code = mappings.charCodeAt(at);
+    if (code === SEGMENT_END) {
+      close();
+      continue;
+    }
+    if (code === LINE_END) {
+      close();
+      line = [];
+      lines.push(line);
+      column = 0;
+      continue;
+    }
+    const digit = BASE64_DIGITS[code] ?? -1;
+    if (digit < 0)
+      throw new Error(
+        `a source map's mappings hold ${JSON.stringify(mappings[at])}, which is no base64 digit`
+      );
+    value += (digit & 31) * 2 ** shift;
+    if ((digit & 32) !== 0) {
+      shift += 5;
+      continue;
+    }
+    // The lowest bit is the sign.
+    fields.push(value % 2 === 1 ? -(value - 1) / 2 : value / 2);
+    value = 0;
+    shift = 0;
+  }
+  close();
+  return lines;
+}
+
+/** How far before a function's place on its line the name the build gave it may start: V8 places
+ *  a function after its name (CallFrame), as in `function s(e)`, `s=e=>` and `s=async function(e)`. */
+const NAME_REACH = 64;
+
+/** The lookup of one chunk's source map (`map`, the JSON a build writes beside the chunk) over the
+ *  chunk's text (`code`): a frame of the chunk lies where the last segment at or before its
+ *  function's place on its line points, in the segment's source (named by `nameOf`) at the
+ *  segment's line; null where no segment there names a source. Its name is the one the map gives
+ *  the segment, at or up to NAME_REACH characters before that place on the line, where the chunk's
+ *  text holds V8's name for the function (`s` in `function s(`, which the map names
+ *  `renderWithHooks`): none for an anonymous function, none where the map gives that segment none
+ *  (a function the build did not rename, which keeps V8's name), and never another segment's, as
+ *  the parameter `e` of `s=e=>`, where V8 places the function. */
+export function sourceMapLookup(
+  map: unknown,
+  code: string,
+  nameOf: (source: string) => string
+): (frame: CallFrame) => SourcePlace | null {
+  const read = asRecord(map);
+  const sources = Array.isArray(read.sources) ? read.sources.map((one) => nameOf(String(one))) : [];
+  const names = Array.isArray(read.names) ? read.names.map((one) => String(one)) : [];
+  const lines = segmentsOf(typeof read.mappings === "string" ? read.mappings : "");
+  /** Where each line of the chunk's text starts. */
+  const starts = [0];
+  for (let at = code.indexOf("\n"); at >= 0; at = code.indexOf("\n", at + 1)) starts.push(at + 1);
+  return (frame) => {
+    const line = lines[frame.lineNumber];
+    if (line === undefined || frame.columnNumber < 0) return null;
+    // The last segment at or before the function's column.
+    let low = 0;
+    let high = line.length / SEGMENT;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if ((line[middle * SEGMENT] ?? 0) <= frame.columnNumber) low = middle + 1;
+      else high = middle;
+    }
+    const found = low - 1;
+    const source = found < 0 ? undefined : sources[line[found * SEGMENT + 1] ?? -1];
+    if (source === undefined) return null;
+    let name: string | null = null;
+    const given = frame.functionName;
+    if (/^[\w$]+$/.test(given)) {
+      const start = starts[frame.lineNumber] ?? 0;
+      for (let at = found; at >= 0; at--) {
+        const column = line[at * SEGMENT] ?? 0;
+        if (column < frame.columnNumber - NAME_REACH) break;
+        if (
+          code.startsWith(given, start + column) &&
+          !/[\w$]/.test(code.charAt(start + column + given.length))
+        ) {
+          name = names[line[at * SEGMENT + 4] ?? -1] ?? null;
+          break;
+        }
+      }
+    }
+    return { file: source, line: (line[found * SEGMENT + 2] ?? 0) + 1, name };
+  };
+}
+
+/** The path of a script's address where the page loaded it over HTTP, null for any other. */
+function servedPath(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.pathname : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The SourceLookup of the app a split run's server serves (paint.ts's header): a frame of a
+ *  script the page loaded from the server is looked up, by its address's path, in that chunk's
+ *  source map over the chunk's text in `dist`, the built app the server serves (sourceMapLookup).
+ *  The map lies at the chunk's path in `maps`, where job.sh moves a split run's maps out of what
+ *  the server serves, and each source it names is resolved from the chunk's directory in `dist`
+ *  and named below `root` (sourceFileName). Each chunk is read once, at its first frame; a frame of
+ *  a script with no map there, or of no script the page loaded over HTTP, is unmapped. */
+export function sourceMapsOf(dist: string, maps: string, root: string): SourceLookup {
+  const chunks = new Map<string, ((frame: CallFrame) => SourcePlace | null) | null>();
+  const chunkOf = (path: string) => {
+    const mapFile = join(maps, `${path}.map`);
+    if (!existsSync(mapFile)) return null;
+    try {
+      const map: unknown = JSON.parse(readFileSync(mapFile, "utf8"));
+      const sourceRoot = asRecord(map).sourceRoot;
+      const from = resolve(
+        join(dist, dirname(path)),
+        typeof sourceRoot === "string" ? sourceRoot : ""
+      );
+      return sourceMapLookup(map, readFileSync(join(dist, path), "utf8"), (source) =>
+        sourceFileName(resolve(from, source), root)
+      );
+    } catch (error) {
+      mark(
+        `the source map of ${path} was not read, so its frames are unmapped: ${String(error).slice(0, 200)}`
+      );
+      return null;
+    }
+  };
+  return (frame) => {
+    const path = servedPath(frame.url);
+    if (path === null) return null;
+    let chunk = chunks.get(path);
+    if (chunk === undefined) {
+      chunk = chunkOf(path);
+      chunks.set(path, chunk);
+    }
+    return chunk === null ? null : chunk(frame);
+  };
+}
+
+/** A function's or a source file's time in a profile's window (profileOf), in milliseconds: its
+ *  self time, of the samples taken in it, and its total time, of the samples with it anywhere on
+ *  their stack, each sample counted once however often the function recurs in it. */
+export interface ProfileShare {
+  selfMs: number;
+  totalMs: number;
+}
+
+/** A function of a profile's window: its name (as its source names it where the build renamed
+ *  it, else V8's, `(anonymous)` for none), its place (`<file>:<line>` in its source; where no
+ *  source map covers it, `<script>:<line>:<column>` in its script (scriptOf), each from 1, or the
+ *  script alone for a function of no script), and its file (the source file, else the script). */
+export interface ProfileFunction extends ProfileShare {
+  fn: string;
+  src: string;
+  file: string;
+}
+
+/** A source file of a profile's window, the time of its functions; each sample counts once
+ *  toward its total however many of its functions the sample's stack holds. */
+export interface ProfileFile extends ProfileShare {
+  file: string;
+}
+
+/** A CPU profile's samples within a window (profileOf): how many, the time sampled, and of it the
+ *  thread idle, Chromium's own work outside script (`program`), garbage collection and the self
+ *  time of functions no source map covers (`unmapped`); when the profile started and ended, from
+ *  the window's start; and each function and each source file, the most self time first. */
+export interface ProfileWindow {
+  samples: number;
+  sampledMs: number;
+  idleMs: number;
+  programMs: number;
+  gcMs: number;
+  unmappedMs: number;
+  startMs: number;
+  endMs: number;
+  functions: ProfileFunction[];
+  files: ProfileFile[];
+}
+
+/** The script a frame no source map covers is placed in (ProfileFunction): the path of its
+ *  address without its leading `/` (`assets/index-<hash>.js`, or the document's own path for a
+ *  script the document holds), the address as it is where the page did not load it over HTTP,
+ *  `(native)` for a function of no script and `(no-url)` for a script of no address. */
+function scriptOf(frame: CallFrame): string {
+  if (frame.url === "") return frame.scriptId === "0" ? "(native)" : "(no-url)";
+  return servedPath(frame.url)?.slice(1) ?? frame.url;
+}
+
+/** The order of two texts, for ties the times leave. */
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** A CPU profile's samples within the window from `from` to `to`, in the profile's microseconds
+ *  (ProfileWindow). A sample is taken at the profile's start plus the time deltas up to it, and
+ *  holds the thread from then to the next sample (the profile's end, for the last), as DevTools'
+ *  Performance panel counts it: a sample taken within the window counts that time, cut at `to`,
+ *  and a sample taken before `from` or from `to` on counts none. Each frame is placed through
+ *  `lookup`, and the frames of PROFILE_STATES count toward the window's total alone. */
+export function profileOf(
+  profile: CpuProfile,
+  from: number,
+  to: number,
+  lookup: SourceLookup
+): ProfileWindow {
+  const out: ProfileWindow = {
+    samples: 0,
+    sampledMs: 0,
+    idleMs: 0,
+    programMs: 0,
+    gcMs: 0,
+    unmappedMs: 0,
+    startMs: (profile.startTime - from) / 1000,
+    endMs: (profile.endTime - from) / 1000,
+    functions: [],
+    files: [],
+  };
+  const nodes = new Map(profile.nodes.map((node) => [node.id, node]));
+  const parents = new Map<number, number>();
+  for (const node of profile.nodes)
+    for (const child of node.children ?? []) parents.set(child, node.id);
+  const functions = new Map<string, ProfileFunction>();
+  const unmapped = new Set<ProfileFunction>();
+  const files = new Map<string, ProfileFile>();
+  const fileOf = (file: string): ProfileFile => {
+    const held = files.get(file) ?? { file, selfMs: 0, totalMs: 0 };
+    files.set(file, held);
+    return held;
+  };
+  /** Each node's function, null for a frame of PROFILE_STATES or a node the profile lacks. */
+  const own = new Map<number, ProfileFunction | null>();
+  const functionOf = (id: number): ProfileFunction | null => {
+    const held = own.get(id);
+    if (held !== undefined) return held;
+    const frame = nodes.get(id)?.callFrame;
+    let one: ProfileFunction | null = null;
+    if (
+      frame !== undefined &&
+      !(frame.url === "" && Object.hasOwn(PROFILE_STATES, frame.functionName))
+    ) {
+      const place = lookup(frame);
+      const script = scriptOf(frame);
+      const fn = place?.name ?? (frame.functionName === "" ? "(anonymous)" : frame.functionName);
+      const src =
+        place !== null
+          ? `${place.file}:${place.line}`
+          : frame.lineNumber < 0
+            ? script
+            : `${script}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`;
+      const key = `${fn}\n${src}`;
+      one = functions.get(key) ?? { fn, src, file: place?.file ?? script, selfMs: 0, totalMs: 0 };
+      functions.set(key, one);
+      if (place === null) unmapped.add(one);
+    }
+    own.set(id, one);
+    return one;
+  };
+  /** The distinct functions of each sampled node's stack, from the node to the root. */
+  const stacks = new Map<number, ProfileFunction[]>();
+  const stackOf = (id: number): ProfileFunction[] => {
+    const held = stacks.get(id);
+    if (held !== undefined) return held;
+    const stack = new Set<ProfileFunction>();
+    // A node's parents number fewer than the profile's nodes: the bound stops a malformed one.
+    let at: number | undefined = id;
+    for (let steps = 0; at !== undefined && steps < nodes.size; steps++) {
+      const one = functionOf(at);
+      if (one !== null) stack.add(one);
+      at = parents.get(at);
+    }
+    const read = [...stack];
+    stacks.set(id, read);
+    return read;
+  };
+  const samples = profile.samples ?? [];
+  const deltas = profile.timeDeltas ?? [];
+  const taken: { at: number; id: number }[] = [];
+  let at = profile.startTime;
+  for (let place = 0; place < Math.min(samples.length, deltas.length); place++) {
+    at += deltas[place] ?? 0;
+    taken.push({ at, id: samples[place] ?? 0 });
+  }
+  taken.sort((a, b) => a.at - b.at);
+  taken.forEach((sample, place) => {
+    if (sample.at < from || sample.at >= to) return;
+    const held = (Math.min(taken[place + 1]?.at ?? profile.endTime, to) - sample.at) / 1000;
+    out.samples++;
+    out.sampledMs += held;
+    const frame = nodes.get(sample.id)?.callFrame;
+    const state =
+      frame?.url === "" && Object.hasOwn(PROFILE_STATES, frame.functionName)
+        ? PROFILE_STATES[frame.functionName]
+        : undefined;
+    if (state !== undefined) {
+      if (state !== null) out[state] += held;
+      return;
+    }
+    const one = functionOf(sample.id);
+    if (one === null) return;
+    one.selfMs += held;
+    fileOf(one.file).selfMs += held;
+    if (unmapped.has(one)) out.unmappedMs += held;
+    const stack = stackOf(sample.id);
+    for (const each of stack) each.totalMs += held;
+    for (const file of new Set(stack.map((each) => each.file))) fileOf(file).totalMs += held;
+  });
+  out.functions = [...functions.values()]
+    .filter((one) => one.totalMs > 0)
+    .sort(
+      (a, b) =>
+        b.selfMs - a.selfMs ||
+        b.totalMs - a.totalMs ||
+        compareText(a.src, b.src) ||
+        compareText(a.fn, b.fn)
+    );
+  out.files = [...files.values()]
+    .filter((one) => one.totalMs > 0)
+    .sort((a, b) => b.selfMs - a.selfMs || b.totalMs - a.totalMs || compareText(a.file, b.file));
+  return out;
+}
+
+/** A profile window's lines (profileOf), each `tab paint profile` and then `head` (the case and
+ *  the rate): a `kind=fn` line for each of the PROFILE_FUNCTIONS functions of most self time, by
+ *  rank from 1, with its self and total time, its name (`fn`, a JSON string) and its place
+ *  (`src`); a `kind=file` line for each of the PROFILE_FILES source files of most self time, the
+ *  same way (`file`); and a `kind=total` line: the time sampled and of it idle, Chromium's own
+ *  work outside script (`program_ms`) and garbage collection, the samples, the sampling interval,
+ *  the window's end from the navigation (`until_ms`, the main line's), when the profile started
+ *  and ended from the navigation (it covers the window where `profile_from_ms` is at most 0 and
+ *  `profile_to_ms` at least `until_ms`), and the self time no source map covers. Where no window
+ *  was read (`window` null), the total line alone, its times none. */
+export function profileLines(
+  head: string,
+  window: ProfileWindow | null,
+  untilMs: number | null
+): string[] {
+  const lines: string[] = [];
+  for (const [place, one] of (window?.functions ?? []).slice(0, PROFILE_FUNCTIONS).entries())
+    lines.push(
+      `tab paint profile ${head} kind=fn rank=${place + 1} self_ms=${ms(one.selfMs)} total_ms=${ms(one.totalMs)} ` +
+        `fn=${JSON.stringify(one.fn)} src=${one.src}`
+    );
+  for (const [place, one] of (window?.files ?? []).slice(0, PROFILE_FILES).entries())
+    lines.push(
+      `tab paint profile ${head} kind=file rank=${place + 1} self_ms=${ms(one.selfMs)} total_ms=${ms(one.totalMs)} file=${one.file}`
+    );
+  lines.push(
+    `tab paint profile ${head} kind=total sampled_ms=${ms(window?.sampledMs)} idle_ms=${ms(window?.idleMs)} ` +
+      `program_ms=${ms(window?.programMs)} gc_ms=${ms(window?.gcMs)} samples=${window?.samples ?? "none"} ` +
+      `interval_us=${PROFILE_INTERVAL_US} until_ms=${ms(untilMs)} profile_from_ms=${ms(window?.startMs)} ` +
+      `profile_to_ms=${ms(window?.endMs)} unmapped_ms=${ms(window?.unmappedMs)}`
+  );
+  return lines;
 }
 
 // ---------------------------------------------------------------------------------------------
