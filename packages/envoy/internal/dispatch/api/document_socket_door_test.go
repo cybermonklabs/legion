@@ -23,7 +23,7 @@ import (
 // cookie with: the process every refusal at the door must name too (docs.ProcessHeader).
 type socketDoor struct {
 	// room is the room the door opens, path the door's path, which a DPoP proof for it is signed
-	// for, and url the address an upgrade dials.
+	// for, and url the address knock sends the upgrade to.
 	room, path, url string
 	process         string
 }
@@ -45,7 +45,7 @@ type socketAnswer struct {
 // as JSON and for any credential it repeats. A socket that opens is closed at once.
 func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http"+strings.TrimPrefix(door.url, "ws"), nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, door.url, nil)
 	if err != nil {
 		t.Fatalf("build the upgrade at %s: %v", door.path, err)
 	}
@@ -81,7 +81,7 @@ func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 func openedDoor(t *testing.T, server *httptest.Server, artifactID string, cookie *http.Cookie) socketDoor {
 	t.Helper()
 	door := socketDoor{room: artifactID, path: "/ws/doc/" + artifactID}
-	door.url = "ws" + strings.TrimPrefix(server.URL, "http") + door.path
+	door.url = server.URL + door.path
 	signedIn := door.knock(t, http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}})
 	if !signedIn.opened {
 		t.Fatalf("the signed-in person's cookie at %s answered %d %s, want 101", door.path, signedIn.status, strings.TrimSpace(signedIn.body))

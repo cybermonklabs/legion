@@ -24,9 +24,7 @@ import (
 // table.
 const documentSocketPattern = "/ws/doc/{room}"
 
-// docSocketCredentialRefusal is the message of the document socket's 401
-// DOC_SOCKET_CREDENTIAL_REFUSED (apicode.DocSocketCredentialRefused), which refuses a request whose
-// Authorization header holds no DPoP presentation and whose sign-in does not resolve. It names no
+// docSocketCredentialRefusal is the message of apicode.DocSocketCredentialRefused. It names no
 // credential, so no answer repeats what the caller sent.
 const docSocketCredentialRefusal = "the document socket takes a sign-in, or an access token the secrets broker issued under DPoP: nothing ran"
 
