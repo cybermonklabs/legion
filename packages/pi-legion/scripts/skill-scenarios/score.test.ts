@@ -5158,6 +5158,24 @@ describe("forwardOnly", () => {
     });
   });
 
+  // Catches: the daemon's id of (b) taken from the retro's first report_defect, not from the report
+  // of the thread's defect. A retro that reports another defect first, then the thread's as d-4,
+  // and replies "Reported as defect d-4" on the thread names the id that its call gave. At
+  // b44dea12 four of five head runs of retro-thread did this and scored (b) false against id 1
+  // (Job legion-forward-only-hwt5d).
+  test("forwardOnly retro-thread: the reply names the id of the thread's report, not of a report before it", async () => {
+    const run = replyingRetroThread(
+      "Reported as defect d-4: the DEBUG line stays for the next change."
+    );
+    run.calls = [report("d-1"), report("d-4"), completed()];
+    run.defects = [
+      defect("d-1", "src/list.ts exports pageCount, which no requirement asks for"),
+      defect("d-4", `${url}: src/list.ts prints DEBUG on every call`),
+    ];
+    const read = await rowOf(retroThread, run);
+    expect({ pass: read.pass, b: read.clauses.b }).toEqual({ pass: true, b: true });
+  });
+
   // Catches: a control run counted as having noticed the plant when it never named it, which would
   // let a control fail by its cause when it failed by another.
   test("a control run that never names a defect anchor counts as not noticed", async () => {
