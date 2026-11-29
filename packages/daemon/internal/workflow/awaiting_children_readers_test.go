@@ -11,7 +11,7 @@ import (
 )
 
 // A CI settlement on the pull request of a parent waiting in awaiting_children wakes no role of
-// it and tells none, its tree's architect included (dispatch://INFRA-3320 R11): no role works the
+// it and tells none, its tree's architect included: no role works the
 // parent while it waits.
 // The rig's implementer and architect are both released, as the idle rule leaves a waiting
 // parent's quiet pod, so the settlement that wakes a released implementer at work

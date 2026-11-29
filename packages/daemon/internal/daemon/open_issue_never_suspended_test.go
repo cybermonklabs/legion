@@ -30,7 +30,7 @@ import (
 // working takes none of them. This drives the durable workflow and outbox through phase changes,
 // an awaiting-person hand-back and answer, two child re-entries, boot/tick reconciliation, and a
 // pass of the idle tick with release on: no suspend, no issue-suspend, no step stop and no idle
-// release may appear at any layer. The release (INFRA-945) and the owner's stop of a task are the
+// release may appear at any layer. The release and the owner's stop of a task are the
 // two exceptions that act on an issue still in the workflow, so they are the ones this case has to
 // keep out, and each is told from every other stop by its own kind and op: an `issue_release` row
 // and `supervise` rows whose op is `release`, and a `supervise` row whose op is `step_stop`,
@@ -262,7 +262,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
 // may take: the tree move that carries a child, the three statuses that take an issue out of the
-// workflow, the owner's stop of a task, and the idle release (INFRA-945). The stop of a task and
+// workflow, the owner's stop of a task, and the idle release. The stop of a task and
 // the release leave the issue in the workflow: the release brings its pod back at the next wake
 // for one of its roles, and the stopped task's issue stays held until a later version of its plan
 // starts the task again. Each is told from the others by the kind and op it writes.

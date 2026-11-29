@@ -1,7 +1,7 @@
 package workflow
 
 // A worker that lost its session, and a worker no start can reach because the session store
-// cannot be asked, are both reported to the people who can act on them: dispatch://INFRA-714 R8.
+// cannot be asked, are both reported to the people who can act on them: a change R8.
 
 import (
 	"strings"
@@ -28,7 +28,7 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 // Its cause decides the words and the notice kind. A session no store holds is told as lost, as it
 // always was. One the pod's launcher could not look up by its id, and Oh My Pi did not resume by
 // that id, is told as forgotten, with that reason, and nothing says it was lost
-// (dispatch://INFRA-4108 R3): the notice's kind is part of what the architect hears, since the
+// the notice's kind is part of what the architect hears, since the
 // outbox publishes each notice as `<kind> on <issue>`.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()

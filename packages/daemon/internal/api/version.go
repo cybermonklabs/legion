@@ -291,7 +291,7 @@ package api
 // declaring it, then sjawhar/legion#2009 at 32 and released pi-legion v10.10.0 declaring it, each
 // without these shapes, so this branch takes the number above it, as the collision note says.)
 //
-// 34: cybermonklabs/legion INFRA-31 -- the roles of an issue share one scratch on the issue's volume,
+// 34: cybermonklabs/legion -- the roles of an issue share one scratch on the issue's volume,
 // `/legion/scratch` (scratchRoot), and the values `mainEnvironment` sets name its directories:
 // every role container of a pod, a workflow role's and the controller's, is told the same
 // `TMPDIR`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `BUN_INSTALL_CACHE_DIR` —
@@ -323,11 +323,12 @@ package api
 // `xxxxx@`, keyed as the file is. Required, so a plugin built before it refuses the state and the
 // bump is why the two never meet; the plugin parses it loosely (two typed keys, the rest unknown),
 // so a later legion.yaml key changes no strictly parsed shape and bumps nothing. (This branch took
-// 30; main then landed sjawhar/legion#1986 at 30, 31 and 32, LEGION-781 at 33 and INFRA-31 at 34,
+// 30; main then landed sjawhar/legion#1986 at 30, 31 and 32, LEGION-781 at 33 and another change
+// at 34,
 // each released without this shape, so this branch takes the number above them, as the collision
 // note says.)
 //
-// 36: INFRA-229 (cybermonklabs/legion) -- `api.PullRequestView` gains `state`, the pull request's
+// 36: `api.PullRequestView` gains `state`, the pull request's
 // `open`, `merged` or `closed`, always emitted: an architect's acceptance is now refused while an
 // issue beneath it is still in the workflow and a merged root's close waits for the rest of its
 // tree, so a root stands in the phase that waits for its merge for days and an operator must see
@@ -335,7 +336,7 @@ package api
 // state whose pull request views carry the field, so the boot gate and `legion probe-image`
 // refuse the mixed pair.
 //
-// 37: cybermonklabs/legion INFRA-80 -- an issue's disk dies with its pod: the pod's one volume is a
+// 37: cybermonklabs/legion -- an issue's disk dies with its pod: the pod's one volume is a
 // generic ephemeral volume the pod itself owns (issuePod.disk), which the kubelet creates
 // with the pod and deletes with it, so an issue's Sandbox owns no volume claim template and a
 // stopped issue's Sandbox is always deleted. Nothing carries a disk from one pod to the next, so
@@ -355,11 +356,11 @@ package api
 // provisioned afresh and reported as provisioned, and that daemon resumes a role onto a session
 // file the new disk does not hold; an image built before 37 runs the whole lost-disk machinery
 // against a daemon that sets none of it. The image probe, which holds the image's pi-legion to
-// this number, refuses either pair. (This branch took 36; main then landed INFRA-229 at 36 and
+// this number, refuses either pair. (This branch took 36; main then landed at 36 and
 // released pi-legion declaring it, so this branch takes the number above it, as the collision
 // note says.)
 //
-// 38: cybermonklabs/legion INFRA-225 -- Legion starts no issue that waits on an unfinished Dispatch
+// 38: cybermonklabs/legion -- Legion starts no issue that waits on an unfinished Dispatch
 // issue, and says what it is waiting for. `api.Admission` gains `blocked`, required: every root
 // and every child Legion is waiting to start, by issue key, each `{issue, blockedBy}` with the
 // keys it waits on that are not done (`blockedBy` is never null, and a key the daemon has no
@@ -369,10 +370,10 @@ package api
 // say, and these two say which children it started and which it left held. A 37 plugin's strict
 // reader refuses a state carrying `blocked` and a release answer carrying `started` or `held`,
 // so the boot gate and `legion probe-image` refuse the mixed pair. (This branch took 36, then 37;
-// main landed INFRA-229 at 36 and INFRA-80 at 37 while it was open, so this change takes the
+// main landed at 36 and at 37 while it was open, so this change takes the
 // number above them, as the collision note says.)
 //
-// 39: INFRA-208 -- an issue pod is one container, `roles`, whose PID 1 is one `legion launcher`
+// 39: an issue pod is one container, `roles`, whose PID 1 is one `legion launcher`
 // serving every workflow role (`--roles-dir /var/run/legion/roles` and one `--role` per role), each
 // role's generation started in namespaces of its own by `legion launcher role-init`; each role's
 // own volumes are mounted under `/var/run/legion/roles/<role>/` and the role homes volume at
@@ -384,9 +385,9 @@ package api
 // next launch of any of them, uncharged. `settings.runtime.kubernetes.resources` is now
 // `{issue, controller}`, the two pods' reservations, rather than one entry per role; the
 // resource-limits capability row names those pods. (This branch took 36; main then landed
-// INFRA-229 at 36, so this branch took 37; main then landed INFRA-80 at 37 with store migration
-// 0051, so this branch took 38 and store migration 0052; main then landed INFRA-225 at 38 with
-// store migrations 0052 and 0053, so this branch takes 39 and store migration 0054, as the
+//  at 36, so this branch took 37; main then landed at 37 with store migration
+// 0051, so this branch took 38 and store migration 0052; main then landed at 38 with
+// store migrations 0052, so this branch takes 39 and store migration 0054, as the
 // collision note says. Other open branches may declare 39 too: whichever merges after another
 // takes the next free contract number, every site that names it included. A store migration is
 // not renumbered with it: one added after the numbered series takes the UTC moment it was
@@ -403,7 +404,7 @@ package api
 // daemon of this contract writes one), `since`, the hand-back the wait began at, and, once the
 // wait was answered, `answeredAt` and `answeredBy` (`answeredBy` names how, not always by a
 // person). A 39 plugin's strict reader refuses the phase
-// and the field, so the boot gate and `legion probe-image` refuse the mixed pair. (39 is INFRA-208,
+// and the field, so the boot gate and `legion probe-image` refuse the mixed pair. (39 is,
 // on main before this change, so this change takes the number above it, as the collision note
 // says.)
 //
@@ -502,7 +503,7 @@ package api
 // takes 45 and a store migration named for the UTC moment it was written, as the collision note
 // says.)
 //
-// 46: INFRA-484 -- the update round, which replaces a pod only once the work on it is pushed.
+// 46: the update round, which replaces a pod only once the work on it is pushed.
 // `POST /legion/v1/claims/ready-for-update` is a new claim route in the shape of `claims/ready`
 // (`claim.ReadyForUpdateRequest`: `claimToken`, `sessionId`, `secret`, `generation`, `round`, and
 // an optional `head`), answering 204: it is the worker's answer to the update task — everything
@@ -562,7 +563,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 49: INFRA-1101 -- the memory group of an issue's tree on `GET /legion/v1/state`. Every issue
+// 49: the memory group of an issue's tree on `GET /legion/v1/state`. Every issue
 // record of the state gains `memoryGroup` (`memory` or `none`), `memoryDrawMode` (the project's
 // `projects.<KEY>.memory.mode` in force at the draw) and `memoryDrawnAt`, the three absent
 // together while nothing has drawn for the issue's tree; the draw is made once on the tree's root
@@ -587,7 +588,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 51: dispatch://INFRA-980 -- the admission cap counts the issues at work rather than the trees,
+// 51: the admission cap counts the issues at work rather than the trees,
 // so `api.Admission` on GET /legion/v1/state changes shape with it. `active` and `waiting` name
 // issues, a child as much as a root: a tree with three working children holds three slots, and a
 // tree whose issues only wait holds none. `trees` is new, the root of every live tree
@@ -612,7 +613,7 @@ package api
 // named for the UTC moments they were written, 20261103183833 and 20261104004500, since the
 // numbered series is closed. (This branch took 47 while sjawhar/legion#2731 held that number
 // open and unmerged; main has since reached 49 — 47 is sjawhar/legion#2539's, the idle release
-// landed as 48 and the memory group as 49 — and sjawhar/legion#2731, dispatch://INFRA-1077, has
+// landed as 48 and the memory group as 49 — and sjawhar/legion#2731, has
 // since taken 50 on its own branch, so this change takes the number above them all, as
 // docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md
 // says.)
@@ -621,7 +622,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 52: INFRA-1307 -- a pane is told the issue key it stamps into its commits, LEGION_ISSUE_TRAILER:
+// 52: a pane is told the issue key it stamps into its commits, LEGION_ISSUE_TRAILER:
 // the claim's own issue when `projects.<KEY>.commit_issue_trailer_repos` names the repository the
 // launch works, among the repositories Dispatch maps to the project, and set on no other pane, so
 // a squash landing the branch of such a repository carries `Dispatch: <KEY>` in its message. Each
@@ -648,7 +649,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 53: INFRA-976 -- the daemon spreads the wakes it causes at the pace its operator set
+// 53: the daemon spreads the wakes it causes at the pace its operator set
 // (`legion.yaml`'s `worker_wakes_per_minute`, default 8, and `worker_wake_burst`, default 1, which
 // the settings carry as the two numbers they are), and `api.State` gains `wakesWaiting`, the wakes
 // that pace is holding until their turn: an array, never null, of `{claim, issue, role, kind,
@@ -682,7 +683,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 54: INFRA-809 -- the project decides whether a merge that closes an issue opens a production
+// 54: the project decides whether a merge that closes an issue opens a production
 // check and who works it (`projects.<KEY>.production_check`, `off` or `tester`), and the checking
 // agent names its own next look. `api.CheckView` gains `role`, the role the check records as the
 // one that works it, always emitted; its `nextWakeAt` is now the time the **next look** is due —
@@ -706,8 +707,8 @@ package api
 // probe-image` refuse the mixed pair. A caller below this contract is now served the state with
 // each check view's `role` left off (`withoutCheckRole`), so the boot gate is no longer the only
 // thing that covers such a reader. (This branch took 50 while main stood at 49;
-// sjawhar/legion#2731, dispatch://INFRA-1077, holds 50 on its own branch, and main has since
-// landed the admission cap at 51, the pane issue key at 52 (sjawhar/legion#2839) and INFRA-976's
+// sjawhar/legion#2731, a change, holds 50 on its own branch, and main has since
+// landed the admission cap at 51, the pane issue key at 52 (sjawhar/legion#2839) and the
 // wake pacing at 53 (sjawhar/legion#2805, merged as d43e0fe9 just before this one), so this
 // branch takes the number above them all, as the collision note says. main held 53 at the
 // forward merge that renumbered this entry, d43e0fe9bbb1; read main's own number again at the
@@ -717,7 +718,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 55: INFRA-1272 -- the design gate is a list of steps a deployment declares, and the issue
+// 55: the design gate is a list of steps a deployment declares, and the issue
 // record of `GET /legion/v1/state` gains `gatedSteps`, one entry for each step the deployment
 // gates, in the order it gates them (`api.GatedStepView`): the `step` (`decisions`, `criteria` or
 // `spec`), the document its architect registered for that step and that document's
@@ -750,7 +751,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 56: dispatch://INFRA-1480 -- `api.StrandedClaim.state` on `GET /legion/v1/state` may now be
+// 56: `api.StrandedClaim.state` on `GET /legion/v1/state` may now be
 // `retired` as well as `suspended` and `failed`, because `workflow.Stranded` now reports a retired
 // claim that owns the phase its issue's worker works: only a start of that phase relaunches such a
 // claim, and no rule the daemon runs queues that start by itself, so nothing will wake it. A plugin
@@ -772,7 +773,7 @@ package api
 // store migration, for those three columns, named for the UTC moment it was written, since the
 // numbered series is closed. (This branch has been renumbered three times, which is what a
 // hand-allocated serial costs: 51, then 53 when main reached 52, then 55 when main reached 54, and
-// 56 now that main carries 55 — INFRA-1272's gated steps, merged as #2848 while this branch stood
+// 56 now that main carries 55 — gated steps, merged as #2848 while this branch stood
 // approved at its own 55. So it takes the number above every number main declares, as the collision
 // note says, and that number was read from main at this merge rather than assumed. Two other open
 // branches declare 55 as well: whichever merges after another takes the next free number, and the
@@ -784,7 +785,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 57: dispatch://INFRA-1274 -- every claim view carries `step`, what the daemon last saw that
+// 57: every claim view carries `step`, what the daemon last saw that
 // claim's agent do: `at`, when the daemon received that step, `turnStartedAt`, when the turn it
 // belongs to began, the `tool` and `callId` of the call the agent is in, that call's `argsBytes`
 // and `argsHash` — its arguments' length and an eight-byte fingerprint of them, never their text,
@@ -808,8 +809,8 @@ package api
 // and a pod launcher's start command carry verbatim): a session told none of them runs on the
 // defaults its plugin holds. This change adds the store migration the record is kept in,
 // `20261107052815_claim_step_record`. (53 is the contract this branch declared at its bump;
-// main has since landed the optional production check at 54, INFRA-1272's design-gate steps at
-// 55 and INFRA-1480's retired stranded state at 56, none of which carries the claim step record
+// main has since landed the optional production check at 54, gate steps at
+// 55 and the retired stranded state at 56, none of which carries the claim step record
 // or the stall numbers, so this branch takes 57, above them all, as
 // docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md
 // says. main held 56 at the forward merge that renumbered this entry, ff2a10ef3ef0; read main's
@@ -819,7 +820,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 58: INFRA-1100 -- the issue record of `GET /legion/v1/state` gains `waitingLine`, where the
+// 58: the issue record of `GET /legion/v1/state` gains `waitingLine`, where the
 // issue stands in `admission.waiting`: its `place`, 1 being first in the line, and the `length`
 // of that list at this read (`api.WaitingLineView`). It is present only for an issue the list
 // names, so a slot holder and an issue the line does not carry have no such key, and the wire
@@ -839,9 +840,9 @@ package api
 // and 57 is later than that change, so such a plugin reads this state and sees no `waitingLine`
 // at all. The strip below is still what serves it: a caller that did not ask for the field is
 // not given it, and a plugin built before #2788 is strict and would refuse the body.
-// (This branch declared 56 while main held 55. main then landed INFRA-1480 at 56, and
+// (This branch declared 56 while main held 55. main then landed at 56, and
 // @sjawhar/pi-legion 18.32.1 was released declaring that 56 with none of these shapes, so this
-// branch took 57; main has since landed INFRA-1274's claim step record at 57, which carries none
+// branch took 57; main has since landed claim step record at 57, which carries none
 // of these shapes either, so this branch takes the number above it, as
 // docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md
 // says. main held 57 at the forward merge that renumbered this entry, 0297a21a3b07; read main's
@@ -851,7 +852,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 59: INFRA-956 (sjawhar/legion#2780) -- fix-attempt counting gone. `legion.yaml` no
+// 59: fix-attempt counting gone. `legion.yaml` no
 // longer takes `max_fix_attempts`, and a file carrying it loads with a warning naming the
 // removal, which boot logs and `legion start --check-config` prints, rather than a refusal, so
 // the settings block of `GET /legion/v1/state` no longer carries `max_fix_attempts` and
@@ -921,11 +922,11 @@ package api
 // (It took 47, then 48, then 50, then 52, then 54, then 55, then 56, then 57, then 58,
 // as main's own changes took each number before it: main merged the idle-pod release at 48 while
 // that branch was open, landed the memory group at 49, the admission cap over the issues at work
-// at 51, the pane issue key at 52, INFRA-976's wake pacing at 53 and INFRA-809's production-check
+// at 51, the pane issue key at 52, the wake pacing at 53 and the production-check
 // decision at 54 (sjawhar/legion#2855), each release declaring its number without these shapes,
-// INFRA-1272's design-gate steps landed as 55 (cybermonklabs/legion#2848), INFRA-1480's retired
-// stranded state landed as 56 (cybermonklabs/legion#2919), INFRA-1274's claim step record landed
-// as 57 (cybermonklabs/legion#2922), and INFRA-1100's waiting line landed as 58
+// the design-gate steps landed as 55 (cybermonklabs/legion#2848), the retired
+// stranded state landed as 56 (cybermonklabs/legion#2919), the claim step record landed
+// as 57 (cybermonklabs/legion#2922), and the waiting line landed as 58
 // (cybermonklabs/legion#2989), so it took the number above them all, as
 // docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md
 // says. It landed on main as sjawhar/legion#2780's 59, which took this branch to 60.)
@@ -934,7 +935,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 62: INFRA-2551 (cybermonklabs/legion) -- the daemon counts every move back of an issue by its
+// 62: the daemon counts every move back of an issue by its
 // `<from>-<to>` pair (internal/phase's BackwardPairs), and each worker of `GET /legion/v1/state`
 // carries those counts as `backwardMoves`, the pair to its count (`api.PhaseView`). The key is
 // absent, and never `{}`, for an issue that has had no move back, so a reader tells an issue
@@ -980,7 +981,7 @@ package api
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
-// 64: INFRA-312 -- every Legion launch says which issue its dollars were spent on: the pane
+// 64: every Legion launch says which issue its dollars were spent on: the pane
 // environment and a pod's worker container now carry `legion.issue`, the issue the launch serves,
 // and `legion.role`, the role it runs, in `OTEL_RESOURCE_ATTRIBUTES`, written after the attributes
 // the operator's own `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env` sets (the one
@@ -1003,7 +1004,7 @@ package api
 // start against an installed plugin declaring another number, and `legion probe-image` refuses an
 // image whose pi-legion declares another, so no pane and no pod runs an agent of one contract
 // under a daemon of the other. (Read again at the forward merge of 2026-11-11 that brought main
-// in, 6c288b5434a86dad0d78930118888cddb9661949: main declares 62, which is INFRA-2551's entry
+// in, 6c288b5434a86dad0d78930118888cddb9661949: main declares 62, which is the entry
 // above and which cybermonklabs/legion#3522 declared before it merged, and the open pull requests
 // of this repository declare 60 (#2539, #2731, #3511 and #3519), 61 (#2230), 62 (#2733 and
 // #3573) and 63 (#3534), none of them carrying these attributes, so this change keeps 64, the
@@ -1017,7 +1018,7 @@ package api
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
-// 68: INFRA-1282 -- a person may decline to answer an ask, and `answeredBy` on the `waitingOn` of
+// 68: a person may decline to answer an ask, and `answeredBy` on the `waitingOn` of
 // an `awaiting_person` root in `GET /legion/v1/state` takes a ninth value, `declined`
 // (`record.AnsweredByDecline`): the person closed an ask of the root — the one the wait names or
 // any other — rather than answer it, so nobody will answer that question. The daemon then starts
@@ -1054,7 +1055,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 73: INFRA-2712 -- the stale-plugin lane asks its worker nothing, and what it has left to do is
+// 73: the stale-plugin lane asks its worker nothing, and what it has left to do is
 // readable. `api.State` gains `claimsToRefresh`, how many claims the lane still has to relaunch
 // onto this daemon's plugin: a claim with a recorded session, whose process holds a capability,
 // whose recorded plugin contract is not this number, that is in no pod update round, and whose
@@ -1116,7 +1117,7 @@ package api
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
-// 75: INFRA-3083 -- a claim says why it failed, and a held issue says which phase its hold
+// 75: a claim says why it failed, and a held issue says which phase its hold
 // stopped. A claim view of `GET /legion/v1/state` — a worker's, an architect's — carries
 // `failure` once the daemon holds a cause and a sentence for that claim: `cause`, one of the
 // seven words of `supervise.FailureCause` (`launch_refused`, `died`, `never_registered`,
@@ -1219,7 +1220,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 85: INFRA-2554 (cybermonklabs/legion) -- every issue of `GET /legion/v1/state` that is not
+// 85: every issue of `GET /legion/v1/state` that is not
 // working now carries one rendered answer, `why` (`api.WhyView`): its `state` —
 // `claim_stopped`, `waiting`, `blocked` or `unlisted` — and the `reason`, the sentence a person
 // reads. It is present only for an issue the record holds in the workflow whose sentence
@@ -1280,12 +1281,12 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 86: dispatch://INFRA-714 -- the daemon is an event-driven state machine, and its strictly parsed
+// 86: the daemon is an event-driven state machine, and its strictly parsed
 // shapes change with it. The phase enum loses `awaiting_merge` (both places it is spelled: the
 // issue's phase and a backward move's target), since the merger merges in `merging` and the daemon
 // closes the issue when it reads that merge. `api.PullRequestView` loses `checksVerdict` — no CI
 // verdict moves an issue at all on this contract: the daemon names every check it read to the
-// tree's roles and judges none (dispatch://INFRA-714/spec R1), so it keeps no verdict of its own,
+// tree's roles and judges none, so it keeps no verdict of its own,
 // the fix-attempt count having gone already at main's 59 — and gains `mergeState`, GitHub's
 // own merge state for the head in GitHub's lowercase spelling (`clean`, `unstable`, `has_hooks`,
 // `blocked`, `dirty`, `behind`, `draft`, `unknown`), absent until the daemon's read of the pull
@@ -1313,22 +1314,22 @@ package api
 // send it, which entry 193 says.)
 // (This branch took 42, then 43 when main landed the consumer-lag state at 43;
 // main landed the background-task contract at 44 and the Dispatch handoff records at 45, and
-// INFRA-484's sjawhar/legion#2538 takes 46, this branch then took 47, and main's #2642 landed
-// the idle release at 48 and INFRA-1101's memory group at 49; this branch then took 50, and
-// main reached 51, 52, 53, 54 and, with INFRA-1272's gated steps, 55, which took this branch to
-// 56, and INFRA-1480's retired stranded claim landed 56 on main at the next forward merge, so
+// the sjawhar/legion#2538 takes 46, this branch then took 47, and main's #2642 landed
+// the idle release at 48 and the memory group at 49; this branch then took 50, and
+// main reached 51, 52, 53, 54 and, with the gated steps, 55, which took this branch to
+// 56, and the retired stranded claim landed 56 on main at the next forward merge, so
 // this branch takes 57, the number above every number main declares, read from main at that
 // merge rather than assumed, as
 // docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md
-// says. main's #2958 then landed INFRA-1274's claim step record at 57 as well, which took this
-// branch to 58; main's #2989 landed INFRA-1100's waiting line at 58, which took it to 59; main's
-// #2780 landed INFRA-956's end of fix-attempt counting at 59, which took it to 60; and main's
-// #3522 has since landed INFRA-2551's counts of the moves back at 62, #3521 INFRA-312's launch
-// spend attributes at 64, and #3511 INFRA-1282's declined ask at 68. The number has to be above
+// says. main's #2958 then landed the claim step record at 57 as well, which took this
+// branch to 58; main's #2989 landed the waiting line at 58, which took it to 59; main's
+// #2780 landed the end of fix-attempt counting at 59, which took it to 60; and main's
+// #3522 has since landed the counts of the moves back at 62, #3521 the launch
+// spend attributes at 64, and #3511 the declined ask at 68. The number has to be above
 // every number main declares and clear of every number an open branch has claimed, and the
 // entries below carry those releases' shapes with this one. main's #3536 has since landed
-// INFRA-2712's count of the claims the stale-plugin lane has left to relaunch at 73, #3662
-// INFRA-3083's decided claim and issue records at 75, and #3718's one answer for every issue that
+// the count of the claims the stale-plugin lane has left to relaunch at 73, #3662
+// the decided claim and issue records at 75, and #3718's one answer for every issue that
 // is not working now at 85, the entry right above this one. Read at the forward merge of
 // 2026-11-12 that brought main fbe970eef8 in, at 15:53Z: main declares 85, and 86 is the number
 // above it this change takes. That read missed an open head already declaring 86 (#3575, which
@@ -1345,7 +1346,7 @@ package api
 // declares a number its base already carries. Read main's own number, and the ledger, again at
 // that merge rather than from this line.)
 //
-// Also at 86: dispatch://INFRA-714 -- every turn a session ends is reported to the daemon by the producer
+// Also at 86: every turn a session ends is reported to the daemon by the producer
 // that ended it, over `POST /legion/v1/claims/turn-outcome`: `{claimToken, sessionId, secret,
 // generation, sequence, outcome, message}`, authenticated by the registration's secret as the
 // ready and the exit are, answering `{refusedRun, failed}`. `sequence` is the producer's own count
@@ -1368,7 +1369,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 87: INFRA-3219 (cybermonklabs/legion) -- a claim whose launch the runtime refused because the
+// 87: a claim whose launch the runtime refused because the
 // shared public leak check could not be installed in the role's pod says so in a field of its
 // own: `leakCheckCause` on `api.ClaimView` (every claim view of `GET /legion/v1/state`, and so
 // `read_state` and `read_record`) and on `api.OperatorClaim` (`GET /legion/v1/operator/claims`
@@ -1400,7 +1401,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 94: INFRA-2800 (cybermonklabs/legion) -- a phase entry is a numbered fact of the record, and
+// 94: a phase entry is a numbered fact of the record, and
 // each issue of `GET /legion/v1/state` carries the two numbers that say whether its role holds
 // the work that entry names: `phaseEntry`, the entry the role of the issue's current phase
 // stands on (`record.PhaseRow.Entry`), and `givenEntry`, the entry of the last task that role's
@@ -1446,7 +1447,7 @@ package api
 // (This entry took 77 against a base that declared 68 and held 77 through three forward merges;
 // it took 86 at the fourth such merge, 87 at the fifth and 93 at the push of that fifth merge,
 // and 96 at the sixth, of 2026-11-13, which brought main in at 0b297211 —
-// dispatch://INFRA-3219's own #3939, whose `const DaemonAPIVersion` is the 87 right above, so 87
+// the own #3939, whose `const DaemonAPIVersion` is the 87 right above, so 87
 // is the base's now. It takes 94 at the push of that sixth merge. The reading behind 96, of
 // `const DaemonAPIVersion` at refs/pull/<n>/head for every one of the 139 open pull requests of
 // cybermonklabs/legion at 2026-11-13T04:20Z, found 96 free; #2731 took it between that reading
@@ -1471,7 +1472,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 98: INFRA-3107 -- `GET /legion/v1/state` carries `admission.held`, every issue the daemon's
+// 98: `GET /legion/v1/state` carries `admission.held`, every issue the daemon's
 // record holds in the workflow that stands in neither `admission.active` nor `admission.waiting`:
 // the issue's key, the one word for why nothing of it runs (`record.HeldReason`, a closed list of
 // eleven read in one order by one ladder, of which `at_work` names no issue on this contract, as
@@ -1501,7 +1502,7 @@ package api
 // (`blockers.JudgeLine`, which now answers the rows the pass left behind beside the line it
 // built), so the body costs no further read of the store.
 // (The base declares 94, main's #3677 entry right above this one, landed by
-// cybermonklabs/legion#3677 (INFRA-2800). By the rule of 2026-11-13T06:29Z this change keeps 98
+// cybermonklabs/legion#3677. By the rule of 2026-11-13T06:29Z this change keeps 98
 // while it stands above its base and no other open head declares it, and renumbers only when the
 // base takes 98 or a number above it. It declared 76 when this pull request opened, then 78 and
 // 86, each renumbered when another change took the number first, then 94, which it left for 98
@@ -1520,7 +1521,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 104: INFRA-3161 -- the two claim recoveries read the claim's process, and `fresh_session`
+// 104: the two claim recoveries read the claim's process, and `fresh_session`
 // reaches a claim stored working that no process stands behind. Such a claim was refused
 // `CLAIM_IN_A_TURN` by both recoveries, which left a project controller no recovery at all for a
 // dead architect. Both doors now read that claim's process at the moment of the request
@@ -1575,7 +1576,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 111: dispatch://INFRA-2560 -- every issue record of `GET /legion/v1/state` that stands in a
+// 111: every issue record of `GET /legion/v1/state` that stands in a
 // live tree gains that tree's quiet time: `treeMovedAt`, the newest movement the daemon has
 // seen anywhere in the tree, and `quietHours`, how long the tree has been still at this read,
 // as a number of hours. The pair is the tree's and not the issue's, so every issue of one tree
@@ -1634,12 +1635,12 @@ package api
 // `unclassified` (`record.HeldAtWork`) — words the eleven of 98 already carry, so no strict
 // reader of 98 or above refuses them. From 219 a parent held there for the issues beneath it
 // reads `children_before_retro` and a task that was stopped there `task_stopped` (219 below).
-// (This branch took 62 against the base 5a585b02, which carried 59; INFRA-2551's counts of the
-// moves back landed on main as 62 (cybermonklabs/legion#3522) and INFRA-312's spend attributes
+// (This branch took 62 against the base 5a585b02, which carried 59; the counts of the
+// moves back landed on main as 62 (cybermonklabs/legion#3522) and the spend attributes
 // as 64 (#3521), so this change takes a number above both. Read again on
 // 2026-11-11 at 10:13Z, in each head's own copy of this file: main declares 64, and the open
-// branches declare 65 (legion/INFRA-2009 and legion/INFRA-1282), 66 (legion/INFRA-1578) and 59
-// (legion/INFRA-1522), with INFRA-2009 having published a move to 67. 65 was a four-way
+// branches declare 65, 66 and 59
+// with a change having published a move to 67. 65 was a four-way
 // collision there, where the first of the four to land refuses the other three, so this change
 // took 70: above every open declaration, and leaving 68 and 69 free for the two trees that had
 // not chosen. That reading is of this file at each head, never of a file list, which GitHub
@@ -1656,15 +1657,15 @@ package api
 // 9009dc1d5c73e017bc8a293873265f3629f00b33, where #3662's 75 was the entry above and was the
 // number the base then carries: 82 was above it, so nothing was renumbered. It took 86 at the
 // forward merge of 2026-11-12 that brought main in at
-// fbe970eef84df8635b58ba73b380a13f1e6f0a78, which lands INFRA-2554's 85. It took 91 at the
+// fbe970eef84df8635b58ba73b380a13f1e6f0a78, which lands the 85. It took 91 at the
 // forward merge of 2026-11-12 that brought main in at
-// a4c0ff994adc50fe79ca0e3b07ddde3af8aff708, which lands INFRA-714's own 86: 86 was no longer
+// a4c0ff994adc50fe79ca0e3b07ddde3af8aff708, which lands the own 86: 86 was no longer
 // above the base, so .github/scripts/check-daemon-api-contract.sh was run as CI runs it,
 // refused this tree for declaring 86 against a base at 86, and named 91 — the lowest number
 // above the base's that no open pull request declared, read in each head's own copy of this
 // file and never from a file list, which passed over 87 (#3939), 88 (#3730), 89 (#3519 and
 // #3659) and 90 (#3575, #3830 and #3937). It takes 96 at the forward merge of 2026-11-13 that
-// brought main in at 12ba4e6afa71acf380d0b64738de7a44653f9ea8, which lands #3939's INFRA-3219
+// brought main in at 12ba4e6afa71acf380d0b64738de7a44653f9ea8, which lands #3939's a change
 // at 87, the entry right above, and is the number the base now carries. 91 was still above it
 // but was declared by #3519 and #3712 as well, a three-way collision where the first of the
 // three to land refuses the other two, so the check was run as CI runs it against this tree
@@ -1673,20 +1674,20 @@ package api
 // (#3519, #3712 and this change's own former number), 92 (#3715), 93 (#3677 and #3937), 94
 // (#3708) and 95 (#3575) — which was the number this change then declared. It takes 100 at the
 // forward merge of 2026-11-13 that brought main in at 045ee07625382ecc0f00bb3cc4069d479cf76d4a,
-// which lands #3677's INFRA-2800 at 94, the entry right above, and is the number the base now
+// which lands #3677's a change at 94, the entry right above, and is the number the base now
 // carries. 96 was still above it but was declared by #2731 as well, so the check was run as CI
 // runs it against this tree declaring the base's own 94, refused it, and named 100 — the lowest
 // number above the base's that no open pull request declares, which passed over 95 (#3519 and
 // #3712), 96 (#2731, and this change's own former number), 97 (#3937), 98 (#3708) and 99
 // (#3575) — which was the number this change then declared. It takes 101 at the forward merge of
 // 2026-11-13 that brought main in at 0fde2dcff6e4eb08a172d6fe7309151dabe011b1, which lands
-// #3708's INFRA-3107 at 98, then the entry right above, and was the number the base then carried. 100
+// #3708's a change at 98, then the entry right above, and was the number the base then carried. 100
 // was still above it, so the check was run as CI runs it against this tree declaring the base's
 // own 98, refused it, and named 101 — the lowest number above the base's that no open pull
 // request declares, which passed over 99 (#3575) and 100 (this change's own former number) —
 // which was the number this change then declared. It takes 111 at the forward merge of
 // 2026-11-13 that brought main in at 7810d00ef1c3a52e08e090f127bcf9e3b7ab3393, which lands
-// #3830's INFRA-3161 at 104, the entry right above, and is the number the base now carries.
+// #3830's a change at 104, the entry right above, and is the number the base now carries.
 // 101 was no longer above it, so the check was run as CI runs it against this tree declaring
 // 101, refused it, and named 111 — the lowest number above the base's that no open pull
 // request declares, which passed over 105 (#3659), 106 (#2731 and #3730), 107 (#3712), 108
@@ -1700,7 +1701,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 123: INFRA-3146 (cybermonklabs/legion) -- a phase completion names the head its evidence is
+// 123: a phase completion names the head its evidence is
 // about, and the completion route judges that head rather than which phase entry the turn began
 // under. Every file-backed handoff record now carries `head`, the commit the work it reports was
 // done against, and the plugin's `handoff_complete` sends that head as the completion's `commit`
@@ -1745,7 +1746,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 132: INFRA-3036 (cybermonklabs/legion) -- the waiting line's `kind` (`api.WaitingLineView`) on
+// 132: the waiting line's `kind` (`api.WaitingLineView`) on
 // `GET /legion/v1/state` gains a fifth word, `waiting_on_issue`: an issue the daemon has started
 // that gave its admission slot back to wait on another issue — a Dispatch blocker of it that is
 // not done, or an open child its own first phase waits for (record.LineWaitingOnIssue). It
@@ -1756,8 +1757,8 @@ package api
 // open child, in `admission.blocked`, and so in no row of 98's `admission.held`, which names no
 // issue `active` or `waiting` names. An issue past its review holds no slot on 111's rule, so it
 // has none to give back and never reads this word.
-// A plugin from 85 through 131, INFRA-714's 86, INFRA-3219's 87, INFRA-2800's 94, INFRA-3107's
-// 98, INFRA-3161's 104, INFRA-2560's 111 and INFRA-3146's 123 above among them, reads `kind`
+// A plugin from 85 through 131, the 86, the 87, the 94, the
+// 98, the 104, the 111 and the 123 above among them, reads `kind`
 // with a `z.enum` of the
 // four words before it, which refuses a word it does not name and with it the whole state body,
 // so a caller from a pod whose claims record a contract below 132 is served every member of that
@@ -1772,18 +1773,18 @@ package api
 // which adds the column `ReleasedForWaitAt` is read from; a migration moves the daemon's own record
 // and is no part of this number. Nothing else of this change is on the wire.
 // (This branch took 86 at the forward merge of 2026-11-12 that brought main in at fbe970ee,
-// which declared 85. main has since landed INFRA-714's 86 at a4c0ff99, so this branch moved off
+// which declared 85. main has since landed the 86 at a4c0ff99, so this branch moved off
 // it at the forward merge that brought that commit in. A reading of
 // `const DaemonAPIVersion` at refs/pull/<n>/head for each of the 144 open pull requests of
 // cybermonklabs/legion at 2026-11-12T19:36Z gave, above 86: 87 (#3939), 88 (#3730), 89 (#3519
 // and #3659) and 90 (#3575, #3830 and #3937), and this branch took 91. The same reading of the
 // 141 open pull requests at 2026-11-12T20:41Z gave 87 (#3939), 88 (#3730), 89 (#3519 and
 // #3659), 90 (#3575 and #3830) and 91 (#3937, which had moved up from 90 meanwhile), so this
-// branch took 92. main has since landed #3939's 87, INFRA-3219's, at 12ba4e6a, and the forward
+// branch took 92. main has since landed #3939's 87, a change's, at 12ba4e6a, and the forward
 // merge that brought that commit in read the 139 open pull requests again at 2026-11-13T05:17Z:
 // above 87 they declare 88 (#3730), 89 (#3659), 90 (#3830), 91 (#3519, #3573 and #3712), 93
 // (#3937), 96 (#2731 and #3677), 97 (#3575) and 98 (#3708), and no open head declares 92, so
-// this branch kept it. main has since landed #3677's 94, INFRA-2800's, at 045ee076, which is
+// this branch kept it. main has since landed #3677's 94, a change's, at 045ee076, which is
 // above 92, so this branch moved off it at the forward merge that brought that commit in. The
 // same reading at refs/pull/<n>/head of each of the 140 open pull requests other than this one
 // (141 with it) at 2026-11-13T08:16Z gave, above 94: 95 (#3519 and #3712), 96 (#2731 and
@@ -1792,7 +1793,7 @@ package api
 // requests other than this one at 2026-11-13T09:03:10Z gave, above 94: 95 (#3519 and #3712), 96
 // (#2731 and #3573), 97 (#3937, which had moved up from 93 meanwhile), 98 (#3708) and 99
 // (#3575), so 97 was no longer free and this branch took 100. main has since landed #3708's 98,
-// INFRA-3107's, then the entry right above, at b7a2f926, and this entry sits above it. The same
+// a change's, then the entry right above, at b7a2f926, and this entry sits above it. The same
 // reading at refs/pull/<n>/head of each of the 140 open pull requests other than this one (141
 // with it) at 2026-11-13T13:47:46Z gave, above 98: 99 (#3575), 100 (#3573), 101 (#3712), 102
 // (#3730), 103 (#3519), 104 (#3830 and #3937) and 105 (#3659), so this branch moved to 106. The
@@ -1802,7 +1803,7 @@ package api
 // moved to 107. The same reading of the 140 open pull requests other than this one at
 // 2026-11-13T14:31:49Z gave, as the highest numbers above 98, 105 (#3659), 106 (#3730 and
 // #3793) and 107 (#3712, which had moved up from 101 meanwhile), and no open head declares above
-// 107, so this branch moved to 108. main has since landed #3830's 104, INFRA-3161's, then the
+// 107, so this branch moved to 108. main has since landed #3830's 104, a change's, then the
 // entry right above, at aee2873c, and this entry sits above it. The same reading of the 137 open pull
 // requests other than this one at 2026-11-13T17:15:05Z gave, above 104, 105 (#3659), 106 (#2731
 // and #3730), 107 (#3712) and 109 (#3519 and #3793), and no open head declares above 109, so
@@ -1811,7 +1812,7 @@ package api
 // (#2731 and #3730), 107 (#3712), 108 (#3519, which had moved down from 109 meanwhile), 109
 // (#3793) and 110 (#3937, which had moved up from 104 meanwhile), and no open head declares
 // above 110, so this branch took 111, above main's 104 and above every number another open head
-// declared. main has since landed #3573's 111, INFRA-2560's, then the entry right above, at 80920857,
+// declared. main has since landed #3573's 111, a change's, then the entry right above, at 80920857,
 // and this entry sits above it. The same reading of `const DaemonAPIVersion` at
 // refs/pull/<n>/head of each of the 138 open pull requests other than this one (139 with it), at
 // 2026-11-13T22:06:06Z, gave, above 111, 111 (#3793), 112 (#2731), 113 (#3575) and 114 (#3730),
@@ -1819,7 +1820,7 @@ package api
 // pull requests other than this one (140 with it) at 2026-11-13T22:47:06Z gave, above 111, 111
 // (#3178, #3793 and #3982), 112 (#2731), 113 (#3575), 114 (#3730) and 115 (#3519 and #3659,
 // which had moved up meanwhile), and no open head declared above 115, so this branch took 116.
-// main has since landed #3793's 123, INFRA-3146's, the entry right above, at 25f3e38a, and this
+// main has since landed #3793's 123, a change's, the entry right above, at 25f3e38a, and this
 // entry sits above it. The same reading of the 148 open pull requests other than this one at
 // 2026-11-14T15:19:58Z gave, above main's 123, 124 (#4021), 125 (#4030), 126 (#2230 and #4017),
 // 127 (#3519, #3659 and #3711), 128 (#3730 and #4035) and 129 (#3937), and no open head declared
@@ -1836,7 +1837,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 133: dispatch://INFRA-3027 -- the issue record of `GET /legion/v1/state` gains `mergeWait`, what
+// 133: the issue record of `GET /legion/v1/state` gains `mergeWait`, what
 // the issue's review round waits on from GitHub (api.MergeWaitView, which projection's
 // mergeWaitView builds for exactly the rounds classify.RoundWaitsOnMergeState names — the one rule
 // the engine reads to decide whether to ask GitHub about a round at all, so the object is on the
@@ -1877,7 +1878,7 @@ package api
 // repository, taken at the moment the sites are written and never the base's number plus one,
 // because the open heads move the free number within the hour. The reading that chose this one was
 // taken at 2026-11-14T23:49:47Z-23:52:45Z, at the forward merge of main 8b0f29b9, over the 152 open
-// pull requests: main declares 132 (INFRA-3036's entry above, landed by #3715), and no open head
+// pull requests: main declares 132 (landed by #3715), and no open head
 // declares 133 or above, so 133 is the lowest number above the base's that no other open head
 // declares. This change keeps its number while it stands above its base, even when another open
 // head declares the same one: check-daemon-api-contract.sh compares a change with its base alone, a
@@ -1885,7 +1886,7 @@ package api
 // one renumbered (`.github/scripts/check-daemon-api-contract.sh`). When the base declares this
 // change's number or a higher one, the base has taken it, and this change takes the free number at
 // its next forward merge, from a census read then, in one push. The readings that chose this
-// change's earlier numbers are in its implement handoffs on dispatch://INFRA-3027 rather than
+// change's earlier numbers are in its implement handoffs on another issue rather than
 // here, since each merge would make them false, and the entries above keep the numbers they were
 // read at. Read the base's own number and every open
 // head again at the next merge rather than from this entry, as
@@ -1897,7 +1898,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 137: INFRA-3621 (cybermonklabs/legion) -- a pod's `legion launcher` may be told
+// 137: a pod's `legion launcher` may be told
 // `--session-impersonate-service-account <email>`, a fourth session flag after the three that name
 // the Cloud SQL session database (`sessionProxyAccountFlag` after `sessionProxyFlagNames`,
 // `internal/runtime/sandbox/manifest.go`). The daemon renders it
@@ -1920,7 +1921,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 141: INFRA-2566 -- the experiments each issue was drawn for on `GET /legion/v1/state`. Every
+// 141: the experiments each issue was drawn for on `GET /legion/v1/state`. Every
 // issue record of the state gains `assignments`, the experiment answers that apply to it: one
 // `{experiment, variant, mode, drawnAt}` per answer, in the order the project's file declares
 // the experiments (config.Project.ExperimentsDeclared): the `memory` block's experiment first,
@@ -2035,7 +2036,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 144: dispatch://INFRA-3557 -- the memory guard in an issue pod's launcher, which is two shapes of
+// 144: the memory guard in an issue pod's launcher, which is two shapes of
 // the launcher wire. The daemon's answer to a launcher's hello carries the settings the guard runs
 // by, as one optional member of `shimwire.LauncherHelloAck` (`memoryGuard`: `actPercent`,
 // `floorPercent`, `waitSeconds` and `intervalMilliseconds`, from
@@ -2072,9 +2073,9 @@ package api
 // sets it takes the block out before an earlier image is pinned (docs/kubernetes.md, "Rolling back
 // below the release that guards an issue pod's memory").
 //
-// Two other changes touch the same frame: dispatch://INFRA-3531, the guard of the controller's pod,
+// Two other changes touch the same frame: a change, the guard of the controller's pod,
 // which fills this same member for that pod from a block of its own beside `issue_pods`, and
-// cybermonklabs/legion#3519 (dispatch://INFRA-2009), which adds `volumeTrim` beside it and a
+// cybermonklabs/legion#3519, which adds `volumeTrim` beside it and a
 // `launcher_volume_report` frame. Of this change and either of those, the one that merges second
 // takes a number above the first's, every site that names the number included, and keeps every
 // member of both.
@@ -2082,7 +2083,7 @@ package api
 // read on 2026-11-14 in each head's own copy of this file, and kept it at the forward merge of
 // 2026-11-14 that brought main in at 25f3e38a3e29 (#3793's 123). It took 134 at the forward
 // merge of 2026-11-15 that brought main in at 8b0f29b971df (#3715's 132), and kept it at the one
-// that brought main in at a3ff3b81bbf0 (INFRA-3027's 133). It took 144 at the forward merge of
+// that brought main in at a3ff3b81bbf0. It took 144 at the forward merge of
 // 2026-11-15 that brought main in at 7baa398b206b (#4046's 137), the lowest number above 137 that
 // no open pull request declared at 2026-11-15T12:47Z, and keeps it at the forward merge that
 // brings main in at 7ed023731622, which carries #3575's 141, the entry right above and the number
@@ -2098,7 +2099,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 146: INFRA-2614 (cybermonklabs/legion) -- a root's architect is a role the record states work
+// 146: a root's architect is a role the record states work
 // for, so the two keys contract 94 added carry a root: `phase.RoleFor` answers the architect for
 // `admitted`, the phase a root's own architect works, and each root's view carries the entry its
 // architect's work stands at and the entry its claim was queued, as a child's carries its
@@ -2117,7 +2118,7 @@ package api
 // gives the claim the two numbers and no handshake, which is how a reader tells such a root from
 // one this release served — and `entryConfirmedAt` alone is absent while no turn has confirmed a
 // task of the entry, which is the root whose architect took nothing.
-// A tree's own root carries `architectStalls` too: every arm of INFRA-2614's architect-stalled
+// A tree's own root carries `architectStalls` too: every arm of the architect-stalled
 // reading that holds for its architect at that read, as `record.ArchitectStallArm`'s values —
 // `took-nothing` (the task of the entry its `phases` row names was first queued to its claim more
 // than ten minutes ago and no turn confirmed it, counted from that first queueing however many
@@ -2178,7 +2179,7 @@ package api
 // list named this file or was cut short, gave above that base's 104: 105 (#3659), 106 (#2731 and
 // #3730), 107 (#3712), 108 (#3519), 109 (#3793) and 110 (#3715 and #3937). It took 117 at the
 // forward merge of 2026-11-13 that brought main in at 809208573a01, which landed
-// cybermonklabs/legion#3573's INFRA-2560 at 111, then the entry right above: 111 was the number
+// cybermonklabs/legion#3573's a change at 111, then the entry right above: 111 was the number
 // this change declared until then, and it was the number the base then carried. A first reading
 // of `const DaemonAPIVersion` in this file at refs/pull/<n>/head between 2026-11-13T22:44Z and
 // 22:48Z, for every one of the 139 open pull requests of this repository other than this
@@ -2191,19 +2192,19 @@ package api
 // open head declared. The reading is of this file at each head and not of a file list: GitHub
 // cuts a pull request's file list short, so every open head is read. It took 127 at the forward
 // merge of 2026-11-14 that brought main in at 25f3e38a3e29, which landed
-// cybermonklabs/legion#3793's INFRA-3146 at 123, then the entry right above and the number the
+// cybermonklabs/legion#3793's a change at 123, then the entry right above and the number the
 // base then carried, so 117 was no longer above it. A reading of the number every open pull
 // request of this repository declared, made between 2026-11-14T12:30:25Z and 12:34:35Z, gave
 // above the base's 123: 124 (#4021), 125 (#4030) and 126 (#2230 and #4017), and no head declared
 // a number above 126, so this change took 127, the lowest number above the base's that no open
 // head declared. It took 133 at the forward merge of 2026-11-15 that brought main in at
-// 8b0f29b971df, which landed cybermonklabs/legion#3715's INFRA-3036 at 132, then the entry right
+// 8b0f29b971df, which landed cybermonklabs/legion#3715's a change at 132, then the entry right
 // above and the number the base then carried, so 127 was no longer above it. A reading of
 // `const DaemonAPIVersion` at refs/pull/<n>/head for every open pull request of this repository,
 // made between 2026-11-15T00:05:55Z and 00:10:18Z, found no head declaring 133 or above, so this
 // change took 133, the lowest free number above main's 132 at that reading. It took 139 at the
 // forward merge of 2026-11-15 that brought main in at 2e546572f2b8, which landed
-// cybermonklabs/legion#3937's INFRA-3027 at 133, then the entry right above and the number the base
+// cybermonklabs/legion#3937's a change at 133, then the entry right above and the number the base
 // then carried, so 133 was no longer this change's. A reading of `const DaemonAPIVersion` at
 // refs/pull/<n>/head for every open pull request of this repository, made between
 // 2026-11-15T03:58:42Z and 04:03:11Z, gave above the base's 133: 134 (#4017 and #4021), 135
@@ -2216,20 +2217,20 @@ package api
 // and #3993), 140 (#3519), 141 (#3575), 142 (#3712) and 143 (#3730), and no head declared a
 // number above 143, so 139 was no longer free and this change took 144, the lowest free number
 // above main's 133 at that reading. It took 146 at the forward merge of 2026-11-15 that brought
-// main in at fecceeb60ec0, which landed cybermonklabs/legion#4046's INFRA-3621 at 137, then the
+// main in at fecceeb60ec0, which landed cybermonklabs/legion#4046's a change at 137, then the
 // entry right above and the number the base then carried. A reading of `const DaemonAPIVersion`
 // at refs/pull/<n>/head for every open pull request of this repository, made between
 // 2026-11-15T14:06:47Z and 14:11:13Z, gave above the base's 137: 138 (#4017), 139 (#2731 and
 // #3993), 140 (#3519), 141 (#3575), 142 (#3712), 143 (#3730), 144 (#4021) and 145 (#3659), so
 // 144 was no longer free and this change took 146, the lowest free number above main's 137 at
 // that reading. It kept 146 at the forward merge of 2026-11-15 that brought main in at
-// 3aef4ebbd041, which landed cybermonklabs/legion#3575's INFRA-2566 at 141, then the entry right
+// 3aef4ebbd041, which landed cybermonklabs/legion#3575's a change at 141, then the entry right
 // above and the number the base then carried. A reading of `const DaemonAPIVersion` at
 // refs/pull/<n>/head for every open pull request of this repository, made between
 // 2026-11-15T18:12:54Z and 18:16:58Z, gave above the base's 141: 142 (#3712), 143 (#3730), 144
 // (#4021), 145 (#3659) and 147 (#4017), so 146 was still the lowest free number above main's 141
 // at that reading. It keeps 146 at the forward merge of 2026-11-15 that brings main in at
-// 52b3cf5c002a, which carries cybermonklabs/legion#4021's INFRA-3557 at 144, the entry right
+// 52b3cf5c002a, which carries cybermonklabs/legion#4021's a change at 144, the entry right
 // above and the number the base now carries. A reading of `const DaemonAPIVersion` at
 // refs/pull/<n>/head for every open pull request of this repository, made between
 // 2026-11-15T23:05:22Z and 23:08:22Z, gave above the base's 144: 145 (#3659), 147 (#4017), 148
@@ -2245,7 +2246,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 151: dispatch://INFRA-3729 -- issue pods in GKE Sandbox microVMs, which is four shapes of the
+// 151: issue pods in GKE Sandbox microVMs, which is four shapes of the
 // launcher wire and one of the state. The launcher's command line gains `--microvm` and, with
 // `runtime.kubernetes.sandbox.microvm.metadata` set, `--metadata-workload-pool` and
 // `--metadata-identity-provider`, which a microVM issue pod's container passes (sandbox's
@@ -2281,7 +2282,7 @@ package api
 // (This change took 151, the lowest number above main's 144 that no open pull request declared,
 // read on 2026-11-15 in each open head's own copy of this file: #3659 holds 145, #3711
 // 146, #4017 147, #4049 and #3519 148, #2731 149 and #3730 150. It keeps 151 at the forward merge
-// of 2026-11-16 that brings main in at 47a901c14da2, which carries #3711's INFRA-2614 at 146, the
+// of 2026-11-16 that brings main in at 47a901c14da2, which carries #3711's a change at 146, the
 // entry right above and the number the base now carries: 151 is still above it, and a reading of
 // `const DaemonAPIVersion` at refs/pull/<n>/head for every open pull request, made between
 // 2026-11-16T19:30:30Z and 19:35:10Z, gave 151 to this change alone (147 #4017, 148 #3519, 149
@@ -2294,7 +2295,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 152: INFRA-2543 -- the GitHub App installation, and no longer the project's Dispatch repository
+// 152: the GitHub App installation, and no longer the project's Dispatch repository
 // mapping, decides which repositories a project works in, so the `repositories` block of
 // `GET /legion/v1/state` stops being that mapping. `mapped` is every repository the daemon
 // serves, the ones the mapping names and the ones the project's own records name, and each entry
@@ -2360,7 +2361,7 @@ package api
 // main's 104 that no open head declares. The gate
 // compares a head with main alone, so every head at a number another head holds passes it today
 // and all but the first to land are renumbered after their review has run; that is
-// dispatch://INFRA-1569's to cure. Read main's own number and every open pull request's again at
+// the to cure. Read main's own number and every open pull request's again at
 // the next forward merge rather than from this line, as
 // docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md
 // says. main at 61685f973c9a declares 111, and a census of `const DaemonAPIVersion` at
@@ -2404,7 +2405,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 160: INFRA-2009 -- the cache trimmer in an issue pod's launcher process, which is two shapes of
+// 160: the cache trimmer in an issue pod's launcher process, which is two shapes of
 // the launcher wire and one member of `GET /legion/v1/state`. The daemon's answer to a
 // launcher's hello carries the settings the trimmer runs by, as one optional member of
 // `shimwire.LauncherHelloAck` (`volumeTrim`: the two marks, the minimum age and the interval,
@@ -2538,26 +2539,26 @@ package api
 // and 138 (#3712 and #3993), so 139 was the lowest number above main's 133 that no open head
 // declared. Read again immediately before the push, #4017 had moved to 138 and #3993 to 139,
 // so 140 was the lowest number above main's 133 that no open head declared. At the forward merge
-// of 2026-11-15 that brought in c69be928, main had moved to 137 (INFRA-3621's entry), and the
+// of 2026-11-15 that brought in c69be928, main had moved to 137, and the
 // open heads above it declared 138 (#4017 and #4049), 139 (#2731 and #3993), 141 (#3575), 142
 // (#3712), 143 (#3730), 144 (#4021), 145 (#3659) and 146 (#3711), so 140 was still the lowest
 // number above main's 137 that no open head declared. At the forward merge of round 25, which
-// brought in 7ed02373, main had moved to 141 (#3575, INFRA-2566's entry above), above 140, and
+// brought in 7ed02373, main had moved to 141 (#3575), above 140, and
 // the open heads above main's declared 142 (#3712), 143 (#3730), 144 (#4021), 145 (#3659), 146
 // (#3711) and 147 (#4017), so 148 was the lowest number above main's 141 that no open head
 // declared. At the forward merge of round 26, which brought in c6d12afd, main had moved to 144
-// (#4021, INFRA-3557's entry above), and #4049 had declared 148 too. Read again immediately
+// (#4021), and #4049 had declared 148 too. Read again immediately
 // before the push, the open heads above main's declared 145 (#3659), 146 (#3711), 147 (#4017),
 // 149 (#2731), 150 (#4049, which had moved off 148), 151 (#4106) and 152 (#3730), so 148 is the
 // lowest number above main's 144 that no open head declares. It is held under the same rule:
 // move it only when main's own number or another open head's reaches 148.
-// At the forward merge of round 32, which brought in 47a901c1, main had moved to 146 (#3711,
-// INFRA-2614's entry above), still below 148. Read at refs/pull/<n>/head for every open pull
+// At the forward merge of round 32, which brought in 47a901c1, main had moved to 146
+// (#3711), still below 148. Read at refs/pull/<n>/head for every open pull
 // request, a reading that ended at 2026-11-16T19:39:55Z, the open heads above main's declared 147
 // (#4017), 149 (#2230), 150 (#4049 and #4065), 151 (#4106), 152 (#3730) and 153 (#4115), so 148 is
 // still the lowest number above main's 146 that no open head declares. It is held under the same
 // rule. At the forward merge of 2026-11-17, which brought in d9299f7a, main had moved to 151
-// (#4106, INFRA-3729's entry above), above 148, and read at refs/pull/<n>/head for every open pull
+// (#4106), above 148, and read at refs/pull/<n>/head for every open pull
 // request, a reading that ended at 2026-11-17T11:46:59Z, the open heads above main's declared 152
 // (#3730), 153 (#4115), 154 (#3659), 155 (#4273) and 156 (#3993 and #4065), so 157 is the lowest
 // number above main's 151 that no open head declares. Read again immediately before the push of
@@ -2566,7 +2567,7 @@ package api
 // 158 (#4017 and #4173) and 159 (#4049), a reading that ended at 2026-11-17T16:53:49Z, so 157 is
 // given up and 160 is the lowest number above main's 151 that no open head declares. It is held
 // under the same rule. At the forward merge of 2026-11-18, which brought in 0b2769e5, main had
-// moved to 152 (#3730, INFRA-2543's entry above), and read at refs/pull/<n>/head for every open
+// moved to 152 (#3730), and read at refs/pull/<n>/head for every open
 // pull request, a reading that ended at 2026-11-18T06:01:03Z, the open heads above main's declared
 // 153 (#4115), 154 (#3659), 155 (#4273), 156 (#4065), 157 (#2230 and #3993), 158 (#4017, #4173,
 // #4180 and #4193) and 159 (#4049 and #4175), so 160 is still the lowest number above main's 152
@@ -2620,7 +2621,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 178: INFRA-3759 (cybermonklabs/legion) -- the project pause. Four routes: the controller's `POST
+// 178: the project pause. Four routes: the controller's `POST
 // /legion/v1/project/pause` (`{grantId, reason}`) and `POST /legion/v1/project/resume`
 // (`{grantId}`), which take a controller grant and refuse any other with 403 `CONTROLLER_REQUIRED`,
 // and the operator's `POST /legion/v1/operator/project/pause` (`{reason}`) and `POST
@@ -2673,7 +2674,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 189: a pod's launcher resumes a session named by its id alone (dispatch://INFRA-4108). A claim
+// 189: a pod's launcher resumes a session named by its id alone. A claim
 // can record a session and no file of it: the issue close of every release from `legion-v18.0.1`
 // up to, and not including, `legion-v20.5.0` cleared the file and kept the id
 // (`clearIssueResumePath`), and a launch of such a claim spawned a fresh agent, which the
@@ -2720,7 +2721,7 @@ package api
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
-// 193: dispatch://INFRA-2694 -- the daemon shapes every answer down to the contract the caller's
+// 193: the daemon shapes every answer down to the contract the caller's
 // own plugin speaks, and reads every request an older plugin still sends, so a roll that replaces
 // one pod at a time leaves the `legion` tool working in every pod it has not replaced yet. A
 // request carries the caller's contract in the
@@ -2838,7 +2839,7 @@ package api
 // reader's own rule in `packages/contracts/src/legion-api.ts` has it. The declaration is
 // answers.go's `typedSettings`, which `answers.json` writes on the state's row, and it rests on
 // one measurement: `legionSettings`, read at the first commit on main of each contract of
-// `SupportedContracts` (dispatch://INFRA-2694/artifact/settings-typed-by-contract-md), is a
+// `SupportedContracts`, is a
 // `z.looseObject` that types top-level positive integers and nothing nested at every contract:
 // `max_fix_attempts` and `worker_boot_timeout_seconds` from 46 (7b4ffe3c) to 58,
 // `worker_boot_timeout_seconds` alone from 59 (7e7bcf21), and `review_round_cap` beside it from
@@ -2981,8 +2982,8 @@ package api
 // pull request declared at 2026-11-16T20:01Z, and 154 again at the merge that brought main in
 // at 151 (#4106), where the reading of the 194 open pull requests at 2026-11-17T12:23:43Z gave
 // 154 to this change alone, and 154 again at the merge that brought main in at 152 (#3730),
-// which is below it, and 168 at the merge that brought main in at 160 (#3519, INFRA-2009's
-// entry above), where the reading of the 234 open pull requests at 2026-11-19T08:37:12Z gave 161
+// which is below it, and 168 at the merge that brought main in at 160
+// (#3519), where the reading of the 234 open pull requests at 2026-11-19T08:37:12Z gave 161
 // to 167 to other heads and 168 to none, and 172 at a later round, when #3993, #4175 and #4488
 // had taken 168 too, where the reading of the 233 open pull requests at 2026-11-19T13:36:20Z gave
 // 161 to 171 to other heads and 172 to none, and 172 again at the merge that brought main in at
@@ -3001,14 +3002,14 @@ package api
 // repository is what finds them. That reading, made when this entry took 89, gives main 85,
 // #3730 at 88, #3575 at 87 and five heads at 86, so 89 was the lowest number above the base's
 // that no open head declared. 89 stayed above main through the merges that brought it in at 86
-// and at 87, so neither forced a renumber. main's #3677 (INFRA-2800) then declared 94, so the
+// and at 87, so neither forced a renumber. main's #3677 then declared 94, so the
 // merge that brought main in at 94 took this entry to 95, the number above it. main's #3708
-// (INFRA-3107) then declared 98, so the merge that brought main in at 98 took this entry to 99,
+//  then declared 98, so the merge that brought main in at 98 took this entry to 99,
 // the number above it. 99 was free when this head took it, and #3575 held it before the push;
 // the reading of `const DaemonAPIVersion` at refs/pull/<n>/head for every open pull request
 // then gave 99 (#3575), 100 (#3573, #3715), 101 (#3712), 102 (#3730), 103 (#3519) and 104
 // (#3830, #3937) above main's 98, so this entry took 105, the lowest number above main's 98
-// that no open head holds. main's #3830 (INFRA-3161) then declared 104, which 105 is above
+// that no open head holds. main's #3830 then declared 104, which 105 is above
 // already, so the merge that brought main in at 104 kept 105. The reading is
 // taken again before each push rather than read off this line. The reading is
 // of this file at refs/pull/<n>/head for every open pull request, not of a file list: GitHub
@@ -3028,7 +3029,7 @@ package api
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
-// 199: INFRA-4605 (cybermonklabs/legion) -- a pod's `legion launcher` may be told
+// 199: a pod's `legion launcher` may be told
 // `--session-writer-audience <audience>`, a fifth session flag after
 // `--session-impersonate-service-account` (`sessionWriterAudienceFlag` after
 // `sessionProxyAccountFlag`, `internal/runtime/sandbox/manifest.go`). The daemon renders it only
@@ -3068,8 +3069,8 @@ package api
 // is the daemon rolled back below 199 (docs/kubernetes.md, "Selecting the store"). A deployment
 // that sets no writer audience renders no fifth flag, and its launcher reads no
 // `agentExecutable`, so its pods carry the command they carried before. (The
-// number was first read at 2026-11-19T10:30Z-10:34Z as 170, the lowest above main's 160 (46795520,
-// #3519's INFRA-2009) that no open pull request of cybermonklabs/legion declared, with the `take`
+// number was first read at 2026-11-19T10:30Z-10:34Z as 170, the lowest above main's 160
+// (#3519's) that no open pull request of cybermonklabs/legion declared, with the `take`
 // of .github/scripts/check-daemon-api-contract.sh, while this branch's base, 4eec2cc2, still
 // carried 152. The forward merge of 2026-11-19 brought in cf5905d3 and with it main's 160. A
 // reading of every open pull request at that merge, which ended at 2026-11-19T12:17:28Z, found 170
@@ -3123,7 +3124,7 @@ package api
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
-// 202: INFRA-4401 -- the daemon reads no repository mapping from Dispatch, and the `repositories`
+// 202: the daemon reads no repository mapping from Dispatch, and the `repositories`
 // block of `GET /legion/v1/state` becomes the repositories the project's live records name, read
 // in the state's own snapshot. The block is `{live, caches, withoutWebhookApp}`. `live` holds one
 // entry for each repository a live record names, under the name the records keep, sorted by its
@@ -3183,7 +3184,7 @@ package api
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
-// 205: dispatch://INFRA-3178 -- the owning architect moves a child out of the workflow by its own
+// 205: the owning architect moves a child out of the workflow by its own
 // status write in Dispatch, and the operation that made that move through the daemon goes. The
 // daemon takes the owning architect's done, backlog, icebox or triage on a child of its tree as it
 // takes a person's move (workflow's sessionStatusWrite). The child route that operation called
@@ -3210,12 +3211,12 @@ package api
 // (This entry took 191 at first, the lowest number above main's 188 that no other open pull
 // request declared at a reading that ended at 2026-11-20T10:18:19Z, and the forward merge of
 // 2026-11-20 that brought in 0ec9ed84 left main at 188 and found 191 still free. The forward merge
-// of 2026-11-21 that brought in 43b9c9c3 brought main's 199 (INFRA-4605's entry above). A reading
+// of 2026-11-21 that brought in 43b9c9c3 brought main's 199. A reading
 // of every open pull request at that merge, which ended at 2026-11-21T02:21:13Z, found 200
 // (#4049), 201 (#4611), 202 (#3712, #4273, #4392, #4432, #4493, #4580 and #4590), 203 (#4065,
 // #4175, #4553, #4592 and #4661) and 204 (#4030) declared, so this entry moved to 205, the lowest
 // number above main's 199 that no other open pull request declares. The forward merge of
-// 2026-11-21 that brought in 1cdf5b9c brought main's 202 (INFRA-4401's entry above). A reading of
+// 2026-11-21 that brought in 1cdf5b9c brought main's 202. A reading of
 // every open pull request at that merge, which ended at 2026-11-21T03:41:04Z, found 203 (#4065,
 // #4175, #4553, #4592 and #4661) and 204 (#3831 and #4030) declared and 205 declared by no other,
 // so this entry kept 205. The forward merge of 2026-11-21 that brought in 52f925ee left main at
@@ -3230,7 +3231,7 @@ package api
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
-// 213: INFRA-4036 (cybermonklabs/legion) -- the deployment's capability report on `GET
+// 213: the deployment's capability report on `GET
 // /legion/v1/state` gains a row, `repository-cache-room`, and with it a third word of a capability
 // row's `source`, `caches` (capabilities.SourceCaches): what the repository caches' last health
 // reads said of their room, which is where that row is measured from. The row is present while no
@@ -3315,9 +3316,9 @@ package api
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
-// 217: dispatch://INFRA-3531 and dispatch://INFRA-4567, two changes that reach main together as
+// 217: a change and a change, two changes that reach main together as
 // cybermonklabs/legion#4273, into whose branch #4485 merged, so they take one number. First,
-// dispatch://INFRA-3531 -- the memory guard in the launcher of the project controller's pod,
+// the memory guard in the launcher of the project controller's pod,
 // which moves the two launcher shapes contract 144 added. The daemon's answer to the hello of that
 // pod's launcher, `shimwire.LauncherHelloAck`, now carries `memoryGuard` too, from a block of its
 // own, `runtime.kubernetes.memory_guard.controller_pod`, beside `issue_pods` (sandbox's
@@ -3347,7 +3348,7 @@ package api
 // "Rolling back below the release that guards the controller's pod's memory"). The plugin reads no
 // notice kind, and the key is no part of this number, for 144's reason.
 //
-// cybermonklabs/legion#3519 (dispatch://INFRA-2009) merged first, at 160, adding `volumeTrim`
+// cybermonklabs/legion#3519 merged first, at 160, adding `volumeTrim`
 // beside `memoryGuard` in the same acknowledgement, so this change takes a number above it and
 // keeps every member of both: an issue pod's acknowledgement carries `memoryGuard` and
 // `volumeTrim`, and the controller pod's carries `memoryGuard` and no `volumeTrim`, since that
@@ -3364,7 +3365,7 @@ package api
 // docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md
 // says.)
 //
-// Second, in the same contract, dispatch://INFRA-4567 -- the project controller's pod in the
+// Second, in the same contract, the project controller's pod in the
 // project's sandbox, which moves the launcher wire. Where `runtime.kubernetes.sandbox.type` is
 // `microvm`, the daemon renders the controller's pod as it renders a microVM issue pod (sandbox's
 // prepare and SandboxConfig.Controller; `canary_issues` never moves it), and that pod's launcher
@@ -3425,8 +3426,8 @@ package api
 // at that launch, and that suspending and resuming its claim does it at once where the launch at
 // the resume installs nothing.
 // (This change took 167 against the base's 155, 169 at the forward merge of 2026-11-19 that
-// brought legion/INFRA-3531 in at 4d6665d5d593, and 171 at the one that brought it in at
-// 41d4f45b156d. It took 175 at the forward merge of 2026-11-19 that brought legion/INFRA-3531 in
+// brought a change in at 4d6665d5d593, and 171 at the one that brought it in at
+// 41d4f45b156d. It took 175 at the forward merge of 2026-11-19 that brought a change in
 // at f301a926dec2, whose 174, cybermonklabs/legion#4273's, was the entry above it then. A reading
 // of `const DaemonAPIVersion` at the head of each of the 243 open pull requests of this repository,
 // made between 2026-11-19T16:45:54Z and 16:48:48Z, gave above main's 168: 168 (#3993, #4175,
@@ -3437,7 +3438,7 @@ package api
 // than from this line, as
 // docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md
 // says.)
-// (Both changes take 169 together: cybermonklabs/legion#4485 merged into legion/INFRA-3531 at
+// (Both changes take 169 together: cybermonklabs/legion#4485 merged into a change at
 // 2026-11-19T21:34:15Z, so they reach main as one pull request, #4273, under one number. A reading
 // of `const DaemonAPIVersion` at the head of each of the 243 open pull requests of this repository
 // but #4273, made at 2026-11-19T22:07:21Z, gave above main's 168: 170 (#4182), 171 (#2230, #4049
@@ -3570,7 +3571,7 @@ package api
 // other open pull request declared at a reading of `const DaemonAPIVersion` at
 // refs/pull/<n>/head for each of the 381 open pull requests, made between 2026-11-21T09:45:11Z
 // and 09:45:33Z. The forward merge of 2026-11-21 that brought in c03d3afe brought main's 205
-// (INFRA-3178's entry above), and a reading of every open pull request at that merge, which read
+// and a reading of every open pull request at that merge, which read
 // all 420 heads between 2026-11-21T22:07:20Z and 22:07:49Z, found 212 declared by no other, so
 // this entry moved to 212. The reading before the push of 2026-11-22, which read all 431 heads
 // between 01:05:21Z and 01:05:49Z, found 212 declared by #4030, #4392, #4540, #4580 and #4682,
@@ -3636,7 +3637,7 @@ package api
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
-// 228: INFRA-1575 -- the intake gives up on a message whose handling keeps failing, keeps it
+// 228: the intake gives up on a message whose handling keeps failing, keeps it
 // whole, tells the controller, and lets the operator or the controller replay it or discard it.
 // `GET /legion/v1/state` gains `intakeGiveUps` (`api.IntakeGiveUpsView`), written on every body:
 // `consumers`, each durable consumer with an open give-up as `{name, open, newestSeq}`, the newest
@@ -3716,29 +3717,29 @@ package api
 // three tables stay, which the older binary never reads and a roll forward finds in place.
 // (This entry took 195 when main declared 193, read on 2026-11-20 at 8a9540682d, and the open
 // pull requests read that day declared 194 and 196 to 199. The forward merge of 2026-11-20 that
-// brought in 6a85d7237c brought main's 199 (#4495, INFRA-4605's entry above). A reading of every
+// brought in 6a85d7237c brought main's 199 (#4495). A reading of every
 // open pull request at that merge, which ended at 2026-11-20T23:12:47Z, found 200 (#4065, #4493
 // and #4580) and 201 (#4553 and #4611) declared, so this entry moved to 202, the lowest number
 // above main's 199 that no other open pull request declared. The forward merge of 2026-11-21 that
-// brought in a86c31c9fd brought main's 202 (#4493, INFRA-4401's entry above). A reading of every
+// brought in a86c31c9fd brought main's 202 (#4493). A reading of every
 // open pull request at that merge, which ended at 2026-11-21T03:14:44Z, found 203 (#4065, #4175,
 // #4553, #4592 and #4661), 204 (#3831 and #4030), 205 (#4573) and 206 (#4540) declared above 202,
 // so this entry moved to 207, the lowest number above main's 202 that no other open pull request
-// declares. The forward merge of 2026-11-21 that brought in 98987d3f3d brought main's 205 (#4573,
-// INFRA-3178's entry above), and #4175 declares 208 and merges first. A reading of every open pull
+// declares. The forward merge of 2026-11-21 that brought in 98987d3f3d brought main's 205
+// (#4573), and #4175 declares 208 and merges first. A reading of every open pull
 // request at that merge, which ended at 2026-11-21T20:28:32Z, found 206 (#3712), 207 (#3993,
 // #4273, #4392, #4432 and #4805), 208 (#2230 and #4175), 209 (#4049, #4540 and #4580), 210
 // (#4661), 211 (#4611), 212 (#3831 and #4771), 213 (#4030 and #4553), 214 (#4592 and #4596), 215
 // (#4065) and 216 (#4259) declared, so this entry moved to 217, the lowest number above #4175's
 // 208 that no other open pull request declares. The forward merge of 2026-11-22 that brought in
-// b6dc467a27 brought main's 213 (#4553, INFRA-4036's entry above). A reading of every open pull
+// b6dc467a27 brought main's 213 (#4553). A reading of every open pull
 // request at that merge, which ended at 2026-11-22T16:36:44Z, found 214 (#4592), 215 (#4596), 216
 // (#4173, #4180, #4182, #4193, #4259, #4932 and #4984), 217 (#4273), 218 (#3831), 219 (#4611), 220
 // (#4930), 221 (#3993, #4049, #4392, #4432 and #4771), 222 (#4661), 223 (#4805), 224 (#4960), 225
 // (#3712 and #4580), 226 (#4175) and 227 (#4065) declared, so this entry moved to 228, the lowest
 // number above main's 213 that no other open pull request declares. The forward merge of
-// 2026-11-23 that brought in 054cd5ca16 brought main's 217 (#4273, the entry above for
-// dispatch://INFRA-3531 and dispatch://INFRA-4567). A reading of every open pull request at that
+// 2026-11-23 that brought in 054cd5ca16 brought main's 217
+// (#4273). A reading of every open pull request at that
 // merge, which ended at 2026-11-23T02:19:36Z, found 218 (#3831), 219 (#4611), 220 (#4930), 221
 // (#3993, #4049, #4392, #4432, #4771, #4940 and #5164), 222 (#4661, #5156 and #5160), 223 (#4805),
 // 224 (#4960), 225 (#3712), 226 (#4175) and 227 (#4065 and #5162) declared, and no other pull
@@ -3758,7 +3759,7 @@ package api
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
-// 232: dispatch://INFRA-4508 -- `POST /legion/v1/claims/turn-outcome` takes two optional fields.
+// 232: `POST /legion/v1/claims/turn-outcome` takes two optional fields.
 // `httpStatus` is the HTTP status the provider refused the turn with, from 100 to 599, where the
 // producer's provider library gives one (Oh My Pi's `errorStatus` on the refused assistant
 // message, Claude Code's `api_error_status`); a number outside that range is taken as no status,
@@ -3780,7 +3781,7 @@ package api
 // the 133 open heads that change this file, at refs/pull/<n>/head between 2026-11-23T23:47:10Z and
 // 23:50:14Z, found each of 220 to 239 declared by another pull request (239 by #4592) and 240 by
 // none, so this entry moved to 240. The forward merge of 2026-11-24 that brought in e14345bf
-// brought main's 228 (INFRA-1575's entry above), and a reading of the 137 open heads that change
+// brought main's 228, and a reading of the 137 open heads that change
 // this file, between 2026-11-24T09:36:47Z and 09:39:37Z, found 240 declared by #3831 and 229 to
 // 231 declared by others, and 232 by none, so this entry moved to 232, the lowest number above
 // main's 228 that no other open pull request declares. Read main's own number and every open head
@@ -3820,8 +3821,8 @@ package api
 // (#4030, #4392, #4540 and #4580), 213 (#4553), 214 (#4592), 215 (#4065 and #4596), 216 (#4173,
 // #4180, #4182, #4193, #4259 and #4932), 217 (#4273, #4590 and #4771), 218 (#3831), 219 (#4611),
 // 220 (#4930), 221 (this change at its first number) and 223 (#4805) declared, and none above 223.
-// The forward merge of 2026-11-24 that brought in e14345bf brought main's 228 (INFRA-1575's entry,
-// over 213, 217, 219 and 220). A reading of `const DaemonAPIVersion` at refs/pull/<n>/head for
+// The forward merge of 2026-11-24 that brought in e14345bf brought main's 228
+// (over 213). A reading of `const DaemonAPIVersion` at refs/pull/<n>/head for
 // each open pull request whose files touch this file, made between 2026-11-24T09:38:10Z and
 // 09:42:57Z, found 229 (#2230), 230 (#4580), 231 (#4540), 233 (#4173, #4180, #4182, #4193 and
 // #4932), 234 (#4065), 235 (#5204), 236 (#4984), 237 (#5168 and #5169), 238 (#5285), 239 (#4592),
@@ -3831,8 +3832,8 @@ package api
 // 2026-11-24T11:29:31Z and 11:32:10Z, found 245 declared by #5158 as well, with 244 (#3831 and
 // #5365), 243 (#5349) and 242 (#4596) below it, so this entry moved to 246, above every number an
 // open pull request declares.
-// The forward merge of 2026-11-24 that brought in 3dbaa2b2 brought main's 232 (INFRA-4508's
-// entry, right above this one), and a reading of the open heads that change this file, between
+// The forward merge of 2026-11-24 that brought in 3dbaa2b2 brought main's 232
+// (right above this one), and a reading of the open heads that change this file, between
 // 2026-11-24T12:30:11Z and 12:32:24Z, found 246 declared by this change alone (245 by #5158,
 // 251 by #5307), so this entry kept 246. Read the base's own number and every open pull request
 // again at every forward merge rather than from this line.)
@@ -3922,7 +3923,7 @@ package api
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
-// 275: dispatch://INFRA-4425 -- under `dispatch_token_broker` a role trades its pod's exchange
+// 275: under `dispatch_token_broker` a role trades its pod's exchange
 // identity at the secrets broker for a Dispatch token of its own session, and the daemon names
 // that session, which moves three surfaces this number names. The agent's argv: in a pod that
 // carries the exchange identity (sandbox's launch.trades) the daemon chooses each Oh My Pi role's
@@ -3961,7 +3962,7 @@ package api
 // and its pod's update round replaces the pod.
 // (This change keeps 275 at the merge that brought main in at c227d04661, which declares 256
 // (#5349's entry above), 275 being above it.)
-// (This change takes 275, the number INFRA-3118's architect allocated to it on 2026-11-24T18:27Z
+// (This change takes 275, the number architect allocated to it on 2026-11-24T18:27Z
 // under INFRA's controller's ruling that it allocates contract numbers until #5399 merges, at
 // the merge that brought main in at 5df00e2f13, which declares 250.)
 // (This change takes 248, the lowest number above main's 246 that no other open pull request
@@ -3984,16 +3985,16 @@ package api
 // (This change keeps 221 at the merge that brought main in at c45a34b6ab, which declares 219
 // (#4611's entry above, the owner's plan), 221 being above it.)
 // (This change keeps 221 at the merge that brought main in at 5d483d8c61, which declares 217
-// (#4273's entry above, INFRA-3531's and INFRA-4567's), 221 being above it.)
+// (#4273's entry above), 221 being above it.)
 // (This change takes 221, the lowest number above main's 213 that no other open pull request
-// declared when the forward merge of 2026-11-22 brought main in at 83b91235c5, which declares 213
-// (INFRA-4036's entry above). It had declared 165, then 175 from the merge that brought main in at
+// declared when the forward merge of 2026-11-22 brought main in at 83b91235c5, which declares 213.
+// It had declared 165, then 175 from the merge that brought main in at
 // a16c218ee3, then 179 from the merge that brought main in at 506395beea, then 182 from the merge
 // that brought main in at c7e1cbd532, then 192 from the merge that brought main in at 1c7c825367,
 // then 196 from the merge that brought main in at a4cd4949fc, then 199 from the merge that brought
 // main in at fcc746a383, then 202 from the merge that brought main in at f1d27d3a82, then 207 from
 // the merge that brought main in at 1cdf5b9ceb, then 212 from the merge that brought main in at
-// a155b5a33a, which declares 205 (INFRA-3178's entry above), and it kept 212 at the merges that
+// a155b5a33a, which declares 205, and it kept 212 at the merges that
 // brought main in at da96e1db98 and at bad897aa9d, main still at 205. A reading of `const
 // DaemonAPIVersion` in packages/daemon/internal/api/version.go at the head of each of the 444 open
 // pull requests at the merge of 83b91235c5, which ran from 2026-11-22T11:21:28Z to

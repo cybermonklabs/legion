@@ -16,7 +16,7 @@ import (
 // the architect, which internal/textcheck's TestEveryReaderOfRoleForLeavesTheArchitectUnchanged
 // holds for every reader of RoleFor in the daemon. No role works awaiting_children: a parent
 // waiting on its open children holds the start of the phase it stopped, and no role of it is
-// woken until the admission pass gives that start back (dispatch://INFRA-3320 R11).
+// woken until the admission pass gives that start back.
 var roleForAnswers = map[phase.Phase]claim.Role{
 	phase.Admitted:         claim.RoleArchitect,
 	phase.AwaitingPerson:   "",

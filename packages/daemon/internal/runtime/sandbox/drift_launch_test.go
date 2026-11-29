@@ -221,7 +221,7 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 // every launch into it, whatever moved, and the round PodDrift names the reasons of is what
 // replaces it. This is the direction that must never break — replacing an issue pod where it
 // stands ends every role's turn in it and deletes the disk they work on, with everything unpushed
-// (INFRA-484) — and the four keys beside the image reach a launch through nothing but shapeDrift,
+// — and the four keys beside the image reach a launch through nothing but shapeDrift,
 // which a pod a round covers is never read by (relaunch, roundCovers). A launch installing a
 // stale-plugin pair into an issue pod on another image keeps it too, and installs the pair into
 // it, where the same launch into the controller's pod replaces that pod (podImageDrift,

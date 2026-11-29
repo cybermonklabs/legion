@@ -17,8 +17,8 @@ import (
 
 // The spec's rule, restored: a root enters awaiting_person only while it holds an admission
 // row, so only a root whose design gate has never opened, whose architect is writing the spec
-// and holds the whole of the tree's work (dispatch://INFRA-980, "Which issue needs a slot",
-// line 65).
+// and holds the whole of the tree's work
+// ("Which issue needs a slot").
 //
 // A root whose gate has opened waits for its children instead. While it holds its row, the row
 // alone cannot tell the two apart: rule 0 reads the row to say the daemon has started this root

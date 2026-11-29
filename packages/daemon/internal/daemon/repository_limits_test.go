@@ -460,13 +460,13 @@ func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testi
 
 // The boot's backfill of records from before the record carried its repository leaves a record
 // whose read GitHub's rate limit refuses, or GitHub does not answer, as it is, saying so in one line
-// that names the issue, the repository and the cause, and the boot goes on (INFRA-4401 D11): it
+// that names the issue, the repository and the cause, and the boot goes on: it
 // waits on GitHub for no record. Every other record is filled. The refresher's second job then
 // tries the record again (backfillLater) and fills it once GitHub answers, and GitHub intake hears
 // the filled record's repository as it hears a new record's (hearOrPend), with the heard set left
 // pending for nothing, since nothing refused it; the read of the live records is asked for, so the
 // record joins the live set and the cache set. Control: with the fill heard by marking the heard
-// set pending, as before INFRA-4401's review, the heard set does not name zeta/tools and is left
+// set pending, as before the review, the heard set does not name zeta/tools and is left
 // pending.
 func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt(t *testing.T) {
 	t.Parallel()

@@ -152,7 +152,7 @@ func stateLines(out, prefix string) []string {
 	return lines
 }
 
-// TestPauseCommands is the CLI half of check k5 of dispatch://INFRA-3759: `legion project pause
+// TestPauseCommands is the CLI half of check k5: `legion project pause
 // --reason <text>` and `legion project resume` pause and resume the project with the operator's
 // token and record the operator; `legion state` prints one line with the pause's since, by, reason
 // and the roles it waits on while the project is paused, and one line with the last pause and who

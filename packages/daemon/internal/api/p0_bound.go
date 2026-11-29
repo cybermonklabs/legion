@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The routes that change the project's P0 bound while the daemon runs (C3 of
-// dispatch://INFRA-5636, R10 of dispatch://INFRA-3199): the controller's set and clear, under a
+// The routes that change the project's P0 bound while the daemon runs
+// the controller's set and clear, under a
 // controller grant the controller session or the operator's bearer minted (the `legion` tool's
 // set_p0_bound and clear_p0_bound), and the operator's, under the operator's bearer (`legion
 // project set-p0-bound` and `clear-p0-bound`). None names a project: the daemon changes its own. A

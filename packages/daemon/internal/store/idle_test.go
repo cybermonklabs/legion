@@ -724,7 +724,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 // refused with an error that names each rule it lacks, before it reads or writes anything
 // (checkBackstopRules): the release stays marked, and no stop, pod hold, backstop, decline or start
 // is recorded. Where the cancel skipped the backstop in silence instead, it armed none for a worker
-// that gets one (dispatch://INFRA-2746 R1). A workspace check's decline is a cancel
+// that gets one. A workspace check's decline is a cancel
 // (DeclineIssueRelease), and it is refused the same way. The control is the same cancel, and the
 // same decline, with both rules: each records the implementer stopped by the pause, holds the pod
 // and arms the implementer's backstop.

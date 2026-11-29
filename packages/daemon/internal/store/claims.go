@@ -25,8 +25,8 @@ var _ supervise.Store = (*Store)(nil)
 
 // claimSelect reads a claim with the delivery pending on it, if any: the two tables are written
 // separately (a delivery changes far more often than the claim it rides on) and read together.
-// It does not read workspace_lost: nothing carries a disk forward for a launch to find lost
-// (INFRA-80). The column stays unread rather than dropped — migrations here are forward-only, and
+// It does not read workspace_lost: nothing carries a disk forward for a launch to find lost.
+// The column stays unread rather than dropped — migrations here are forward-only, and
 // the previous release's daemon still reads its own claims table, so dropping it would make
 // rolling the image back need a database restore.
 // The two marks of how a claim answered its update round are an exception, dropped by
@@ -101,8 +101,8 @@ func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 }
 
 // PutClaimTx is PutClaim inside a caller's transaction: the stop a project's pause makes writes
-// the claim with the pause's records in one transaction (decision 6 of dispatch://INFRA-3759,
-// supervise.Deps.PauseStopped), so a stopped claim never stands without them. Like every claim
+// the claim with the pause's records in one transaction
+// (supervise.Deps.PauseStopped), so a stopped claim never stands without them. Like every claim
 // write it goes through putClaim, so the publication of the issue's role sessions and the state
 // event it queues are in the same transaction, and so are the wakes of what it queued, which run
 // once the caller's transaction commits.
@@ -111,7 +111,7 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 }
 
 // PutClaimActivity writes the four activity columns of token's claim row and nothing else: what
-// that claim's session last reported of what it is doing (INFRA-945). The report is no part of
+// that claim's session last reported of what it is doing. The report is no part of
 // the claim's machine state — it arrives between a machine's writes, and the machine's in-memory
 // claim does not carry it — so one write of the whole row would erase every report sent since
 // that machine read its claim; the claim's own writes carry no report and leave these columns
@@ -176,7 +176,7 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 }
 
 // PutClaimStep writes the eight step columns of token's claim row and nothing else: what the
-// daemon last saw that claim's agent do (INFRA-1274). The record is no part of the claim's
+// daemon last saw that claim's agent do. The record is no part of the claim's
 // machine state — it is built from the tool frames that arrive between a machine's writes, and
 // the machine's in-memory claim does not carry it — so one write of the whole row would erase
 // every step seen since that machine read its claim; the claim's own writes leave these columns
@@ -518,7 +518,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	}
 	// The run of the claim's session since it last finished a turn, as JSON: never null, the
 	// empty run `{}` for a session that has ended no launch and finished no turn (supervise's
-	// SessionRun, dispatch://INFRA-2045 R1).
+	// SessionRun).
 	sessionRun, err := json.Marshal(c.SessionRun)
 	if err != nil {
 		return fmt.Errorf("put claim %s: encode its session's run: %w", c.Token, err)

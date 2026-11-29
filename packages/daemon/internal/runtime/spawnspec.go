@@ -39,7 +39,7 @@ func SecretFilePath(stateDir, name string) string { return filepath.Join(Secrets
 // GitHub App is installed on, each holding that account's installation lease minted at the
 // role's own permissions — the implement App's write set, the review App's review set — and no
 // directory holding a narrower one, since a token reaches every repository its installation
-// holds and the daemon asks GitHub to narrow it no further (INFRA-2543). The bundle's default,
+// holds and the daemon asks GitHub to narrow it no further. The bundle's default,
 // which GH_CONFIG_DIR names, is the directory repo routes to (ghconfig.RouteDir): its recorded
 // owner's, or, for a repository a configured rename moved, the directory of the owner it moved
 // to. That is the whole of what repo decides: a role writes in every repository its App

@@ -13,7 +13,7 @@ import (
 )
 
 // The root architect's summary says what is true of each member's delivery when it is rendered
-// (dispatch://INFRA-175, the INFRA-138 architect's decision on implement handoff v1's third open
+// (architect's decision on implement handoff v1's third open
 // question). A member in accepting owned by a running sub-architect is told by that
 // sub-architect's news-only start, and the reconcile queues no such start while the sub-architect's
 // claim holds a task its worker has not taken (holdsUntakenTask): its news waits. So the summary

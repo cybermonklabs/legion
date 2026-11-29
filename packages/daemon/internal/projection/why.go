@@ -39,7 +39,7 @@ import (
 // answer at all: an issue of `admission.active` whose worker is running, an issue at
 // phase.Held whose hold came from a phase that keeps a slot and which holds that slot, which
 // stands in that same list, and an issue whose work is running in accepting, retro or merging, which holds
-// no slot since dispatch://INFRA-2560 and so stands in none of the three lists that place an
+// no slot and so stands in none of the three lists that place an
 // issue, only in `admission.held` (atWorkInSlotlessPhase). An issue at phase.Held that gave its slot
 // back to wait on another issue stands in the line and reads `waiting` (blockers.waitsOf). A
 // hold from accepting, retro or merging keeps no slot (record.KeepsSlot, which reads
@@ -272,7 +272,7 @@ func linkReason(waitsOn []string) string {
 
 // atWorkInSlotlessPhase is an issue whose work is running now in a phase that holds no slot:
 // accepting, where the architect that owns the issue reads the head the issue's worker built, its
-// retro, and its merge. Since dispatch://INFRA-2560 such an issue holds none of the cap's slots
+// retro, and its merge. Such an issue holds none of the cap's slots
 // (record.PhaseKeepsSlot), so `admission.active` does not name it and it reaches the last arm of
 // whyStates standing in none of the three lists that place an issue: the held list names it
 // instead, under the ladder's at_work where no earlier word is true of it (record.HeldAtWork).
@@ -458,7 +458,7 @@ func heldReason(state api.WhyState, cause record.HeldIssue, gates map[string]rec
 
 // basisGateReason is the sentence of the design gate's word for the tree of root, where root holds
 // a step the tree is gated on that stands open on an ancestor's approval or waits on an ancestor's
-// approval request (dispatch://INFRA-3320, R1 and R2); "" for a root that holds neither, which
+// approval request; "" for a root that holds neither, which
 // reads the table's sentence. The steps are the ones the gate holds the tree's work on
 // (record.TreeGate.Required, over record.TreeSteps): the deployment's, in the order it names them,
 // and a Verification document the root registered beside a deployment that gates the spec alone,
@@ -493,8 +493,8 @@ func basisGateReason(root string, gate record.TreeGate) string {
 	return strings.Join(words, " ")
 }
 
-// englishIssues is a list of issue keys as a person writes it: `INFRA-123` alone,
-// `INFRA-123 and INFRA-456` for two, and `INFRA-1, INFRA-2 and INFRA-3` for three or more, in
+// englishIssues is a list of issue keys as a person writes it: a change alone,
+// `ALPHA-123 and ALPHA-456` for two, and `ALPHA-1, ALPHA-2 and ALPHA-3` for three or more, in
 // the order the judgement that named them gave them. It is the one list render the sentences of
 // `why` share (whyStates), so no two of them punctuate a list differently.
 func englishIssues(keys []string) string {

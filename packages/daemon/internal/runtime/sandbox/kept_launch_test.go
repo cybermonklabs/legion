@@ -18,7 +18,7 @@ import (
 
 // A role is started in the pod it will actually run in, not in the pod the configuration now
 // describes. A launch into a live drifted pod keeps that pod, since the update round, not the
-// launch, is what ends the roles already working in it (INFRA-484), so the start command is built
+// launch, is what ends the roles already working in it, so the start command is built
 // from what that pod was built with (keptPod): no agent-secrets flag the pod carries no volumes
 // for, no PI_CONFIG_FILES entry the pod does not hold, no session URL file the pod neither
 // projects nor writes.
@@ -360,7 +360,7 @@ func withRoundPodEnds(ends bool, err error, asked *[]roundAsk) rigOption {
 }
 
 // A launch into a live pod a round covers, which it would keep, asks the daemon whether the update
-// round over that pod is over (Options.RoundPodEnds, dispatch://INFRA-4109 R7), and asks nothing of
+// round over that pod is over (Options.RoundPodEnds), and asks nothing of
 // a pod it builds. A no keeps the pod and starts the role in it, as a runtime handed no hook does,
 // which is how every launch into such a pod went before the hook. A yes is the round's own
 // replacement, made by the launch: the Sandbox is suspended naming the pod under the round's mark

@@ -245,8 +245,8 @@ func (r *sessionsRun) publishedBy(architect sessionsTranscript, who string, memb
 // live worker, and the child has its own live architect, which its first phase start started, as
 // it starts every child's (workflow.Engine.StartFirstPhase). The root stands in retro, a phase the
 // wait on an open child does not hold: a root in planning through accepting with its child open
-// would be moved to awaiting_children at the first admission pass, its implementer stopped
-// (dispatch://INFRA-3320 R9). The root architect is asked to write version 2 of the root's spec,
+// would be moved to awaiting_children at the first admission pass, its implementer stopped.
+// The root architect is asked to write version 2 of the root's spec,
 // which a deployment that gates nothing sends no news of: each holder hears of it only from the
 // architect, by its own envoy_publish to that holder's role topic.
 func (r *sessionsRun) off() (sessionsOutcome, string) {

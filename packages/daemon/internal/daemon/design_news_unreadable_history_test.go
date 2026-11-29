@@ -13,7 +13,7 @@ import (
 )
 
 // A review history Dispatch could not read is a failure of the read, never a finding about the
-// document (dispatch://INFRA-175, the INFRA-138 architect's decision on implement handoff v1's
+// document (architect's decision on implement handoff v1's
 // second open question). So the reconcile that gives up on it after its bounded attempts tells the
 // holder that the history could not be read, with the reason, and never that the version is a first
 // approval; and it leaves nothing that a later build reads as "no earlier approval". Once Dispatch

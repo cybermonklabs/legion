@@ -88,7 +88,7 @@ func TestAWakeResumesAClaimLeftReleasedUnderAnOpenResume(t *testing.T) {
 	}
 }
 
-// A workflow wake taken while a release stood (R3 of dispatch://INFRA-3589), after the release
+// A workflow wake taken while a release stood, after the release
 // recorded the role, holds the role's one open resume, and its start waits for the release's
 // teardown row (record's outboxInOrder). The teardown clears the release's mark before its row
 // leaves the outbox, so a delivery's wake can meet that open resume before the start
@@ -192,7 +192,7 @@ func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testin
 	}
 }
 
-// The class search of dispatch://INFRA-3589 at 45fc14a3, entries 33 and 42. A cancel of a release
+// The class search at 45fc14a3, entries 33 and 42. A cancel of a release
 // queues a start for each claim it resumes and resumes none itself, so the claim reads `released`
 // until that start runs, and its pod never went away (store.CancelIssueRelease). A delivery for
 // that role in that time takes no wake: a wake would record a resume of a pod that no release

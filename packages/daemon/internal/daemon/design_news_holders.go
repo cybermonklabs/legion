@@ -193,7 +193,7 @@ func (c *newsClaims) withLiveView(runs func(claim.Token) bool) *newsClaims {
 }
 
 // rootArchitect is the holder of the tree root's architect row: the root's architect claim, which
-// works no phase but holds a phases row of the entries it is handed (dispatch://INFRA-2614). A root
+// works no phase but holds a phases row of the entries it is handed. A root
 // whose project or key names no token has none.
 func (c *newsClaims) rootArchitect() (newsHolder, bool) {
 	if c.project == "" {
@@ -210,7 +210,7 @@ func (c *newsClaims) rootArchitect() (newsHolder, bool) {
 // its claim: the entry its role's phases row names, 0 where the row names none, and its run
 // (record.RoleRun: its queued starts and its claim). An architect's entry is read as a phase
 // worker's is: a root's architect holds a phases row that states the work it is owed
-// (dispatch://INFRA-2614), and a child's own architect, which no start hands an entry, holds none.
+// and a child's own architect, which no start hands an entry, holds none.
 type owedHolder struct {
 	newsHolder
 	entry int64
@@ -328,7 +328,7 @@ func holdsUntakenTask(held *record.RoleClaim) bool {
 // caller holds, over what says it: it was given the entry its role's phases row names (entry, 0
 // where the row names none), since a claim behind that entry is owed its phase start, which
 // carries the news — a root's architect among them, whose start of an entry carries its summary
-// as a phase worker's carries its news (dispatch://INFRA-2614); it has not ended (claimEnded),
+// as a phase worker's carries its news; it has not ended (claimEnded),
 // since a failed or retired claim is revived by its phase's own repair, whose start carries the
 // news; and no suspension that holds is over its agent (suspensionHolds): the operator's or the
 // controller's (supervise.SuspendSource.Holds), which no start the daemon queues gets past. A

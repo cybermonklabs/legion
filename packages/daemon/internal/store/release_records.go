@@ -63,7 +63,7 @@ type PodResume struct {
 	At time.Time
 	// ClockAt is when the resume's stuck clock started (pod_resumes.clock_at): the wake's own
 	// moment, moved later to the moment the wake pacing let its launch out and to the moment a
-	// project's resume ended the pause that held it (decision 14 of dispatch://INFRA-3759). The
+	// project's resume ended the pause that held it. The
 	// stuck warning and the stranded report measure from it.
 	ClockAt time.Time
 	// Pause is the project pause that held the wake (pod_resumes.pause_id), 0 for a wake no pause
@@ -133,7 +133,7 @@ type PodReleaseRecords struct {
 // seen_release below this release would let the role's next wake close the resume as one whose pod
 // went away (ClosePodGoneResume), and take a second wake with a second start. A held wake, one a
 // project's pause holds (pod_resumes.pause_id), keeps release_id 0, as every held wake does
-// (pod_resumes_held_wake_pairs_with_no_release, decision 15 of dispatch://INFRA-3759): its
+// (pod_resumes_held_wake_pairs_with_no_release): its
 // seen_release and its times move, and the release measurements leave its wait out. The teardown
 // records the release before it clears the mark (internal/daemon's releaseIssue), so the mark is
 // there to read in this transaction. With no mark, or no such resume, the update changes nothing.
@@ -582,7 +582,7 @@ func (s *Store) StuckPodResumes(ctx context.Context, project string, before time
 // release would drop exactly those rows from the report's released-claim arm. So the filter is
 // of what a release did and never of which rule wrote it.
 //
-// A resume a pause held pairs with no release (Release 0, decision 15 of dispatch://INFRA-3759),
+// A resume a pause held pairs with no release (Release 0),
 // so the newest release names none of it. It is kept until a release that suspended a role is
 // recorded after it, by the same filter: such a release has let its pod go again.
 //
@@ -590,7 +590,7 @@ func (s *Store) StuckPodResumes(ctx context.Context, project string, before time
 // in the transaction they have already begun, so the wakes and the released claims they belong
 // to come from one moment. There is no form of this read on the pool: every caller of it is
 // already inside a transaction of this pool, and asking the pool for a second connection while
-// holding one of its own is how a pool of a busy deployment deadlocks (INFRA-3169).
+// holding one of its own is how a pool of a busy deployment deadlocks.
 func (s *Store) UnfinishedPodResumesTx(ctx context.Context, tx pgx.Tx, project string, before time.Time) ([]PodResume, error) {
 	return podResumesWithoutAFirstTurn(ctx, tx, project, before, false)
 }
@@ -782,7 +782,7 @@ func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since tim
 		return out, fmt.Errorf("read the release records of %s: %w", project, err)
 	}
 
-	// Each resume carries the pause that held it (decision 15 of dispatch://INFRA-3759), so a
+	// Each resume carries the pause that held it, so a
 	// reader of the window tells a held wake's wait from a released pod's.
 	resumes, err := tx.Query(ctx, `select id, release_id, project, issue, role, kind, at, clock_at, coalesce(pause_id, 0),
 		pod_ready_at, first_turn_at, stuck

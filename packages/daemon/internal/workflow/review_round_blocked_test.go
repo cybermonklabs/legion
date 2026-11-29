@@ -121,7 +121,7 @@ func waits(t *testing.T, pool *pgxpool.Pool, why string) {
 // GitHub's merge state is an answer to the reader, not GitHub's verdict on the merge, and `blocked`
 // is the one state the daemon cannot read past: it covers a rule about the reader (a token without
 // the workflows permission reads `blocked` for every pull request that changes
-// .github/workflows/, dispatch://INFRA-4192/comment/1c89885e-5e89-42f7-8122-9cdc697d0ccd), a check
+// .github/workflows/), a check
 // suite of another pull request on the same commit that holds a required check `expected`, and
 // rules the daemon reads nothing of. The merger's enqueue is the call GitHub answers about the
 // merge itself, accepted or refused with its reason. So an approval that stands on the head ends

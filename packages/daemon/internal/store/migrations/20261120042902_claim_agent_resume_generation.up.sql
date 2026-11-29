@@ -1,5 +1,5 @@
 -- 20261120042902_claim_agent_resume_generation.up.sql — the mark of a launch that had Oh My Pi
--- resume a claim's session by its id itself (dispatch://INFRA-4108 R3).
+-- resume a claim's session by its id itself.
 --
 -- claims.agent_resume_generation is supervise.Claim.AgentResumeGeneration: the generation of the
 -- launch that had Oh My Pi resume the claim's session by its id itself (`--resume=<session id>`,

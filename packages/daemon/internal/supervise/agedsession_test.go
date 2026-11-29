@@ -13,7 +13,7 @@ func agedSession(now time.Time, age time.Duration) string {
 }
 
 // withSessionAge turns the controller's age rule on in h's machine and in every machine a restart
-// builds (Deps.ControllerSessionMaxAge, dispatch://INFRA-2045 R3).
+// builds (Deps.ControllerSessionMaxAge).
 func (h *harness) withSessionAge(maxAge time.Duration) {
 	h.t.Helper()
 	h.deps.ControllerSessionMaxAge = maxAge
@@ -33,7 +33,7 @@ func (h *harness) upOn(id string) {
 	h.wantState(StateReady)
 }
 
-// The guards of R3 a controller harness alone cannot hold (dispatch://INFRA-2045 R3): the rule is
+// The guards of R3 a controller harness alone cannot hold: the rule is
 // the project controller's, so a worker's session older than the age is resumed at its relaunch
 // with no R3 line; and the line for a controller session id that is no UUIDv7 is written once for
 // that session, however many relaunches resume it. The control: without the role guard the

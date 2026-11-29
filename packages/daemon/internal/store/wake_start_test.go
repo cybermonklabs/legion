@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The reviewer's read-ahead of dispatch://INFRA-3589, finding 2. A root architect's entry start
+// The reviewer's read-ahead, finding 2. A root architect's entry start
 // and a production check's look name no phase and wait for no slot, as a wake's own start does
 // (resumeStartRow). Only the wake's start carries the wake's kind (record.SuperviseRequest.WakeKind,
 // wakeStartRow). The reads of the wakes taken while a release stands read a wake's start by that
@@ -215,7 +215,7 @@ func TestARetellRewritesNoEntryStartAndNoCheckLook(t *testing.T) {
 	})
 }
 
-// The class search of dispatch://INFRA-3589 at 45fc14a3, entry 40. A production check's look has
+// The class search at 45fc14a3, entry 40. A production check's look has
 // the shape of a start that brings its role back (resumeStartRow), but it is fenced on its check
 // and its look, and it finishes without acting when its look ended before it ran. A listener's
 // wake that read it as the role coming back would take nothing (workflow's listenerWakeReleased),
@@ -247,7 +247,7 @@ func TestAStartQueuedIsNoProductionChecksLook(t *testing.T) {
 	}
 }
 
-// The forward merge of main 51d1a21f (#3995) into dispatch://INFRA-3589. An architect's start
+// The forward merge of main 51d1a21f (#3995) into a change. An architect's start
 // queued for news of the approved design alone (record.SuperviseRequest.News) names no phase and
 // waits for no slot, so it has the shape of a start that brings its role back (resumeStartRow).
 // It finishes without acting at a claim it may not reach, and wherever the record owes nothing
@@ -281,7 +281,7 @@ func TestAStartQueuedIsNoArchitectsStartOfNewsAlone(t *testing.T) {
 	}
 }
 
-// The class search of dispatch://INFRA-3589 at 45fc14a3, entry 41. A wake of a role of the mark's
+// The class search at 45fc14a3, entry 41. A wake of a role of the mark's
 // set was taken under the mark, and then an operator suspended that role's claim, which cancels
 // the release (releaseOvertaken). The cancel resumes only the claims still suspended as
 // `released`, so it neither drops nor holds that wake. The release took no pod, so the wake's
@@ -322,7 +322,7 @@ func TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T
 
 // The kept start of TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver was written for
 // a session a release stopped, and its task says that the release took the pod. The release took
-// none, and the role reads that task when the operator resumes it (R4 of dispatch://INFRA-3589:
+// none, and the role reads that task when the operator resumes it (R4:
 // the woken role's wake text is true). So the cancel rewrites that task in the same transaction,
 // through the workflow's rule (ReleaseCancelPause.TakenOverWakeTask), told the wake kind the start
 // carries, whether the project runs or is paused. Only that task changes: the start keeps its wake
@@ -372,7 +372,7 @@ func TestACancelRetellsTheKeptStartOfAWakeWhoseClaimAnOperatorTookOver(t *testin
 	}
 }
 
-// The reviewer's second read-ahead of dispatch://INFRA-3589, D1: a release's record names the
+// The reviewer's second read-ahead: a release's record names the
 // release's mark, and that makes the teardown one-way. The teardown records the release once the
 // runtime has taken the pod, so a mark that a record names is a release whose pod is gone. A
 // second record answers the row the first wrote, writes nothing and says so (wrote false). The
@@ -621,7 +621,7 @@ func earlierDaemonsWakes(t *testing.T, st *Store) {
 		rootIssue, pods.WakeChecks))
 }
 
-// R4 of dispatch://INFRA-3589, the woken role's wake text is true: a cancel and a release's record
+// R4, the woken role's wake text is true: a cancel and a release's record
 // tell a wake's start again by rendering WakeTask from the wake's kind and the detail its start
 // carries (record.SuperviseRequest.WakeDetail). A start that an earlier daemon queued carries no
 // detail, so its task cannot be rendered again, and no words are cut out of it either. Each retell
@@ -771,7 +771,7 @@ func wakeOfAnotherKindUnderTheMark(t *testing.T, st *Store) string {
 	return task
 }
 
-// The reviewer's read-ahead of dispatch://INFRA-3589 at 9e3e6d92, minor 1. A retell renders the
+// The reviewer's read-ahead at 9e3e6d92, minor 1. A retell renders the
 // words of a wake's start again and cuts them off the task as one prefix (workflow's
 // retellWakeTask). So it renders them from the kind the start's task was rendered with: the wake
 // kind the start carries (record.SuperviseRequest.WakeKind). The role's newest resume under the

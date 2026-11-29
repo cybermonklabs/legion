@@ -75,7 +75,7 @@ func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice)
 	return queued, published
 }
 
-// The replay of dispatch://INFRA-2819. A catch-up was composed when the architect's claim was ready
+// The replay. A catch-up was composed when the architect's claim was ready
 // and delivered from the outbox later; meanwhile the architect registered its design gate again, so
 // the delivered payload reported the gate at version 7 while read_record, five seconds on,
 // reported version 8, registered about fifteen minutes before. The delivery composes the tree
@@ -145,10 +145,10 @@ func TestACatchUpListsAnIssueItsTreeGainedBeforeItsDelivery(t *testing.T) {
 }
 
 // The sentence of what the architect's last process ended, which the ready of a relaunch carried
-// into its catch-up (workflow.QueueCatchUp's relaunch, dispatch://INFRA-3276 R3), stays in front
+// into its catch-up (workflow.QueueCatchUp's relaunch), stays in front
 // of the reason the delivery composes again from the tree, unchanged: it says what ended before
 // the launch, which no later read of the record restates, while the tree after it is the record
-// at the delivery (dispatch://INFRA-2819). The row keeps the sentence for that (record.CatchUp's
+// at the delivery. The row keeps the sentence for that (record.CatchUp's
 // Relaunch), and the publish carries it, so a re-held copy, which carries only what the publish
 // carried, keeps it for its own delivery.
 func TestACatchUpKeepsTheRelaunchSentenceItWasQueuedWithWhenItIsDelivered(t *testing.T) {

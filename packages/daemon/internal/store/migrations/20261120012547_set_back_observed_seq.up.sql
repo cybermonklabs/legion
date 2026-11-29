@@ -1,5 +1,5 @@
 -- 20261120012547_set_back_observed_seq.up.sql — a set-back carries the Dispatch sequence of the
--- write it undoes (dispatch://INFRA-3178 R3). The migration changes no table and runs no statement.
+-- write it undoes. The migration changes no table and runs no statement.
 --
 -- A set-back is the status row that writes the daemon's status back over a status that the daemon
 -- does not take (record.ReassertStatusWrite). The daemon queues a set-back in these cases. A

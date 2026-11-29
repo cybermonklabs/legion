@@ -1,6 +1,6 @@
 package daemon
 
-// The update round over a pod a claim's launch waits on (dispatch://INFRA-4425 R4). Under
+// The update round over a pod a claim's launch waits on. Under
 // dispatch_token_broker with no dispatch_token_transition_file, a launch that would keep a live
 // pod built before the exchange identity is refused (runtime.AwaitingPodRound), and the claim
 // records no process while it waits: its machine keeps the pod the refusal named instead
@@ -714,7 +714,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 // (supervise.RegisteredPods.Unknown), with a session or with none, and whether or not its launch
 // waits on the round's pod. A claim with a session that waits on another pod, and every claim
 // with no process that waits on none, is weighed as any claim is. A claim the daemon suspended is
-// passed over and waited for by nobody (roundAsks, dispatch://INFRA-4109 R1), and named where an
+// passed over and waited for by nobody (roundAsks), and named where an
 // agent of it registered in the round's pod. Where an earlier pod mounted the same kept volume,
 // the store marks the round's pod as holding earlier work. Every claim with a session or a pod
 // in its set is then named, wherever its agents registered, since the kept volume holds the

@@ -188,7 +188,7 @@ func (sweep podUpdateSweep) asEnded(issue string, group []supervise.Claim) []sup
 // with a slot it is giving up. Nor does a round whose claims record no pod at all: a claim of the
 // issue running in a pod again is what says the issue is still being carried by its round. Nor
 // does a round this daemon has ended, from the sweep after its end, whatever pod its members
-// record (dispatch://INFRA-4109 R6): a member whose machine is in a relaunch takes the end only
+// record: a member whose machine is in a relaunch takes the end only
 // once the relaunch is done, and its claim keeps the round and can keep the round's own pod until
 // then, so each group is counted as the ends this daemon posted leave it (withoutRound,
 // podUpdateSweep.ended). Counted as it stands, that group would hold a slot for a round no sweep

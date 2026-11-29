@@ -57,7 +57,7 @@ func endPause(t *testing.T, st *Store, pause int64, at time.Time) {
 	}
 }
 
-// Decision 12 of dispatch://INFRA-3759: the pause starts no release. The release's transaction
+// Decision 12: the pause starts no release. The release's transaction
 // hands decide the view, which carries the pause, and marks nothing however decide answers; a
 // pod a pause holds reads as held in the same view. Once the pause ends, the same decision marks
 // the release.
@@ -175,7 +175,7 @@ func TestACheckOfAReleaseOfAnotherProjectsIssueActsWhileOnlyThatProjectIsPaused(
 	}
 }
 
-// Decision 12 of dispatch://INFRA-3759: a cancel made while the project is paused queues no resume.
+// Decision 12: a cancel made while the project is paused queues no resume.
 // It records each role the release had stopped as stopped by the pause, holds the pod whatever
 // the pod's other roles do, and arms the backstop of the open phase's worker serving the issue's
 // generation, as the stop transaction does while its pause stands; the architect gets none. A role
@@ -263,7 +263,7 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 }
 
 // A cancel made while the project is paused keeps a wake that a role of the mark's set took since
-// the mark (decision 12 of dispatch://INFRA-3759), and that wake's start was written for a session
+// the mark, and that wake's start was written for a session
 // a release stopped. The release took no pod, so the cancel rewrites the task of that start
 // through the workflow's rule (ReleaseCancelPause.WakeTask), and only that task: the start keeps
 // the rest of its payload, and no other start changes. A start below the release's last row, a
@@ -331,11 +331,11 @@ func TestACancelWhileThePausedProjectRetellsTheStartOfTheWakeItKeeps(t *testing.
 }
 
 // A cancel made while the project is paused keeps a wake that a role of the mark's set took since
-// the mark, as the launch the pause owes the role (decision 12 of dispatch://INFRA-3759). A wake
+// the mark, as the launch the pause owes the role. A wake
 // taken while the project still ran is no wake of the pause: no pause holds its resume, and the
 // resume names the newest release recorded before the wake, which is not the release the wake
-// waited for. The cancel makes it a held wake of the pause (the reviewer's read-ahead of
-// dispatch://INFRA-3589, finding 3): its resume names the pause and release 0, as the resume of a
+// waited for. The cancel makes it a held wake of the pause (the reviewer's read-ahead):
+// its resume names the pause and release 0, as the resume of a
 // wake taken while the project is paused does (decision 15, pod_resumes_held_wake_pairs_with_no_release).
 // So the release records count no return of a pod for a release that did not take it. The
 // resume keeps its kind and its seen release.
@@ -384,7 +384,7 @@ func TestACancelWhileThePausedProjectHoldsAWakeTakenWhileTheProjectRan(t *testin
 	}
 }
 
-// Decision 12 of dispatch://INFRA-3759, for the pod of another project's issue: a cancel of its
+// Decision 12, for the pod of another project's issue: a cancel of its
 // release reads the pause of the project whose release it is, never the pause of the issue key's
 // project, so while LEGION is paused it records the roles the release stopped as stopped by
 // LEGION's pause and queues no resume. The cancel reads the issue's record by its key
@@ -471,11 +471,11 @@ func heldOpenResume(t *testing.T, st *Store, role claim.Role) (int64, bool) {
 	return pause, open
 }
 
-// Decision 14 of dispatch://INFRA-3759: the stuck warning's read and the stranded read measure a
+// Decision 14: the stuck warning's read and the stranded read measure a
 // resume from its stuck clock (clock_at), never from the wake's own moment, and pass over every
 // resume of a project paused now. Decision 15: the stranded read keeps a resume a pause held,
 // which pairs with no release, until a release that suspended a role is recorded after it.
-// dispatch://INFRA-5682 R1: both reads pass over a resume whose clock a wait in the wake pacing's
+// Both reads pass over a resume whose clock a wait in the wake pacing's
 // queue stopped, however long ago its wake was, until the end of that wait or the next daemon's
 // boot starts the clock.
 func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t *testing.T) {
@@ -566,7 +566,7 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: a tree's cleanup deletes every pod of the tree, so the
+// Decision 13: a tree's cleanup deletes every pod of the tree, so the
 // transaction that confirms it ends the pause's hold of each, as deleted. An operator's tree of
 // another project's issue, whose claim the daemon runs and whose issue it keeps no record of, is
 // cleaned up the same way: its pod's hold is found through the tree's claims. A record that
@@ -635,7 +635,7 @@ func TestATreesCleanupEndsThePauseHoldsOfItsPods(t *testing.T) {
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: a hold ends at a role's ready only where a role of the pod
+// Decision 13: a hold ends at a role's ready only where a role of the pod
 // is live, read under the issue's lock; a ready read after the role stopped again ends nothing.
 // The pod of a claim of another project's issue, held under this project's pause, ends the same
 // way: the hold is read by its project, not by its issue key's prefix.
@@ -675,7 +675,7 @@ func TestAPodHoldEndsAtAReadyOnlyWhereARoleIsLive(t *testing.T) {
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: the resume ends the hold of a pod in which a role is live,
+// Decision 13: the resume ends the hold of a pod in which a role is live,
 // and a claim with no process recorded that is queued or launching is no live role. The held rows
 // are claimable from the resume's commit, before the resume ends the holds, so a held start the
 // outbox runs then, or an operator's spawn the resume's rule parks in the wake pacing, leaves its
@@ -719,7 +719,7 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 	}
 }
 
-// Decision 12 of dispatch://INFRA-3759, and the let-out of decision 14: the sweep's read of the
+// Decision 12, and the let-out of decision 14: the sweep's read of the
 // holds carries with each hold the latest let-out of a launch its own pause held for a role of the
 // pod, the greatest stuck clock of the issue's resumes that pause held, and reads a hold that ended
 // before since where that let-out came after it. A resume no pause held moves nothing.
@@ -732,7 +732,7 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 // its first turn, so those holds are read by their let-outs alone. Without the read of the open
 // resume, the third pod's hold is missing from every read since a moment after the resume.
 //
-// dispatch://INFRA-5682 R1: while a launch the pause owes waits in the wake pacing's queue, its
+// While a launch the pause owes waits in the wake pacing's queue, its
 // resume's clock is stopped and it has no let-out yet, so the hold reads its let-out as the read's
 // own now, and a round's bound counts the hold on to it. Only an open resume waits: a clock left
 // stopped on a resume whose launch took its first turn says nothing.
@@ -818,7 +818,7 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 // The architect-stalled arms count no time before the let-out of the launch a pause held for an
 // architect (PauseLetOutsTx): the stuck clock of its resume of that pause, which the project's
 // resume starts and the launch's let-out moves. While that launch waits in the wake pacing's
-// queue it has no let-out yet (dispatch://INFRA-5682 R1), so the read answers the reader's own
+// queue it has no let-out yet, so the read answers the reader's own
 // now for it, however long ago the project resumed, and the let-out's moment once it has one.
 func TestALaunchWaitingInThePacingReadsAsLetOutAtTheReadersNow(t *testing.T) {
 	t.Parallel()
@@ -856,7 +856,7 @@ func TestALaunchWaitingInThePacingReadsAsLetOutAtTheReadersNow(t *testing.T) {
 	want("once the pacing has let its launch out", letOut)
 }
 
-// Decision 12 of dispatch://INFRA-3759, as review rounds 3 and 4 of dispatch://INFRA-4109 set it:
+// Decision 12, as review rounds 3 and 4 set it:
 // the sweep's read names, for each hold, every role of the pod that the hold's own pause still
 // owes a launch (PausePodHold.Owed). A round keeps the pod for a role only while the pause still
 // owes that role a launch, so the daemon reads it role by role and never from the latest let-out

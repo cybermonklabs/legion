@@ -1,6 +1,6 @@
 package sandbox
 
-// A claim can record the session its agent registered and no file of it (dispatch://INFRA-4108).
+// A claim can record the session its agent registered and no file of it.
 // Its launch resumes the session by its id: through a pod launcher that has said in its hello that
 // it can look a session up by its id, the start names the session to that launcher, which finds
 // its file in the session table; through any other, the runtime names no session and no file to

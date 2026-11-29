@@ -620,8 +620,8 @@ func TestABootKeepsEachIssueWhoseWorkspaceTheRuntimeMayStillHold(t *testing.T) {
 // Under tmux, which runs no pod, an issue is kept while a workspace directory of it is on the host
 // under the old name, in the spelling its record holds, at every hook: here a workflow tree's
 // close, which writes the new name on each issue of the tree but the child whose workspace is
-// still there, and a later boot, which writes the child once the directory is gone (INFRA-4401
-// P2). Control: with the directory rule taken out (workspaceKeep keeping nothing), the tree's
+// still there, and a later boot, which writes the child once the directory is gone.
+// Control: with the directory rule taken out (workspaceKeep keeping nothing), the tree's
 // close writes the child under its workspace too; with the tree close's pod end removed
 // (endTreePods), the root stays on the old name.
 func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *testing.T) {
@@ -789,8 +789,8 @@ func renameRuntime(t *testing.T, pool *store.Pool, installs appauth.Installation
 // the boot's pass writes no row, and one WARN line names the pair and why. Once GitHub's answers
 // change, the transfer done, a later pass writes it: the refresher's read of the pairs (readPairs)
 // keeps GitHub's new answers, so the end of LEGION-1's pod writes LEGION-1, and the next boot,
-// whose process reads the pair again, writes LEGION-2 (dispatch://INFRA-4401 check a-go, item
-// 10). Control: with the gate taken out (run writing every configured pair, as though
+// whose process reads the pair again, writes LEGION-2.
+// Control: with the gate taken out (run writing every configured pair, as though
 // renameTransfer left none), the boot writes both issues while the `from` still answers installed.
 func TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt(t *testing.T) {
 	t.Parallel()
@@ -884,7 +884,7 @@ func TestAPairWhoseReadsDoNotAnswerIsLeft(t *testing.T) {
 // App: GitHub answers neither role App installed on the pair's `from`, the transfer done, and the
 // implement App installed on its `to` but not the review App, so a record written under the `to`
 // would work a repository its reviewer cannot reach. The boot's pass writes no row, and each
-// table's line counts the rows left on the `from` (dispatch://INFRA-4401 check a-go, item 10).
+// table's line counts the rows left on the `from`.
 // Control: with the gate taken out (run writing every configured pair, as though renameTransfer
 // left none), the boot writes the pair.
 func TestAPairWhoseNewNameARoleAppIsNotInstalledOnIsLeft(t *testing.T) {
@@ -1038,8 +1038,8 @@ func (g *transferredGitHub) take() []string {
 	return asked
 }
 
-// The rename pass sends GitHub no request for a pair that no stored row names (dispatch://INFRA-4401
-// A2 and A10, check a-go, item 10): it reads each pair's rows first, and asks GitHub whether the
+// The rename pass sends GitHub no request for a pair that no stored row names
+// it reads each pair's rows first, and asks GitHub whether the
 // pair's transfer has happened only where a row still names its `from`. Each pass here runs on a
 // workflow runtime of its own, as a process boots it, with no background loop running and a
 // repository state that holds no answer (renameRuntime), and every request it could make for the

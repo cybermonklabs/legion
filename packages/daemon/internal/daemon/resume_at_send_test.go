@@ -141,7 +141,7 @@ func answeredByChanges(r *mainPathRig) int64 {
 	return id
 }
 
-// The replay of dispatch://INFRA-3111. The root's wait was answered by a changes request of
+// The replay. The root's wait was answered by a changes request of
 // version 13, and the person wrote version 19 and approved it before the resume was delivered. The
 // task the architect receives is written at its send, from the gate as it stands then, and the
 // changes request the approval followed is not named (classify.ReviewSuperseded): it names the
@@ -174,7 +174,7 @@ func TestAResumeAnsweredByAChangesRequestStillStandingNamesIt(t *testing.T) {
 		"not approved at version 13")
 }
 
-// The replay of dispatch://INFRA-2964. Two approval requests were made for version 13: the first
+// The replay. Two approval requests were made for version 13: the first
 // is still open on the person's turn in the ask mirror, the person approved the second. The resume
 // a person's answer of another question queued while the gate was closed is written at its send,
 // and names neither the request the approval answered nor an unapproved version.

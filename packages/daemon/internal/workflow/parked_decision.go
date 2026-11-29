@@ -208,8 +208,8 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // The approval kept is a person's approval of an earlier version of the root's own document,
 // never the version an ancestor's approval opened a step at (Admission.keepStaleApproval reads
 // record.DesignGate.ApprovedByPerson), and it is asked as a person's (StepApprovalStands with no
-// basis), so the task names no approval of the root's document that a basis gave
-// (dispatch://INFRA-3320, R2 and R3). Beside the request of the latest version it names R1's path:
+// basis), so the task names no approval of the root's document that a basis gave.
+// Beside the request of the latest version it names R1's path:
 // a registration on an approved ancestor's approval, where the root is written as a view on that
 // ancestor.
 func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (string, record.KeptDecisions) {

@@ -1144,7 +1144,7 @@ func TestGitHubsTroubleIsTransientAndItsAnswersAreNot(t *testing.T) {
 }
 
 // Every GitHub call appauth makes keeps GitHub's answer where only the daemon's start reads it
-// (dispatch://INFRA-2597/spec R4): each answer other than 2xx carries an *AnswerError holding the
+// each answer other than 2xx carries an *AnswerError holding the
 // request's method and path, GitHub's status, body and rate-limit headers, inside the
 // TransientError where one is made, and the error's message is the one it was before. The start
 // reads it on its own calls, the App logins read and the key proof (internal/daemon's bootLimit);
@@ -1598,9 +1598,9 @@ func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 }
 
 // No request this daemon sends names a repository, for either App, for a write lease or a read
-// one: the App's installation is the whole of what a token reaches (INFRA-2543). A body naming
+// one: the App's installation is the whole of what a token reaches. A body naming
 // `repositories` or `repository_ids` would narrow the token GitHub mints, which is the narrowing
-// INFRA-2543 took away, so every body sent is read for both, and for any key but the
+// a change took away, so every body sent is read for both, and for any key but the
 // permissions.
 func TestNoMintEverNamesARepositoryToGitHub(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
@@ -2016,8 +2016,7 @@ func TestAnAnswerOfThreeThousandRepositoriesIsReadAndOnePastTheBoundIsRefused(t 
 // reads of one App's identity do: every gh bundle opens with this read, and the bundles of a
 // project's pods are built side by side, so an overlapping pair asking GitHub the same question
 // twice costs a page walk under a fresh JWT for nothing. It is no cache: a read made once the
-// first has ended reads GitHub again, which is what a bundle's directories must rest on
-// (INFRA-2543 R2).
+// first has ended reads GitHub again, which is what a bundle's directories must rest on.
 func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 	_, privatePEM := testAppKey(t)
 	now := time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)

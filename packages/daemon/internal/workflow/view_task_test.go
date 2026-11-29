@@ -15,7 +15,7 @@ import (
 )
 
 // viewTaskSentence is the one sentence every task of a phase worker of LEGION-208 carries while its
-// spec is a view on LEGION-100's requirements (dispatch://INFRA-3320, R4). It tells the worker too
+// spec is a view on LEGION-100's requirements. It tells the worker too
 // that Dispatch's Coverage line for LEGION-208 reads "the spec marks no requirements", which is no
 // gap, since LEGION-208's checks count in LEGION-100's Coverage.
 const viewTaskSentence = "LEGION-208 is a view on LEGION-100: the requirements of LEGION-208 are the parts of the requirements of LEGION-100 " +

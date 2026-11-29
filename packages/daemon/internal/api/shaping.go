@@ -83,7 +83,7 @@ func ownBody() placement {
 //
 // The two halves differ because the two kinds of change differ. A key the daemon stopped serving
 // is restored at the lowest contract the pod records, which is safe for every process there: a
-// reader at a later contract drops a key it does not know (dispatch://INFRA-1048), and a reader
+// reader at a later contract drops a key it does not know, and a reader
 // below the contract that removed the key needs it. A key a later contract added is left out at
 // the highest contract the pod records, because the newest process of the pod is the one that
 // may require such a key: `check.role` is required by the reader at checkRoleContract and above,
@@ -213,7 +213,7 @@ func recordedContractAtOrBelow(n int) int {
 // without a sound.
 //
 // The state's row is stateFor, and it carries the reasoning of every serving-down this daemon
-// makes. A plugin older than dispatch://INFRA-1048 — which is who this is kept for — reads the
+// makes. A plugin older than a change — which is who this is kept for — reads the
 // state with a strict schema and refuses the whole body for one key it does not know, where
 // today's plugin strips one; and an update round serves a claim of the contract before it until
 // its pod is replaced (version.go's 46). Which keys leave the body, and below which contract
@@ -761,7 +761,7 @@ var frozenStandIns = []standIn{
 //
 // The body itself cannot carry the record, which is why the daemon's log holds it: a key added
 // to a body served down is exactly what the serving-down exists to prevent, so an absent fact
-// and a withheld fact would otherwise read alike (dispatch://INFRA-3083, R12). What the body
+// and a withheld fact would otherwise read alike. What the body
 // does carry, for a caller at or above recordFieldsContract and for no caller below it, is the
 // two numbers these lines name (`contract`, ContractView).
 //
@@ -850,12 +850,12 @@ const gatedStepsContract = 55
 const retiredStrandedContract = 56
 
 // stallRecordContract is the daemon contract that added each claim view's `step`, what the daemon
-// last saw that claim's agent do (dispatch://INFRA-1274). A plugin before it is served the state
+// last saw that claim's agent do. A plugin before it is served the state
 // without the key: one built before sjawhar/legion#2788 reads it with a strict schema and would
 // refuse the whole body for a key it does not name, and one built after strips the key instead.
 //
 // It is 57 because that is the number DaemonAPIVersion took at the bump this record forced: main
-// held 56, INFRA-1480's retired stranded state, which carries no step record, so that branch took
+// held 56, the retired stranded state, which carries no step record, so that branch took
 // the first number above it, and the release that carries the record declares that number. This
 // daemon's own contract is never below it — DaemonAPIVersion (version.go) declares what this
 // binary serves, and that number only rises — so a pod at this contract or at a later one is
@@ -903,7 +903,7 @@ const backwardMovesContract = 62
 const claimsToRefreshContract = 73
 
 // recordFieldsContract is the daemon contract that decided every field of the claim record and
-// of the issue record, served or withheld (dispatch://INFRA-3083, ClaimRecordFields and
+// of the issue record, served or withheld (ClaimRecordFields and
 // IssueRecordFields). It added to this route a claim view's `servingGeneration`,
 // `updateReasons`, `providerErrorRun`, `pendingTask`, `failure` and `pendingCause`, an issue's
 // `heldFrom`, `lingerUntil` and `ancestry`, and the `contract` mark beside the daemon's block,
@@ -934,7 +934,7 @@ const recordFieldsContract = 75
 const whyAndLineFieldsContract = 85
 
 // stateMachineContract is the daemon contract that made the daemon an event-driven state machine
-// (version.go's 86, dispatch://INFRA-714). It added seven keys to an issue: each pull request's
+// (version.go's 86). It added seven keys to an issue: each pull request's
 // `mergeState`, GitHub's own merge state for the head; each phase worker's `pass`, the passes
 // that phase has made through its stretch of the workflow; and every claim view's
 // `lastTurnStart`, `lastTurnEnd`, `lastDeathCause`, `lastStartFailure` and `lastReady`. A plugin
@@ -1016,7 +1016,7 @@ const processReadContract = 104
 // strip is needed. It changed no request a plugin sends.
 const quietTimeContract = 111
 
-// shapedAnswersContract is the daemon contract dispatch://INFRA-2694 landed under (version.go's
+// shapedAnswersContract is the daemon contract a change landed under (version.go's
 // 193), and the contract that added three keys of its own: `lowestPluginContract` on the state,
 // the lowest contract among the claims whose locator names a pod and that record a contract
 // (recordsContract), and each claim view's `updateState` and `wake`. A plugin before it reads
@@ -1118,8 +1118,8 @@ const entryTimesContract = 146
 // that constant, and the contract the key arrived at stays where it is.
 const repositoryAppsContract = 152
 
-// pauseContract is the daemon contract that added the project pause (version.go's 178,
-// dispatch://INFRA-3759). It added keys to three answers a plugin parses: `paused` and
+// pauseContract is the daemon contract that added the project pause
+// (version.go's 178). It added keys to three answers a plugin parses: `paused` and
 // `lastPause` to the state, `pause` to each resume of the release records (api.ResumeRecord),
 // and `setting`, `pause` and `lastPause` to a refusal (api.PauseFailure). It added two answers
 // whole with their routes, the controller's pause and resume (answers.go's AnswerProjectPause
@@ -1138,7 +1138,7 @@ const repositoryAppsContract = 152
 const pauseContract = 178
 
 // repositoriesLiveContract is the daemon contract that made the state's `repositories` block the
-// repositories the project's live records name (version.go's 202, dispatch://INFRA-4401): `live`,
+// repositories the project's live records name (version.go's 202): `live`,
 // one entry per repository with what GitHub and Dispatch answered of it, beside `caches` and
 // `withoutWebhookApp`, which it keeps in contract 152's shape for every caller, in place of
 // `owners`, `mapped` and `refused`. A plugin from 152 to 189 reads the block with the schema of
@@ -1158,11 +1158,11 @@ const pauseContract = 178
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes
 // moves that constant, and the contract this block arrived at stays where it is. It moves only
-// with dispatch://INFRA-4401's own number, and answers.go's SupportedContracts names the constant
+// with the own number, and answers.go's SupportedContracts names the constant
 // rather than its number for that reason.
 const repositoriesLiveContract = 202
 
-// cachesSourceContract is the daemon contract dispatch://INFRA-4036 landed under (version.go's
+// cachesSourceContract is the daemon contract a change landed under (version.go's
 // 213), and the contract that added `caches` to a capability row's `source`: the
 // repository-cache-room row's, what the repository caches' last health reads said of their
 // room (capabilities.SourceCaches). A plugin from 25, the contract that added `source`, up to it
@@ -1176,9 +1176,9 @@ const repositoriesLiveContract = 202
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the word arrived at stays where it is. It moves only with
-// dispatch://INFRA-4036's own number, which is why answers.go's SupportedContracts names it
+// the own number, which is why answers.go's SupportedContracts names it
 // rather than its number: TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that
-// list to version.go's entry headers, so a renumber that moves dispatch://INFRA-4036's entry and
+// list to version.go's entry headers, so a renumber that moves the entry and
 // leaves this constant behind names a contract no entry declares and fails there.
 const cachesSourceContract = 213
 
@@ -1195,7 +1195,7 @@ const cachesSourceContract = 213
 const assignmentPlanContract = 220
 
 // intakeGiveUpsContract is the daemon contract that added the intake's give-ups (version.go's
-// 228, dispatch://INFRA-1575). It added one key to the state, `intakeGiveUps`: each durable
+// 228). It added one key to the state, `intakeGiveUps`: each durable
 // consumer's count of the messages its intake gave up on that no replay or discard has closed,
 // with the newest stream sequence among them, and the newest of those records. It added two
 // answers whole with their routes, the controller's replay and discard of those records
@@ -1321,7 +1321,7 @@ func withoutUnadmittedStepStatuses(issue Issue, restore int) (Issue, bool) {
 // architect's row's arrivals answer for both. Today that is the
 // `awaiting_children` of gateBasisContract, and tomorrow any phase the table gives a later
 // arrival. The issue's own `phase` is a key every reader requires, so it is served as `admitted`,
-// the status that names no worker's phase, which is what dispatch://INFRA-3320 R13 gives a reader
+// the status that names no worker's phase, which is what a change R13 gives a reader
 // that knows no awaiting_children. `heldFrom` and each claim view's `pendingTask.phase` are
 // `omitempty` and optional to every reader that has them, so a held-back word there is left off.
 // The daemon writes the word in neither today, since `heldFrom` is empty in the phase and no task
@@ -1356,7 +1356,7 @@ func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 // heldReasonStandIn is the word a held row of reason is served as to a reader that does not admit
 // reason, and false where no older word stands in for it. `awaiting_children` is served as
 // `children_first`: a started parent waiting on its open children is the wait that word named
-// before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `children_first` arrived
+// before gateBasisContract gave it its own. `children_first` arrived
 // with the field at heldContract, so no reader that knows `admission.held` refuses it
 // (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own
 // and is served as `unclassified` (withoutUnadmittedHeldWords).
@@ -2257,7 +2257,7 @@ func withoutCheckRole(issue Issue) (Issue, bool) {
 
 // fixAttemptsStandIn is the `fixAttempts` a caller below fixAttemptsContract is served on every
 // pull request: zero, what the stopped `fix_attempts` column takes on an insert and never leaves
-// (record's PutPullRequest). Nothing has counted a fix attempt since dispatch://INFRA-956, and no
+// (record's PutPullRequest). Nothing has counted a fix attempt, and no
 // plugin reads the value — the count drove a block this daemon no longer applies — so the
 // stand-in gives that contract's reader the key its schema requires and reports nothing. One
 // value stands for every pull request of every body, so it is a constant and the view carries a

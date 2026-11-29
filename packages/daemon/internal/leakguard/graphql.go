@@ -27,7 +27,7 @@ const graphQLQuery = "query"
 // text of the caller's. So a literal is a record of its own, and the query text is read as no
 // record: the raw text would join the title and the body on one line, and would show a rule the
 // escape rather than the letter. The shared check reads what GitHub stores, one value at a time,
-// for the same reason (dispatch://INFRA-4383, R1). A query with no literal lexes to no record,
+// for the same reason. A query with no literal lexes to no record,
 // since GitHub stores nothing of it.
 func graphQLRecords(record Record) ([]Record, bool) {
 	literals, ok := graphQLStrings(record.Text)

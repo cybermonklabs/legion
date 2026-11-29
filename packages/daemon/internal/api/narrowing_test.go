@@ -198,7 +198,7 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 	}
 }
 
-// A narrowed answer is recorded as narrowed (dispatch://INFRA-3083, R12). The route serves a
+// A narrowed answer is recorded as narrowed. The route serves a
 // caller below the contract that carries a field a body without it, which is how a plugin older
 // than the one that strips unknown keys goes on reading the state; the body itself may say
 // nothing of that, since a key added to a narrowed body is exactly what the narrowing exists to
@@ -343,7 +343,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// Every unrecorded contract between the cause times and the Dispatch credential is served at
 	// causeTimesContract, with the Dispatch credential stripped, the highest frozen row, and then
 	// each entry's band above it. It reads carriedState and frozenStateNarrowings, so it holds no
-	// entry to be the newest (R4 of dispatch://INFRA-1569): an entry's band, above every frozen
+	// entry to be the newest: an entry's band, above every frozen
 	// row, writes the line narrowingsExpected counts for it after the Dispatch credential's.
 	t.Run("the highest frozen narrowing writes its own line", func(t *testing.T) {
 		state := carriedState(t)
@@ -373,13 +373,13 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		}
 	})
 
-	// The repository correction's narrowing (dispatch://INFRA-3136) is a band like every other,
+	// The repository correction's narrowing is a band like every other,
 	// so a caller below it is told what it lost: a caller one contract below
 	// entryNumber(repositoryCorrectionContract), which states that contract in its header as every
 	// plugin from shapedAnswersContract on does, is served at the recorded contract at or below it
 	// (recordedContractAtOrBelow), stands below that band and every band above it, and the log
 	// holds those bands' lines, the correction's among them, and nothing else. It holds no entry to
-	// be the newest (R4 of dispatch://INFRA-1569). It names the correction's line as a literal, so
+	// be the newest. It names the correction's line as a literal, so
 	// taking the band out of the entry and applying the strip beside the loop fails it.
 	t.Run("the repository correction narrowing writes its own line", func(t *testing.T) {
 		const droppedCorrection = "the issues' repoBefore, repoCorrectedAt, repoChangePending and repoChangeReason"
@@ -592,7 +592,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// because every other row of this file reads its expectation and its answer from that same
 	// table: take the row out, apply the strip beside the loop as an `if` of its own, and the
 	// expectation falls with the answer, so the body is still narrowed, no line is written and
-	// nothing fails. That is exactly the state R12 of dispatch://INFRA-3083 forbids. Measured
+	// nothing fails. That is exactly the state R12 forbids. Measured
 	// on 83073e209f96, the commit that adds this subtest, with the row removed and that `if`
 	// restored: every other test of internal/api passed, the subtest above included, and this
 	// one alone failed.

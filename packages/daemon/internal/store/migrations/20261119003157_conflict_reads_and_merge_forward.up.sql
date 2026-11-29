@@ -1,7 +1,6 @@
 -- 20261119003157_conflict_reads_and_merge_forward.up.sql — a head that conflicts with its base is
 -- read twice before the daemon acts on it, and the act asks the implementer to merge the base
--- forward while the issue keeps its phase, rather than sending the issue back to implementing
--- (dispatch://INFRA-4374 R1, R2).
+-- forward while the issue keeps its phase, rather than sending the issue back to implementing.
 --
 -- The outbox kind check takes two new kinds. conflict_confirm is the second read of a pull request
 -- whose first read found its head CONFLICTING, due a minute after that first read

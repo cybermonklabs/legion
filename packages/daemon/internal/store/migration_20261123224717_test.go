@@ -19,7 +19,7 @@ import (
 const membersOwedVersion = 20261123224717
 
 // issuePriorityVersion is the migration that adds issues.priority, and p0StartVersion the one that
-// adds issues.resolved_known, resolved_priority and priority_from (dispatch://INFRA-5636), each of
+// adds issues.resolved_known, resolved_priority and priority_from, each of
 // which PutIssue writes.
 const (
 	issuePriorityVersion = 20261124060500
@@ -31,7 +31,7 @@ const (
 const membersOwedRelease = "the release that brings a re-admitted tree's members back the first time the tree runs"
 
 // 20261123224717 adds issues.members_owed and marks the roots whose re-admitted generation no
-// promotion has opened (dispatch://INFRA-5471): a root standing in todo at admitted on a
+// promotion has opened: a root standing in todo at admitted on a
 // generation a re-admission started, holding no slot, released for no wait and with no linger. A
 // root the release before promoted (in progress, holding its slot, or released for a wait), a root
 // that never ran, a root parked again, a root whose first phase started and a child all stay

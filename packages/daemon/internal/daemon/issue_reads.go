@@ -240,7 +240,7 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // climbs and then hands the head to the reads of its base, which follow it while GitHub goes on
 // answering `unknown` (followOnBase, followBase).
 // The reads that followed GitHub's merge state before the daemon stopped were held in memory, and
-// this is what goes on with them after a restart (dispatch://INFRA-4374 R4). GitHub's `unknown` is
+// this is what goes on with them after a restart. GitHub's `unknown` is
 // the whole reason: no rule of classify.MergeStateReadOwed is read for it, and a read that answers
 // a state queues nothing.
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {

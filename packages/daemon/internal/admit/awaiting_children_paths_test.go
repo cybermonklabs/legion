@@ -28,7 +28,7 @@ const (
 )
 
 // The controller's tick names a parent waiting in awaiting_children under `blocked` with its open
-// children, as the state does (dispatch://INFRA-3320 R11): both read blockers.Blocked over the
+// children, as the state does: both read blockers.Blocked over the
 // one judgement of the pass (blockers.ChildRows), so what the controller is told and what
 // `legion state` shows agree. A child already done is no part of the row.
 func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
@@ -57,7 +57,7 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 
 // The repair of a role behind the entry its phases row names (owedEntryRoles, which the entry
 // sweep and every admission pass send through resumeSlottedWorkers) starts no role of a parent
-// waiting in awaiting_children (dispatch://INFRA-3320 R11): that phase has no worker
+// waiting in awaiting_children: that phase has no worker
 // (workflow.OpenPhaseRole), so the selection passes over it. The parent here even holds a slot
 // row, which puts it among the repair's candidates, and its implementer's claim stands behind the
 // entry its phases row names. The control is the same record in implementing, whose implementer
@@ -122,7 +122,7 @@ func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 }
 
 // The stalled-tree measure reads a parent in awaiting_children as it reads a parent whose own first
-// phase waits on its children (dispatch://INFRA-3320 R13; dispatch://INFRA-3036's rule, which
+// phase waits on its children (which
 // lineHolds.waitsOnWorkOutsideItsTree states): a wait on children the daemon has released is a
 // wait by design whatever the line does, and a wait on a child nobody released is a wait by
 // design only while the project's line can move, since releasing that child is the tree's own
@@ -282,7 +282,7 @@ func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 }
 
 // A daemon restart between the move into awaiting_children and the return changes nothing
-// (dispatch://INFRA-3320 R13): the held start is the issue row's own (record.Issue.ChildrenWait),
+// the held start is the issue row's own (record.Issue.ChildrenWait),
 // not anything the daemon holds in memory. An admission and an engine built anew over the same
 // database, as a restart builds them, read the parent back exactly as the move wrote it, and the
 // first pass after the child is done takes it back to the start it held with the task it held.

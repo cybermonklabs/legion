@@ -13,7 +13,7 @@ import (
 )
 
 // The texts that turn an approval into words never say that a person approved the root's own
-// document for a step an ancestor's approval opened (dispatch://INFRA-3320, R2): the messages a
+// document for a step an ancestor's approval opened: the messages a
 // gate's opening sends the roles of the tree (tellGateMoved), the resume task of a root waiting on
 // a person (resumeTask), and the start task of a re-admission (KeptDecisionsTask).
 
@@ -87,8 +87,8 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 
 // A root waiting on a person is answered by its step's opening on an ancestor's approval, or by
 // the end of its step's wait on the ancestor's request, with no notice beside either, so its
-// resume task is what tells it; the wait's recorded answer carries what the resume names
-// (dispatch://INFRA-3320, R1). An opening names the ancestor's approval and says no person approved
+// resume task is what tells it; the wait's recorded answer carries what the resume names.
+// An opening names the ancestor's approval and says no person approved
 // the root's version. An end names the act, the ancestor's document and its version, and not a
 // person's changes request on the root's document. A person's approval of the root's own document
 // while the step waited names that approval and then the end of the wait.
@@ -174,7 +174,7 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 // root's own document, never the version an ancestor's approval opened (admission keeps the
 // person's approval alone, Admission.keepStaleApproval). Beside its request of the latest version
 // it names R1's path: a registration on an approved ancestor's approval, where the root is a view
-// on that ancestor (dispatch://INFRA-3320, R2). A task with no approval kept names neither.
+// on that ancestor. A task with no approval kept names neither.
 func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
 	t.Parallel()
 	task, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",

@@ -403,7 +403,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Rank     string          `json:"rank"`
 			Priority json.RawMessage `json:"priority"`
 			// ResolvedPriority and PriorityFrom are the priority Dispatch resolves the issue to and
-			// the issue it comes from (J1 of dispatch://INFRA-5793); an event of a Dispatch release
+			// the issue it comes from; an event of a Dispatch release
 			// before it carries neither, and its resolved priority reads as unknown
 			// (issueEventResolved). Changed is the event's list of the fields it changed.
 			ResolvedPriority json.RawMessage `json:"resolved_priority"`
@@ -675,7 +675,7 @@ func issueEventPriority(field string, raw json.RawMessage, unread *[]string) rec
 
 // issueEventResolved reads an issue event's resolved priority and the issue it comes from, as the
 // record keeps them (record.Resolved): unknown where the event carries no `resolved_priority`, as an
-// event of a Dispatch release before dispatch://INFRA-5793 does, and else read as the issue's own
+// event of a Dispatch release before a later change does, and else read as the issue's own
 // priority is (issueEventPriority), a present null being no priority. `priority_from` is kept only
 // where it is an issue key, as `parent` is: the state serves it as `priorityFrom`, which its
 // readers take for an issue key (the plugin's schema refuses the whole state for one that is not).
@@ -695,8 +695,8 @@ func issueEventResolved(raw json.RawMessage, from *string, unread *[]string) rec
 }
 
 // resolvedOnly says an issue event's `changed` names the resolved priority and nothing else: the
-// event Dispatch appends on an issue whose ancestor's priority or parent changed (J3 of
-// dispatch://INFRA-5793). An event that names no field changed nothing it says, and is not one.
+// event Dispatch appends on an issue whose ancestor's priority or parent changed.
+// An event that names no field changed nothing it says, and is not one.
 func resolvedOnly(changed []string) bool {
 	if len(changed) == 0 {
 		return false
@@ -972,8 +972,8 @@ func decodePush(repository ghrepo.Repository, raw map[string]json.RawMessage) (F
 // that lacks any field the daemon orders or judges it by - its head, check runs, generation,
 // snapshot, failed or cancelled - is no fact, and refused names that field and what was wrong
 // with it, the first such field in that order, which the consumer logs (decodedMessage.Refused):
-// a settlement dropped in silence leaves its pull request waiting with nothing to say why
-// (dispatch://INFRA-4135 R6). refused is "" for a settlement that decodes. What it says beyond
+// a settlement dropped in silence leaves its pull request waiting with nothing to say why.
+// refused is "" for a settlement that decodes. What it says beyond
 // those costs the rest nothing: each part the decoder cannot read is taken as absent and named in
 // the unread list the consumer logs, every such part rather than the first. A run's word that is
 // no word (rawCheckRuns) is dropped from that run alone, which is then named by its conclusion. A

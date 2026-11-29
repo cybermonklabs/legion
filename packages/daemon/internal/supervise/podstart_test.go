@@ -1,6 +1,6 @@
 package supervise
 
-// One session load at a time in an issue pod (dispatch://INFRA-5297): the roles of one issue
+// One session load at a time in an issue pod: the roles of one issue
 // share the issue's one pod and its one memory limit, so a role's process starts only once no
 // other role of the pod is starting or loading its session, or once that load has run for
 // podLoadBound without its agent registering. These tests build several machines of one issue
@@ -541,7 +541,7 @@ func parkedPromptly(t *testing.T, what string, done <-chan error) {
 
 // A second role's start into an issue pod waits until the first role's session load ends,
 // podLoadSettle after its agent's registration, and a third waits behind the second rather than
-// starting beside it; the LINUX-1301 shape, where the second start was asked while the first
+// starting beside it; the GAMMA-1301 shape, where the second start was asked while the first
 // role's pod was still coming up, loads one at a time. Every start writes the line R4 reads, naming
 // the claim and the pod, and what a start that waited waited for, how long and what ended it;
 // every load's end writes its own, one per load. No stop of a claim waiting at the gate waits for
@@ -590,7 +590,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 8*time.Second + podLoadSettle, endedBy: "load end"})
 	})
 
-	t.Run("the LINUX-1301 shape starts the second role at the first role's load end, not its bound", func(t *testing.T) {
+	t.Run("the GAMMA-1301 shape starts the second role at the first role's load end, not its bound", func(t *testing.T) {
 		h := podHarness(t, "")
 		door := h.holdStarts()
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
@@ -869,7 +869,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		aGrantWhoseLaunchThePauseLetsOut)
 }
 
-// The starts waiting in one pod go in the spec's order (dispatch://INFRA-5297/spec R3), whatever
+// The starts waiting in one pod go in the spec's order, whatever
 // order they were asked in: the role whose task or message caused the pod's start goes first, and
 // the others in the order asked, a later request's start included. Where no request raised one —
 // relaunches after deaths, as a roles container's restart makes — the first start to reach a pod

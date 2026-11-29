@@ -334,7 +334,7 @@ func TestTheControllersPodRunsTheRolesDirFormUnderAWriterAudience(t *testing.T) 
 }
 
 // Under a writer audience the controller's pod runs the roles-dir form in the project's sandbox, as
-// the single-role form does (INFRA-4567). In a microVM whose block names the metadata endpoint,
+// the single-role form does. In a microVM whose block names the metadata endpoint,
 // its launcher is told --microvm and the endpoint's pool and identity provider, and the endpoint's
 // token is mounted read-only once, in the controller's container, at WorkloadIdentityDir: the
 // workload-identity directory under the --roles-dir it is told, where the roles-dir form's launcher

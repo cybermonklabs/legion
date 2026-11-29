@@ -169,8 +169,7 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 //
 // The clock is the resume's stuck clock (store.PodResume.ClockAt), which starts at the wake and
 // moves to the moment the wake pacing let the launch out, or a project's resume ended the pause
-// that held it; the read passes over a paused project's resumes (decision 14 of
-// dispatch://INFRA-3759).
+// that held it; the read passes over a paused project's resumes.
 func (w *workflowRuntime) warnStuckResumes(ctx context.Context, now time.Time) {
 	stuck, err := w.idleStore.StuckPodResumes(ctx, w.projectID, now.Add(-workflow.StrandedReleaseWake))
 	if err != nil {
@@ -212,7 +211,7 @@ func (w *workflowRuntime) stuckResumeStep(ctx context.Context, resume store.PodR
 // phase-ended message or a hook prompt gives the role no delivery to confirm, so the turn itself —
 // not a confirmation — is what says the pod came back and took its work.
 //
-// A ready claim also ends a pause's hold of its pod (decision 13 of dispatch://INFRA-3759): a role
+// A ready claim also ends a pause's hold of its pod: a role
 // of the pod runs again, so the pod is in the state a released pod's wake leaves it in
 // (endPodHoldAtReady).
 //
@@ -351,8 +350,8 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 //
 // mark is the pause that held the row the wake is for (record.OutboxRow.HeldByPause), 0 for a row
 // no pause held: the resume writes it on every row its pause holds, whatever the row's kind or due
-// time. The store reads which pause holds the wake with it (store.PodRecords.PauseOfWake, decision
-// 15 of dispatch://INFRA-3759). So a row the pause held, which runs only after the resume, wakes
+// time. The store reads which pause holds the wake with it
+// (store.PodRecords.PauseOfWake). So a row the pause held, which runs only after the resume, wakes
 // its role with a held wake of that pause, and so does a row written after the resume for a role
 // that pause stopped, as the workflow's wake of that role is.
 //
@@ -576,8 +575,8 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 // (WakeStartQueued), both read by the take in its own transaction, after the refusal and under
 // the lock it holds on the claim's row, so a resume another wake took while that take waited for
 // the lock is in them; this does not read either again. One a pause held (its pause, the held
-// wake of decision 15
-// of dispatch://INFRA-3759) is one of three wakes. The pause's owed launch, and the workflow's
+// wake of decision 15)
+// is one of three wakes. The pause's owed launch, and the workflow's
 // wake of a role the pause stopped, which store.PodRecords.PauseOfWake gives the pause (the
 // listener's report of a role message the pause held, or of a message another session sent the
 // role, a CI settlement or a backstop), each queue a start row, and the claim reads released until
@@ -625,9 +624,9 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // from: the backstop of an issue the daemon records as waiting on another issue is measured from
 // it (workflow.WaitSilenceBound, fireDueBackstops).
 //
-// A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
+// A worker that owes its phase nothing gets none either, but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of
-// the entry is recorded while the issue stays in the phase, as OSSV-732's reviewer's approval
+// the entry is recorded while the issue stays in the phase, as the reviewer's approval
 // stood while GitHub held the merge; one a merge forward holds; a merger whose merged pull
 // request finished merging; and one behind that entry, or still serving an earlier run of the
 // issue. A backstop would wake such a worker every backstop_minutes to do nothing, and each
@@ -760,7 +759,7 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, at phase
 }
 
 // holdsUndeliveredEntryTask is whether c is of the first of the two kinds of claim that owe their
-// phase nothing and still get the backstop (dispatch://INFRA-2746 R1), whose second kind is
+// phase nothing and still get the backstop, whose second kind is
 // holdsUndeliveredNewsTask's: "a claim that holds a task of the issue's run and phase that no
 // turn has confirmed, of that entry, of an earlier one or of no entry, while the claim is
 // behind its entry or still serves an earlier run of the issue, unless its completion is
@@ -817,7 +816,7 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 }
 
 // holdsUndeliveredNewsTask is whether c is of the second of the two kinds of claim that owe their
-// phase nothing and still get the backstop (dispatch://INFRA-2746 R1), beside
+// phase nothing and still get the backstop, beside
 // holdsUndeliveredEntryTask's: "a claim that holds a task of news alone (NewsOnly) of the issue's
 // run and phase that no turn has confirmed, whatever it owes and whatever entry it serves; a news
 // task that is confirmed, or that is of another run or another phase, gets none." The
@@ -855,7 +854,7 @@ func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, ge
 // takeOverRelease is what every path that suspends, stops or closes a claim does to a pod that
 // was released: it drops the open backstops the path has taken over, so no later backstop acts on
 // a claim this path owns. A `suspend` row takes one role over and drops that role's backstop alone
-// (decision 17 of dispatch://INFRA-3759): another role of the pod may be waiting on a deploy with
+// another role of the pod may be waiting on a deploy with
 // nothing but its own backstop to bring it back. An issue's close and a tree's close name no role
 // (forgetIdleRelease), and drop every backstop of the issue, since the issue's work is over. The
 // claim's own suspension source is re-stamped by the machine (supervise's suspendedAgain), which

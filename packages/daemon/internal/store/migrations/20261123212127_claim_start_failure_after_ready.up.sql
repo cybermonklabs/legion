@@ -1,5 +1,5 @@
 -- 20261123212127_claim_start_failure_after_ready.up.sql -- a claim whose agent is up holds no
--- start failure (dispatch://INFRA-5463).
+-- start failure.
 --
 -- What this changes: claims.last_start_failure is cleared on every claim stored ready, working or
 -- idle. Every other claim keeps the column, and nothing else of any row changes.

@@ -1,7 +1,7 @@
 package supervise
 
 // The stale-plugin refresh gate: the bound on how much of the daemon's wake pacing the
-// stale-plugin refresh lane may hold at once (dispatch://INFRA-2712). Every claim that lane
+// stale-plugin refresh lane may hold at once. Every claim that lane
 // refreshes takes a reservation out of the one limiter the daemon paces every wake from
 // (WakePace, internal/wakepace), and a boot on a new plugin contract makes the lane as long as
 // the fleet: each live session of the release before this one is one more refresh in the queue,
@@ -105,7 +105,7 @@ package supervise
 // no write, session hold or lifecycle check, that is the whole outage. The lane pays that rather
 // than make the retry wait: a retry that gave its credit back would have to wait for a free one
 // before it entered the pacing, and a launch of a claim that records no process waits for no
-// credit (dispatch://INFRA-4110 R2). A wake the pause's gate holds keeps it until the pause's stop
+// credit. A wake the pause's gate holds keeps it until the pause's stop
 // drops the wake or the resume lets it out; and a try parked at its issue pod's start gate keeps
 // it until the grant. In two refresh waves of the INFRA daemon on 2026-11-25, 3 of 30 and 4 of 31
 // lane wakes parked at the pod's start gate, for 20 to 101 s, so about one credit in ten was held
@@ -406,7 +406,7 @@ func (m *Machine) reclaimCredit(credit *RefreshCredit) {
 // that still owes one carries it in its own closure (retryHolding).
 //
 // The credit outlives a park or a retry of this lane's own kind and no other
-// (dispatch://INFRA-2712 R1): that launch is the one the credit was taken for, whether its wake is
+// that launch is the one the credit was taken for, whether its wake is
 // parked for the first time or taken up again, or its retry waits (reserveWake, reparkWake,
 // relaunchLater). A park of any other kind replaces that wake — the second launch raised over a
 // claim whose refresh still waits, which reserveWake states — so the end of that decision gives

@@ -39,7 +39,7 @@ var (
 // capability that minted it.
 //
 // A controller grant (Controller) says who minted it, because a project's pause records who acted
-// (decision 19 of dispatch://INFRA-3759): Session is the controller session that minted it
+// Session is the controller session that minted it
 // (MintController), and Operator is set where the operator's bearer minted it instead
 // (MintOperatorController). Exactly one of the two is set on every controller grant, and neither
 // on a claim's.

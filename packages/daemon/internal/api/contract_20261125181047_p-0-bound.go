@@ -1,9 +1,9 @@
 package api
 
-// 20261125181047 p-0-bound: dispatch://INFRA-5636 -- a P0 issue starts at once, outside the
-// admission cap, under a P0 bound that can be set live (R10 of dispatch://INFRA-3199). An issue is
+// 20261125181047 p-0-bound: a P0 issue starts at once, outside the
+// admission cap, under a P0 bound that can be set live. An issue is
 // P0 for admission when Dispatch resolves it to P0, directly or by inheritance
-// (`resolved_priority`, dispatch://INFRA-5793), and where Dispatch sends no resolved priority when
+// (`resolved_priority`), and where Dispatch sends no resolved priority when
 // its own priority is P0; it takes a slot at the pass that would start it but for the cap: the cap
 // counts only the holders that are not P0, and the P0 bound, which has no value unless
 // legion.yaml's `admission_p0_bound` gives one, limits how many P0 issues may hold a slot. Four

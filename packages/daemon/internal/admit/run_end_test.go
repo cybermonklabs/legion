@@ -359,7 +359,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
 		"LingerExpired": {{name: "the linger's close stops a merge that can no longer land", arrange: parked, source: "timer",
 			fact: intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
-		// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the second
+		// A head that conflicts with its base moves no issue: the second
 		// read that confirms the conflict asks the implementer to merge the base forward while the
 		// merger keeps merging's step (workflow's mergeForward, which writes no transition), and
 		// the one that answers no state releases the first read (workflow's conflictConfirmDone).
@@ -382,7 +382,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
-			// moves it to awaiting_children, which runs no step (dispatch://INFRA-3320 R9).
+			// moves it to awaiting_children, which runs no step.
 			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
 				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
 			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},

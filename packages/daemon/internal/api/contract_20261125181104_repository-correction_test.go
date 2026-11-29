@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The test rows of the repository correction's entry (dispatch://INFRA-3136): the request of the
+// The test rows of the repository correction's entry: the request of the
 // owed route it adds, a row of pluginRequests, and the owed answer's fixture, a row of
 // answerFixtures. The four keys it adds to each issue are on the populated state golden already
 // (LEGION-210 and LEGION-212), so it adds no state body and writes nothing into narrowingState.

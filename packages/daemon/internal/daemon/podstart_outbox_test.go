@@ -1,6 +1,6 @@
 package daemon
 
-// One session load at a time in an issue pod (dispatch://INFRA-5297), as the daemon's own paths
+// One session load at a time in an issue pod, as the daemon's own paths
 // meet it: a claim whose start waits at its issue pod's gate while another role of the issue loads
 // is stopped by the outbox's suspend, release, issue_close and tree_close rows and by a pause's
 // stop, each of which reads the claim before it stops it, and by a stop row queued behind the
@@ -256,7 +256,7 @@ func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 }
 
 // TestAPodStartsItsRolesOneLoadAtATime is the daemon's half of the check of the same name
-// (dispatch://INFRA-5297 c-one-load-at-a-time): every stop the daemon makes of a claim waiting at
+// (c-one-load-at-a-time): every stop the daemon makes of a claim waiting at
 // its pod's gate acts within a second while another role of the pod loads, through the executor
 // that makes it.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {

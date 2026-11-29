@@ -10,7 +10,7 @@ import (
 
 // The heading "" in Dispatch's change set (GET /api/v1/artifacts/{id}/changes) is the text outside
 // every `##` section: the title, the text above the first `##`, and the text under each later `#`
-// heading up to the next `##`. Since round 3 of dispatch://INFRA-175 it is named moved when a `#`
+// heading up to the next `##`. Since round 3 it is named moved when a `#`
 // heading's run stands at another place among the sections, which can be anywhere in the document:
 // a `# Appendix` heading moved from the top back to between two sections is one. So the news must
 // not tell the worker that the text before the first section changed or moved, which sends it to

@@ -113,7 +113,7 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 }
 
 // MarkClaimMessageTx marks the claim token for an Envoy message that has waited since at
-// (claims.message_mark_at, dispatch://INFRA-5682 R1), and answers the mark it wrote, or else the
+// (claims.message_mark_at), and answers the mark it wrote, or else the
 // mark that stands once it has run, the zero time for neither. A mark stands while it is later
 // than the claim's last turn start (supervise.Claim.MessageMarked), and of two that stand the
 // earlier is kept, since it is the message that has waited longest and the first one Envoy drops.
@@ -189,7 +189,7 @@ func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, r
 // CancelPodBackstopsOf cancels, in a transaction of its own, the open backstops of issue that role
 // armed, and every open backstop of the issue when role is empty (CancelPodBackstops), for a
 // caller outside one. The outbox's `suspend` row takes one role of a released pod over and drops
-// that role's backstop alone (decision 17 of dispatch://INFRA-3759), so a stop of another role of
+// that role's backstop alone, so a stop of another role of
 // the issue — a pause's, a park's of the architect — never cancels a worker's backstop. The close
 // of an issue or of its tree takes the whole released pod over, and the arming of a release's
 // backstops drops what the release before it armed; both name no role. Dropping the backstops is
@@ -302,7 +302,7 @@ func (s *Store) ArmPodBackstop(ctx context.Context, b PodWakeBackstop) error {
 
 // ArmPodBackstopTx is ArmPodBackstop inside a caller's transaction: the stop a project's pause
 // makes of an open phase's worker arms that worker's backstop in the transaction that writes the
-// stop (decision 6 of dispatch://INFRA-3759), so a committed stop has its backstop and a
+// stop, so a committed stop has its backstop and a
 // rolled-back one has none. It cancels no other backstop of the issue.
 func ArmPodBackstopTx(ctx context.Context, tx pgx.Tx, b PodWakeBackstop) error {
 	return armPodBackstop(ctx, tx, b)
@@ -556,7 +556,7 @@ func (s *Store) SetResumeClock(ctx context.Context, project, issue string, role 
 
 // SetResumeQueued stops the stuck clock of the open resume of issue's role (pod_resumes.queued):
 // that role's launch has begun to wait in the wake pacing's queue, where it has no moment until
-// the pacer lets it out, so there is none to move the clock to (dispatch://INFRA-5682 R1). The
+// the pacer lets it out, so there is none to move the clock to. The
 // stuck warning and the stranded report pass over a resume whose clock is stopped
 // (podResumesWithoutAFirstTurn), and the end of the wait starts it again (SetResumeClock). project
 // is the project token, as pod_resumes holds it.
@@ -782,8 +782,8 @@ func (p *PodRecords) PodBackstopArmedAt(ctx context.Context, tx pgx.Tx, id int64
 
 // CancelPodBackstops drops every open backstop of issue inside the caller's transaction: a
 // parent that moves into awaiting_children has no phase for a backstop to wake any role of it
-// into, so the move cancels every backstop a release armed before it (workflow's awaitChildren,
-// dispatch://INFRA-3320 R11).
+// into, so the move cancels every backstop a release armed before it
+// (workflow's awaitChildren).
 func (p *PodRecords) CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error {
 	return CancelPodBackstops(ctx, tx, p.project, issue, "")
 }

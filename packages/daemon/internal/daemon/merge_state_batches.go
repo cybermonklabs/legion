@@ -43,7 +43,7 @@ type baseRead struct {
 // the issue up before a later request changes nothing that request put; alone, whether a query
 // that asked for it alone failed, which has it asked for alone until GitHub answers it, so a pull
 // request GitHub cannot answer in time costs no other its read; and its own ladder of reads after
-// its climb or its handover, as one pull request's follow was (dispatch://INFRA-4374 R4): attempt,
+// its climb or its handover, as one pull request's follow was: attempt,
 // the reads on that ladder so far, wait, the wait before the next one, and due, when that one is
 // due. A pull request is read on its ladder no sooner than it is due, and a climb of other pull
 // requests leaves its ladder as it is.
@@ -68,7 +68,7 @@ func baseReadKey(repo ghrepo.Repository, base string) string {
 // (workflow's basePush, the engine's Config.ReadBaseMergeStates): a read of GitHub's merge state
 // for each of issues, the pull requests on that base the push owes a read, which a push onto the
 // base can turn behind or conflicting with it while GitHub sends no event of the pull request
-// itself (dispatch://INFRA-4374 R0, R4). They are read in one batch, a climb of the base's reads
+// itself. They are read in one batch, a climb of the base's reads
 // (queueBaseRead): GraphQL queries of baseReadChunk pull requests each, asked for by number,
 // rather than one GET /pulls/{number} of each. It only records the issues and wakes the reader,
 // so the push's own transaction waits for no GitHub call, and a runtime with no reader queues
@@ -363,7 +363,7 @@ const (
 )
 
 // followBase reads the pull requests key's batch owes again, each on its own ladder
-// (dispatch://INFRA-4374 R4): GitHub can go on answering `unknown` for an hour while it holds the
+// GitHub can go on answering `unknown` for an hour while it holds the
 // head CONFLICTING, and a ladder that stopped at its fifth read left the record reading `unknown`
 // all that while. A pull request's first read after its climb, or after it was handed over, falls
 // due two of the ladder's waits (mergeStateWait, which a test shortens) on, and each next one
@@ -578,7 +578,7 @@ type chunkOutcome struct {
 // and so does one whose answer the record did not take (applyMergeability failed, as a write the
 // database fails fails it), whatever GitHub answered: the record holds what it held before, so the
 // pull request is owed a read still, and leaving the batch would leave it unread until its next
-// event (dispatch://INFRA-4374 R4).
+// event.
 //
 // A query that failed has none of part touched, and its outcome says how it failed, which its
 // caller acts on (readBase).

@@ -1,7 +1,7 @@
 package daemon
 
 // What a database that has stopped answering costs one claim, and what it must not cost the rest
-// of the daemon (INFRA-1132). The parts only a real daemon over a real store can show are here:
+// of the daemon. The parts only a real daemon over a real store can show are here:
 // the claim-write deadline measured on a decision of a supervised machine, the other claims and
 // the readers that go on while one claim's write waits it out, the mark's loss with the process
 // that held it, and the owed report arriving at the daemon's own durable-state path rather than
@@ -428,7 +428,7 @@ func (r *owedWriteRig) boot() {
 		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
-		// The daemon's own write bound (daemon.go's Deps), so INFRA-1132's rows read the
+		// The daemon's own write bound (daemon.go's Deps), so the rows read the
 		// production path: the write bound counted from the connection, the queue's apart.
 		BoundWrite:     store.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),

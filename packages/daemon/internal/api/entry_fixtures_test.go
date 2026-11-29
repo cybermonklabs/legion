@@ -32,7 +32,7 @@ var updateEntry = flag.String("update-entry", "", "write again the fixture of th
 // at every number, so they give the requests of the last entry of the build's order alone: an
 // earlier entry this file does not name takes the routes of its committed fixture, and one with no
 // fixture is refused (writeEntryFixtures). scripts/daemon-contract-convert.sh writes the file from
-// the records a branch made before dispatch://INFRA-1569 kept at each of its numbers.
+// the records a branch made before a later change kept at each of its numbers.
 var entryRequests = flag.String("entry-requests", "", "a file of what each entry, by id, changes of the requests, which -update and -update-entry write in place of what the request types read")
 
 // rewritingFixtures is whether this run writes fixtures, with `-update` or `-update-entry`. The

@@ -215,7 +215,7 @@ func pwClaimState(t *testing.T, pool *pgxpool.Pool, token claim.Token) (supervis
 }
 
 // The words of R10 on a merge forward that a move into awaiting_children drops before it landed
-// (dispatch://INFRA-3320 R10), each sentence once: the implementer that has begun the merge
+// each sentence once: the implementer that has begun the merge
 // finishes it, pushes it and does nothing more, and one that has not begun it begins none; the
 // daemon does not ask for that merge forward again, and the implementer merges the base forward
 // only once GitHub reads the pull request CONFLICTING, since the tester's merge with the base finds
@@ -775,7 +775,7 @@ func pwForwards() []pwForward {
 // merge forward as forward has it, asked in the phase the parent stands in or is held from (or in
 // implementing for a parent in planning, which no merge forward is asked in), and one child filed
 // and not released. It reads that the move took the parent into awaiting_children and dropped the
-// merge forward, and what the move tells (dispatch://INFRA-3320 R10): with one that had not
+// merge forward, and what the move tells: with one that had not
 // landed, the implementer is sent one role message that names it, and the worker the move stops
 // is told in the phase-ended message's form for that worker; with none, or one that landed, the
 // implementer is sent no role message and the stopped worker is told in the plain form.
@@ -809,8 +809,8 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 	pwToldR10(t, ended, path.ended, path.at, got.ChildrenWait.Reason, forward.dropped)
 }
 
-// No phase of a parent starts while an open Dispatch child stands under it (dispatch://INFRA-3320
-// R9, R10, R11, and its check dispatch://INFRA-3320/artifact/verification-md#b-k12): every case is
+// No phase of a parent starts while an open Dispatch child stands under it
+// every case is
 // one live tree whose root, the parent, holds the slot its phase keeps, run through the workflow
 // engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
@@ -924,7 +924,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// in implementing and not landed when the architect releases the parent's child, is told of
 	// the dropped merge forward in the one phase-ended message the move sends it, which keeps
 	// `Commit and push` and gives the begun and not-begun rule, and no role message of the issue
-	// is written (dispatch://INFRA-3320 R10).
+	// is written.
 	t.Run("a pass that stops implementing after a merge forward's ask reached the implementer", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1244,7 +1244,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 	// The fifth parent: its tester is in the middle of testing. It moves at the pass, written
 	// in_progress over testing, its tester is sent the R10 message, and at the return the held
-	// testing start comes back as testing (dispatch://INFRA-3320 R12): the tester's start names the
+	// testing start comes back as testing: the tester's start names the
 	// held start and its reason and the child that merged during the wait, and asks for the round
 	// on the head merged with the base's tip.
 	t.Run("a tester in the middle of testing, whose held testing comes back as testing", func(t *testing.T) {
@@ -1276,7 +1276,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	})
 
 	// The architect's retry of a parent held from implementing, delivered to its implementer before
-	// a child opens (dispatch://INFRA-3320 R9, "with the task its worker was given"): the retry's
+	// a child opens ("with the task its worker was given"): the retry's
 	// start hands the implementer a task of its own, with the architect's reason, on the entry the
 	// phases row already names, and leaves the row's task as the transition wrote it (workflow's
 	// restart). The pass that then finds a child open holds implementing with the task the
@@ -1329,7 +1329,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// The same retry, delivered, and then the turn that took it ends before a child opens: the
 	// turn's end retires the claim's pending delivery (store's RetireDelivery), so the claim holds
 	// no task of the phase any more. The retry's task is still the one the implementer was given
-	// (dispatch://INFRA-3320 R9), so the pass holds implementing with it and not with the entry's
+	// so the pass holds implementing with it and not with the entry's
 	// own work, and the return starts implementing on it.
 	t.Run("a retry delivered to the implementer whose turn then ends, then a child opens: the held task and the return's task are the retry's", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1384,7 +1384,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// given for entry 3 in the issue's generation, and leaves the row's empty task as it stands
 	// (workflow's restart). The pass that then finds a child open holds implementing with the
 	// retry's task, not the phase's resume task, and the return starts implementing on it
-	// (dispatch://INFRA-3320 R9, "with the task its worker was given").
+	// ("with the task its worker was given").
 	t.Run("a retry after a re-admission cleared the entry's task, then a child opens: the held task and the return's task are the retry's", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1792,7 +1792,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// A parent in accepting whose pull request merged, as INFRA-14's did, does not move at the pass.
+	// A parent in accepting whose pull request merged, as the did, does not move at the pass.
 	t.Run("a parent in accepting whose pull request merged does not move at the pass", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)

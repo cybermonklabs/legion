@@ -2,7 +2,7 @@ package supervise
 
 // What the claim keeps of the pod end its process died of (Claim.PodEnd): written by each report
 // of a death, cleared at each launch as the failure is, and stored, so the boot's replay of a
-// failure no daemon applied still reports the cause the role never chose (INFRA-2009).
+// failure no daemon applied still reports the cause the role never chose.
 
 import (
 	"testing"

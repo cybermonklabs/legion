@@ -32,7 +32,7 @@ import (
 // every session being a row in the session database; LEGION_OMP_PATH is the Oh My Pi the image
 // probe proves the workers run; DO_NOT_TRACK=1 is CodeGraph's telemetry and update-check opt-out;
 // CODEGRAPH_NO_WAL_DEFER=1 keeps SQLite's own checkpoint interval during a role's CodeGraph sync,
-// whose write-ahead log otherwise grew past 1 GiB (INFRA-5717 R3);
+// whose write-ahead log otherwise grew past 1 GiB;
 // LEGION_LEAK_CHECK_TAG is the tag of the shared public leak check the daemon reads and pushes to
 // the pod's launcher, which installs it once for the pod before any role starts
 // (launchers.serveLeakCheck); it is the image's pin and no deployment's to move;

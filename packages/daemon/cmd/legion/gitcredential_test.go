@@ -30,7 +30,7 @@ import (
 // owner the role's App is installed on, each holding that owner's own write token — acme's,
 // sjawhar's and example-org's, the last an owner the App is installed on and no record of the
 // project names, since a lease reaches every repository its installation holds and the
-// installation is the whole of a role's reach (appauth.GitHubCredential, INFRA-2543). It
+// installation is the whole of a role's reach (appauth.GitHubCredential). It
 // returns the bundle's root and acme's directory, which GH_CONFIG_DIR names.
 func gitCredentialBundle(t *testing.T) (root, defaultDir string) {
 	t.Helper()

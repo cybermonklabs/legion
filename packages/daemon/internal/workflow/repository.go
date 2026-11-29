@@ -218,7 +218,7 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // not written onto the record: the record keeps the repository it has, the issue is told once
 // why and what a person can do (noteRepositoryChangeWaits), and the change waits on the record
 // (record.Store.NoteIssueRepositoryChange) for the issue's next event or the next boot, whose
-// preparation reads GitHub again and applies it. Before dispatch://INFRA-4401 (#4493) a mapped
+// preparation reads GitHub again and applies it. Before a later change (#4493) a mapped
 // repository waited for less: the read of Dispatch's repository mapping read both Apps'
 // installations again and asked for a pass over every recorded issue once it served the
 // repository. That read is gone, and nothing reads a repository no record names again, so every
@@ -327,8 +327,8 @@ func (e *Engine) followOnCommit(ctx context.Context, key string) {
 // alone, a role App not installed on it or no such repository. It ends with when Legion moves the
 // issue itself: at its next event or at Legion's next boot, the two passes that read GitHub again
 // for it, once both Legion Apps are installed on the repository, or, for a resolution that names
-// no repository or no <owner>/<name>, once Dispatch resolves the issue to one they are. Since
-// dispatch://INFRA-4401 (#4493) removed the read of Dispatch's repository mapping, that is when
+// no repository or no <owner>/<name>, once Dispatch resolves the issue to one they are.
+// (#4493) removed the read of Dispatch's repository mapping, that is when
 // every waiting change is applied, a mapped repository's too. ApplyRepositoryChange reaches it
 // for a refused or left-out resolution alone, and it says it once per resolution (noteOnce), so a
 // repeated event or listing of the issue says nothing again.

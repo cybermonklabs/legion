@@ -86,8 +86,7 @@ func leave(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status 
 // A6, the recorded departure. A child the daemon itself holds at admitted beneath an ancestor it
 // has already accepted does not refuse that ancestor's sign-off. Without the exclusion the rules
 // deadlock: the child is pinned at admitted while the ancestor is accepted, and the ancestor cannot
-// be accepted or closed while the child is in the workflow. Decided by this tree's architect on
-// dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104.
+// be accepted or closed while the child is in the workflow. Decided by this tree's architect.
 func TestAChildHeldUnderAnAcceptedAncestorDoesNotRefuseThatAncestorsSignOff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -248,7 +247,7 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 
 // The texts the daemon sends an architect about children still in the workflow tell it how a child
 // leaves: by the architect's own status write in Dispatch (record.EndChildRule), and never by an
-// operation the daemon no longer serves or by the old word for the move (dispatch://INFRA-3178 R6).
+// operation the daemon no longer serves or by the old word for the move.
 // The sign_off and close_root refusals, the pr-merged notice and the retro-held notice of a parent
 // held before its retro for the issues beneath it also say that a status the architect wrote counts
 // only once the daemon has taken it, because the Dispatch event that carries it can reach the

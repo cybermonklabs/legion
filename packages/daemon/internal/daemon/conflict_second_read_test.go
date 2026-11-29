@@ -110,7 +110,7 @@ func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable boo
 }
 
 // A head GitHub reports conflicting is decided on the rules its base holds for its required
-// checks (dispatch://INFRA-4374 R0), so the read that finds it conflicting reads them beside the
+// checks, so the read that finds it conflicting reads them beside the
 // pull request and its fact carries them: every `required_status_checks` rule of the base's
 // rulesets, over every page, and the contexts of a classic protection that is enforced, each once
 // and sorted, with Strict from a ruleset alone (a classic rule's answer carries none). GitHub's 403
@@ -378,7 +378,7 @@ var (
 		body: `{"message":"API rate limit exceeded for installation ID 171972716.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api"}`}
 )
 
-// One CONFLICTING read acts on nothing (dispatch://INFRA-4374 R2): it queues a second read of the
+// One CONFLICTING read acts on nothing: it queues a second read of the
 // same head a minute on (record.ConflictConfirm), and that row reads GitHub again. It reads once
 // when GitHub answers, and its answer decides: CONFLICTING again confirms the conflict, which R0
 // decides on with the base's rules that read carried. GitHub's UNKNOWN is read again, the runtime's
@@ -504,7 +504,7 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 }
 
 // A second read's row is the second read of its own first read alone (record.ConflictConfirm's
-// FirstReadAt, dispatch://INFRA-4374 R2). Its first attempt reads GitHub's UNKNOWN and waits to
+// FirstReadAt). Its first attempt reads GitHub's UNKNOWN and waits to
 // read again; meanwhile a MERGEABLE read releases its first read, and a CONFLICTING read of the
 // same head after that is a newer first read, with a row of its own. The released first read's
 // row then reads nothing and leaves the newer first read standing: neither the read it would make

@@ -601,7 +601,7 @@ func TestTheGuardWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
 
 // The guards' walk asks the sweep's stop between the batches of one directory's names, not only
 // before it opens a directory: the age read and the re-read before a delete honour the sweep's
-// budget, its settings and the container's stop (the round-23 decision, dispatch://INFRA-2009),
+// budget, its settings and the container's stop (the round-23 decision),
 // and a role may put any number of names in one directory of an entry, which a walk asking only
 // per directory reads to its end once it has opened it. At this code's own measure of 8,400 to
 // 9,700 names a second (volumetrim.go), three million names in one directory is past the
@@ -655,7 +655,7 @@ func TestTheGuardWalkAsksItsStopBetweenTheBatchesOfOneDirectory(t *testing.T) {
 func TestTheKindGuardReadsEveryEntryWithLstat(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	workspace := filepath.Join(dir, "workspaces", "cybermonklabs", "legion", "infra-2009")
+	workspace := filepath.Join(dir, "workspaces", "cybermonklabs", "legion", "alpha-2009")
 	mkdirFixture(t, workspace)
 	entries := map[string]string{}
 	for _, name := range []string{"a-directory", "ms-playwright"} {

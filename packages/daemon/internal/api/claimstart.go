@@ -86,7 +86,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // nothing (a lingering tree's members stay where they stood), so it is refused naming the issue
 // rather than reported as a restart. So is one that moved the issue to awaiting_children: a
 // Dispatch child of it is open, so the workflow started no phase of it and holds the start
-// instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
+// instead (workflow's awaitChildren), and the answer says that the issue
 // waits on its children, naming them through the reason the held start keeps, and where the
 // return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
 // first step of its walk after implementing where that step stands at or before that start,
@@ -98,8 +98,8 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // for the issue's admission slot wherever the issue's phase keeps one (workflow.StartOrOwe), and
 // the outbox runs no such row while the issue holds no slot (record's outboxInOrder). So the slot
 // is read after the restart is applied, with the issue's record (restartedIssue), and a start
-// that waits for it is reported as waits, for the caller to name in its answer: before
-// dispatch://INFRA-5649 the answer said nothing of it, and the controller read a restart that had
+// that waits for it is reported as waits, for the caller to name in its answer: before a later change
+// the answer said nothing of it, and the controller read a restart that had
 // not happened. The line this logs says the start waits and for what.
 func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
 	waits *slotWait, restarted bool) {
@@ -263,7 +263,7 @@ func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervi
 // (holdRefusal), or a wait, such as a tree whose cleanup is reserved (wait.ErrWaiting). Anything
 // else is the daemon failing to carry the start out, a launch write the store did not take among
 // them, after which the claim may stand launching and try again. Only a refusal is answered as what
-// a fresh session did after its forget (refusedAfterTheForget, dispatch://INFRA-5649 R2), which
+// a fresh session did after its forget (refusedAfterTheForget), which
 // names the workflow's, the machine's and the hold's; a failure stays the failure it is.
 func refusedByTheMachine(err error) bool {
 	var refused *supervise.RefusedError
@@ -280,7 +280,7 @@ func failedAfterTheForget(err error, token claim.Token, forgot string) error {
 }
 
 // leftBehind is what a failure after a fresh session's forget adds to its error: the session the
-// claim recorded is gone, so the agent starts in a new one (dispatch://INFRA-5649 R2). It is ""
+// claim recorded is gone, so the agent starts in a new one. It is ""
 // where no forget ran.
 func leftBehind(token claim.Token, forgot string) string {
 	if forgot == "" {
@@ -296,7 +296,7 @@ func leftBehind(token claim.Token, forgot string) string {
 // caller's answer, as before (asBefore writes it). Where a fresh session had left the claim's
 // session behind first, the claim has changed, and the answer says so: 200, at both doors, with
 // the refusal and the state the claim stands in, failed, retired or suspended with no session, in
-// phaseNotRestarted (dispatch://INFRA-5649 R2). Its callers send it refusals alone: a failure of
+// phaseNotRestarted. Its callers send it refusals alone: a failure of
 // the daemon's own stays an error, which says the session was left behind (failedAfterTheForget). The operator's door already answered that way for
 // every other refusal phaseNotRestarted carries, and the contract reads a changed claim as a 200.
 // A caller below claimStartContract is answered as before, with the refusal (answersAsBefore).

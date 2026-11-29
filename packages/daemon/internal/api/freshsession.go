@@ -218,7 +218,7 @@ func outcomeOf(started bool) freshOutcome {
 // changed the claim, a start refused after it — the workflow's refusal of the restart, the
 // machine's of its retry, the machine's or a hold's of the resume of a claim suspended before the
 // request — is answered 200 with the refusal and the state it leaves the claim in, failed, retired
-// or suspended with no session (refusedAfterTheForget, dispatch://INFRA-5649 R2): an error would
+// or suspended with no session (refusedAfterTheForget): an error would
 // tell the caller nothing of the claim changed. A failure of the daemon's own after the forget
 // stays an error, and says the session was left behind (failedAfterTheForget).
 //
@@ -277,7 +277,7 @@ func outcomeOf(started bool) freshOutcome {
 // The start is answered once it is under way, never once it has ended: the resume of a suspended
 // claim, and the machine's retry of a failed or retired one that no phase start reaches, answer
 // once the machine has written the claim launching, while the start goes on under a context of
-// its own (startUnderWay, dispatch://INFRA-5649 R4). So the claim the answer reads is the
+// its own (startUnderWay). So the claim the answer reads is the
 // machine's published view (supervise.Machine.View), never Machine.Claim, which waits out the
 // start. What that gives up is a start that runs out of its launch budget after the stop: it is
 // no longer named in phaseNotRestarted (resumeAfterTheStop), the phase's restart is applied all
@@ -433,7 +433,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	}
 	// The resume is answered once its start is under way (startUnderWay), and every read of the
 	// claim from here on is its published view, which the launch publishes launching, never
-	// Machine.Claim, which waits out the start (dispatch://INFRA-5649 R4).
+	// Machine.Claim, which waits out the start.
 	resume := supervise.RequestResume{Claim: token, By: by}
 	underWay, stopping, err := s.startUnderWay(r, m, token, "resume", resume)
 	switch {
@@ -442,7 +442,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		return 0, "", freshStarted, false
 	case stopping != "":
 		// A claim suspended before the request has only lost its session, and a refusal now is
-		// what the request did to it (refusedAfterTheForget, dispatch://INFRA-5649 R2).
+		// what the request did to it (refusedAfterTheForget).
 		status, notRestarted, _, ok := s.refusedAfterTheForget(w, r, m, token, forgot, stopping,
 			func() { s.refuse(w, r, http.StatusServiceUnavailable, stopping) })
 		return status, notRestarted, freshLeft, ok
@@ -455,7 +455,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		// own suspension is answered above), so the hold took over a suspension that was already
 		// there. Where the forget has dropped the session, the claim changed, and the hold is
 		// answered as every refusal after the forget is, 200 with it in the sentence, in the words
-		// that name who lifts it (refusedAfterTheForget, dispatch://INFRA-5649 R2); with no forget,
+		// that name who lifts it (refusedAfterTheForget); with no forget,
 		// or to a caller below claimStartContract, it is the hold's own refusal (refuseHold).
 		_, heldBy, lifts, _ := holdSentences(token, err)
 		status, notRestarted, _, ok := s.refusedAfterTheForget(w, r, m, token, forgot, "it is "+heldBy+". "+lifts,
@@ -746,7 +746,7 @@ func (s *server) refuseHeldSuspension(w http.ResponseWriter, r *http.Request, to
 // kind, because what the refusal says is that a launch is in flight, and every lane that parks
 // one in a machine says so: the ordinary launch and the relaunch the stale-plugin refresh lane
 // raises, which is told apart on the wire for a reader counting that lane's work and nowhere
-// else (supervise.WakePluginRefresh, dispatch://INFRA-2712 R4). A wake of a kind that starts no
+// else (supervise.WakePluginRefresh). A wake of a kind that starts no
 // process would leave the claim to the two windows below, which is where such a claim belongs.
 //
 // A turn that started under a launch parked over a process that is still alive reads the same
@@ -983,7 +983,7 @@ func (s *server) readsTheStopAsAFailure(r *http.Request) (placement, bool) {
 
 // answersAsBefore is where the caller of r is placed (contractsFor), and whether that placement
 // is below claimStartContract. Such a caller is answered as the daemon answered before that
-// contract (dispatch://INFRA-5649 R3): no phaseNotRestarted for a start that waits for its
+// contract: no phaseNotRestarted for a start that waits for its
 // issue's admission slot (waitNamed), and the refusal itself, as the error it was, for a start
 // refused after a fresh session left the claim's session behind (refusedAfterTheForget). The
 // `legion` tool description of a plugin below claimStartContract says that an empty answer means

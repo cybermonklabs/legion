@@ -1,7 +1,7 @@
 -- 20261120055717_dispatch_issue_value_sequences.up.sql — the copy of Dispatch's issues
 -- (dispatch_issues) keeps, for each value of a row, the sequence of the reading that wrote it,
 -- holds each issue's labels and board rank, has an index on its parent column, and marks each
--- project whose rows its first boot on this release refills (dispatch://INFRA-4729).
+-- project whose rows its first boot on this release refills.
 --
 -- Each of five values of a row, its status, parent, blockers, labels and rank, keeps the sequence
 -- of the reading of Dispatch that wrote it, in a column of its own (status_seq, parent_seq,

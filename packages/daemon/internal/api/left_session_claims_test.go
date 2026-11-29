@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The tests of this file are this package's half of dispatch://INFRA-3144. The record of a claim
+// The tests of this file are this package's half. The record of a claim
 // a release left on purpose (`claimLeft`) is served by the two routes a role reads its issue from,
 // at the contract entry that added it and above, and to no caller below it. And each route of this
 // package whose forget leaves a claim's session behind has the claim write that leaves it queue
@@ -178,7 +178,7 @@ var claimLeftHolders = map[record.ClaimLeftReason][]string{
 	record.ClaimLeftRefused:      {"", "session:ses_architect"},
 }
 
-// R2 of dispatch://INFRA-3144, and its Design's "a plugin that is already deployed can still read
+// R2, and its Design's "a plugin that is already deployed can still read
 // the answer": the reason a release left a claim is in the record a role reads, and a reader whose
 // contract predates it is served a body it parses. Each issue holds the entry of one reason of
 // record.ClaimLeftReasons, written by the record's own statement (record.Store.RecordClaimLeft),
@@ -480,7 +480,7 @@ var leftControllerRoutes = []struct {
 	}},
 }
 
-// R5 of dispatch://INFRA-3144, at this package's routes: when the daemon leaves a session behind
+// R5, at this package's routes: when the daemon leaves a session behind
 // for a claim, it releases the Dispatch claim that session holds on the claim's issue, and the
 // release is queued by the claim write that leaves it (store.Store.ReleaseLeftSessionClaims, on as
 // the daemon turns it on). Every route of this package that reaches a forget of a claim's session

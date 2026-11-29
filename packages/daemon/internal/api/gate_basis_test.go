@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The issues of every basis case (dispatch://INFRA-3320, k2): R is the tree root that registers,
+// The issues of every basis case: R is the tree root that registers,
 // P its Dispatch parent, G P's parent where a case sets one, and S R's sibling under P.
 const (
 	basisR = "LEGION-208"

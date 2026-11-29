@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The live proof of what a provider error does to a worker's task (dispatch://INFRA-956 R2) and
+// The live proof of what a provider error does to a worker's task and
 // of the operator's hand on the claims it leaves (R3), driven against real Oh My Pi panes under
 // the real daemon. scripts/e2e/provider-error-retry.sh builds this driver with `-tags e2e` and
 // owns the nats-server and the PostgreSQL it runs against.
@@ -10,7 +10,7 @@
 // so the proof exercises the real configuration, the real store and its migrations, the real HTTP
 // API, the real claim supervision and its worker stream, and the real workflow. Each worker is a
 // real `omp --mode rpc` under the real `legion worker-shim`, started by localruntime_live_test.go
-// — a pod on a worker image from before dispatch://INFRA-3257 carries no tmux, so the pane is a
+// — a pod on a worker image from before a later change carries no tmux, so the pane is a
 // child process group instead of a window — with this checkout's `@sjawhar/pi-envoy` and
 // `@sjawhar/pi-legion` installed into an Oh My Pi profile of the run's own. The agents register,
 // report ready and take their tasks over the daemon's own routes and stream, as they do in

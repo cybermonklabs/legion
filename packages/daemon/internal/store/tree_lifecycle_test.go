@@ -99,7 +99,7 @@ func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) 
 	}
 }
 
-// An open retro after a close holds no other issue (INFRA-5602's P8, as its architect ruled), and it
+// An open retro after a close holds no other issue (as its architect ruled), and it
 // keeps its agent and its pod: the linger's end applies at its deadline and closes every other
 // claim of the tree, but the tree's cleanup is not reserved while that retro is open, since a
 // reservation would refuse every launch into the tree and wait for the retro's agent to retire.

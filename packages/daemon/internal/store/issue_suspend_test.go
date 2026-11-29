@@ -127,7 +127,7 @@ func cleanupStarted(t *testing.T, st *Store) bool {
 // so it waits on the agent's claim for as long as that claim may run, working or idle, and acts
 // once the idle pass released the agent or the retro's end retired its claim, as it acts on any
 // issue whose claims all stand stopped. The tester's claim is retired where the check closed (the
-// row "the check closes first", INFRA-5602's s22) and suspended where a look ended pending and left
+// row "the check closes first") and suspended where a look ended pending and left
 // the check waiting for its next look (the row "a pending look", s23, whose endLookPending queues
 // the same suspension): neither holds the pod, and neither changes what the agent's claim decides.
 func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {

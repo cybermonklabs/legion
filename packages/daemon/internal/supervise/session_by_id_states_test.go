@@ -1,6 +1,6 @@
 package supervise
 
-// The start by Oh My Pi's own lookup (dispatch://INFRA-4108 R3). A pod's launcher older than the
+// The start by Oh My Pi's own lookup. A pod's launcher older than the
 // lookup has not said in its hello that it can look a session up by its id, so the runtime answers
 // a resume by the id alone runtime.ErrSessionLookupUnavailable, having started nothing, and the
 // same try resumes the session a second time with ResumeByAgent: the agent's own command carries
@@ -123,7 +123,7 @@ func (r *byIDRig) wantResumedThroughTheLauncher(from int) {
 }
 
 // Each subtest is one row of the plan's table "The start by Oh My Pi's own lookup, by state and
-// event" (dispatch://INFRA-4108), and asserts what the row's last column says. G is the generation
+// event", and asserts what the row's last column says. G is the generation
 // of the start by Oh My Pi's own lookup, and the mark is Claim.AgentResumeGeneration.
 func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *testing.T) {
 	// seeded is the launch failures a claim carries in the rows that charge nothing: one below
@@ -463,8 +463,8 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 	})
 }
 
-// An end the policy charges nothing is no end of the controller's session (SessionRun,
-// dispatch://INFRA-2045 R1). At the roll edge the controller's running process, which an earlier
+// An end the policy charges nothing is no end of the controller's session
+// (SessionRun). At the roll edge the controller's running process, which an earlier
 // release spawned, registers on that release's older plugin as another session; the fence refuses
 // it, and the end of that process is charged nothing (endOutcome), whether it is reported gone or
 // its registration deadline passes. The next launch resumes the same session, and its run counts

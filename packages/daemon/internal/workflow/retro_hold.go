@@ -15,7 +15,7 @@ import (
 // retroHeld is the first of the three holds on issue's acceptance that holds it (acceptanceHeld,
 // in R8's order) where issue moves into the retro (to) and its task's last step is not the owner's
 // sign-off, and no hold for every other move. A parent is accepted only once checks across the
-// issues under it prove each of its requirements (dispatch://INFRA-3320 R8): after the issues
+// issues under it prove each of its requirements: after the issues
 // beneath it in its tree, the roots of any tree that rest on its approval, and its open Dispatch
 // children. The owner's sign-off is refused while any of them holds it (acceptanceHolds), so a
 // task whose last step is the sign-off passes into its retro with none of them holding it. A task
@@ -284,7 +284,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		"task", w.Task, "act", "children_done", "from", phase.Held, "to", phase.Retro, "status", parent.Status)
 	// The parent now stands in its retro, so it is accepted (record.Accepted) as a pass into the
 	// retro makes it, and every step of another root that waits on it as an ancestor ends its wait
-	// (dispatch://INFRA-3320, transition).
+	// (transition).
 	if err := e.endPendingOn(ctx, tx, parent.Key, movedAccepted(parent.Key, phase.Retro)); err != nil {
 		return false, err
 	}

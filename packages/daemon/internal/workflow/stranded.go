@@ -26,7 +26,7 @@ const StrandedReleaseWake = 10 * time.Minute
 // ArchitectGateWake is how long a root may stand at phase.Admitted with no step of its design
 // gate registered before the controller is told its architect has not moved it (admit's
 // architectSlowBeforeGate, record.ArchitectSlowBeforeGate): 90 minutes, above the longest
-// healthy time measured, 77 minutes (dispatch://INFRA-2614). It is the bound of that arm alone,
+// healthy time measured, 77 minutes. It is the bound of that arm alone,
 // since a root writing its own design has turns of its own to take before it registers
 // anything, and the two arms that read a handshake take StrandedReleaseWake. It is the one copy
 // of that bound, and admission reads it here. `legion state`'s plain line prints the arms the
@@ -42,7 +42,7 @@ const ArchitectGateWake = 90 * time.Minute
 //
 // ClockAt is the resume's stuck clock (pod_resumes.clock_at): the latest of the wake's own moment,
 // the moment the wake pacing let the launch out, and the moment a project's resume ended the pause
-// that held it (decision 14 of dispatch://INFRA-3759). A wake that waited its turn in the pacing,
+// that held it. A wake that waited its turn in the pacing,
 // or waited out a pause, is no wake the replacement pod failed to come back from.
 type ReleasedWake struct {
 	Issue   string

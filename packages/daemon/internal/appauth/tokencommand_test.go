@@ -488,7 +488,7 @@ func TestTokenModeReadTokenForAMissingOwnerReleasesNothingWider(t *testing.T) {
 }
 
 // A repository the installation does not list is not installed, and the installation's own list
-// is the whole of that answer now: a release names no repository (INFRA-2543), so the broker
+// is the whole of that answer now: a release names no repository, so the broker
 // refuses none and InstalledOn reads GET /installation/repositories under the owner's read
 // lease. The lease is cached between the two reads, so the command runs once.
 func TestTokenModeARepositoryOutsideTheInstallationsListIsNotInstalled(t *testing.T) {
@@ -517,7 +517,7 @@ func TestTokenModeARepositoryOutsideTheInstallationsListIsNotInstalled(t *testin
 // (listInstallation, forgetNarrowingRefusal). Served from the Manager's memory instead, an
 // operator who fixes what the broker refused, inside the five minutes a refusal is remembered
 // for, would be told at the repository's next preparation that the check failed, while the
-// bundle refreshes behind it kept that memory alive (INFRA-513).
+// bundle refreshes behind it kept that memory alive.
 func TestTheInstallationReadAsksPastARememberedNarrowingRefusal(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
@@ -551,7 +551,7 @@ func TestTheInstallationReadAsksPastARememberedNarrowingRefusal(t *testing.T) {
 // installation would record an issue's repository as one the App does not reach while the App is
 // installed on it, and would say so on the issue. So listInstallation tests ErrNotInstalled
 // alone; the clause that read a narrowing refusal the same way is gone with the narrowing itself
-// (INFRA-2543), and this row fails if it comes back.
+// and this row fails if it comes back.
 func TestTheInstallationReadOfARefusedNarrowingIsAnErrorAndNotNotInstalled(t *testing.T) {
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
@@ -980,8 +980,8 @@ func TestTokenModeInstalledOnReadsTheInstallationsRepositories(t *testing.T) {
 
 // The command sees the daemon's environment less the NATS seeds, with the two variables the
 // daemon sets replacing any it inherited. The daemon names an owner to the command and no
-// repository at all, since the owner's installation is the whole of a token's reach
-// (INFRA-2543). A command cut off by its context is transient.
+// repository at all, since the owner's installation is the whole of a token's reach.
+// A command cut off by its context is transient.
 func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	dir := t.TempDir()

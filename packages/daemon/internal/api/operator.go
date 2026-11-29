@@ -167,13 +167,13 @@ func (s *server) drawExperiments(tree string) func(ctx context.Context, tx pgx.T
 // turn (supervise.ErrSuspendHeld) is not a refusal, and answers 202 with the claim as it is,
 // still working. A resume starts the claim, and so does a deliver to a suspended claim, which
 // revives it for the task (supervise's deliverResuming): both are answered once that start is
-// under way (startedStatus, dispatch://INFRA-5649 R4), and a deliver to a claim that runs is
+// under way (startedStatus), and a deliver to a claim that runs is
 // answered there as before, since it writes no launch.
 //
 // Both reads of the claim are the machine's published view (supervise.Machine.View), never
 // Machine.Claim: a claim whose launch is running holds its machine's lock for as long as the
 // runtime waits on its pod, and a route that read through that lock would not even reach the
-// machine with the suspension that stops that start (dispatch://INFRA-714 R10). The view is what
+// machine with the suspension that stops that start. The view is what
 // the claim's latest decision left, which is what the answer reports.
 func (s *server) claimRequest(request string, event func(http.ResponseWriter, *http.Request, supervise.Claim) (supervise.Event, bool),
 	post func(http.ResponseWriter, *http.Request, *supervise.Machine, claim.Token, string, supervise.Event) (int, bool)) http.HandlerFunc {
@@ -270,12 +270,12 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // startUnderWay posts ev, a request that can start a claim that runs nothing — the operator's
 // resume and deliver (startedStatus), the controller's resume_agent (agentEventAction), a fresh
 // session's resume (freshSession), and the machine's own retry of a failed or retired claim
-// (machineRetry) — and reports once that start is under way rather than once it has ended
-// (dispatch://INFRA-5649 R4). A request that starts nothing, such as a deliver to a running
+// (machineRetry) — and reports once that start is under way rather than once it has ended.
+// A request that starts nothing, such as a deliver to a running
 // claim, writes no launch and reports what the machine answered. A start under Kubernetes waits minutes
 // on a pod, and a route that waited for all of it held its caller past the caller's own timeout:
 // the controller's fresh_session timed out 45 times of 138 calls on 2026-11-12, after 142 to 356 s
-// (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
+// (folded into).
 //
 // underWay is whether this decision wrote the claim launching and the store took that write
 // (supervise.Machine.HandleStart), with no error answered before the route answers: the
@@ -456,7 +456,7 @@ func forgettable(state supervise.ClaimState) bool {
 // or a start refused once the request had changed the claim.
 //
 // The claim answered is the machine's published view (supervise.Machine.View), never
-// Machine.Claim, which waits out a start still running (dispatch://INFRA-5649 R4).
+// Machine.Claim, which waits out a start still running.
 func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
 	m, ok := s.supervisor.Machine(token)

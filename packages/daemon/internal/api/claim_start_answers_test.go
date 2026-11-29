@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tests of dispatch://INFRA-5649: what the operator's and the controller's claim routes answer
+// The tests: what the operator's and the controller's claim routes answer
 // when the start they ask for waits for an admission slot (R1), when the start is refused after a
 // fresh session has left the claim's session behind (R2), when the caller is below the contract
 // that changed those answers (R3), and while the start a retry or a resume runs has not ended (R4).
@@ -764,7 +764,7 @@ func freshSessionCaseNamed(t *testing.T, name string) freshSessionCase {
 // wantStartAnswered holds the status of a fresh session that started the agent, or queued its
 // phase's start, at this door: the controller's fresh_session answers 200, as its route answers
 // every success (AnswerFreshSession), and the operator's retry route 202, the start under way or
-// queued (dispatch://INFRA-5649 R1, R4), so a regression at either door fails here.
+// queued, so a regression at either door fails here.
 func (d freshSessionDoor) wantStartAnswered(t *testing.T, recorder *httptest.ResponseRecorder) {
 	t.Helper()
 	want := http.StatusAccepted

@@ -214,7 +214,7 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	}
 }
 
-// A claim that owes a look and a retro serves them in turn (INFRA-5602's s12), and each report is
+// A claim that owes a look and a retro serves them in turn, and each report is
 // routed to its own handler. A task queued behind the running turn of the other kind takes the
 // running turn's delivery onto the claim as what it was left serving, and leaves that marker
 // standing until the queued task's own turn confirms it: the look's report is still the look's
@@ -273,8 +273,8 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 }
 
 // The task of the retro Legion runs after an issue's close names no phase, so no phase drops it,
-// and a todo that takes the issue into a new run ends that retro and stops no claim (INFRA-5602,
-// the review of #5630). So the send asks whether the retro the task names is still open
+// and a todo that takes the issue into a new run ends that retro and stops no claim
+// (the review of #5630). So the send asks whether the retro the task names is still open
 // (Deps.RetroAfterCloseHolds), of that task alone, and drops a task whose retro is not: no prompt
 // goes out, and the delivery is retired, in memory and in the store, leaving the claim free for
 // its next task. The task waits unsent in either of two windows: for the ready of a process that
@@ -395,7 +395,7 @@ func TestATaskGivenBeforeReadyWaitsForReady(t *testing.T) {
 // state: that task has reached nobody, so accepting over it would lose a task. The refusal is
 // ErrDeliveryPending, and it says so rather than naming the state.
 //
-// This test read StateWorking until dispatch://INFRA-714 — the state where the claim's own task
+// This test read StateWorking until a later change — the state where the claim's own task
 // has been taken by a turn — and so pinned the refusal this change ends
 // (TestANewerTaskTakesThePlaceOfOneATurnHasTaken, below). It reaches ready with a task queued and
 // unsent instead, which is the untaken state itself.
@@ -423,7 +423,7 @@ func TestASecondDeliveryWhileOneIsPendingIsRefused(t *testing.T) {
 // start, which the daemon queues while that turn runs — and it is sent at the next point a turn
 // may take it, not into the running one. Refusing it instead left three supervise rows of the
 // live daemon answered "a delivery is already pending" with nothing ever sent and the phase
-// waiting on a worker that had finished (dispatch://INFRA-1352, INFRA-1443, INFRA-1519).
+// waiting on a worker that had finished.
 func TestANewerTaskTakesThePlaceOfOneATurnHasTaken(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -619,8 +619,8 @@ func TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask(t
 // the daemon's only stream event of it is its end, and until this release a turn end in ready
 // matched no row at all (table.go's onTurnEnd), so the task the busy refusal left unread waited
 // for a turn start that had already happened. Three workers sat idle holding their phase task for
-// 35 to 75 minutes that way, and each completion from the blind turn was refused HANDOFF_NO_RUN
-// (dispatch://INFRA-1691, INFRA-1545, INFRA-722, A9). The end sends it now, and nothing goes into
+// 35 to 75 minutes that way, and each completion from the blind turn was refused HANDOFF_NO_RUN.
+// The end sends it now, and nothing goes into
 // the turn itself.
 //
 // The busy refusal no longer leaves such a claim ready: it records the claim working for the turn
@@ -933,7 +933,7 @@ func TestAReplayedTurnStartIsFencedOnItsDeliveryID(t *testing.T) {
 // promptRun). So the late start confirms the task, and the prompt's result — naming the id the
 // bound took back — retires it, and no prompt follows. Before, the late start was taken for a
 // foreign turn, the result was dropped at the fence, and the task was sent again when the turn
-// ended, to a worker that had just done it: the loop dispatch://INFRA-3276 measured.
+// ended, to a worker that had just done it: the loop a change measured.
 //
 // The prompt's own result is what corrects a start taken for it that was in fact another input's.
 // A result that says the prompt ran no turn takes the task back, charged nothing more than the
@@ -945,7 +945,7 @@ func TestAReplayedTurnStartIsFencedOnItsDeliveryID(t *testing.T) {
 // with no prompt after it; a late turn the prompt's result shows was foreign, after which the task
 // is sent again while the issue holds its phase; and the same turn once the issue has left the
 // phase, after which nothing is sent. The name speaks of the last two alone: it is the name the
-// acceptance check of dispatch://INFRA-3276 R4 (c-r4-tests) runs the test by, so it stays.
+// acceptance check (c-r4-tests) runs the test by, so it stays.
 func TestALateForeignTurnResendsTheTaskUnlessTheIssueLeftThePhase(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1025,7 +1025,7 @@ func TestALateForeignTurnResendsTheTaskUnlessTheIssueLeftThePhase(t *testing.T) 
 	}
 }
 
-// The loop dispatch://INFRA-3276 measured, in the order the daemon's log showed it: Oh My Pi
+// The loop a change measured, in the order the daemon's log showed it: Oh My Pi
 // acknowledges the task's prompt and spends some thirty seconds in its pre-turn work, the
 // daemon's five-second wait for the turn runs out and takes the task back under a new id, the
 // sweep's re-send is answered busy — Oh My Pi is preparing that very turn — and takes it back
@@ -1353,7 +1353,7 @@ func TestATurnThatStartsAfterTheSendsPromptRanNoTurnIsNotTheTasks(t *testing.T) 
 	}
 }
 
-// dispatch://INFRA-3135's case: a claim held a pending task whose late turn's result was dropped
+// The case: a claim held a pending task whose late turn's result was dropped
 // at the fence, so the task never settled, and its next task was refused "a delivery is already
 // pending" 160 times while every completion was refused HANDOFF_STALE_ASSIGNMENT. The late turn
 // now confirms the task it serves, so a newer task of the claim delivered while that turn runs
@@ -1454,7 +1454,7 @@ func TestABusyAnswerBeforeItsOwnAcknowledgementAddsNothing(t *testing.T) {
 }
 
 // A guard that this change keeps the bound a silent prompt has and adds none of its own (the
-// charge is dispatch://INFRA-2811's): a prompt Oh My Pi acknowledges that never starts a turn and
+// charge is): a prompt Oh My Pi acknowledges that never starts a turn and
 // never answers is still charged at each acknowledgement, and the task is still sent again at the
 // next sweep, so the claim walks its prompt budget to its retirement exactly as before the
 // outstanding prompts were kept. Those prompts go with the retired process (letGo). In the same

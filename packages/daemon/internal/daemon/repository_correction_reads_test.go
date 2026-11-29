@@ -1,6 +1,6 @@
 package daemon
 
-// A recorded issue Dispatch moves onto another repository. Since dispatch://INFRA-4401 the daemon
+// A recorded issue Dispatch moves onto another repository. The daemon
 // reads no repository mapping: every repository both role Apps are installed on records an issue,
 // read from GitHub at each preparation (prepareRead), and a recorded issue's record follows
 // Dispatch onto another repository by its own reads at that preparation (prepareRecorded,
@@ -189,7 +189,7 @@ func TestRepositoryCorrectionFollowsAnEventOntoARepositoryBothAppsAreInstalledOn
 // preparation carried on the fact, and the issue told once however many events read the same
 // resolution, and told that the change is applied at its next event or at the next boot. Nothing
 // of the refusal is kept, so the event after the App is installed reads GitHub again and applies
-// the change, with no restart. Before dispatch://INFRA-4401 a read of the repository mapping that
+// the change, with no restart. Before a later change a read of the repository mapping that
 // served such a repository applied a change waiting on it with no event; nothing reads a
 // repository no record names again now, so the next event is what applies it.
 func TestRepositoryCorrectionWaitsWhileARoleAppIsNotInstalledAndTheNextEventAppliesIt(t *testing.T) {

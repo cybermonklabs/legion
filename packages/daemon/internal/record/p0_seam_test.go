@@ -10,7 +10,7 @@ import (
 )
 
 // Issue.StartsNow and HoldersOf are the two functions the replay of cybermonklabs/legion#4771
-// calls in place of copies of its own (dispatch://INFRA-5636/comment/52b47ca7-ed69-48e0-8256-aeaed2957444):
+// calls in place of copies of its own:
 // whether an issue starts outside the admission cap, and the count of one project's slot holders as
 // the cap and the P0 bound count them. Their names and signatures are the seam, so this test holds
 // each through a value of its exact type, which stops compiling when either changes, and pins the
@@ -90,7 +90,7 @@ func TestStartsNowAndHoldersOfAreTheReplaysSeam(t *testing.T) {
 }
 
 // PriorityOf places an entry in the waiting line's band by the priority Dispatch resolves where
-// Dispatch sent one (C2 of dispatch://INFRA-5636), whatever its tree root's: a known resolved
+// Dispatch sent one, whatever its tree root's: a known resolved
 // priority beats the root's, and a known null under a P0 root bands as none. Where Dispatch sent
 // none, the issue's own priority places it, and with none of its own its tree root's does, which is
 // an older Dispatch's order alone (decision 3 of the plan): it never makes the issue start outside

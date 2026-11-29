@@ -27,8 +27,8 @@ import (
 // requests alone, by number, baseReadChunk to a query (climbBase, readBase), which every base of
 // an installation makes one at a time, paced and held by that installation's gate (queryGate).
 //
-// GitHub can answer `unknown` for far longer: INFRA-4391's record read `unknown` for over an hour
-// while GitHub answered CONFLICTING and DIRTY for the same head (dispatch://INFRA-4374 R4). So a
+// GitHub can answer `unknown` for far longer: the record read `unknown` for over an hour
+// while GitHub answered CONFLICTING and DIRTY for the same head. So a
 // climb whose fifth read still answers `unknown` is followed by more reads of the same head, each
 // after a wait twice the one before, from two of the ladder's waits up to mergeStateFollowWaits of
 // them - one, two, four and eight minutes, then ten minutes each - until GitHub answers a state,
@@ -53,9 +53,9 @@ import (
 //
 // mergeStateLadderReads and mergeStateLadderWait have two more users, the outbox's reads of one
 // pull request: the merge-queue read (merge_queue_removal.go's mergeQueueRead), which reads a pull
-// request GitHub reported leaving the merge queue (dispatch://INFRA-3274/spec R1), and the second
-// read of a head a first read found conflicting (conflict_confirm.go's conflictConfirm,
-// dispatch://INFRA-4374 R2), each as this ladder reads a merge state GitHub answers `unknown`
+// request GitHub reported leaving the merge queue, and the second
+// read of a head a first read found conflicting
+// (conflict_confirm.go's conflictConfirm), each as this ladder reads a merge state GitHub answers `unknown`
 // for. Each makes at most mergeStateLadderReads attempts, each with at most one read, and reads
 // again mergeStateLadderWait (mergeStateWait) later, or after GitHub's Retry-After when that is
 // longer. So a change to either number changes those reads too. mergeStateFollowWaits is the
@@ -72,8 +72,8 @@ const (
 // Config.ReadMergeState): a review round the fact leaves waiting on GitHub's answer for the head,
 // or ended by an approval the fact did not move on (a CI settlement, which moves no issue), and,
 // by the gate classify.MergeStateReadOwed, a fact that moves the head of an issue in
-// implementing through merging, which can turn the head conflicting with its base
-// (dispatch://INFRA-4374 R0). A push to a base asks for its pull requests' reads all at once
+// implementing through merging, which can turn the head conflicting with its base.
+// A push to a base asks for its pull requests' reads all at once
 // instead (queueBaseMergeStates). The daemon's start asks for it too, for each issue whose start
 // read GitHub answered `unknown` (readIssuesAtStart). It queues a ladder of reads for issue that
 // starts with a climb (queueMergeStateFollow, with no pull request to follow). It only records the
@@ -94,7 +94,7 @@ func (w *workflowRuntime) queueMergeState(issue string) {
 // read (conflict_confirm.go's conflictConfirm, which attach hands this): reads of its head that
 // follow GitHub's merge state as the reads after a climb that ended on `unknown` do (followBase),
 // the first of them after twice the ladder's wait, with no climb before them, since the second
-// read's attempts were that climb (dispatch://INFRA-4374 R4). Their CONFLICTING answer is applied
+// read's attempts were that climb. Their CONFLICTING answer is applied
 // as every read's is, so it records a first conflicting read of the head and the second read
 // starts again (R2).
 //
@@ -137,7 +137,7 @@ func (w *workflowRuntime) queueMergeStateFollow(issue string, follow *record.Pul
 // answered by a read made after it, which a ladder already past its last read would not be.
 // Dropping the request outright left the issue standing at whatever the running ladder's last
 // answer was, though the fact behind it - a check that concluded, a push, a review - is exactly
-// what changes GitHub's answer (dispatch://INFRA-714 R4).
+// what changes GitHub's answer.
 //
 // mergeStateRunning is that bookkeeping: an issue is in it while its ladder runs
 // (mergeStateRun). An issue a wake carries with no request standing in mergeStateQueued is skipped:
@@ -236,7 +236,7 @@ func (w *workflowRuntime) mergeStateEnds(ctx context.Context, issue string) bool
 // an `unknown` it answers the pull request the last `unknown` was read of, so the head goes to its
 // base's reads as after the last read, and they read it until GitHub answers it a state, as they
 // keep a pull request whose read fails owed (readBase): a failed read says nothing of the head, and
-// GitHub has already answered that it is still computing it (dispatch://INFRA-4374 R4). A read
+// GitHub has already answered that it is still computing it. A read
 // that fails before any `unknown` answers the pull request the record holds, on its own base,
 // when no base's reads hold the issue yet, so those reads read it until GitHub answers: a round
 // that waits quietly on the head has no event coming that would read it again. Where a base's
@@ -245,14 +245,14 @@ func (w *workflowRuntime) mergeStateEnds(ctx context.Context, issue string) bool
 // GitHub answered whose answer the record did not take (errUnapplied: the database failed the
 // write) ends the climb and answers that read's pull request, whatever GitHub answered, so its
 // base's reads read it again on its ladder: the record still holds what it held before, and
-// nothing else would read the head again until its next event (dispatch://INFRA-4374 R4).
+// nothing else would read the head again until its next event.
 //
 // The climb takes the issue out of its base's reads once: after its first read, when GitHub
 // answered and the record took the answer, or the record held no open pull request to read, and
 // only under the request the base held the issue under when the climb began (leaveBase). It does
 // not take it out when it is asked, or before that read: a first read that fails has nothing to
-// hand back, and an issue its base followed would then be read by nobody until its next event
-// (dispatch://INFRA-4374 R4). A request put in while the first read ran - a push to the base,
+// hand back, and an issue its base followed would then be read by nobody until its next event.
+// A request put in while the first read ran - a push to the base,
 // whose own read reads the head after that push, where the first read may have read it before -
 // stands.
 func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *record.PullRequest {
@@ -271,8 +271,8 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 			}
 			// A read that fails before any `unknown` hands the record's pull request to its base's
 			// reads when no base holds the issue yet: nothing else would read the head until its
-			// next event, and a round that waits quietly on it has none coming (dispatch://INFRA-4192
-			// review 6049029052). A base that already holds it reads it on its own ladder.
+			// next event, and a round that waits quietly on it has none coming.
+			// A base that already holds it reads it on its own ladder.
 			handed := unknown
 			if handed == nil && key == "" {
 				handed = pr
@@ -306,7 +306,7 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 // read GitHub answered `unknown` for, or a second read of a conflict that read no answer - to the
 // reads of the base it is on (queueBaseRead, as a follow): those reads read its head again on the
 // follow's waits, in one query with every other pull request of that base GitHub still answers
-// `unknown` for, until GitHub answers a state (dispatch://INFRA-4374 R4). It reads no record of
+// `unknown` for, until GitHub answers a state. It reads no record of
 // its own, since the read before it has just read one: a failed read here would leave the head
 // unread until its next event, where the base's reads keep an issue whose record read fails owed
 // and read it at its next turn (readBase). Their first read of the issue checks the record, and

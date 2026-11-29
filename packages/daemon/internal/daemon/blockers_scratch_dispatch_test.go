@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// INFRA-225's proof that the daemon itself, and not only its handlers under a unit test, passes a
+// The proof that the daemon itself, and not only its handlers under a unit test, passes a
 // blocked issue over: the real Dispatch server with its events on, a real Postgres, a real NATS,
 // and a real daemon process-in-process reading Dispatch's events off that bus. Everything the
 // test does to Dispatch it does through Dispatch's own API — the issues, their `blocked_by`
@@ -84,7 +84,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	cfg.Project = "B" + randomSuffix(t)[:9]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.PostgresDSN = blockersDatabase(t)
-	// The cap counts the issues the daemon has started, not the trees (dispatch://INFRA-980), and
+	// The cap counts the issues the daemon has started, not the trees, and
 	// this run puts ten issues of one project through the workflow, a tree's children among them.
 	// It is set above every count this run reaches so that no step here is ever the cap's doing:
 	// the slot the blocked root of step 1 does not take stands free because its link holds it,
@@ -135,7 +135,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// behind the events after it (intake's consumeMessage), so the two roots nothing blocks being
 	// in their slots says nothing about whether Legion has taken in the blocked root's todo yet.
 	// In CI run 41511158832 it had not, and the state judged here held both of them admitted and
-	// no record of the blocked root at all (INFRA-1022).
+	// no record of the blocked root at all.
 	//
 	// The wait weakens no judgement below: admission records every root whose todo it has taken
 	// in, the ones it starts under `active` and the ones it passes over under `waiting`
@@ -811,8 +811,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// root set back to todo while its tree's cleanup is still running waits for that cleanup, and is
 	// promoted at the next fact or controller tick after it, of which this test has neither. A tree
 	// whose retro after a close is still open reserves no cleanup at its linger's end, so its
-	// lifecycle stays open and a todo waits for nothing (an open retro holds no other issue,
-	// dispatch://INFRA-5602/comment/cb340baf-4cb2-4c11-8ae2-801e623daa5e): the issues this tree
+	// lifecycle stays open and a todo waits for nothing
+	// (an open retro holds no other issue): the issues this tree
 	// closed hold such retros, which nothing in this test reports, so the tree's end is its cleanup
 	// confirmed, or no cleanup started while one of them is open.
 	var cleaned bool

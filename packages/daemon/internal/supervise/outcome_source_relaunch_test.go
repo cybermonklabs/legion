@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// R4 of dispatch://INFRA-3136 says that one policy decides whether a claim's failure charges a
+// R4 says that one policy decides whether a claim's failure charges a
 // budget (Charges): every charge site asks it, and no charge site decides anything itself. A
 // site that charges a failure does so through a charge function, which asks the policy. A direct
 // call of the machine's launch beside that call, a launch that no charge preceded (launchAfter
@@ -21,7 +21,7 @@ import (
 // function, its closures included, it names every direct call of launch. Delete it when a
 // relaunch after a failure can be had only from a charge function.
 //
-// The check c-one-charge-policy of dispatch://INFRA-3136's verification.md asks for a test that
+// The check c-one-charge-policy.md asks for a test that
 // "reads the package's own source and fails when a charge site decides for itself".
 func TestAFailureSiteRelaunchesOnlyThroughTheChargeFunctions(t *testing.T) {
 	src := checkOutcomeSources(t)[supervisePath]

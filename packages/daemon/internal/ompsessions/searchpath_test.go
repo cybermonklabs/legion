@@ -337,7 +337,7 @@ type poolTarget struct {
 // The pool listens on a unix socket alone, in a directory of the test's own (testtmp.Dir) that
 // docker mounts into the container, and on no TCP port. A port is the machine's: one the test
 // probed and released for PgBouncer to bind by number was taken by another process in between on
-// a shared box (dispatch://INFRA-3904), and a port Docker picks comes from its own record, which
+// a shared box, and a port Docker picks comes from its own record, which
 // picked one already held (docs/testing.md, on the host side of a port Docker publishes). The
 // socket's directory is the test's alone, mode 0700, so no other user's process can bind there
 // before PgBouncer does, and PgBouncer runs as the test's own user (poolUser) so that it can, and so

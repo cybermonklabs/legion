@@ -345,7 +345,7 @@ func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// R9 of dispatch://INFRA-2746, the tick's half. A started issue blocked by a Dispatch link gives
+// R9, the tick's half. A started issue blocked by a Dispatch link gives
 // its slot back for the wait, and its quiet phase worker is judged against
 // workflow.WaitSilenceBound in place of `worker_silence_minutes` (workflow.SilenceBound), as the
 // silence handler judges it: the tick's silent list leaves it out while its quiet is under a day
@@ -404,7 +404,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 	}
 }
 
-// R9 of dispatch://INFRA-2746, the end of the wait. A started issue blocked by a Dispatch link
+// R9, the end of the wait. A started issue blocked by a Dispatch link
 // gives its slot back, and the silence fact of its quiet worker writes nothing while it waits,
 // leaving the fact unspent. The blocker's event to done is the admission pass that gives the
 // issue its slot back and clears the mark, and the first application of the same fact after it

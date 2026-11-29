@@ -204,8 +204,8 @@ func readProcess(proc string, pid int, buf []byte) (*Process, error) {
 // memory. Every other process answers p with the error that counts it unread, ENOENT among them:
 // on Linux the exited leader of a process whose other threads run answers ENOENT on its exe, its
 // memory map cleared, while those threads hold all of the process's memory, and a scan that took
-// that ENOENT for the process's end dropped a live process with nothing logged (INFRA-3531 plan
-// version 31). The guard never ends a process it counts unread, and its stopped line names it.
+// that ENOENT for the process's end dropped a live process with nothing logged.
+// The guard never ends a process it counts unread, and its stopped line names it.
 func unreadOrEnded(dir string, p *Process, what string, err error) (*Process, error) {
 	if endedSince(dir, p.StartTime) {
 		if errors.Is(err, fs.ErrNotExist) {

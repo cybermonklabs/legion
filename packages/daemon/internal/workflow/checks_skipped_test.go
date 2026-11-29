@@ -19,7 +19,7 @@ import (
 )
 
 // skippedSaid is the sentence each text the roles read of a head's CI says once where it names a
-// check skipped (dispatch://INFRA-4135 R1), spelled out here so a change to it fails these tests.
+// check skipped, spelled out here so a change to it fails these tests.
 const skippedSaid = "a skipped check ran nothing on this head"
 
 // skippedRun is a check run as intake's decoder reads it from a settlement whose skipped group
@@ -38,8 +38,8 @@ func wordedRun(name string, id int64, word string) record.AttemptRun {
 
 // The suites a pull request holds back for the merge queue skip on its head, and the CI message
 // names each of them skipped, by the word GitHub gave it, beside the checks that ran, each by its
-// own word, and says once, after the checks, that a skipped check ran nothing on this head
-// (dispatch://INFRA-4135 R1). The seven are the ones GitHub concluded skipped at
+// own word, and says once, after the checks, that a skipped check ran nothing on this head.
+// The seven are the ones GitHub concluded skipped at
 // cybermonklabs/legion#3981's head fb63391ff0d3 (`gh api --paginate
 // "repos/cybermonklabs/legion/commits/fb63391ff0d3/check-runs?filter=latest&per_page=100"`),
 // beside build and lint, which GitHub concluded success, and advice, which it concluded neutral.
@@ -141,7 +141,7 @@ func TestASettlementWithNoSkippedGroupOrConclusionWordTellsTodaysLine(t *testing
 
 // The listener as it stands before it carries a word sends the skipped group and no word: the CI
 // message names the check the group names skipped and every other one by its group, and says once
-// that a skipped check ran nothing on this head (dispatch://INFRA-4135 R1, a listener that sends
+// that a skipped check ran nothing on this head (a listener that sends
 // no conclusion word).
 func TestASettlementWithASkippedGroupAndNoWordNamesThoseSkipped(t *testing.T) {
 	t.Parallel()
@@ -188,7 +188,7 @@ func outcomeOf(t *testing.T, pool *pgxpool.Pool) settledOutcome {
 
 // A settlement whose only checks that did not pass are skipped leaves what the same settlement
 // with those runs succeeded leaves, in every phase TestASettlementMovesNothingAndTellsTheThreeRoles
-// covers: a skipped run decides as a succeeded one (dispatch://INFRA-4135 R2), and only the CI
+// covers: a skipped run decides as a succeeded one, and only the CI
 // message, which names the skipped checks skipped, differs. After either the issue is in the
 // phase it was in, the implementer's pass and every outbox row but the role messages - the
 // notices, the supervise rows, the Dispatch statuses - are the same, and the same roles are told.
@@ -311,8 +311,8 @@ func lanesSkipped(id int64) []record.AttemptRun {
 // Every review of a pull request in cybermonklabs/legion starts a Large PR lanes run, and on every
 // review but a trusted approval of a large pull request its three jobs skip: at a head's first
 // review each is a check name new to the head, and at each later review, and each reply to a
-// review thread, a newer run of the same name, so the head settles again (dispatch://INFRA-6293
-// R6). Every title or body edit runs pr-title again (.github/workflows/pr-title.yaml) and skips
+// review thread, a newer run of the same name, so the head settles again.
+// Every title or body edit runs pr-title again (.github/workflows/pr-title.yaml) and skips
 // the Large PR label job, so the head settles again with a newer pr-title run that stays success
 // beside the label job's skipped run. A settlement of the head whose only change since the one
 // standing is such skipped runs, beside newer runs of checks that keep the word success, tells no
@@ -511,7 +511,7 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 // The notice of a head GitHub will not merge names each check run GitHub reported on the head by
 // the word GitHub gave it, a skipped one skipped, and says once, after the commit statuses, that a
 // skipped check ran nothing on this head: a required check GitHub skipped there never ran, and
-// the architect reading the notice must not take it for a pass (dispatch://INFRA-4135 R1). The
+// the architect reading the notice must not take it for a pass. The
 // head is `behind`, a state the round does not end on.
 func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	t.Parallel()
@@ -535,7 +535,7 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 
 // A released worker woken by a settlement whose only checks that did not pass are skipped is told
 // they were skipped, each name quoted, in name order, and that a skipped check ran nothing on this
-// head, and never that the head passed every check (dispatch://INFRA-4135 R1). A run is skipped by
+// head, and never that the head passed every check. A run is skipped by
 // its conclusion or by GitHub's word: the listener as it stands sends a skipped group and no word,
 // which gives runs with the skipped conclusion and no word, and a settlement whose skipped group
 // the decoder could not read gives runs with the word skipped and no skipped conclusion; the CI

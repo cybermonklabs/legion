@@ -312,7 +312,7 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	}
 }
 
-// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the merge forward
+// A head that conflicts with its base moves no issue: the merge forward
 // keeps the phase, so the step the issue stands in neither ends nor starts again, and its run goes
 // on through the merge.
 func TestAConflictEndsNoStep(t *testing.T) {

@@ -14,7 +14,6 @@ import (
 
 // A settlement of the wake rig's head (LEGION-208 implementing, its pull request #42 at head1, its
 // implementer released), weighed against the one standing before it, in every row of three things
-// (dispatch://INFRA-6293 R6):
 //
 //   - the word the settlement standing before gives unit: success, failure, cancelled, skipped, or
 //     none, unit being a name new to the head;

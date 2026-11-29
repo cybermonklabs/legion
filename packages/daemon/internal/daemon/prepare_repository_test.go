@@ -101,7 +101,7 @@ func TestARecordedIssuesEventIsPreparedFromItsRecord(t *testing.T) {
 // repository Dispatch resolves the issue to (workflow.Engine.ApplyRepositoryChange), and the
 // engine resolves it inside the fact's own transaction, which performs no I/O, so the read is
 // made here. The repository state kept a read of zeta/tools at main, and GitHub answers trunk
-// now: the event carries trunk, never the kept read (dispatch://INFRA-3136's rule that a
+// now: the event carries trunk, never the kept read (the rule that a
 // correction never writes from a kept read). Dispatch is still not read.
 func TestARecordedIssuesEventOnAnotherRepositoryCarriesGitHubsReadOfIt(t *testing.T) {
 	t.Parallel()

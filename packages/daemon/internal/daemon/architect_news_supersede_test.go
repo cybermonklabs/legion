@@ -17,8 +17,8 @@ import (
 )
 
 // The cases here are where a newer entry's start reaches a tree's root architect that holds a task
-// carrying news of the approved design that no turn has taken (dispatch://INFRA-175 meeting
-// dispatch://INFRA-2614), run through the daemon's own parts on PostgreSQL (newsPathRig). The root
+// carrying news of the approved design that no turn has taken (meeting)
+// run through the daemon's own parts on PostgreSQL (newsPathRig). The root
 // stands at admitted with its spec gate open at version 5, and its architect's row of the design
 // took version 4, so the architect is owed the summary of version 5. The held task is one of two:
 //
@@ -157,7 +157,7 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 }
 
 // A root's architect holds a phases row of the entries it is handed, as a phase worker does
-// (dispatch://INFRA-2614), and its claim records the entry it was given. So the reconcile queues
+// and its claim records the entry it was given. So the reconcile queues
 // the news-only start of its summary, and that start reaches its claim, on the one rule every role's
 // news is held to (newsClaimTakes): the claim was given the entry its row names. An architect level
 // with its row is told its summary by the news-only start now. An architect behind its row is owed

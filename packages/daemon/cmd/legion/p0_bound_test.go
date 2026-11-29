@@ -79,7 +79,7 @@ func p0BoundChanges(t *testing.T, st *store.Store) int {
 	return n
 }
 
-// The operator's half of C3 of dispatch://INFRA-5636: `legion project set-p0-bound` sets the bound
+// The operator's half of C3: `legion project set-p0-bound` sets the bound
 // to a number or to none while the daemon runs and prints the bound in force, legion.yaml's and the
 // live one; `legion state` prints the same bound beside the number of P0 holders, the slots in use
 // and the cap (C4); `clear-p0-bound` returns to legion.yaml's. A set that names both a number and

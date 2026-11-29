@@ -135,7 +135,7 @@ func effectsInto(to phase.Phase) []EffectKind {
 // each writes the status of the phase it enters, so a move back into planning writes in_progress,
 // the status an issue shows while Legion works it, rather than leaving Dispatch showing the phase
 // the issue left. No phase of a line waits for a merge somebody else makes, so no pair is carried
-// by a row above instead (dispatch://INFRA-714).
+// by a row above instead.
 func backwardRows(line []phase.Phase) []Row {
 	rows := make([]Row, 0, len(line)*(len(line)-1)/2)
 	for at, from := range line {
@@ -167,7 +167,7 @@ var phaseStatus = map[phase.Phase]string{
 	// The root keeps the status of the phase it waits in.
 	phase.AwaitingPerson: "",
 	// A parent waiting on its open children shows in_progress, as a child first shows that Legion
-	// works it: it holds no slot, but its work is under way, not stopped (dispatch://INFRA-3320 R11).
+	// works it: it holds no slot, but its work is under way, not stopped.
 	phase.AwaitingChildren: "in_progress",
 	phase.Planning:         "in_progress",
 	phase.Implementing:     "in_progress",

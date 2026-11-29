@@ -1,15 +1,15 @@
 //go:build e2e
 
-// The live proof's driver for INFRA-252: a labelled root still queued in admission, which a person
+// The live proof's driver: a labelled root still queued in admission, which a person
 // then makes a child of a live tree, joins that tree and runs there, rather than running as a tree
 // of its own. Its first phase waits for a slot of its own, as every issue the daemon starts does
-// (INFRA-980), and its own architect starts with that phase, as every child's does (INFRA-3915).
+// and its own architect starts with that phase, as every child's does.
 // The live tree's root holds no slot while a Dispatch child of it is open and takes one again once
-// none is (dispatch://INFRA-3320 R9, R11, R12), so the child admission's sweep adopts runs on the
+// none is, so the child admission's sweep adopts runs on the
 // slot its joining frees, and each child a release adopts waits in the line for a slot of its own.
 // Admission's sweep adopts it once its recorded parent is in the live tree
 // (admit's adoptQueuedRoots); an architect's release_children adopts it from the Dispatch chain it
-// reads, from todo, from backlog, and from the state INFRA-214 reached, before it answers
+// reads, from todo, from backlog, and from the state ALPHA-214 reached, before it answers
 // (api's adoptReleasedChildren); a todo root under an unreleased child of a live tree waits in no
 // line (record.Waiting reads its Ancestry, the Dispatch chain above it), past a root of its own
 // parked on that chain too, a todo child of that root waits with it, is refused by name when
@@ -81,10 +81,10 @@ import (
 
 const (
 	// childAdoptionCap is the admission cap. It counts every issue the daemon has started, a
-	// child's first phase among them (INFRA-980), so a child that joins the live tree takes a slot
+	// child's first phase among them, so a child that joins the live tree takes a slot
 	// of its own as a queued root does, and waits in the line while none is free. The live tree
 	// holds one slot and two other trees the others, so each queued root waits in the line. The
-	// live tree gives its slot back while a child of it is open (dispatch://INFRA-3320 R9, R11), so
+	// live tree gives its slot back while a child of it is open, so
 	// step 1's child takes that slot as it joins; step 2 frees the third tree's slot for its child;
 	// each child after takes the slot of the one before it, which T's architect moves to backlog in
 	// its step; step 4 moves step 1's child to backlog last, and T, with no child of it open, comes
@@ -92,7 +92,7 @@ const (
 	// slots free for the children they start.
 	childAdoptionCap = 3
 	// childAdoptionLinger is how long a tree that left the workflow lingers: long enough for step
-	// 4 to release a root inside its linger, as INFRA-214's release came, and short enough for the
+	// 4 to release a root inside its linger, as ALPHA-214's release came, and short enough for the
 	// step to wait the linger out.
 	childAdoptionLinger = 8 * time.Second
 	// childAdoptionOutboxPoll is the margin past a row's due time a step allows the outbox lane
@@ -110,7 +110,7 @@ type childAdoptionLive struct {
 	built *built
 	// tree is the live tree's root, T, whose design gate is approved, so a todo child that joins
 	// it starts planning once it has a slot; T holds a slot while no child of it is open and none
-	// while one is (dispatch://INFRA-3320 R9, R11). filler, X, is a second tree holding a slot
+	// while one is. filler, X, is a second tree holding a slot
 	// until step 5 parks it, and spare, Y, a third holding the last slot until step 2 parks it.
 	tree, filler, spare string
 	// architect is T's architect session, registered once over the daemon's own routes.
@@ -128,7 +128,7 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("queued-root-leaves-the-line", r.queuedRootLeavesTheLine)
 	r.step("release-adopts-from-todo", r.releaseAdoptsFromTodo)
 	r.step("release-adopts-from-backlog", r.releaseAdoptsFromBacklog)
-	r.step("release-adopts-infra-214-state", r.releaseAdoptsInfra214State)
+	r.step("release-adopts-alpha-214-state", r.releaseAdoptsInfra214State)
 	r.step("held-under-an-unreleased-child", r.heldUnderAnUnreleasedChild)
 	r.step("child-of-an-ancestry-held-root-waits-with-it", r.childOfAnAncestryHeldRootWaitsWithIt)
 	r.step("ancestry-held-past-a-parked-root-on-its-chain", r.ancestryHeldPastAParkedRootOnItsChain)
@@ -562,7 +562,7 @@ func (r *childAdoptionLive) key(n int) string { return fmt.Sprintf("%s-%d", r.cf
 // Step 1 (AC1). C, a labelled todo root with no parent, queues in admission while every slot is
 // held. A person makes it a child of T, and Dispatch's event says so: C joins T, and T's architect
 // is told. T, in planning, now has an open child, so it moves to awaiting_children and gives its
-// slot back (dispatch://INFRA-3320 R9, R11): C takes that slot, while X and Y keep theirs, and
+// slot back: C takes that slot, while X and Y keep theirs, and
 // plans under T's open gate with its own architect, which its first phase start starts in T, and
 // keeps running there.
 func (r *childAdoptionLive) queuedRootLeavesTheLine() {
@@ -582,7 +582,7 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	held := r.waitFor(r.tree+" in awaiting_children holding no slot", r.tree, func(got api.Issue) bool {
 		return got.Phase == phase.AwaitingChildren && got.Slot == nil
 	})
-	r.note("read back: %s, with %s an open child of it, is in %s and holds no slot (dispatch://INFRA-3320 R9, R11)", r.tree, c, held.Phase)
+	r.note("read back: %s, with %s an open child of it, is in %s and holds no slot (dispatch://ALPHA-3320 R9, R11)", r.tree, c, held.Phase)
 	got := r.runsInTree(c)
 	state := r.state()
 	if active, want := slices.Sorted(slices.Values(state.Admission.Active)), slices.Sorted(slices.Values([]string{c, r.filler, r.spare})); !slices.Equal(active, want) {
@@ -696,14 +696,14 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	r.inTree(f, r.tree)
 }
 
-// Step 4 (AC3). E reaches INFRA-214's state: a labelled todo root, moved to backlog (which lingers
+// Step 4 (AC3). E reaches ALPHA-214's state: a labelled todo root, moved to backlog (which lingers
 // it), its label taken off and moved back to todo, so admission readmits nothing. Dispatch shows it
 // under T with no event of that. T's architect releases it inside its linger: E is in T, waiting in
 // the line for a slot of its own until T's architect moves F, step 3's child, to backlog, and then
 // planning on F's slot; once its old linger's deadline passes, the linger's close stops none of it.
 // T's architect then moves E to backlog, and then C, step 1's child, so no child of T holds a slot
 // when step 5 begins: with no child of it open, T comes back to planning on a slot
-// (dispatch://INFRA-3320 R12), and T and X hold the only slots.
+// and T and X hold the only slots.
 func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	t := r.t
 	e := r.key(6)
@@ -724,9 +724,9 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	r.note("drove %s's label off, then %s back to todo with no label: two issue.updated envelopes", e, e)
 	r.waitFor(e+" todo without the label", e, func(got api.Issue) bool { return got.Status == "todo" })
 	if got := r.issue(e); got.Phase != phase.Done || r.waiting(e) {
-		t.Fatalf("%s is in %s (waiting %v) after its unlabelled todo, want done and out of the line, as INFRA-214 stood", e, got.Phase, r.waiting(e))
+		t.Fatalf("%s is in %s (waiting %v) after its unlabelled todo, want done and out of the line, as ALPHA-214 stood", e, got.Phase, r.waiting(e))
 	}
-	r.note("read back: %s is todo, phase done, not in admission.waiting — INFRA-214's state", e)
+	r.note("read back: %s is todo, phase done, not in admission.waiting — ALPHA-214's state", e)
 	r.board.place(e, "todo", r.tree, false)
 	r.note("the Dispatch stand-in shows %s todo under %s; no envelope of the re-parent is published", e, r.tree)
 	mark := r.outboxMark()
@@ -772,7 +772,7 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	back := r.waitFor(r.tree+" back in planning on a slot, with no child of it open", r.tree, func(got api.Issue) bool {
 		return got.Phase == phase.Planning && got.Slot != nil
 	})
-	r.note("read back: with no child of it open, %s is back in %s on admission slot %d (dispatch://INFRA-3320 R12)", r.tree, back.Phase, back.Slot.Index)
+	r.note("read back: with no child of it open, %s is back in %s on admission slot %d (dispatch://ALPHA-3320 R12)", r.tree, back.Phase, back.Slot.Index)
 }
 
 // Step 5 (D2). P is a child of T on Dispatch alone, in backlog, never released and never recorded.

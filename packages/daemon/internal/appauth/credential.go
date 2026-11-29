@@ -29,7 +29,7 @@ var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App i
 // one lease of the role's App, rendered as gh's hosts.yml and config.yml and named for the App and
 // its expiry so a log can say whose token it wrote. A directory is an owner account and nothing
 // smaller, because a lease is: every token this package mints reaches every repository its
-// installation holds and names no repository at all (INFRA-2543), so the installation is the
+// installation holds and names no repository at all, so the installation is the
 // whole of what a role reaches and the bundle holds one directory per owner the role's App is
 // installed on.
 //
@@ -40,8 +40,8 @@ var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App i
 // when it installed the App, the daemon asks GitHub to narrow it no further, and there is
 // therefore nothing narrower for a bundle to hold. So a role pushes to, opens a pull request in
 // and reviews a pull request of every repository its App reaches, whichever owner's it is, and
-// which repository its own issue names decides the bundle's default directory and nothing else
-// (INFRA-2543 R2). A reading lease in another owner's directory, which this bundle held until
+// which repository its own issue names decides the bundle's default directory and nothing else.
+// A reading lease in another owner's directory, which this bundle held until
 // that ruling, refused a role the work its App is installed for.
 //
 // The one directory whose lease is minted on another account is the one a configured rename puts
@@ -69,7 +69,7 @@ var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App i
 // bundle whose read began after the change, under the App's JWT the next one, and one that
 // removes it stops minting there. A read that fails fails the bundle, naming the App: a bundle
 // built from a set the daemon could not read would narrow or widen a role's reach silently, and
-// failing closed is this rule's whole point (dispatch://INFRA-3136). What it read is recorded in
+// failing closed is this rule's whole point. What it read is recorded in
 // installed for the drift check to compare a pod against (Installed, GitHubDirs), which may call
 // no GitHub of its own.
 //
@@ -133,8 +133,8 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 // made 120 of those reads a minute where 40 answer every bundle it needs, and a pod's launch
 // made six serial round trips to GitHub before its first role could start.
 //
-// It is a memo of one walk and no cache: every walk reads GitHub for what its bundles hold, as
-// INFRA-2543 R2 asks, and what stops is one walk asking the same question four times. A build
+// It is a memo of one walk and no cache: every walk reads GitHub for what its bundles hold
+// and what stops is one walk asking the same question four times. A build
 // that fails is not kept either, so the walk's next role of that App asks again and fails
 // naming its own role, exactly as it did when every role built its own.
 //
@@ -241,7 +241,7 @@ func installedLayout(ctx context.Context, installations OwnerInstallations, appR
 // no bundle holds the directory, so no pod projects it, while the comparison names it at every
 // sweep (sandbox's movedGhDirs), an update round asks every worker in the pod to do the steps of
 // its update message (supervise.UpdateTask), the pod is replaced, and its new bundle lacks the
-// directory again — for ever (INFRA-513).
+// directory again — for ever.
 //
 // It is sticky, not timed: a directory stays recorded left out until a mint of it answers, which
 // clears it, and the comparison then names it once and the pod is replaced once, which is right.
@@ -253,7 +253,7 @@ func installedLayout(ctx context.Context, installations OwnerInstallations, appR
 // App alone: were the implement App's record read for it too, a controller launched before an
 // owner was served would never be found to lack that owner's directory, its gh would hold no
 // token for an owner the review App reaches, and in a project with no live issue pod nothing
-// would mint for the implement App to clear the record (INFRA-513).
+// would mint for the implement App to clear the record.
 //
 // A nil record holds nothing and names nothing left out: the API's controller route builds a
 // bundle of its own per request (internal/api's controllerGitHubCredential), and no pod's
@@ -462,7 +462,7 @@ func (i *Installed) shared(roles []AppRole, proofs bool) ([]string, bool) {
 // directory ghconfig refuses a name for, which is what GitHubCredential fails on. An App the
 // boot's proof of its key has read (Installed.RecordProof) is still the first: that read is no
 // bundle's, and before any mint of the App nothing says which of its owners a bundle leaves out,
-// so a set built from it would name an owner whose mint GitHub refuses (INFRA-513) and read every
+// so a set built from it would name an owner whose mint GitHub refuses and read every
 // pod as lacking that owner's directory, sending an issue pod an update round and replacing the
 // controller's pod at its relaunch. Any other owner ghconfig refuses a name for is in no bundle
 // and so in no answer here (bundleDirs).
@@ -515,7 +515,7 @@ type bundleDir struct {
 // and whether it is that installation's reading lease — a controller's bundle, which holds
 // nothing else — or the App's own, which every directory of a role's bundle holds. Either is
 // minted on one account's installation and reaches every repository that installation holds
-// (INFRA-2543), which is why a directory names an owner and never a repository: there is no
+// which is why a directory names an owner and never a repository: there is no
 // narrower lease for a narrower directory to hold.
 type dirLease struct {
 	read  bool
@@ -568,7 +568,7 @@ func (l bundleLayout) mintOwner(name string) string {
 //
 // It takes two inputs rather than one. installed is the owner accounts the role's App is
 // installed on, which decides the directories: a lease reaches every repository its
-// installation holds and names no repository at all (INFRA-2543), so the installation is the
+// installation holds and names no repository at all, so the installation is the
 // whole of a role's reach and there is nothing smaller for a directory to stand for. served is
 // whether both role Apps answered installed on a repository, as the daemon's repository state
 // holds GitHub's answers (internal/daemon's repositories.servesRepository), which the rename rule
@@ -770,7 +770,7 @@ func leaveOutReason(err error) string {
 // A mint whose failure is GitHub's definitive answer about that owner's installation
 // (leaveOutReason) costs the one scope it was for, every directory holding that lease: those are
 // left out, and every other directory is minted and served, where failing would cost the role
-// every owner and the launch for one account's installation (INFRA-513); leaving it out narrows
+// every owner and the launch for one account's installation; leaving it out narrows
 // what a role reaches and never widens it, and the record of it clears at the next mint that
 // answers (LeftOut). Every other failure fails the bundle, naming the role, the App and the owner
 // the lease would have been minted on, and never the token: GitHub's trouble and a rate limit are

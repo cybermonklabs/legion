@@ -51,7 +51,7 @@ func slottedKeys(t *testing.T, pool *pgxpool.Pool) []string {
 }
 
 // A paused project's admission passes promote nothing and send no role the work of its entry
-// (decision 11 of dispatch://INFRA-3759): the tick's pass, the entry sweep and a live fact's pass
+// the tick's pass, the entry sweep and a live fact's pass
 // each return at their top while an open pause names the project, so a root waiting in todo with
 // a slot free keeps waiting, and a worker behind the entry its phases row names is sent nothing.
 // The tick still wakes the controller. Once the pause ends, the same tick promotes the root and
@@ -92,8 +92,8 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	assertConverged(t, pool, behind)
 }
 
-// The resume's one admission pass is a fact of its own (intake.ProjectResumed, decision 22 of
-// dispatch://INFRA-3759): the pass rule (Admission.Apply) runs the pass on it whatever it wrote,
+// The resume's one admission pass is a fact of its own
+// (intake.ProjectResumed): the pass rule (Admission.Apply) runs the pass on it whatever it wrote,
 // so the root the pause kept waiting takes the free slot at once. It is no controller tick: the
 // controller is registered, and no tick notice is queued.
 func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
@@ -127,8 +127,8 @@ func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
 	}
 }
 
-// The architect-stalled arms count no time a pause held the project (decision 14 and departure 2
-// of dispatch://INFRA-3759, which restart the stuck clocks at the resume): while the pause stood,
+// The architect-stalled arms count no time a pause held the project
+// (which restart the stuck clocks at the resume): while the pause stood,
 // the project's architects were stopped and every start and task the daemon would send them was
 // held, so each arm whose bound is a stretch of time counts it from no earlier than the end of the
 // project's latest pause. Four roots stand from a minute before a pause of two hours, and each
@@ -490,7 +490,7 @@ func TestTheGateArmTellsOfAnEntryNoTurnOfTheArchitectConfirmed(t *testing.T) {
 	assertArchitectWakes(t, pool, root, want, why)
 }
 
-// A paused project owes no entry work (decision 11 of dispatch://INFRA-3759): the pass promotes
+// A paused project owes no entry work: the pass promotes
 // nothing while the pause stands (promoteHolds), so a fact the entry sweep's gate let through
 // would do nothing, and the gate would let one through a minute for as long as the pause lasts.
 // The gate opens for the same owed root once the pause has ended, which the resume's own pass
@@ -517,7 +517,7 @@ func TestTheEntrySweepsGateOwesNothingWhileTheProjectIsPaused(t *testing.T) {
 }
 
 // The stalled-tree notice counts no time a pause held the project, as the architect-stalled arms
-// count none (stallFloor, decision 14 of dispatch://INFRA-3759): a pause stops every role of a
+// count none (stallFloor): a pause stops every role of a
 // tree, so a tree quiet only because the pause held it is no tree that has stopped. A tree quiet
 // past the bound, whose quiet stretch a pause covered, is told nothing at the first pass after
 // the resume; it is told once the bound has passed again since the pause ended, and the notice

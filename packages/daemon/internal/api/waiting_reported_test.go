@@ -43,7 +43,7 @@ const (
 var waitNow = time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 
 // waitRepositories resolves the one repository these records name. A repository it does not hold
-// answers as the daemon's own does since INFRA-2543: GitHub has not been read for it yet, which
+// answers as the daemon's own does: GitHub has not been read for it yet, which
 // records no refusal note.
 type waitRepositories struct{}
 
@@ -147,7 +147,7 @@ type waitingIssue struct {
 // (GET /legion/v1/state): the two started issues that wait stand in `admission.waiting` and in
 // `admission.blocked`, each with the keys it waits on, and in neither case in `admission.active`,
 // because an issue the daemon started and that waits on another issue holds none of the cap's
-// rows (INFRA-3036). Nor does either stand in `admission.held`, which names no issue the line
+// rows. Nor does either stand in `admission.held`, which names no issue the line
 // names (record.HeldList), and each one's `why` reads `waiting`, the state of a member of the
 // line, and not a held word's sentence. What a reader of `legion state` is told of them is the
 // other half, under this name in packages/daemon/cmd/legion: the plain line an operator reads.
@@ -192,8 +192,8 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		// link: a child the workflow holds is out of the line altogether. The root was started in
 		// implementing, a phase that keeps a slot, holding the row it was started with
 		// (record.KeepsSlot), and the held child is an open Dispatch child of it, so the admission
-		// pass stops that phase and the root waits in awaiting_children, holding no row
-		// (dispatch://INFRA-3320 R9, R11). A phase R9 does not reach would not keep this case: a
+		// pass stops that phase and the root waits in awaiting_children, holding no row.
+		// A phase R9 does not reach would not keep this case: a
 		// root in retro or merging holds no row either, and admission.active below lists the
 		// issues holding one, so the root is asserted as R9 makes it rather than moved into one of
 		// them.
@@ -340,7 +340,7 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases, and no issue that waits", got, want)
 	}
 	// The tree's root waits on its open child in awaiting_children: out of admission.active,
-	// and held with that child named as what holds it (dispatch://INFRA-3320 R9, R11).
+	// and held with that child named as what holds it.
 	if got := state.Issues[treeRoot].Phase; got != phase.AwaitingChildren {
 		t.Errorf("issues.%s.phase = %s, want awaiting_children: its open child %s stops its phase", treeRoot, got, heldChild)
 	}

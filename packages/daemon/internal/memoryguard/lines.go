@@ -24,8 +24,8 @@ import (
 // `<pid>:<bytes>` for one whose stat reads a state other than Z and whose smaps reads, and `<pid>`
 // for every other, whose smaps does not read, whose stat did not read, or whose stat reads Z (a
 // zombie leader's smaps reads 0 under gVisor while a live thread holds the process's memory, and
-// `<pid>:0` would read as a size); `none` where there is none (INFRA-3531 R3 of spec versions 29
-// and 30). Its unread is the sum of the sizes that field names. The field comes after every field
+// `<pid>:0` would read as a size); `none` where there is none.
+// Its unread is the sum of the sizes that field names. The field comes after every field
 // the line carried before it, so a reader of those fields reads them as it did.
 //
 // The sizes the guard reads at each reading in the band below the mark and after a kill write no
@@ -35,7 +35,7 @@ import (
 // the reading at the mark read that process's smaps (rereadHeld, startedSince, readOn), and for
 // every other kill the reading it is sent at. The line's reading is always the one the kill is sent
 // at. Its rule and sizes, which come before the executable so that the name stays last, say why
-// that process was first (INFRA-3531 R3 of spec version 31): rule is the tier of the order of ends
+// that process was first: rule is the tier of the order of ends
 // that put it first, or the urgent rule for a process ended beside the first at a reading at or
 // above the urgent share, one that grew over the window or, where the decision holds a process that
 // is not new to the stay, one of the sets the urgent rule ends for the stay, grown since the stay's
@@ -47,7 +47,7 @@ import (
 // are the one reason to act and the order puts another process first (urgentFirst, spec version
 // 46), and sizes where the sizes the guard chose it by came from: the decision's for each kill of
 // the reading. Its less_parent, after sizes, is how much of its size its rank did not count
-// (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with its
+// for a fork that runs its parent's executable with its
 // parent's arguments, its parent being one the guard has read in this stay, its parent's size at
 // the guard's latest read of the parent, or its own size where that is less, so that size less
 // less_parent is the size it ranked by where a tier ranks by size (candidate.lessParent); 0 for
@@ -56,7 +56,7 @@ import (
 //
 // Its new_read, after less_parent, says what the reads at the reading at the mark read of the
 // processes new to the stay, those the band read once at its last reading and those started
-// since it (INFRA-3531 R1 of spec versions 31, 32 and 34), for a first kill decided where no held
+// since it, for a first kill decided where no held
 // process had grown by the band's reads, or at a reading at or above the urgent share, where the
 // mark reads the band's growers again whatever the held reads show (endHeld, spec version 39),
 // whatever its sizes: `<reached>:<own>`, how many of those processes they read the smaps of,
@@ -98,8 +98,8 @@ const (
 // share in a stay with history, none is of the sets the urgent rule ends for the stay, grown since
 // the stay's first kill, started during the stay and no fork with memory of its own, or new to it
 // with memory of its own (urgentFirst), or they hold less than the floor: the guard goes on after a
-// kill that lowered nothing only while one of them has grown since it (INFRA-3531 R1 of spec
-// version 25) or, at such a reading, one is of those sets, which the urgent rule ends (spec
+// kill that lowered nothing only while one of them has grown since it
+// or, at such a reading, one is of those sets, which the urgent rule ends (spec
 // versions 43 and 46, verification version 36). So below the urgent share a rise that is a
 // protected process's own, which no kill of the guard's lowers, ends at most one process before
 // this reason; at or above it, in a stay with history, it can also end each process of those sets,
@@ -114,16 +114,16 @@ const (
 // none grew so, and it is the largest of the processes new to this stay in the band, read at most
 // once at the readings of the stay before the one decided on (candidate.newToStay), that hold
 // memory of their own: a fork whose parent's size covers its own ranks at nothing and is in the
-// tiers below, and its line names the one that put it first (candidate.inNewTier, INFRA-3531 R1 of
-// spec version 34); ruleGrewSinceKill, none grew or is new, and it grew the most since the first
+// tiers below, and its line names the one that put it first
+// (candidate.inNewTier); ruleGrewSinceKill, none grew or is new, and it grew the most since the first
 // kill of this stay in the band, a stay that a dip below the mark in the band does not end (spec
 // versions 34 and 37; candidate.sinceFirstKill); ruleLargest, none of these applies and it is the
 // largest. ruleUrgent is a process ended beside the first at a reading at or above the urgent
 // share, the mark plus half the distance from the mark to the limit, where the guard ends every
 // process the urgent rule ends (urgentEnds): each that grew over the window and, where the decision
 // holds a process that is not new to the stay, each of the sets of the stay (endsInStay), each with
-// its line, the first naming its own tier and each other this rule (endUrgent, INFRA-3531 R1 of
-// spec versions 39, 41, 42 and 46, the last by INFRA-3368's architect's decisions of
+// its line, the first naming its own tier and each other this rule
+// (endUrgent, the last architect's decisions of
 // 2026-11-20T13:55Z, 14:00Z, 14:05Z and 14:58Z; `4g-latepool-4tpqx`, and `4g-r15latepool-r206`),
 // and, at the reading at the mark, those the read-on after the first kill reads up to one interval
 // from the reading (readOn, spec version 43; `4g-t4latepool-r3`). At such a reading after a kill
@@ -213,7 +213,7 @@ func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 // escaped and cut to shimwire.MemoryKillExecutableBytes (termsafe.Escaped). It holds none of p's arguments,
 // and the guard masks nothing: an argument is text the process chose, and it may hold a credential
 // no masking rule names, such as a positional password, while the role that started the process
-// already has its arguments (dispatch://INFRA-3557, W4).
+// already has its arguments.
 func processName(p *Process) string {
 	name := p.Name
 	if p.Exe != "" {

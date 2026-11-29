@@ -332,8 +332,8 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	}
 }
 
-// The batch of a base follows GitHub's `unknown` as one pull request's ladder does (dispatch://
-// INFRA-4374 R4): it reads again, mergeStateLadderWait apart, up to mergeStateLadderReads reads in
+// The batch of a base follows GitHub's `unknown` as one pull request's ladder does (dispatch://):
+// it reads again, mergeStateLadderWait apart, up to mergeStateLadderReads reads in
 // its climb, asking only for the owed pull requests GitHub has not answered yet, and then each on
 // its own ladder, after a wait that doubles, each answer logged with its wait. A pull request
 // GitHub answers a state for leaves the batch, and the batch ends once nothing is owed: GitHub is
@@ -391,7 +391,7 @@ func TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder(t *testing.T) {
 // chunk can take long, and meanwhile a newer read of a pull request of an earlier chunk can reach
 // the record - a climb of its own, or GitHub's own event. The workflow drops a read older than the
 // one the record holds, so the earlier chunk's answer changes nothing of the newer one: here it
-// would have released a CONFLICTING first read and with it the second read INFRA-4374 R2 requires.
+// would have released a CONFLICTING first read and with it the second read a change R2 requires.
 func TestABatchAnswerIsStampedWithItsOwnChunksTime(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

@@ -13,7 +13,7 @@ import (
 )
 
 // conflictConfirm runs the second read of a head a first read found conflicting with its base
-// (record.ConflictConfirm, dispatch://INFRA-4374 R2). GitHub computes mergeability in a background
+// (record.ConflictConfirm). GitHub computes mergeability in a background
 // job and can answer CONFLICTING about a base it has not caught up with, so the workflow acts on no
 // first read: it records it (record.PullRequest.ConflictRead) and queues this row a minute after it
 // (workflow's mergeability, conflictConfirmWait). The row reads the pull request again, and the
@@ -40,7 +40,7 @@ import (
 // that finds the head conflicting starts the two reads again, and then hands the pull request, as
 // this attempt read the record (on the base GitHub's answer names, when it answered: followed), to
 // the runtime's merge-state reader to follow as it follows a climb that ended on `unknown`
-// (queueMergeStateFollow, the reads of its base's batch, followBase, dispatch://INFRA-4374 R4),
+// (queueMergeStateFollow, the reads of its base's batch, followBase),
 // with no read of the record between the two. Without those reads the record would read whatever
 // the last attempt left for as long as GitHub takes, and nothing would read the head again until
 // its next event. A last read that failed starts them too, since the record then follows GitHub

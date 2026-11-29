@@ -31,7 +31,7 @@ import (
 // has reported a check run on that head itself (classify.ChecksConcludedOnHead). A skipped run
 // answers each of them exactly as a succeeded one does (RunConclusion says why).
 //
-// Both are optional in the stored JSON, so a row written before dispatch://INFRA-714 added them
+// Both are optional in the stored JSON, so a row written before a later change added them
 // still parses, and such a row carries neither. It fails closed on both readings: an empty Head
 // is no head, so the run is never one on the current head, and an empty Conclusion is no
 // conclusion, so it never makes its name red. The names of such a row come to what the stored
@@ -42,7 +42,7 @@ import (
 // took it for a word (decodeChecks). It decides nothing: every decision reads Conclusion, so two
 // runs that differ only in their word decide alike. It is kept so the texts the roles read name a
 // run by GitHub's own word rather than by the coarser conclusion. It is optional in the stored
-// JSON too: a row written before dispatch://INFRA-4135 added it carries no word and reads as it
+// JSON too: a row written before a later change added it carries no word and reads as it
 // did, a run named by its conclusion, and a daemon of the release before this one ignores it.
 type AttemptRun struct {
 	Name             string        `json:"name"`
@@ -58,7 +58,7 @@ type AttemptRun struct {
 // (classify.ApplySettlement, which reads a candidate's Failing and Cancelled lists for it). A run
 // the settlement's skipped group names is skipped: GitHub concluded it skipped, so it ran nothing
 // on that head. Every decision takes a skipped run exactly as a succeeded one
-// (dispatch://INFRA-4135 R2): neither makes its name red, each is a run on the head GitHub
+// neither makes its name red, each is a run on the head GitHub
 // reported it on, and each makes its name green there (classify.GreenContexts), since GitHub's
 // branch protection takes a skipped required check as passing. Only the texts the roles read name
 // it differently, so no role is told that a check which never ran passed. "" is a run recorded
@@ -201,7 +201,7 @@ type Issue struct {
 	// its rename pass writes a configured rename's new name, in GitHub's spelling, over its old one
 	// on Repo and GitHubRepo once GitHub shows the transfer, while no pod of the issue is live,
 	// under tmux while no workspace directory of it is under the old name (RenameIssueRepository),
-	// and dispatch://INFRA-3532's own change removes that pass. It is no correction: a pair's two
+	// and the own change removes that pass. It is no correction: a pair's two
 	// names are one repository (ghrepo.Renames.Same), so the issue stays where it is, and its
 	// statement matches the old name it replaces, never a copy read earlier, so it writes no stale
 	// repository back. Every repository-dependent action reads them. Repo is spelled as the issue's
@@ -315,7 +315,7 @@ type Issue struct {
 	// pass that records an issue holds a copy read before its own telling.
 	TreeStalledToldAt *time.Time
 	// ViewOf is the ancestor whose requirement blocks the issue's spec is a view on (the view
-	// fact of dispatch://INFRA-3320 R4): the nearest reviewed ancestor that marks requirement
+	// fact): the nearest reviewed ancestor that marks requirement
 	// blocks, written at each registration of the issue's spec step, "" where there is none. It
 	// belongs to the issue whose documents were read, so a step a hand-over carries to a child
 	// carries none.
@@ -329,7 +329,7 @@ type Issue struct {
 	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission started this root's generation and its tree has not yet
 	// run in it, so the members that re-admission left mid-phase, and the members reopened at done,
-	// are still to be brought back (dispatch://INFRA-5471). admit's readmit sets it. It is cleared
+	// are still to be brought back. admit's readmit sets it. It is cleared
 	// in three places. Two bring the members back in the same transaction (admit's
 	// returnOwedMembers): the root's promotion from the waiting line, and the first admission pass
 	// that finds its tree running before any promotion while the root is still handed to Legion
@@ -588,7 +588,7 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // HoldForChildren is a hold that stands in place of the retro of an issue whose task's last step
 // is not the owner's acceptance, while one of the three holds on its acceptance holds it: an
 // issue beneath it still in the workflow, a root that rests on its approval still in the
-// workflow, or an open Dispatch child of it (workflow's acceptanceHeld, dispatch://INFRA-3320 R8).
+// workflow, or an open Dispatch child of it (workflow's acceptanceHeld).
 // From is phase.Retro, which holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
@@ -685,7 +685,7 @@ const (
 // Dispatch child of it was still open (Issue.ChildrenWait), nil in every other phase: the two
 // change together, as Hold and held do. Start is the phase whose start was held — planning,
 // implementing, testing, reviewing or accepting; Task the task its transition wrote and Reason
-// that transition's reason, which the return names (dispatch://INFRA-3320 R12); Since when the
+// that transition's reason, which the return names; Since when the
 // wait on the children began; and Children the children that held the wait. The daemon resumes
 // the parent from this when no open child is left (workflow's ReturnFromChildren): a held
 // planning or implementing starts that phase, and a held testing, reviewing or accepting starts
@@ -700,13 +700,13 @@ type ChildrenWait struct {
 	Since  time.Time
 	// Children is the key of every Dispatch child that held the parent while it waited: the open
 	// children the move into the wait named, and each child a later admission pass found open
-	// under the waiting parent (dispatch://INFRA-3320 R12).
+	// under the waiting parent.
 	Children []string
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
-// left and the pull request has not merged (workflow's ReturnFromChildren, dispatch://INFRA-3320
-// R12), as the first step of the issue's walk after the implementer's rather than as itself
+// left and the pull request has not merged
+// (workflow's ReturnFromChildren), as the first step of the issue's walk after the implementer's rather than as itself
 // (ReturnStep): a held testing, reviewing or accepting does, since each round of them before the
 // wait ran on a base without the children's merges, and a held planning or implementing comes
 // back as that phase.
@@ -1092,7 +1092,7 @@ type PhaseRow struct {
 	// StopForChildren and retryPhase): an entry raised by a move out of retro or merging — a role's
 	// move back after the daemon accepted the issue — is no start the rule on a parent's open
 	// children holds, since that rule holds only the starts each from a phase before retro
-	// (dispatch://INFRA-3320 R9), so the pass leaves a parent standing on such an entry where it
+	// so the pass leaves a parent standing on such an entry where it
 	// stands, and a retry restarts the held phase on it. The role's next entry, raised by a move
 	// from a phase before retro, ends that.
 	EntryFrom phase.Phase
@@ -1149,7 +1149,7 @@ type GivenTask struct {
 // of another entry, or of another generation. Its one reader is the admission pass's stop of a
 // parent whose start is written and not delivered or whose worker is in the middle of its phase
 // (workflow's entryWork, StopForChildren): the hold keeps the task, after the turn that took it
-// has ended too, and the return decorates it once (dispatch://INFRA-3320 R9 and R12). So what the
+// has ended too, and the return decorates it once. So what the
 // hold keeps is a fact of the record and never a reading of the task's text.
 func (p PhaseRow) GivenFor(generation uint64) (string, bool) {
 	if p.Given.Task == "" || p.Given.Entry != p.Entry || p.Given.Generation != generation {
@@ -1303,7 +1303,7 @@ type PullRequest struct {
 	// CheckedHead is the head whose CI settlement Failing, Cancelled, CheckRuns, Generation,
 	// Snapshot and Statuses record, empty while none is recorded: the current head, or an earlier
 	// head whose settlement no longer counts, since a settlement stands only for the head it names.
-	// A settlement moves no issue (dispatch://INFRA-714/spec R1): what it names is told to the
+	// A settlement moves no issue: what it names is told to the
 	// roles that work the issue and judged by them (workflow's checks).
 	CheckedHead string
 	// CheckRuns is the latest run observed of each check name, and Failing and Cancelled the
@@ -1503,7 +1503,7 @@ type PullRequest struct {
 	// later read would read as no conflict.
 	ConflictingHead string
 	// ConflictRead is a first read of the record's head that found it conflicting with its base,
-	// which no second read has confirmed or released yet (dispatch://INFRA-4374 R2), nil while the
+	// which no second read has confirmed or released yet, nil while the
 	// record holds none. GitHub computes mergeability in a background job and can answer
 	// CONFLICTING about a base it has not caught up with, so one read acts on nothing: the daemon
 	// acts on a conflict only once a second CONFLICTING read of the same head and the same base
@@ -1536,7 +1536,7 @@ type PullRequest struct {
 	// and a read of another head confirms nothing of it.
 	ConflictRead *ConflictRead
 	// MergeForward is the daemon's ask that a role merge the base forward onto a head whose
-	// conflict was confirmed and acted on (dispatch://INFRA-4374 R1), nil while none stands. The
+	// conflict was confirmed and acted on, nil while none stands. The
 	// issue keeps its phase, and the ask is a message on the role's own topic rather than a phase
 	// start: it names the head and the base branch of the conflict, the role asked, the phase the
 	// issue stood in and stays in, why the act was needed, when it was asked, and, once a new head
@@ -1590,7 +1590,7 @@ type ConflictRead struct {
 // (PullRequest.MergeForward). Role is the role asked: the implementer before merging, and the
 // merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); Asked reads it. Phase is the phase
 // the issue stood in when the daemon asked, and stays in. Why is the first of R0's reasons that
-// held (dispatch://INFRA-4374 R0, ConflictWhy). AskedAt is when the ask was written. Landed is the
+// held (ConflictWhy). AskedAt is when the ask was written. Landed is the
 // first new head that arrived after the ask, "" until one does; ReviewAsked is whether that
 // landing asked the reviewer to read the merge, which it does when the reviewer step of the
 // issue's task already ran (workflow's mergeForwardLanded), and which the merger's task and its
@@ -1647,8 +1647,8 @@ type LandedMergeForward struct {
 	Landed string `json:"landed"`
 }
 
-// ConflictWhy is one of the reasons R0 acts on a confirmed conflict for (dispatch://INFRA-4374
-// R0, classify.ConflictNeedsMerge, which reads them in this order), as the one word the daemon
+// ConflictWhy is one of the reasons R0 acts on a confirmed conflict for
+// (classify.ConflictNeedsMerge, which reads them in this order), as the one word the daemon
 // records the act's reason in (MergeForward.Why, MergeForwardMessage.Why) and logs it under. It is
 // a string, so the JSON of a record or a row that carries one is the word itself. They are
 // declared here, and classify's names are these, because record is what both the decision and
@@ -1684,7 +1684,7 @@ func MergeForwardAsker(at phase.Phase) claim.Role {
 // BaseRules is what the daemon read of the rules a pull request's base branch holds for its
 // required status checks, on a read that found the head conflicting with that base
 // (intake.PullRequestMergeability.Rules). It is what R0 decides a confirmed conflict on
-// (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge): a base that requires a check which has
+// (classify.ConflictNeedsMerge): a base that requires a check which has
 // not passed on the head, or that requires a pull request to be current with it, is a base the
 // head cannot merge into until the base is merged forward, and GitHub runs no check at all on a
 // head that conflicts with its base.
@@ -1808,8 +1808,8 @@ type Move struct {
 // head its synchronize says the branch moved from and Sender the account whose push moved it, each
 // empty when the fact named none, and SyncedAt GitHub's clock of the synchronize), a CI settlement
 // (Settlement), or a reopen, which starts the CI settlement afresh (Reopened). A step stored
-// before Before, Sender or SyncedAt existed reads as naming none, and one a daemon before
-// dispatch://INFRA-714 wrote for a read of what the base branch required, for the clearing of the
+// before Before, Sender or SyncedAt existed reads as naming none, and one a daemon before a later change
+// wrote for a read of what the base branch required, for the clearing of the
 // head its workflow runs were read at, or for the arrival clock of a head whose red was held,
 // reads as a step that replays as nothing: no required set and no held red is left to replay
 // (classify.applyStep).
@@ -1924,14 +1924,14 @@ const (
 
 // Mergeable says whether this is a merge state the issue may advance on. The spec's R1 reads:
 // "Mergeable means GitHub's merge state for the head is CLEAN, UNSTABLE (only checks the
-// repository does not require failed) or HAS_HOOKS" (dispatch://INFRA-714/spec). unstable counts
+// repository does not require failed) or HAS_HOOKS". unstable counts
 // because the only thing it says failed is a check the repository does not require, which is no
 // reason to hold the work; has_hooks counts because it is clean on a repository whose pre-receive
 // hooks run on the merge. blocked does not count: GitHub holds the head on a check or a review
 // the repository itself requires, and GitHub weighs those rules, so this judgement reads no
 // rulesets of the daemon's own. The daemon reads the base's rules for its required checks only on
 // a read that finds the head conflicting with its base (BaseRules), which R0 decides a confirmed
-// conflict on (dispatch://INFRA-4374 R0), not whether a head may advance. dirty, behind, draft and
+// conflict on, not whether a head may advance. dirty, behind, draft and
 // unknown are not states GitHub would merge from either.
 func (m MergeState) Mergeable() bool {
 	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks
@@ -2133,7 +2133,7 @@ func StepWords() string {
 // (classify.LatestReview).
 //
 // A step can also stand open on an ancestor's approval rather than on a person's approval of the
-// issue's own document (dispatch://INFRA-3320, R1 to R3), or wait, closed, on an ancestor's open
+// issue's own document, or wait, closed, on an ancestor's open
 // approval request: Basis records either. While a basis stands, ApprovedVersion is the version the
 // root registered and ApprovedMark is empty, so every reader of whether the step is open
 // (GateOpen) reads it open with no rule of its own; a person's approval of an earlier version of
@@ -2539,7 +2539,7 @@ type Store interface {
 	// prepared before a correction writes no old repository back. CorrectIssueRepository is what
 	// moves an issue onto another repository, and this release's rename pass writes a configured
 	// rename's new name on a recorded issue through RenameIssueRepository beside it, which
-	// dispatch://INFRA-3532's own change removes.
+	// the own change removes.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
@@ -2794,7 +2794,7 @@ type Store interface {
 	// owningArchitectsMove, the ask mirror's dispatchAskOpened, closer and replyToAsk) reads
 	// SessionClaimsTree instead: a left session works no claim of the tree now, and the session that
 	// replaced it holds that authority, so a status write or an ask of a left session is an
-	// outsider's (dispatch://INFRA-3144/comment/5e38193d-eb7b-4eef-b740-e4b42c1f96ed).
+	// outsider's.
 	SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// SessionClaim is the claim of project that claim_sessions holds the agent session's name for
 	// (kind session), with that claim's tree, role and current session, and whether there is one:
@@ -3651,7 +3651,7 @@ type RoleClaim struct {
 	// confirmation through every later relaunch, but for one a refusal or a let-go says no turn
 	// of the worker made (supervise's EntryHandshake unconfirmed). Its readers are the first
 	// stall arm (admit's architectTookNothing), which counts the task of an entry from when that
-	// entry was first queued, as R7 says (dispatch://INFRA-2614), and the third (admit's
+	// entry was first queued, as R7 says, and the third (admit's
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
@@ -3819,7 +3819,7 @@ func EntriesDiffer(entry, rowEntry int64) bool {
 // its caller's to ask first.
 //
 // It is the one rule the daemon holds a phase worker to wherever it asks whether that worker owes
-// its phase (dispatch://INFRA-2746 R1): the owed answer (api's owedBy), which tells the claim's
+// its phase: the owed answer (api's owedBy), which tells the claim's
 // session whether it owes its phase; the idle release's reminder hold (workflow's IdleRelease,
 // IdleHoldReminder), which keeps a pod for a reminder only of a claim that owes its phase; and
 // the backstop of a released or pause-stopped worker (internal/daemon's getsBackstop, read by
@@ -3890,8 +3890,8 @@ func (i Issue) Lingers() bool { return i.LingerUntil != nil }
 // Where a rule asks whether the tree is being torn down now, rather than whether it ever left
 // the workflow, it asks this: the held list's tree_closed word (HeldReasonOf), which reads a
 // parked root's member as tree_parked once that root's linger has run out, and the route that
-// takes a closed tree's member into a live tree (workflow's AdoptionRefusal), which C4 of
-// dispatch://INFRA-3107 opens only once no linger is left to run.
+// takes a closed tree's member into a live tree (workflow's AdoptionRefusal), which C4
+// opens only once no linger is left to run.
 //
 // The zero moment reads every armed linger as still running, which is the conservative answer: a
 // reader with no clock of its own leaves the member where it stands rather than reading its tree

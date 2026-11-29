@@ -87,7 +87,7 @@ func idleRigWakeJustReleased(t *testing.T, rig *idleWakeRig) {
 	//    release frees the role's claim, so the claim still names the session whose registration
 	//    the stop deleted, a holder that is gone: the listener keeps the message on the role's
 	//    kept lane for the role's next live holder and answers 202 kept for holder_lapsed, naming
-	//    that session, its state and when the copy's hour ends (dispatch://INFRA-2846's R4), and
+	//    that session, its state and when the copy's hour ends, and
 	//    reports the wake beside that answer. Before the stop, the session still read live: the
 	//    message was delivered to it and no wake was reported.
 	const roleMessage, roleKey = "a role message to a role just released", "just-released-role-1"

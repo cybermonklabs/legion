@@ -39,7 +39,7 @@ func seedPauseClaims(t *testing.T, st *Store) {
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleMerger, Generation: 1, State: supervise.StateRetired},
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: supervise.StateIdle},
-		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
+		{Token: "legion-infra-alpha-5-implementer", Project: "infra", Tree: "ALPHA-5", Issue: "ALPHA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 	} {
 		if err := st.PutClaim(context.Background(), c); err != nil {
@@ -199,7 +199,7 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 		and payload->>'kind' = 'project-paused' and (payload->'pause'->>'id')::bigint = $1`, pause.ID); got != 1 {
 		t.Fatalf("project-paused notices = %d, want the operator's pause to tell the controller once", got)
 	}
-	if got := pauseCount(t, st, `select count(*) from outbox where issue like 'INFRA-%'`); got != 0 {
+	if got := pauseCount(t, st, `select count(*) from outbox where issue like 'ALPHA-%'`); got != 0 {
 		t.Fatalf("rows of another project = %d, want none: its claims are not this project's", got)
 	}
 
@@ -224,7 +224,7 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	if _, found, err := st.LastEndedPause(ctx, "LEGION"); err != nil || found {
 		t.Fatalf("LastEndedPause while the pause stands = %t, %v; want none", found, err)
 	}
-	if _, found, err := st.OpenPause(ctx, "INFRA"); err != nil || found {
+	if _, found, err := st.OpenPause(ctx, "ALPHA"); err != nil || found {
 		t.Fatalf("OpenPause of another project = %t, %v; want none", found, err)
 	}
 }
@@ -297,7 +297,7 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	}
 	var other int64
 	if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at)
-		values (0, 'infra', 'INFRA-5', 'implementer', 'delivery', $1) returning id`, pausedAt.Add(-time.Hour)).Scan(&other); err != nil {
+		values (0, 'infra', 'ALPHA-5', 'implementer', 'delivery', $1) returning id`, pausedAt.Add(-time.Hour)).Scan(&other); err != nil {
 		t.Fatal(err)
 	}
 
@@ -418,20 +418,20 @@ func TestAPausePodHoldOpensOnceAndEnds(t *testing.T) {
 	if holds, err := st.OpenPausePodHolds(ctx, "LEGION"); err != nil || len(holds) != 1 || holds[0].Issue != "LEGION-208" {
 		t.Fatalf("OpenPausePodHolds = %+v, %v; want LEGION-208's", holds, err)
 	}
-	if opened, err := holdPod(st, pause, "INFRA-5", pausedAt); err != nil || !opened {
-		t.Fatalf("hold INFRA-5's pod under LEGION's pause = %t, %v; want it held", opened, err)
+	if opened, err := holdPod(st, pause, "ALPHA-5", pausedAt); err != nil || !opened {
+		t.Fatalf("hold ALPHA-5's pod under LEGION's pause = %t, %v; want it held", opened, err)
 	}
-	if hold, found, err := st.PausePodHoldOf(ctx, "LEGION", "INFRA-5"); err != nil || !found || hold.Pause != pause.ID || hold.Project != "LEGION" {
-		t.Fatalf("LEGION's hold of INFRA-5's pod = %+v, %t, %v; want pause %d's", hold, found, err, pause.ID)
+	if hold, found, err := st.PausePodHoldOf(ctx, "LEGION", "ALPHA-5"); err != nil || !found || hold.Pause != pause.ID || hold.Project != "LEGION" {
+		t.Fatalf("LEGION's hold of ALPHA-5's pod = %+v, %t, %v; want pause %d's", hold, found, err, pause.ID)
 	}
-	if _, found, err := st.PausePodHoldOf(ctx, "INFRA", "INFRA-5"); err != nil || found {
-		t.Fatalf("INFRA's hold of INFRA-5's pod = %t, %v; want none: the hold is LEGION's", found, err)
+	if _, found, err := st.PausePodHoldOf(ctx, "ALPHA", "ALPHA-5"); err != nil || found {
+		t.Fatalf("ALPHA's hold of ALPHA-5's pod = %t, %v; want none: the hold is LEGION's", found, err)
 	}
-	if ended, err := st.EndPausePodHold(ctx, "INFRA", "INFRA-5", PausePodHoldDeleted, pausedAt.Add(time.Minute)); err != nil || ended {
-		t.Fatalf("INFRA's end of INFRA-5's hold = %t, %v; want nothing ended", ended, err)
+	if ended, err := st.EndPausePodHold(ctx, "ALPHA", "ALPHA-5", PausePodHoldDeleted, pausedAt.Add(time.Minute)); err != nil || ended {
+		t.Fatalf("ALPHA's end of ALPHA-5's hold = %t, %v; want nothing ended", ended, err)
 	}
-	if ended, err := st.EndPausePodHold(ctx, "LEGION", "INFRA-5", PausePodHoldDeleted, pausedAt.Add(time.Minute)); err != nil || !ended {
-		t.Fatalf("LEGION's end of INFRA-5's hold = %t, %v; want it ended", ended, err)
+	if ended, err := st.EndPausePodHold(ctx, "LEGION", "ALPHA-5", PausePodHoldDeleted, pausedAt.Add(time.Minute)); err != nil || !ended {
+		t.Fatalf("LEGION's end of ALPHA-5's hold = %t, %v; want it ended", ended, err)
 	}
 
 	if ended, err := st.EndPausePodHold(ctx, "LEGION", "LEGION-208", PausePodHoldReady, pausedAt.Add(time.Hour)); err != nil || !ended {
@@ -586,7 +586,7 @@ func TestAHeldWakeRecordsItsPauseAndPairsWithNoRelease(t *testing.T) {
 	}
 }
 
-// Decision 15 of dispatch://INFRA-3759, for a claim of another project's issue, which the
+// Decision 15, for a claim of another project's issue, which the
 // operator's spawn (`legion claims spawn`) makes under this project's token: a wake of it is held
 // by this project's pause, as every other claim's is. The rule of a wake's pause (PauseOfWake)
 // reads the open pause of the project whose pod tables it is, never another project's: it answers
@@ -623,7 +623,7 @@ func TestAWakeOfAClaimOfAnotherProjectsIssueIsHeldByThisProjectsPause(t *testing
 }
 
 // A delivery wake taken while the project is paused is the open pause's, whatever mark its row
-// carries (PauseOfWake, decision 15 of dispatch://INFRA-3759): a row a lane leased before the
+// carries (PauseOfWake): a row a lane leased before the
 // pause runs to its end while the pause stands, and its mark is 0, or the id of an older pause
 // that held it. Its resume names the open pause and pairs with no release, as a wake the workflow
 // takes while the project is paused does. Before the fix the delivery wake read its row's mark
@@ -738,7 +738,7 @@ func TestTheResumeNamesTheOperatorsSpawnsItsPauseStoppedOwingALaunch(t *testing.
 
 // The pause a wake of a claim belongs to is the pause of the claim's newest stop, whatever that
 // stop's end, where it ended `stopped` after both the issue's newest pod release and the claim's
-// last ready (StoppingPauseTx, decision 15 of dispatch://INFRA-3759). Each claim here has a stop
+// last ready (StoppingPauseTx). Each claim here has a stop
 // by the first pause that ended `stopped`, and some a later one: stopped again after a ready the
 // resume's launch reported, the wake is the second pause's; a later stop that the resume
 // cancelled answers no pause, since the claim's newest stop stopped nothing.

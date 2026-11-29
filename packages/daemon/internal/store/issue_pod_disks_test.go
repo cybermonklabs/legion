@@ -9,7 +9,7 @@ import (
 )
 
 // keptPodProject is the token of the project whose pods start in these tests, and keptPodStore is
-// a migrated store whose issues table records INFRA-945 under that project: a pod is a project's
+// a migrated store whose issues table records ALPHA-945 under that project: a pod is a project's
 // to record only where the project records its issue (StartKeptPod, projectRecordsIssue).
 const keptPodProject = "infra"
 
@@ -17,8 +17,8 @@ func keptPodStore(t *testing.T) *Store {
 	t.Helper()
 	s := migratedStore(t)
 	if _, err := s.Pool().Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('INFRA-945', 'INFRA-945', 'INFRA', 'root', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
-		t.Fatalf("record INFRA-945: %v", err)
+		values ('ALPHA-945', 'ALPHA-945', 'ALPHA', 'root', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		t.Fatalf("record ALPHA-945: %v", err)
 	}
 	return s
 }
@@ -76,8 +76,8 @@ func TestEachPodOfAKeptVolumeIsMarkedWhereAnEarlierPodOfTheIssueMountedIt(t *tes
 	ctx := context.Background()
 	s := keptPodStore(t)
 	if _, err := s.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('INFRA-946', 'INFRA-946', 'INFRA', 'root', 'implementing', 1, 'in_progress', 'B', 1)`); err != nil {
-		t.Fatalf("record INFRA-946 as INFRA's issue: %v", err)
+		values ('ALPHA-946', 'ALPHA-946', 'ALPHA', 'root', 'implementing', 1, 'in_progress', 'B', 1)`); err != nil {
+		t.Fatalf("record ALPHA-946 as ALPHA's issue: %v", err)
 	}
 	first := time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC)
 	second := first.Add(3 * time.Hour)
@@ -88,25 +88,25 @@ func TestEachPodOfAKeptVolumeIsMarkedWhereAnEarlierPodOfTheIssueMountedIt(t *tes
 		}
 	}
 	// The first pod of a volume is unmarked, at its first start and at the next.
-	starts("INFRA-945", "pod-a", first)
-	starts("INFRA-945", "pod-a", first)
-	wantPodDisks(t, s, "INFRA-945", "after two starts in the first pod of a volume,", []string{"pod-a/" + keptVolume(first) + "/unmarked"})
+	starts("ALPHA-945", "pod-a", first)
+	starts("ALPHA-945", "pod-a", first)
+	wantPodDisks(t, s, "ALPHA-945", "after two starts in the first pod of a volume,", []string{"pod-a/" + keptVolume(first) + "/unmarked"})
 	// The next pod of that volume holds what pod-a's roles left unpushed; pod-a still holds
 	// nothing from before it. A pod of a new volume, after a reset or a change of the disk's
 	// shape, holds nothing of the first volume. A pod of another issue of the project is no pod of
 	// this issue's volume, whenever its own was made.
-	starts("INFRA-945", "pod-b", first)
-	starts("INFRA-945", "pod-c", second)
-	starts("INFRA-946", "pod-x", first)
-	wantPodDisks(t, s, "INFRA-945", "after the starts in the next pods,", []string{
+	starts("ALPHA-945", "pod-b", first)
+	starts("ALPHA-945", "pod-c", second)
+	starts("ALPHA-946", "pod-x", first)
+	wantPodDisks(t, s, "ALPHA-945", "after the starts in the next pods,", []string{
 		"pod-a/" + keptVolume(first) + "/unmarked",
 		"pod-b/" + keptVolume(first) + "/marked",
 		"pod-c/" + keptVolume(second) + "/unmarked",
 	})
-	wantPodDisks(t, s, "INFRA-946", "after a start in a pod of another issue,", []string{"pod-x/" + keptVolume(first) + "/unmarked"})
+	wantPodDisks(t, s, "ALPHA-946", "after a start in a pod of another issue,", []string{"pod-x/" + keptVolume(first) + "/unmarked"})
 	// A later start in the marked pod keeps its mark and its volume.
-	starts("INFRA-945", "pod-b", first)
-	wantPodDisks(t, s, "INFRA-945", "after a later start in the marked pod,", []string{
+	starts("ALPHA-945", "pod-b", first)
+	wantPodDisks(t, s, "ALPHA-945", "after a later start in the marked pod,", []string{
 		"pod-a/" + keptVolume(first) + "/unmarked",
 		"pod-b/" + keptVolume(first) + "/marked",
 		"pod-c/" + keptVolume(second) + "/unmarked",
@@ -114,7 +114,7 @@ func TestEachPodOfAKeptVolumeIsMarkedWhereAnEarlierPodOfTheIssueMountedIt(t *tes
 }
 
 // A role's start in a pod of a kept volume records the pod only for an issue the asking project
-// records: legion's pod of INFRA-945, an INFRA record, writes nothing, and nor does INFRA's pod of
+// records: legion's pod of ALPHA-945, an ALPHA record, writes nothing, and nor does ALPHA's pod of
 // an issue another project records or of one no project records, each of which is another daemon's
 // or none's. A start that names no project, no pod, or no creation of the pod's Sandbox has
 // nothing to write the record by and is refused, writing nothing: a zero creation would name no
@@ -128,14 +128,14 @@ func TestAKeptPodIsRecordedOnlyForAnIssueItsProjectRecords(t *testing.T) {
 		t.Fatalf("record OTHER-8 as OTHER's issue: %v", err)
 	}
 	kept := time.Date(2026, 11, 23, 9, 30, 0, 0, time.UTC)
-	if err := s.StartKeptPod(ctx, "legion", "INFRA-945", "pod-of-legions-spawn", kept); err != nil {
-		t.Fatalf("legion's start in a pod of INFRA-945: %v", err)
+	if err := s.StartKeptPod(ctx, "legion", "ALPHA-945", "pod-of-legions-spawn", kept); err != nil {
+		t.Fatalf("legion's start in a pod of ALPHA-945: %v", err)
 	}
 	for _, issue := range []string{"OTHER-8", "NOBODY-3"} {
 		if err := s.StartKeptPod(ctx, keptPodProject, issue, "pod-of-infras-spawn", kept); err != nil {
-			t.Fatalf("INFRA's start in a pod of %s: %v", issue, err)
+			t.Fatalf("ALPHA's start in a pod of %s: %v", issue, err)
 		}
-		wantPodDisks(t, s, issue, "after INFRA's start,", nil, "pod-of-infras-spawn")
+		wantPodDisks(t, s, issue, "after ALPHA's start,", nil, "pod-of-infras-spawn")
 	}
 	for _, refused := range []struct {
 		what, project, pod string
@@ -145,17 +145,17 @@ func TestAKeptPodIsRecordedOnlyForAnIssueItsProjectRecords(t *testing.T) {
 		{"a start that named no pod", keptPodProject, "", kept},
 		{"a start that named no creation of the Sandbox", keptPodProject, "pod-after-the-release", time.Time{}},
 	} {
-		if err := s.StartKeptPod(ctx, refused.project, "INFRA-945", refused.pod, refused.kept); err == nil {
+		if err := s.StartKeptPod(ctx, refused.project, "ALPHA-945", refused.pod, refused.kept); err == nil {
 			t.Fatalf("%s was answered nil, want it refused", refused.what)
 		}
 	}
-	wantPodDisks(t, s, "INFRA-945", "after the starts that are not INFRA's and the refused starts,", nil,
+	wantPodDisks(t, s, "ALPHA-945", "after the starts that are not ALPHA's and the refused starts,", nil,
 		"pod-of-legions-spawn", "pod-after-the-release")
 
-	if err := s.StartKeptPod(ctx, keptPodProject, "INFRA-945", "pod-after-the-release", kept); err != nil {
-		t.Fatalf("INFRA's start in a pod of INFRA-945: %v", err)
+	if err := s.StartKeptPod(ctx, keptPodProject, "ALPHA-945", "pod-after-the-release", kept); err != nil {
+		t.Fatalf("ALPHA's start in a pod of ALPHA-945: %v", err)
 	}
-	wantPodDisks(t, s, "INFRA-945", "after INFRA's start,", []string{"pod-after-the-release/" + keptVolume(kept) + "/unmarked"}, "pod-of-legions-spawn")
+	wantPodDisks(t, s, "ALPHA-945", "after ALPHA's start,", []string{"pod-after-the-release/" + keptVolume(kept) + "/unmarked"}, "pod-of-legions-spawn")
 }
 
 // The record of the disks of an issue's pods stands until the issue's work is over. The issue's
@@ -174,18 +174,18 @@ func TestTheDisksOfAnIssuesPodsStayRecordedUntilTheIssuesWorkIsOver(t *testing.T
 			t.Fatalf("a role's start in %s of %s: %v", pod, issue, err)
 		}
 	}
-	starts(keptPodProject, "INFRA-945", "pod-a")
-	starts(keptPodProject, "INFRA-945", "pod-b")
+	starts(keptPodProject, "ALPHA-945", "pod-a")
+	starts(keptPodProject, "ALPHA-945", "pod-b")
 	starts("legion", rootIssue, "pod-a")
 	starts("legion", rootIssue, "pod-b")
 	both := []string{"pod-a/" + keptVolume(kept) + "/unmarked", "pod-b/" + keptVolume(kept) + "/marked"}
-	wantPodDisks(t, s, "INFRA-945", "after the starts,", both)
+	wantPodDisks(t, s, "ALPHA-945", "after the starts,", both)
 
 	for range 2 {
-		if err := s.DeleteIssuePodDisks(ctx, "INFRA-945"); err != nil {
-			t.Fatalf("delete the record of the disks of the pods of INFRA-945: %v", err)
+		if err := s.DeleteIssuePodDisks(ctx, "ALPHA-945"); err != nil {
+			t.Fatalf("delete the record of the disks of the pods of ALPHA-945: %v", err)
 		}
-		wantPodDisks(t, s, "INFRA-945", "after the issue's work is over,", nil, "pod-a", "pod-b")
+		wantPodDisks(t, s, "ALPHA-945", "after the issue's work is over,", nil, "pod-a", "pod-b")
 		wantPodDisks(t, s, rootIssue, "after the work of another issue is over,", both)
 	}
 }

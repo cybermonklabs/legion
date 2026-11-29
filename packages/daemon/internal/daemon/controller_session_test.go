@@ -20,7 +20,7 @@ import (
 // controllerSessionFile is the transcript every kept controller of these tests records.
 const controllerSessionFile = "/sessions/controller.jsonl"
 
-// The machine's lines of R3 (supervise's replaceAgedSession, dispatch://INFRA-2045 R3 and R4),
+// The machine's lines of R3 (supervise's replaceAgedSession),
 // which an operator and the after-merge check read whole.
 const (
 	agedOutLine = "supervise: the controller's session is older than controller_session_max_age_hours; this relaunch starts a fresh session in its place"
@@ -158,7 +158,7 @@ func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
 	return lines
 }
 
-// The keeper's half of dispatch://INFRA-2045 R2: a controller turn open longer than
+// The keeper's half: a controller turn open longer than
 // controller_turn_bound_minutes is ended, whether or not steps still arrive in it, and the end
 // counts under R1; the next launch resumes the same session unless that end was the session's
 // second in a row. internal/supervise's test of the same name holds the machine's side, and
@@ -238,7 +238,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-2045 R3: a relaunch the daemon makes of a controller whose session id (a UUIDv7)
+// A relaunch the daemon makes of a controller whose session id (a UUIDv7)
 // is older than controller_session_max_age_hours forgets the old session inside that relaunch and
 // starts a fresh one, with R4's Warn line; the keeper stops no live controller for its age; an
 // operator's own resume keeps the session; a session younger than the age, a rule set to 0, and an
@@ -431,7 +431,7 @@ func TestTheStartMessageDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-2045 R4 for a replacement under R3: one Warn line names the claim, the old
+// One change for a replacement under R3: one Warn line names the claim, the old
 // session and the reason; one line at the fresh session's ready names the old and the new session;
 // and the fresh session's first prompt, the keeper's start message, names the old session and the
 // reason and says that messages sent to the old session may be lost, before the start message.
@@ -493,7 +493,7 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	}
 }
 
-// Row (f) of dispatch://INFRA-2045's c-fresh-after-two-ends, through the keeper: a fresh
+// Row (f) of the c-fresh-after-two-ends, through the keeper: a fresh
 // controller session that has never finished a turn ends two launches in a row, is not replaced
 // again, and one Error line says so and names the session it replaced; the claim fails at its
 // launch budget (two in this supervisor), and the keeper retries it only after its first wait, on

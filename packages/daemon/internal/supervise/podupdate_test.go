@@ -231,7 +231,7 @@ func TestPodUpdateOpensARoundAndSendsTheWorkerNothing(t *testing.T) {
 	}
 }
 
-// The round's terms are fixed when it opens (dispatch://INFRA-2981 R9). The sweep posts the same
+// The round's terms are fixed when it opens. The sweep posts the same
 // round at every tick, and the drift it reads can move while the round runs, but a later post
 // writes none of it: the reasons and the clock stay the first post's, the claim is written no
 // more times, and the worker is sent nothing. So the ask the sweep publishes from the claim's
@@ -326,7 +326,7 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 
 // A suspended claim is recorded in the round and is not revived for it, whoever suspended it: the
 // ask is a message on the role's topic, a topic no live session holds is asked nothing, and the
-// round ends at its bound whether or not the role answers (dispatch://INFRA-2981 R1).
+// round ends at its bound whether or not the role answers.
 func TestPodUpdateRecordsTheRoundOnASuspendedClaimAndRevivesNothing(t *testing.T) {
 	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByOperator} {
 		t.Run(string(by), func(t *testing.T) {
@@ -371,8 +371,8 @@ func (h *harness) markAsked(round string) {
 	}
 }
 
-// A claim is asked its round once an ask reached a session (dispatch://INFRA-4109 R4,
-// dispatch://INFRA-4131 R4), and the mark is written where the publish is (PublishUpdateAsk).
+// A claim is asked its round once an ask reached a session
+// and the mark is written where the publish is (PublishUpdateAsk).
 // An ask that reached a session marks the claim at the clock, durably, and the next ask of the
 // round publishes nothing; an ask no session took marks nothing and the next ask publishes again;
 // a round the claim is not in is published nothing; a publish that fails marks nothing; and a
@@ -496,7 +496,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 // is no decision, so that Deciding reads nothing — the ask answers ErrMachineBusy at once, having
 // published nothing and marked nothing, and the next ask once the lock is free is the first
 // publish. The outbox runs this on its role-message lane, one row at a time, and a lock taken with
-// waiting would hold that lane behind a relaunch for minutes (dispatch://INFRA-4109 R4).
+// waiting would hold that lane behind a relaunch for minutes.
 //
 // The negative control is a lock taken with waiting: the ask below does not return while the
 // test holds the lock.
@@ -535,7 +535,7 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 }
 
 // An ask of the round to a claim the daemon suspended publishes nothing and marks nothing
-// (dispatch://INFRA-4109 R1): the outbox's row ends at UpdateAskSuspended before the publish.
+// the outbox's row ends at UpdateAskSuspended before the publish.
 // Such a claim runs no process and no turn in the pod, so the ask would reach no session. A
 // publish to a role with no holder is not free either: the Envoy listener raises a role wake for
 // it, and that wake would bring back a pod the daemon released. Every source but the operator's
@@ -543,8 +543,8 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 // source. A root's exit and a source-less suspension reach no claim through RequestSuspend, so
 // the store holds them and a restart restores them, as a boot does.
 //
-// The control is the operator's suspension, which the round still asks (dispatch://INFRA-2981
-// R5): its ask is published as before, and the claim is marked asked.
+// The control is the operator's suspension, which the round still asks
+// its ask is published as before, and the claim is marked asked.
 func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T) {
 	suspend := func(h *harness, by SuspendSource) {
 		h.t.Helper()
@@ -607,7 +607,7 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 }
 
 // An ask an older daemon queued as a task for the round the claim is still in is dropped and
-// never sent (dispatch://INFRA-2981 R1: no update task is sent for a round). That daemon queued
+// never sent (no update task is sent for a round). That daemon queued
 // it while the claim was in a turn, so the end of that turn was where that daemon sent it, and
 // this daemon restores the claim holding it. Its text can tell the worker that the end of the
 // turn answers the round, and the end of a turn is no answer, whatever contract the claim's
@@ -674,9 +674,9 @@ func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
 // claim suspended and holding that task. While the suspension stands nothing is sent: the sweep's
 // posts of the round revive nothing and hand the task to nobody. The resume relaunches the claim,
 // and at ready the older daemon's task is dropped and never sent, though it names the round the
-// claim is still in (dispatch://INFRA-2981 R1). The role gets the round's Envoy ask instead, which
+// claim is still in. The role gets the round's Envoy ask instead, which
 // the sweep publishes and this machine does not. The one prompt the resume sends is the daemon's
-// own delivery of what the operator's suspension ended (dispatch://INFRA-3276 R3): the drop leaves
+// own delivery of what the operator's suspension ended: the drop leaves
 // the claim holding nothing while that record tells (relaunchAfterDrop).
 //
 // The negative control is sendPending's drop narrowed to the rule before this one, an ask of a
@@ -724,7 +724,7 @@ func TestPodUpdateAnOperatorsSuspendedClaimDropsTheOlderDaemonsAskAtItsResume(t 
 }
 
 // Once the worker has answered, the next task is held rather than sent: it would be lost with the
-// process (answeredOpenRound, dispatch://INFRA-2981 R5). The round's end releases it.
+// process (answeredOpenRound). The round's end releases it.
 func TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
@@ -783,7 +783,7 @@ func TestPodUpdateANewRoundSendsTheTaskTheAnsweredRoundHeld(t *testing.T) {
 // task's turn: confirmed, its run served, and retired by that turn's end. Nobody ever sent a task
 // the round holds, so the mark would destroy it and the worker would never read it at all.
 //
-// The notice's turn leaves the worker's answer standing (dispatch://INFRA-2981 R9), so the round
+// The notice's turn leaves the worker's answer standing, so the round
 // still holds the task through that turn and after its end, and the round's end sends it. What
 // this pins is that the task is still there to be given, once.
 func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
@@ -843,7 +843,7 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // brings that moment forward only while no role is in a turn and no role reports background work,
 // and that no answer delays it, and names what goes with the pod then, each subagent, each
 // background job and each named service that still runs included. It names the five steps in
-// their order (dispatch://INFRA-4203 R2): push every commit to keep, let each subagent and each
+// their order: push every commit to keep, let each subagent and each
 // background job finish or stop it and push what it made, put a scratch file needed as evidence
 // on Dispatch, answer, and end the turn. It says the four things beside the steps: the round does
 // not end early while a role reports background work, a service started with a name is in no
@@ -1123,7 +1123,7 @@ func TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing(t *testing.T)
 	}
 }
 
-// An answer stands for its round through every turn after it (dispatch://INFRA-2981 R9). An
+// An answer stands for its round through every turn after it. An
 // Envoy notice delivered into the worker's session, or a person's steer, starts a turn the daemon
 // sent nothing for, and that turn can commit work the answer said was pushed: a commit that turn
 // does not push is lost with the pod, and the answer is not taken back for it. So the answer, its
@@ -1160,7 +1160,7 @@ func TestPodUpdateAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t *testing.T) 
 }
 
 // An answered claim is handed no task until its round ends, and a turn the daemon did not prompt
-// changes nothing of that (dispatch://INFRA-2981 R5, R9): the answer stands through the turn, so
+// changes nothing of that: the answer stands through the turn, so
 // the hold does too. The task queued after the answer stays held and unconfirmed through that
 // turn and after its end, and the round's end releases it.
 func TestPodUpdateATurnTheDaemonDidNotPromptLeavesTheAnsweredClaimsNextTaskHeld(t *testing.T) {
@@ -1334,7 +1334,7 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 
 // A claim an earlier daemon left in a plugin update round leaves that round at the end this
 // release's boot posts for it, whatever state it is in, and the task the round was holding back
-// is released (dispatch://INFRA-2712 R5, internal/daemon's endPluginRounds). Nothing of this
+// is released (internal/daemon's endPluginRounds). Nothing of this
 // release opens a plugin round, and nothing of it carries one either: the sweep reads pod rounds
 // alone (reconcilePodUpdates), so a round left standing would hold the claim's next task behind
 // it for as long as the claim lives. The end takes the round whole — the ask nothing read, every
@@ -1419,7 +1419,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 
 			// The suspension let a process go that had run a turn and left no report the daemon
 			// took (its plugin is stale here), so the resumed claim's task carries the sentence
-			// of what it may have ended (dispatch://INFRA-3276 R3); the live claim's process was
+			// of what it may have ended; the live claim's process was
 			// never let go, and its task goes as it was queued.
 			want := next
 			if tc.suspend {
@@ -1605,7 +1605,7 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 // prompt started the turn, and the claim's process dies in it. The relaunch comes up in the
 // round's own pod, so the claim is still in the round, and its ready drops the ask rather than
 // send it. The one prompt the ready sends is the daemon's own delivery of what the death ended
-// (dispatch://INFRA-3276 R3): the drop leaves the claim holding nothing while that record tells
+// the drop leaves the claim holding nothing while that record tells
 // (relaunchAfterDrop).
 func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
@@ -2037,7 +2037,7 @@ func TestPodUpdateARoundThatReplacesAnotherLeavesNoQuestionArmedForTheNextTask(t
 // An open round holds a task back from its worker only once that worker has answered it
 // (sendPending's answeredOpenRound), so only then is a task no work of the claim's. A claim that
 // has not answered — here one whose turn of an older daemon's ask ended with no call, which is
-// no answer (dispatch://INFRA-2981 R9) — is a claim the daemon hands its task to, and INFRA-264
+// no answer — is a claim the daemon hands its task to, and a change
 // is what refusing its completion looks like — a tester whose first turn an Envoy message started
 // ran its whole phase and was answered that it belonged to no run.
 //

@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3320's check k8 (R1): a root architect's own
+// The live proof's driver for the check k8 (R1): a root architect's own
 // `legion` tool makes the registration R1 takes. scripts/e2e/register-gate-basis.sh builds this
 // driver with `-tags e2e` and owns the nats-server it runs against, which it names in
 // LEGION_E2E_NATS_URL; the PostgreSQL is LEGION_TEST_PG_DSN's.

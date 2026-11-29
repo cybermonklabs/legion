@@ -244,7 +244,7 @@ func TestAFreshSessionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled
 // workingUnderAParkedRefresh is the other wake a machine parks over a live process: the
 // relaunch the stale-plugin refresh lane raises, which carries a kind of its own so that a
 // reader of the daemon's state can tell a fleet's refresh from the work it holds up
-// (supervise.WakePluginRefresh, dispatch://INFRA-2712 R4). Everything else about it is a
+// (supervise.WakePluginRefresh). Everything else about it is a
 // launch, and the window it leaves is the one above: a claim stored working with a launch in
 // flight over the process it still records.
 //
@@ -638,7 +638,7 @@ func TestAFreshSessionReachesAClaimOverADeadProcess(t *testing.T) {
 					recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 					// The operator's door answers 202 once the start is written launching, the
-					// controller's 200 (dispatch://INFRA-5649 R4).
+					// controller's 200.
 					if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
 						t.Fatalf("the fresh session over the dead process = %d, want the 200 or 202 of a claim started again; body %s",
 							recorder.Code, recorder.Body)
@@ -711,7 +711,7 @@ func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 // is: both recoveries give the code of a claim with no state the daemon can act on, with the
 // read that did not happen named in it, and neither suspends, forgets nor starts anything —
 // the stored claim is exactly what the request found, for the caller to ask again when the
-// runtime answers (dispatch://INFRA-3161 R2, R3).
+// runtime answers.
 func TestARecoveryRefusedWhenTheRuntimeCouldNotReadTheProcess(t *testing.T) {
 	for _, window := range deadProcessWindows() {
 		for _, verdict := range unreadableProcessVerdicts() {

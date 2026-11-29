@@ -185,7 +185,7 @@ func TestTheStrandedReadSeesOnlyTheWakesOfTheNewestRelease(t *testing.T) {
 }
 
 // A teardown that gives up on its release's record settles the wakes taken under the mark in its
-// place (SettleUnrecordedRelease, R3's bound of dispatch://INFRA-3589), writes no release and
+// place (SettleUnrecordedRelease, R3's bound), writes no release and
 // clears the mark, in one transaction. In the first row no record names the mark: the wake taken
 // under it pairs with no release, keeps the newest release it saw, and is dated to the give-up; a
 // wake of a role the release never recorded is left as it was; and the mark is gone. The second
@@ -295,7 +295,7 @@ func TestAnUnrecordedReleaseSettlesTheWakeUnderItsMarkUnlessARecordNamesIt(t *te
 	}
 }
 
-// R3 of dispatch://INFRA-3589. A project's pause stops the implementer after the release's
+// R3. A project's pause stops the implementer after the release's
 // workspace check, and the release's stop then suspends it as `released` and records it on the
 // mark. Every record of the release fails, and the teardown gives up on it
 // (SettleUnrecordedRelease), which writes no pod release. That release took the pod all

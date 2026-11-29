@@ -197,8 +197,8 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 // ChildRows is the two waits on a parent's open Dispatch children as the rows Blocked adds to its
 // own, from the one judgement of the pass that the facts carry: the children-first wait of a
 // parent whose own first phase has not started (record.LineFacts.ChildWaits), and the wait of a
-// parent in awaiting_children on its open children (record.LineFacts.StartedParentWaits,
-// dispatch://INFRA-3320 R11). Each is rendered by the one renderer of a children wait
+// parent in awaiting_children on its open children
+// (record.LineFacts.StartedParentWaits). Each is rendered by the one renderer of a children wait
 // (record.ChildWaitRows), so a waiting parent names its open children and a cycle among them
 // names the child and the ancestor its link holds it under.
 //
@@ -425,7 +425,7 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // issues already holding one.
 //
 // The held rows are what the line left behind, with the word for why (record.Waiting's second
-// answer, which C2 of dispatch://INFRA-3107 asks the pass for, so that a reader cannot take a
+// answer, which C2 asks the pass for, so that a reader cannot take a
 // candidate it left behind for a placed one). The pass builds a row at each of its fourteen
 // drop sites on every judgement, whoever asked for the line: the state and the controller's
 // tick read them, and so does the admission pass's stalled-tree measure (admit's

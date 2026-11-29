@@ -495,7 +495,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			want:    DispatchClaim{Key: "CAPTURE-4", Seq: 12},
 		},
 		// The update Dispatch appends on an issue whose resolved priority a write to an issue
-		// above it changed, which wakes no session (J3 of dispatch://INFRA-5793). Its payload is
+		// above it changed, which wakes no session. Its payload is
 		// the event a Dispatch stack of that change appended on CAPTURE-12 when OTHER-5's priority
 		// was set to 0, captured from the issue's event log; the envelope around it is written in
 		// the shape of the other files here (testdata/dispatch-resolved/README). The consumer
@@ -819,7 +819,7 @@ func TestAGitHubEventOfAHeardRepositoryInAnotherCaseIsDecoded(t *testing.T) {
 // settingsSubject is the subject Dispatch publishes its project settings event
 // settings.repo_project.updated on, for project: Dispatch's own event of its repo-projects table,
 // which no consumer of the daemon filters on. It is named only to prove that, and
-// dispatch://INFRA-3532's own change deletes it and its test, with the rename pass.
+// the own change deletes it and its test, with the rename pass.
 func settingsSubject(project string) string {
 	return "notifications.dispatch.project." + project + ".settings.repo_project.updated"
 }
@@ -835,7 +835,7 @@ func settingsSubject(project string) string {
 // The read-back of the filters is the control: with the settings subject put back among them, and
 // no decode of its event left (A8: no branch stays for it), the event is delivered and terminated
 // as poison, so the counts and the rows below read the same, and only the filters tell the two
-// apart (INFRA-4401 P4; dispatch://INFRA-4401 check a-go, item 2). dispatch://INFRA-3532's own
+// apart. The own
 // change deletes this test, which names Dispatch's settings event only to prove the daemon hears
 // none of it, with the rename pass.
 func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
@@ -2654,7 +2654,7 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			// only one that never answers fails the row, by name, before the binary's own timeout.
 			// The window is also what makes the count of two sound: a third read needs the whole
 			// window to pass before a handling's nak or acknowledgement reaches the server. The
-			// campaign of dispatch://INFRA-1113 measured that trip at
+			// campaign measured that trip at
 			// 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the handler's own work and
 			// that trip together, about 717 ms, are far below this window. The progress keeper
 			// reports nothing here: it ticks at a third of the window (spec.AckWait/3 in

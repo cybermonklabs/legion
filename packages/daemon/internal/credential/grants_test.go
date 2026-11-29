@@ -78,7 +78,7 @@ func TestGrantsRequireAnAuthenticatedClaim(t *testing.T) {
 }
 
 // A controller grant says who minted it, which a project's pause records as who acted
-// (dispatch://INFRA-3759): the controller session's grant names that session, the operator
+// the controller session's grant names that session, the operator
 // bearer's grant says it is the operator's, each redeems as minted, and a claim's grant is neither.
 func TestAControllerGrantSaysWhoMintedIt(t *testing.T) {
 	grants := New(nil)

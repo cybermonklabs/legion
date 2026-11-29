@@ -1,4 +1,4 @@
-// Package pause is a project's pause (dispatch://INFRA-3759): the daemon's flag that says whether
+// Package pause is a project's pause: the daemon's flag that says whether
 // its project is paused, and the service that pauses and resumes it. The pause's records and its
 // two transactions are the store's (internal/store/pause.go, and the stop records' operations in
 // internal/store/pause_stops.go). This package refuses a pause the daemon cannot hold, builds the
@@ -70,7 +70,7 @@ const (
 // A pause stops a role as the idle release does and brings it back through the released role's
 // wake path and the release's backstop, which run only under runtime: kubernetes with
 // idle_minutes above 0, and the resume lets the held work out through the wake pacing, which
-// worker_wakes_per_minute: 0 turns off (dispatch://INFRA-3759/artifact/decisions-md). `legion
+// worker_wakes_per_minute: 0 turns off. `legion
 // config check` names the same setting (decision 21).
 func Unavailable(cfg config.Config) (Setting, bool) {
 	switch {

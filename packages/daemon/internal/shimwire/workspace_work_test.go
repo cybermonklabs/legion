@@ -19,7 +19,7 @@ func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 		commits[index] = fmt.Sprintf("%040x", index+1)
 	}
 	for name, sent := range map[string]Frame{
-		"the request": WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000},
+		"the request": WorkspaceWork{ID: "read-1", Issue: "ALPHA-945", TimeoutMs: 30_000},
 		"a reading with work": WorkspaceWorkResult{
 			ID: "read-1", OK: true, Head: strings.Repeat("a", 40), Changed: true, Commits: commits, Count: 270,
 		},
@@ -65,11 +65,11 @@ func TestAWorkspaceWorkFrameNeitherEndCanActOnIsRefused(t *testing.T) {
 		tooMany[index] = fmt.Sprintf("%040x", index+1)
 	}
 	for name, frame := range map[string]interface{ Validate() error }{
-		"a request with no id":                   WorkspaceWork{Issue: "INFRA-945", TimeoutMs: 1},
-		"a request with no issue key":            WorkspaceWork{ID: "x", Issue: "legion/INFRA-945\") | all()", TimeoutMs: 1},
-		"a request with a lowered key":           WorkspaceWork{ID: "x", Issue: "infra-945", TimeoutMs: 1},
-		"a request with no budget":               WorkspaceWork{ID: "x", Issue: "INFRA-945"},
-		"a request with a negative budget":       WorkspaceWork{ID: "x", Issue: "INFRA-945", TimeoutMs: -1},
+		"a request with no id":                   WorkspaceWork{Issue: "ALPHA-945", TimeoutMs: 1},
+		"a request with no issue key":            WorkspaceWork{ID: "x", Issue: "legion/ALPHA-945\") | all()", TimeoutMs: 1},
+		"a request with a lowered key":           WorkspaceWork{ID: "x", Issue: "alpha-945", TimeoutMs: 1},
+		"a request with no budget":               WorkspaceWork{ID: "x", Issue: "ALPHA-945"},
+		"a request with a negative budget":       WorkspaceWork{ID: "x", Issue: "ALPHA-945", TimeoutMs: -1},
 		"an answer with no id":                   WorkspaceWorkResult{OK: true, Head: head},
 		"a refusal with no reason":               WorkspaceWorkResult{ID: "x"},
 		"a reading with no head":                 WorkspaceWorkResult{ID: "x", OK: true},

@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The live proof's driver for the rule a head that starts conflicting with its base follows
-// (dispatch://INFRA-4374): the issue keeps its phase, and the daemon takes nobody's turn over. A
+// the issue keeps its phase, and the daemon takes nobody's turn over. A
 // first read that finds the head CONFLICTING acts on nothing, since GitHub computes mergeability in
 // a background job and can answer about a base it has not caught up with: the read is logged, its
 // second read is queued a minute on, and nothing is sent to any role or to its connection. The

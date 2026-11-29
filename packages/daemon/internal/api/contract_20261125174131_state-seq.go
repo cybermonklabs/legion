@@ -1,6 +1,6 @@
 package api
 
-// 20261125174131 state-seq: dispatch://INFRA-3931 -- the daemon block of `GET /legion/v1/state`
+// 20261125174131 state-seq: the daemon block of `GET /legion/v1/state`
 // gains `stateSeq`, `stateId` and `stateRun` (api.DaemonInfo's StateSeq, StateID and StateRun,
 // which say what each holds, when the route writes it and how a reader of the daemon's state
 // events, `notifications.legion.<token>.state`, starts from a whole read with them; the contract's

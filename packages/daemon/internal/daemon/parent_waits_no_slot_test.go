@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The daemon's side of a parent waiting on its open Dispatch children (dispatch://INFRA-3320 R11,
-// R12, R13, and its check dispatch://INFRA-3320/artifact/verification-md#b-k13): the controller
+// The daemon's side of a parent waiting on its open Dispatch children
+// the controller
 // tick's re-read, which is the only read that reaches a child filed and not released, the restart
 // between the move and the return, and the release of the waiting parent's pod.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
@@ -100,7 +100,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("read the implementer's start of %s: %v", startedParent, err)
 		}
 		// With no child merged, the return gives exactly the task it held: it asks for no forward
-		// merge (dispatch://INFRA-3320 R12) and names no child as merged, the one child having
+		// merge and names no child as merged, the one child having
 		// moved to icebox.
 		if task != moved.ChildrenWait.Task {
 			t.Fatalf("the implementer's start carries %q, want the task it held, %q", task, moved.ChildrenWait.Task)

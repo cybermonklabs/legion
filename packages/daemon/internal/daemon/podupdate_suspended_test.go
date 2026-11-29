@@ -1,7 +1,7 @@
 package daemon
 
-// A claim the daemon suspended holds no pod update round (dispatch://INFRA-4109 R1, R3,
-// verification's c-suspended-asked). Such a claim, suspended by the daemon's own rule, by a
+// A claim the daemon suspended holds no pod update round
+// (verification's c-suspended-asked). Such a claim, suspended by the daemon's own rule, by a
 // root's exit, by an idle release or by an unknown source (supervise's Claim.PassedOverByRound),
 // runs no process and no turn in the pod. So the round does not ask it, wait for it, wake it or
 // resume it. What it left unpushed is on the pod's disk, which the replacement reads first,
@@ -178,7 +178,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 // line names both suspended roles as the claims it did not wait for, and a read that found no
 // work. Nobody is told: nothing the read found went with the pod.
 //
-// The negative control is main at fd1f52f1, BET-1182's pod on 2026-11-16: the round waited for
+// The negative control is main at fd1f52f1, the pod on 2026-11-16: the round waited for
 // every claim with a session, asked only a ready one, and held the pod to its bound.
 func TestAnUpdateRoundDoesNotWaitForAClaimTheDaemonSuspended(t *testing.T) {
 	t.Parallel()
@@ -378,7 +378,7 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 
 // R3's last round: a claim an operator suspended, restored as a boot restores it, beside a worker
 // that answered. A person's hold is not the daemon's, so the round still asks for it and waits
-// for it whatever its bound (dispatch://INFRA-2981 R5): the pod is not replaced before the bound
+// for it whatever its bound: the pod is not replaced before the bound
 // or an hour past it, and the operator's side is told once, at the bound, naming the suspension.
 // Once the operator resumes the claim and it answers, the pod is replaced, and nobody is told
 // again.

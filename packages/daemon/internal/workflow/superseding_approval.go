@@ -17,7 +17,7 @@ import (
 // the version the root registered (record.OpenOnBasis): the news of an approved version names
 // whichever approval the gate held when the news was made (StepApprovalStands). Every other
 // decision is a person's own, which the gate holds as record.DesignGate.ApprovedByPerson, so no
-// sender reads a basis as a person's word in its place (dispatch://INFRA-3320, R2 and R3).
+// sender reads a basis as a person's word in its place.
 type Decision struct {
 	Kind     record.DecisionKind
 	Step     record.DesignStep

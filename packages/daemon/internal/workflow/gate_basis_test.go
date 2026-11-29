@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The ancestor these tests rest LEGION-208's spec step on (dispatch://INFRA-3320, R1), its primary
+// The ancestor these tests rest LEGION-208's spec step on, its primary
 // document, and Dispatch's time of the person's approval of its version 3.
 const (
 	basisAncestor = "LEGION-100"
@@ -531,8 +531,8 @@ func TestEachRegistrationOfTheSpecStepWritesItsViewFact(t *testing.T) {
 	}
 }
 
-// A relaunched architect reads a step on its ancestor's basis from its catch-up as the step stands
-// (dispatch://INFRA-3320, R2). A step a basis opened reads open and registered at the root's
+// A relaunched architect reads a step on its ancestor's basis from its catch-up as the step stands.
+// A step a basis opened reads open and registered at the root's
 // version, with no version a person approved, since no person approved it, and the ancestor's
 // approval beside it, so the architect neither asks a person for an approval nor reads one that
 // was never given. A step that waits on the ancestor's open request reads closed and pending,

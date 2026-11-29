@@ -1,6 +1,6 @@
 package daemon
 
-// R1's hold read over claims built here (dispatch://INFRA-4203 R1): the round's end
+// R1's hold read over claims built here: the round's end
 // (readRoundEnd) and the walk's reading (readReplacement) over one group, with no store, no
 // machine and no runtime, so each row reads the rule and nothing else. The rig tests of
 // podupdate_background_test.go drive the same rule through the sweep, the store and the claims'

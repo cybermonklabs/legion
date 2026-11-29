@@ -108,8 +108,8 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # sjawhar/jj#4 keeps, in a merge of two commits with several merge bases, what both sides hold
 # (jj-vcs/jj#6369). sjawhar/jj#5 makes a `jj git import` that brings in many conflicted merges of
 # many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
-# builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour
-# (INFRA-5926). Only the fork's tests hold #5's change: no Legion test bounds the import's time.
+# builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour.
+# Only the fork's tests hold #5's change: no Legion test bounds the import's time.
 # A later pin must carry all three, or one jj command on a large pack fills an issue pod again, a
 # role's merge silently reverts work, or a fresh workspace's import takes about an hour.
 ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261127-111037
@@ -154,7 +154,7 @@ ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45
 # daemon, which, under that setting, reads the check at it and pushes it to the launcher, and the
 # launcher installs it under the issue's scratch before any role's agent starts
 # (packages/daemon/internal/leakguard's
-# Source and InstallServed). R5 of dispatch://INFRA-1527 requires the newest
+# Source and InstallServed). R5 requires the newest
 # `leak-check-v<n>` tag at the time the pin is written, never a number a spec fixed: this is the
 # newest, read with
 # `gh api --paginate repos/example-org/deployment/git/matching-refs/tags/leak-check-v` at
@@ -1252,7 +1252,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE
 
 # ------------------------------------------------------------------------------------------------
-# webkit-check (build only): the check R7 of dispatch://INFRA-3257 asks for. It downloads the
+# webkit-check (build only): the check R7 asks for. It downloads the
 # WebKit build of the Playwright packages/dispatch locks (about 90 MB, from Playwright's CDN) and
 # launches it once, headless, through Playwright's own host validation
 # (packages/daemon/docker/webkit-launch.mjs), so a pull request that moves packages/dispatch to a
@@ -1382,7 +1382,7 @@ RUN rm -f /opt/codegraph/node /usr/bin/chromium /usr/lib/chromium/chromium \
 # this image, must never phone home for an automatic, non-opt-in tool. CODEGRAPH_NO_WAL_DEFER=1:
 # CodeGraph keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing
 # index, where it would turn the interval off and fold the write-ahead log through a background
-# valve. Measured on CodeGraph 1.6.4 in a Job of an issue pod's shape (INFRA-5717 R3): a `sync` of
+# valve. Measured on CodeGraph 1.6.4 in a Job of an issue pod's shape: a `sync` of
 # 500 changed files of cybermonklabs/legion grew `.codegraph/codegraph.db-wal` to 1,190 MiB without
 # it and to 165 MiB with it, and took 254 s with it against 137 s without; on 1.5.0 the log passed
 # 1 GiB in 9 s, and in an issue pod on 2026-11-26 it passed 15 GB and filled the disk. The warm-up

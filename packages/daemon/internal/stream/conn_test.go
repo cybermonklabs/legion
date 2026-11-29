@@ -137,7 +137,7 @@ func TestPromptHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 
 // The supervisor charges a prompt the agent refused and an adoption the shim refused, and
 // re-sends at no charge what the transport lost, telling them apart by runtime.ErrPromptRefused
-// and runtime.ErrAdoptRefused alone (LEGION-60, INFRA-1480). So a refusal is the sentinel of the
+// and runtime.ErrAdoptRefused alone (LEGION-60). So a refusal is the sentinel of the
 // command it refused and of no other: OMP's `{success:false}` for the prompt itself is
 // ErrPromptRefused, the shim's `ok:false` for the adoption — and the refusal an older shim's
 // forwarding of that frame earns from OMP, which does not know the command — is ErrAdoptRefused,
@@ -1033,11 +1033,11 @@ func TestWorkspaceWorkOfAnOlderShimIsARefusal(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
 	result := async(func() error {
-		_, err := h.conn().WorkspaceWork(context.Background(), "INFRA-945", runtime.WorkspaceWorkTimeout)
+		_, err := h.conn().WorkspaceWork(context.Background(), "ALPHA-945", runtime.WorkspaceWorkTimeout)
 		return err
 	})
 	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
-	if request.ID == "" || request.Issue != "INFRA-945" || request.TimeoutMs != int(runtime.WorkspaceWorkTimeout.Milliseconds()) {
+	if request.ID == "" || request.Issue != "ALPHA-945" || request.TimeoutMs != int(runtime.WorkspaceWorkTimeout.Milliseconds()) {
 		t.Fatalf("the shim received %+v, want the issue and the read's budget", request)
 	}
 	p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeWorkspaceWork, Success: false, Error: "Unknown command: workspace-work"})

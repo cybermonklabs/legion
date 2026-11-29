@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R3 and check l2's row (f) (dispatch://INFRA-3589): a wake taken after a release recorded its
+// R3 and check l2's row (f): a wake taken after a release recorded its
 // role as `released` and before the release ended names that release, so pod_resumes holds one
 // resume, of that release. RecordPodRelease points at itself each such wake it can read, and a
 // take reads the newest recorded release. Two transactions that run at once must not each miss
@@ -187,7 +187,7 @@ func blockedBy(t *testing.T, st *Store, backend int32) bool {
 	return err == nil && waiting
 }
 
-// Window 1 of round 9's class search (dispatch://INFRA-3589): the workflow's wake closes a
+// Window 1 of round 9's class search: the workflow's wake closes a
 // resume whose pod went away (ClosePodGoneResume) and then takes its own (TakePodWake), in one
 // transaction (workflow's wakeReleased). A release recorded between the close's read of the
 // newest release and the take's lock on the mark is missed by the close and read by the take.
@@ -309,7 +309,7 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 	}
 }
 
-// Window 2 of round 9's class search (dispatch://INFRA-3589): the outbox's delivery wake resumes
+// Window 2 of round 9's class search: the outbox's delivery wake resumes
 // its claim in process, with no `start` row to wait for the release's teardown. A release's stop
 // suspends the claim as `released` first, and records the role on the mark after it, in a
 // transaction of its own. A delivery wake that read the role on the mark in that gap would find
@@ -392,7 +392,7 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 
 // A release's record of a wake that a project's pause holds (main's c7e1cbd5 in this pull
 // request). A pause starts no release, and a release whose workspace check ran before the pause
-// runs to its end (IssueReleaseCheck, decision 12 of dispatch://INFRA-3759). A wake of a role
+// runs to its end (IssueReleaseCheck). A wake of a role
 // that release recorded can then come while the project is paused, and it is a held wake of the
 // pause (PauseOfWake, decision 15), which pairs with no release
 // (pod_resumes_held_wake_pairs_with_no_release). The release's record points that wake at itself
@@ -438,7 +438,7 @@ func TestARecordedReleaseKeepsAHeldWakeTakenUnderItsMarkPairedWithNoRelease(t *t
 	}
 }
 
-// A release's record of a held wake's start (dispatch://INFRA-3589, R3). A wake of a role that a
+// A release's record of a held wake's start. A wake of a role that a
 // project's pause stopped, taken while a release that recorded the role on its mark still stands,
 // reads that pause as what stopped the role (PauseOfWake). So its start carries the pause's
 // words, which say that the pod was kept. The record is the moment the release takes that pod, so
@@ -546,8 +546,8 @@ func TestARecordedReleaseRetellsTheStartOfAHeldWakeTakenUnderItsMark(t *testing.
 	}
 }
 
-// A release's record and a project's resume at the same moment (the reviewer's read-ahead of
-// dispatch://INFRA-3589, finding 1). A wake that the pause holds was taken under the release's
+// A release's record and a project's resume at the same moment (the reviewer's read-ahead).
+// A wake that the pause holds was taken under the release's
 // mark, and its start carries the pause's words. The record writes the held wake's resume and
 // then retells its start (RecordPodRelease). The resume writes the starts the pause holds
 // (ResumeRequest.MarkHeld) and then the project's open resumes (SetProjectResumeClocksTx). Those

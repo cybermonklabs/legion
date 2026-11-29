@@ -174,7 +174,7 @@ func seedClaims(t *testing.T, st *store.Store) {
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleMerger, Generation: 1, State: supervise.StateRetired},
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: supervise.StateIdle},
-		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
+		{Token: "legion-infra-alpha-5-implementer", Project: "infra", Tree: "ALPHA-5", Issue: "ALPHA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 	} {
 		if err := st.PutClaim(context.Background(), c); err != nil {
@@ -503,10 +503,10 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	ctx := context.Background()
 	r := newRig(t)
 	seedClaims(t, r.st)
-	const foreign claim.Token = "legion-legion-infra-5-implementer"
-	if err := r.st.PutClaim(ctx, supervise.Claim{Token: foreign, Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
+	const foreign claim.Token = "legion-legion-alpha-5-implementer"
+	if err := r.st.PutClaim(ctx, supervise.Claim{Token: foreign, Project: "legion", Tree: "ALPHA-5", Issue: "ALPHA-5",
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
-		t.Fatalf("seed the claim of INFRA-5: %v", err)
+		t.Fatalf("seed the claim of ALPHA-5: %v", err)
 	}
 
 	pause, err := r.svc.Pause(ctx, operator, "the model provider is down")
@@ -522,8 +522,8 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 		pause.ID, string(foreign)).Scan(&project); err != nil || project != "LEGION" {
 		t.Fatalf("the stop of %s names project %q, %v; want the pause's own, LEGION", foreign, project, err)
 	}
-	if got := count(t, r.st, `select count(*) from outbox where issue = 'INFRA-5'`); got != 0 {
-		t.Fatalf("outbox rows keyed by INFRA-5 = %d, want none: the outbox runs only LEGION's keys", got)
+	if got := count(t, r.st, `select count(*) from outbox where issue = 'ALPHA-5'`); got != 0 {
+		t.Fatalf("outbox rows keyed by ALPHA-5 = %d, want none: the outbox runs only LEGION's keys", got)
 	}
 	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
 	if err := r.st.Pool().QueryRow(ctx, `select issue, payload from outbox where kind = 'supervise' and issue = 'LEGION'`).
@@ -534,11 +534,11 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	if err != nil {
 		t.Fatalf("decode the stop row of %s: %v", foreign, err)
 	}
-	if request := payload.(record.SuperviseRequest); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
+	if request := payload.(record.SuperviseRequest); request.Op != "pause_stop" || request.Issue != "ALPHA-5" || request.Tree != "ALPHA-5" ||
 		request.Role != claim.RoleImplementer || request.Pause != pause.ID {
-		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
+		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of ALPHA-5's implementer", request, pause.ID)
 	}
-	for issue, key := range map[string]string{"LEGION-208": "LEGION-208", "INFRA-5": "LEGION"} {
+	for issue, key := range map[string]string{"LEGION-208": "LEGION-208", "ALPHA-5": "LEGION"} {
 		if got := StopKey(pause, issue); got != key {
 			t.Fatalf("StopKey of %s = %q, want %q", issue, got, key)
 		}

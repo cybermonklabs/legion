@@ -32,7 +32,7 @@ import (
 // come on the move into accepting (`implementer acceptance:owner`) and on the implementer's move
 // back into planning, the close in implementing. Each control is the same parent with the ask
 // still open: the withdrawal mark taken off the record's ask, or no close. The control names the
-// dropped merge forward to the implementer (dispatch://INFRA-3320 R10): in its phase-ended message
+// dropped merge forward to the implementer: in its phase-ended message
 // where the stop ends its phase, and otherwise in a role message, with the planner's phase-ended
 // message carrying it too.
 func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) {

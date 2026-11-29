@@ -188,8 +188,8 @@ func seedDaemonController(s *seeding) composition {
 		Generation: 1, State: supervise.StateReady, Session: "ses_architect_208", Locator: architectLocator, PluginContract: api.ServingFloor,
 		Step: supervise.StepRecord{At: admitted.Add(50 * time.Second), TurnStartedAt: admitted.Add(40 * time.Second), Tool: "dispatch",
 			CallID: "toolu_arch_7", ArgsBytes: 96, ArgsHash: "5a1c7e03b94d26f8", StartedAt: admitted.Add(50 * time.Second)}})
-	// The architect's session sent its live rows on a `claims/ready` of its own (LEGION-663,
-	// INFRA-927), from the process the locator names. The controller measures nothing and sends
+	// The architect's session sent its live rows on a `claims/ready` of its own
+	// (LEGION-663), from the process the locator names. The controller measures nothing and sends
 	// none.
 	s.must("the capability report of "+string(architect), s.st.PutCapabilityReport(s.ctx, capabilities.Report{
 		Claim: architect, Generation: 1, Locator: *architectLocator,

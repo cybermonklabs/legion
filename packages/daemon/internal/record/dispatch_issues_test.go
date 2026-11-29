@@ -357,7 +357,7 @@ func TestDispatchIssuesListsOneProject(t *testing.T) {
 		for _, reading := range []DispatchReading{
 			{Key: "LEGION-902", Project: "LEGION", Seq: 2, Status: Carry("todo"), Parent: Carry(""), Blockers: Carry([]string{"LEGION-901"})},
 			{Key: "LEGION-901", Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(""), Blockers: Carry[[]string](nil)},
-			{Key: "INFRA-7", Project: "INFRA", Seq: 3, Status: Carry("todo"), Parent: Carry(""), Blockers: Carry[[]string](nil)},
+			{Key: "ALPHA-7", Project: "ALPHA", Seq: 3, Status: Carry("todo"), Parent: Carry(""), Blockers: Carry[[]string](nil)},
 		} {
 			must(t, records.PutDispatchIssue(t.Context(), tx, reading))
 		}

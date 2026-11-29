@@ -54,7 +54,7 @@ func (laterHandlerFails) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Res
 
 // Each checks settlement the daemon drops before it applies it is named by one INFO line, which
 // begins with the settlement's repository, number, head, generation and snapshot, by which it is
-// matched to the listener's line that published it (dispatch://INFRA-4135 R6), on the wake rig
+// matched to the listener's line that published it, on the wake rig
 // (LEGION-208 implementing, its pull request #42 recorded at head1, its implementer released):
 //
 //   - a settlement of pull request #99, which no record holds, says no pull request is recorded
@@ -75,7 +75,7 @@ func (laterHandlerFails) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Res
 //
 // A drop whose transaction rolls back writes nothing, and its retry that commits writes the line.
 // No drop wakes the released implementer or tells a role: none queues a start row or records a
-// resume past what the facts before it left (wakeOnSettlement, dispatch://INFRA-4135 R4).
+// resume past what the facts before it left (wakeOnSettlement).
 //
 // Negative control: at ac57d598 checks returns with no line on a missing record and on every
 // settlement it does not apply, so no row finds its line, and the wake reads no head, so the

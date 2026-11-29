@@ -1,4 +1,4 @@
--- 20261115194357_project_pause.up.sql — the records of a project's pause (dispatch://INFRA-3759):
+-- 20261115194357_project_pause.up.sql — the records of a project's pause:
 -- each pause, each role a pause asks to stop, each pod a pause holds, the two marks a resume of a
 -- released pod gets from it, and the mark of each outbox row a pause held.
 --

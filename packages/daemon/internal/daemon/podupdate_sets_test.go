@@ -37,17 +37,17 @@ type roundShape struct {
 }
 
 // One predicate gives the claims a pod update round asks and the claims it waits for
-// (waitingClaims), so a claim is in both sets or in neither (dispatch://INFRA-4109 R2). A claim
+// (waitingClaims), so a claim is in both sets or in neither. A claim
 // in the wait set and not in the ask set holds the pod until the round's bound for an answer
-// nobody asked for: that is how a claim the daemon suspended held BET-1182's, OSSV-300's and
-// OSSV-313's pods to their bounds. A claim the daemon suspended (daemon, exit, released, unknown)
+// nobody asked for: that is how a claim the daemon suspended held a change's, the and
+// the pods to their bounds. A claim the daemon suspended (daemon, exit, released, unknown)
 // is in neither set, because it runs no process and no turn in the pod (R1). A suspension that
-// holds (the operator's or the controller's) is in both, as dispatch://INFRA-2981 R5 made the
+// holds (the operator's or the controller's) is in both, as a change R5 made the
 // operator's.
 //
 // A claim a project's pause stopped is suspended released, and it is the pause's, not R1's,
-// while the pause still owes its role a launch: the pause kept the pod for the work on its disk
-// (decision 12 of dispatch://INFRA-3759). The store reads what the pause owes role by role
+// while the pause still owes its role a launch: the pause kept the pod for the work on its disk.
+// The store reads what the pause owes role by role
 // (store.PausePodHold.Owed), and the daemon reads it for the claim's own role (podHolds.owes). So
 // the claim is in both sets under a hold that stands, and under a hold that ended at the resume,
 // wherever the hold owes its role a launch. A hold that owes its role nothing keeps it in neither
@@ -261,7 +261,7 @@ type owedLaunchState struct {
 	sets, answeredAsked bool
 }
 
-// dispatch://INFRA-4109 review round 5: one rule says whether a project's pause keeps the pod of a
+// One change review round 5: one rule says whether a project's pause keeps the pod of a
 // round for a claim (podHolds.owes), and each reader takes it from that rule. The readers are what
 // holds the pod of a round with no process in it, read over every claim of the issue
 // (roundPodEnds), the same reading at a launch into the pod with the claim as the launching claim

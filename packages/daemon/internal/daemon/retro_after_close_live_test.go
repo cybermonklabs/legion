@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
+// The live proof's driver (A1 and A2): when an issue Legion started closes and its
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
 // check after a merge, and the retro of an open issue whose pull request merged sends its findings
 // to the tree's root architect the same way. Each retro's agent gets one task after the close,
@@ -168,7 +168,7 @@ type retroLive struct {
 // TestTheRetroRunsAfterTheCloseLive drives the proof's steps against one booted daemon: steps 1 to 9,
 // 17, 18, 14, 19 and 20, then the root's (11) and the member's retro it leaves open (10), then 21,
 // then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's after
-// INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
+// the branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
 // review rounds 1 to 4, which the architect made steps of the proof.
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
 	fixtureenv.Live(t)

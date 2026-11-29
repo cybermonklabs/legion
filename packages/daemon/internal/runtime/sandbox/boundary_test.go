@@ -262,7 +262,7 @@ func (rig *initRig) initialize(pod *rigPod) error {
 			// A claim a Sandbox owns outlives every pod, and every pod that mounts it shares it.
 		case volume.Ephemeral != nil:
 			// A generic ephemeral volume is the pod's own: the kubelet creates it with the pod and
-			// deletes it with the pod (INFRA-80), so no other pod, the issue's next included, sees
+			// deletes it with the pod, so no other pod, the issue's next included, sees
 			// it, and a restart of the pod finds it as the pod left it.
 		default:
 			scratch = append(scratch, dir)

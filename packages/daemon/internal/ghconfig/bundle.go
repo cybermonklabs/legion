@@ -23,7 +23,7 @@ import (
 // whose token is that account's installation lease and reaches every repository it holds. A
 // workflow role's every directory carries that lease at the role's own permissions and none is
 // read-only; a controller's bundle is the one made of reading leases (appauth's
-// GitHubCredential and ControllerCredential, INFRA-2543). The name authorises nothing — the
+// GitHubCredential and ControllerCredential). The name authorises nothing — the
 // token in the directory does. A run of before that ruling also wrote `<owner>/<repo>`
 // directories under an owner's own; no bundle holds one now, and the one trace of that shape left
 // here is WriteBundle's prune, which removes every subdirectory of an owner's directory such a
@@ -237,7 +237,7 @@ func (b Bundle) Validate() error {
 // bundle does not hold. An entry of the root that is neither an owner of the bundle nor that file
 // goes — an owner no longer served, the two files of a directory written before bundles, which
 // held one role's files at its top, and anything else — and so does every subdirectory of an
-// owner's directory, the `<owner>/<repo>` directories a run of before INFRA-2543 cut a token per
+// owner's directory, the `<owner>/<repo>` directories a run of before a later change cut a token per
 // repository into, so none of them is left holding a stale token; the owner's own hosts.yml and
 // config.yml stay. root is the bundle's alone, and it records nothing of the bundle but the gh
 // files and those pairs: the pane's own user can write it, so a reader of the bundle's default or
@@ -298,7 +298,7 @@ func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
 			continue
 		}
 		// Nothing under an owner's directory but its own two files is the bundle's: a
-		// subdirectory there was cut by a run of before INFRA-2543 for one repository, and goes.
+		// subdirectory there was cut by a run of before a later change for one repository, and goes.
 		ownerDir := Dir(resolved, entry.Name())
 		under, err := os.ReadDir(ownerDir)
 		if err != nil {

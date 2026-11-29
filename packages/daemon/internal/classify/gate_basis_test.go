@@ -16,7 +16,7 @@ func basisAt(registered time.Time) record.GateBasis {
 }
 
 // A step a basis opened changes as a step a person approved at the version registered changes
-// (R3 of dispatch://INFRA-3320): a newer version of the root's own document closes it and falls
+// a newer version of the root's own document closes it and falls
 // back to the person's own approval it kept, never to the version the basis opened; a person's
 // changes request at the version registered or later closes it and clears that approval too; a
 // person's approval at the version registered or later opens it on that approval and leaves no

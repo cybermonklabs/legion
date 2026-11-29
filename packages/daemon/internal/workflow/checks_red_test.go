@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A CI settlement moves no issue, in any phase (dispatch://INFRA-714/spec R1): a failed check is
+// A CI settlement moves no issue, in any phase: a failed check is
 // information the worker holding the phase decides on - re-run, wait, or fix - and not the
 // daemon's to read the semantics of. What the settlement says is told instead, as one message per
 // role to the roles that decide: the worker holding the issue's phase, the implementer, whose code
@@ -168,7 +168,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 
 // A check GitHub produced no run for - an aggregate job whose needs: never ran, so it never
 // started - reaches the three roles like any other conclusion, and moves nothing, because nothing
-// classifies it (dispatch://INFRA-622). The settlement reports its runs and names that check as
+// classifies it. The settlement reports its runs and names that check as
 // failed; the message names it beside the checks that ran, and the worker holding the phase
 // decides what it means.
 func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
@@ -362,7 +362,7 @@ func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {
 	}
 }
 
-// A read of GitHub's mergeability moves no issue, in any phase (dispatch://INFRA-4374 R1): a
+// A read of GitHub's mergeability moves no issue, in any phase: a
 // confirmed conflict that needs a merge is merged forward in the phase the issue stands in
 // (mergeForward, which TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward reads), and
 // GitHub's UNKNOWN, which it answers until it has computed mergeability, and MERGEABLE leave

@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The daemon keeps each issue's own Dispatch priority on every path and the state gives it (C1 of
-// dispatch://INFRA-5636, which dispatch://INFRA-3576 built and this change proves again at its own
+// The daemon keeps each issue's own Dispatch priority on every path and the state gives it
+// (which built and this change proves again at its own
 // head), and the state gives the number of P0 holders beside the slots in use and the cap (C4).
 // Every priority is taken from the list p0Priorities names, never a sample of it.
 

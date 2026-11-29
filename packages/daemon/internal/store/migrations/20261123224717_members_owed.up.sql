@@ -1,5 +1,5 @@
 -- 20261123224717_members_owed.up.sql — the mark that a re-admitted tree's members have still to
--- come back (dispatch://INFRA-5471).
+-- come back.
 --
 -- issues.members_owed is true on a root whose re-admission has started a generation and whose tree
 -- has not yet run in it. Admission's readmit sets it, and two writes clear it, each in the

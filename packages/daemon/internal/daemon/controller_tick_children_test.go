@@ -25,7 +25,7 @@ const (
 )
 
 // The controller tick's re-read reads the children of every issue whose phases have started
-// (dispatch://INFRA-3320 R13), in both branches of the read (readObserved), so a child filed and
+// in both branches of the read (readObserved), so a child filed and
 // not released reaches the daemon within one wake interval though it sends no event, and so does
 // its move to icebox. The admission pass of the same tick reads the mirror the re-read wrote:
 // the first tick moves the parent into awaiting_children, and the tick after the child's move to
@@ -141,7 +141,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 }
 
 // A parent held before its retro waits for a Dispatch child its architect filed and never
-// released (record.HoldForChildren, dispatch://INFRA-3320 R8). Such a child sends this daemon no
+// released (record.HoldForChildren). Such a child sends this daemon no
 // event, so its close in Dispatch reaches the copy only from a reading of Dispatch: the
 // controller tick's re-read reads the children of every parent held before its retro, as it does
 // for every started parent, and the admission pass of the same tick, reading the mirror the

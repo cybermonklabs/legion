@@ -158,7 +158,7 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 		// live holder: every listener release writes its role refusal that way, the earliest with no
 		// reason at all. A 404 of anything else — a proxy's page, an empty body, JSON of another
 		// shape — says nothing of the role, so it reads as unknown, as a body this probe cannot read
-		// does (dispatch://INFRA-2045 R5). A path under /v1 that the listener does not serve is no
+		// does. A path under /v1 that the listener does not serve is no
 		// such 404: the listener's catch-all (registerV1Routes, packages/envoy/cmd/listener/api.go)
 		// answers it `{"error":"not found"}`, which this reads as gone. That body is a JSON object
 		// with an error and no reason, which is all the earliest listener's refusal carries, so

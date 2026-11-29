@@ -32,7 +32,7 @@ var legionBuildDir string
 // links leakguardtest.NoCurl as its guards' curl (leakguardtest.NoCurlLinked), as TestMain gives
 // this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
 // guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
-// REST read through a stand-in gh fails on its connection or is stopped by its bound (INFRA-3904).
+// REST read through a stand-in gh fails on its connection or is stopped by its bound.
 // It also links in this test binary's deadline (programbound's linkedDeadline, from
 // testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
 // of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and

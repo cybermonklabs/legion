@@ -326,7 +326,7 @@ const (
 // never the shim or the agent. The fake daemon reads one launcher_memory_kill frame for each, with
 // its pid, its executable's base name, its size, the reading and the limit, and neither the frame
 // nor the guard's ended line holds any part of an argument. The line names the rule that chose the
-// process (INFRA-3531 R3 of spec version 31): each rise goes from far below the band to the mark
+// process: each rise goes from far below the band to the mark
 // within one interval, so no reading of a stay comes before the kill, every process is new to it,
 // and the largest of the new ends, on the sizes of the reading the kill is sent at. On the guard's
 // injected clock the hour's line carries the hour's start and end, the reading's high and low and

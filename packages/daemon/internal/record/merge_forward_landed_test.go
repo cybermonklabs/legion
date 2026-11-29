@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// dispatch://INFRA-2746 R1's merge-forward term (record.MergeForwardHolds): an ask holds a role
+// a change R1's merge-forward term (record.MergeForwardHolds): an ask holds a role
 // only until it lands. Every landed row of
 // TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLands also moves the pull
 // request's head to the landed commit, so the head term (an ask of another head holds nothing)

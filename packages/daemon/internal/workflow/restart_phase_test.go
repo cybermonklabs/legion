@@ -130,8 +130,8 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 }
 
 // The operator's restart of a phase its issue stands in releases no hold, since none was there,
-// so the line it logs says the phase was restarted and never that a held phase was released
-// (dispatch://INFRA-5649 R2). The same restart of an issue held from that phase is the control:
+// so the line it logs says the phase was restarted and never that a held phase was released.
+// The same restart of an issue held from that phase is the control:
 // it releases the hold, and says so.
 func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 	t.Parallel()

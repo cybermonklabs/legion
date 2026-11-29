@@ -6,7 +6,7 @@ import "github.com/sjawhar/legion/daemon/internal/supervise"
 // (ClaimView.UpdateState). UpdateStateOf reads it from the claim's own update columns, and it is
 // the one place that reads them: a reader that spells the same reading out of `updateRound` and
 // `updateHead` cannot tell a worker that answered with no head from one nobody asked, which is
-// the misreading dispatch://INFRA-2694 reports.
+// the misreading a change reports.
 type UpdateState string
 
 const (

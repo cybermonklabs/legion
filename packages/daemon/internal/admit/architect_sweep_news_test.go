@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// News of the approved design alone is no work a root architect holds (dispatch://INFRA-175
-// meeting dispatch://INFRA-2614): a start queued for it (record.SuperviseRequest.News) or a task
+// News of the approved design alone is no work a root architect holds
+// (meeting): a start queued for it (record.SuperviseRequest.News) or a task
 // of it the claim has not taken (supervise.Delivery.NewsOnly) carries no entry, raises none and
 // hands the architect none of the work its phases row names. So the sweep sends a root's architect
 // the work of the entry its row names while the architect holds only news, as it does for an

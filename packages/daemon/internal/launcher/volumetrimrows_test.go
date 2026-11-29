@@ -36,7 +36,7 @@ import (
 // the reading row (faultRow, tick), so a pod whose reading panics now and then, with readings run
 // to their end between, stays guarded however many such panics come. The architect's tester drove
 // the rule this replaces as PID 1: a volume at 50% whose reading panicked once every 200 intervals
-// was switched off at its third panic (INFRA-2009, comment ccc812fc). Here the reading of every
+// was switched off at its third panic (comment ccc812fc). Here the reading of every
 // third interval panics, four times, with two readings run to their end before each, and the volume
 // stays below the high mark, so no sweep ever runs. At b1b8e361 the second of them was counted as
 // the second in a row and the third switched the trimmer off.
@@ -155,7 +155,7 @@ func TestThreeReadingPanicsInARowSwitchTheTrimmerOffApartFromTheSweepRow(t *test
 
 // A panic of a sweep's work leaves the readings' work to follow it (fault, doing), so a reading
 // that panics after a report whose send panicked adds to the reading row and not to the sweep
-// row: R1 as the architect's comment ccc812fc on INFRA-2009 words it, "A panic in a reading adds
+// row: R1 as the architect's comment ccc812fc on another issue words it, "A panic in a reading adds
 // to the reading row". tick sets nothing before its reading (flush, intervalReading), so that
 // reading's panic is counted in the row the fault before it left in force. The case's one sweep
 // frees nothing and pauses, the send of its report panics, and the first two readings of its
@@ -584,8 +584,7 @@ func TestARiseWhoseLinePanicsHasRecordedItsStartForTheNextRise(t *testing.T) {
 // panics once, and the ten readings after that sweep must each pause and the eleventh sweep. In
 // the rise's subtest the sweeps start at 86%, 91% and 97%, and the third, whose floor of 91% stands
 // five points above the 86% anchor, raises the rise whose line panics. At c322d6f7 tick set the
-// pause after both lines, so their panic left it at 0 and the next reading swept (INFRA-2009,
-// review round 39).
+// pause after both lines, so their panic left it at 0 and the next reading swept.
 func TestASweepWhoseLinePanicsStillPausesTheNextTenIntervals(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -694,7 +693,7 @@ func TestAPanicOfTheFirstEpisodesLineLeavesALaterFallARecovery(t *testing.T) {
 // not be started deletes nothing, and a sweep whose last reading failed keeps the last one it
 // took, which stood above the low mark or the sweep would have ended there. At 3b696b83 each
 // line's panic unwound out of the sweep, so tick set no pause and the next reading swept, and read
-// no last reading, so the fall to 65% raised no recovery (INFRA-2009, round 46).
+// no last reading, so the fall to 65% raised no recovery.
 func TestASweepWhoseLinePanicsOnceItsOutcomeIsSettledStillPausesOrRecovers(t *testing.T) {
 	t.Parallel()
 	const fell = "the log fell over writing a line of a sweep whose outcome is settled"
@@ -817,7 +816,7 @@ func TestASweepWhoseLinePanicsOnceItsOutcomeIsSettledStillPausesOrRecovers(t *te
 // on the held report alone (a report that is not the switched-off one), so the switched-off
 // report can be sent whatever the fix. At c31c1148 switchOff hands its report to deliver, whose
 // flush tries the held report first: that resend panics again, run's last contain ends the
-// trimmer, and the switched-off report is never tried (INFRA-2009, tester's round 36).
+// trimmer, and the switched-off report is never tried.
 func TestAHeldReportWhoseResendPanicsLeavesTheSwitchedOffReportSent(t *testing.T) {
 	t.Parallel()
 	f := newTrimFixture(t, 10) // forty entries, four points: the first sweep leaves 86% and sets no pause
@@ -882,7 +881,7 @@ func TestAHeldReportWhoseResendPanicsLeavesTheSwitchedOffReportSent(t *testing.T
 // case's one sweep frees nothing and pauses, and its report's send is refused, so the report is
 // held; the connection is then up, the next tick sends the held report, and that tick's reading
 // panics. The negative control is a copy of flush that leaves the sweep row in force after the
-// resend, under which that reading's panic is the first of the sweep row (INFRA-2009, tester's
+// resend, under which that reading's panic is the first of the sweep row (tester's
 // round 38: no case failed without flush's "t.doing = was").
 func TestAReadingPanicAfterAHeldReportsResendCountsInTheReadingRow(t *testing.T) {
 	t.Parallel()
@@ -924,7 +923,7 @@ func TestAReadingPanicAfterAHeldReportsResendCountsInTheReadingRow(t *testing.T)
 // low mark of 80 under a high one of 70. At c322d6f7 the refusal was remembered before its lines,
 // so after one panic the wait wrote no refusal and tried no held report while those settings
 // stood, and a logger that panicked on every refusal line cost one fault and left the trimmer
-// waiting for ever (INFRA-2009, review round 39).
+// waiting for ever.
 func TestARefusalWhoseLinePanicsIsWrittenAgainAndTriesTheHeldReport(t *testing.T) {
 	t.Parallel()
 	refused := *trimSettings()
@@ -1031,7 +1030,7 @@ func TestARefusalWhoseLinePanicsIsWrittenAgainAndTriesTheHeldReport(t *testing.T
 // panics while the daemon sends settings the trimmer refuses, a low mark of 80 under a high one
 // of 70. Remembered after the resend, the reason would still be news in the wait run starts
 // again, which would try the report again, and its third panic would switch the trimmer off over
-// that one refusal (INFRA-2009, review 5954632411).
+// that one refusal.
 func TestAHeldReportWhoseResendPanicsInTheWaitIsTriedOnceOverOneRefusal(t *testing.T) {
 	t.Parallel()
 	refused := *trimSettings()
@@ -1102,8 +1101,7 @@ func TestAHeldReportWhoseResendPanicsInTheWaitIsTriedOnceOverOneRefusal(t *testi
 // trimmer off, and the line then panics once. In the first subtest the connection takes the report
 // at once; in the second it refuses it at first, so the report is held, and the next attempt
 // (deliverLast) sends it once the connection takes it. At c322d6f7 switchOff wrote that line
-// before it made the report, so its panic ended the trimmer with no report made (INFRA-2009, the
-// architect's round 39).
+// before it made the report, so its panic ended the trimmer with no report made.
 func TestASwitchOffWhoseLinePanicsStillSendsTheLastReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1185,7 +1183,7 @@ func TestASwitchOffWhoseLinePanicsStillSendsTheLastReport(t *testing.T) {
 // line too; the connection refuses that report's first send. In the first subtest the line that
 // says the report is held panics once, and in the second saidLeftOut's line after it. At 2dc1f390
 // run tried the held report only where switchOff returned, so either panic ended the trimmer with
-// the report held and never sent (INFRA-2009, review 5954632411).
+// the report held and never sent.
 func TestASwitchedOffReportWhoseLinePanicsOnceItIsHeldIsStillSent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1275,7 +1273,7 @@ func TestASwitchedOffReportWhoseLinePanicsOnceItIsHeldIsStillSent(t *testing.T) 
 // readings panic, which switches the trimmer off; the connection refuses the report's first send,
 // so it is held, and then its first retry, whose line panics once, and the retries after it, until
 // the connection takes it. At 0c49568f the panic of that line ended the trimmer with the report
-// held and never sent (INFRA-2009, round 42).
+// held and never sent.
 func TestASwitchedOffReportWhoseFailedAttemptsLinePanicsIsStillSent(t *testing.T) {
 	t.Parallel()
 	const failed = "the last report of the switched-off trimmer could not be sent"
@@ -1349,7 +1347,7 @@ func TestASwitchedOffReportWhoseFailedAttemptsLinePanicsIsStillSent(t *testing.T
 // and the pause must still end after ten readings in all, that one among them, with the eleventh
 // reading after the sweep sweeping; each line written still names the readings of the pause
 // left, as it did. At c322d6f7 the pause was counted down after that line, so its panic left the
-// count where it stood and the pause ran eleven readings (INFRA-2009, round 39).
+// count where it stood and the pause ran eleven readings.
 func TestAPauseLineThatPanicsStillSpendsItsReading(t *testing.T) {
 	t.Parallel()
 	const fell = "the log fell over writing a line of the pause"
@@ -1407,7 +1405,7 @@ func TestAPauseLineThatPanicsStillSpendsItsReading(t *testing.T) {
 // panics, and the eleventh interval after the sweep must still sweep. Each line of the pause
 // written still names the intervals left. At 2dc1f390 the pause was counted down only once the
 // statfs had answered, so those three intervals spent none of it and the pause ran thirteen
-// intervals (INFRA-2009, review 5954632411).
+// intervals.
 func TestAPauseIsSpentByAnIntervalWhoseReadingFailsOrPanics(t *testing.T) {
 	t.Parallel()
 	const fell = "the volume reader fell over in the pause"
@@ -1477,7 +1475,7 @@ func TestAPauseIsSpentByAnIntervalWhoseReadingFailsOrPanics(t *testing.T) {
 // pause written still names the intervals left, and the interval that panicked writes none. At
 // 9fd392ce the pause was counted down in the reading (intervalReading), after both, so that
 // interval spent none of it: after ten intervals the pause stood at 1 and the eleventh interval
-// did not sweep (INFRA-2009, review 5962332201).
+// did not sweep.
 func TestAPauseIsSpentByAnIntervalThatPanicsBeforeItsReading(t *testing.T) {
 	t.Parallel()
 	// paused drives the sweep, the ten intervals of its pause, the first of which fallOver readies
@@ -1575,7 +1573,7 @@ func TestAPauseIsSpentByAnIntervalThatPanicsBeforeItsReading(t *testing.T) {
 // (intervalReading), so a panic of that line, which only the logger can raise, leaves the error
 // news: the next interval writes the line, once, and the one after writes none, as a standing
 // state is said once. At c322d6f7 the error was remembered before its line, so after one panic of
-// it the line was not written for as long as the error lasted (INFRA-2009, round 39).
+// it the line was not written for as long as the error lasted.
 func TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval(t *testing.T) {
 	t.Parallel()
 	const fell = "the log fell over writing that the volume could not be read"
@@ -1618,13 +1616,12 @@ func TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval(t *testing.
 // but the one of a sweep whose own reading panics, which is of no line (below).
 // At c322d6f7 each of these was decided after its line, so its panic left the settings unchanged
 // and the clock at the old period for one more interval, kept the clock a sweep had begun on, or
-// kept the loop on its clock for one more interval in place of the wait (INFRA-2009, round 39).
+// kept the loop on its clock for one more interval in place of the wait.
 //
 // In the subtest of a sweep whose own reading panics, a step other than the logger panics inside
 // the sweep, and the clock is made again all the same, since tick sets restart before the sweep.
 // At 2dc1f390 restart was set once the sweep had returned, so that panic kept the clock the sweep
-// began on, and a tick that came due while it ran was taken at once (INFRA-2009, review
-// 5954632411).
+// began on, and a tick that came due while it ran was taken at once.
 func TestATickWhoseLinePanicsKeepsWhatItDecidedBeforeIt(t *testing.T) {
 	t.Parallel()
 	const fell = "the log fell over writing a line of the interval"
@@ -1755,7 +1752,7 @@ func TestATickWhoseLinePanicsKeepsWhatItDecidedBeforeIt(t *testing.T) {
 // case holds the first sweep's report, makes the bound panic on the switched-off report alone, and
 // makes three readings in a row panic; the connection is up from the third. The negative control
 // is a copy of run that takes any held report for the last one, under which the sweep report is
-// sent at the next try of the wait as the switched-off trimmer's last report (INFRA-2009, tester's
+// sent at the next try of the wait as the switched-off trimmer's last report (tester's
 // round 42: no case failed with the switched-off test taken out).
 func TestASwitchOffWhoseBoundPanicsSendsNoOlderReportInItsPlace(t *testing.T) {
 	t.Parallel()

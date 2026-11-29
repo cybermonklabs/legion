@@ -13,7 +13,7 @@ import (
 // News of the approved design alone is no work a root architect holds, whether it waits in the
 // outbox as a start (record.SuperviseRequest.News) or on the claim as a task
 // (supervise.Delivery.NewsOnly). It hands the architect no entry's work, so the rule that closes
-// the difference between the work a role is owed and the work it holds (dispatch://INFRA-2614)
+// the difference between the work a role is owed and the work it holds
 // reads such an architect as holding nothing:
 //
 //   - the sweep's reading of a start on its way (ArchitectStartPending) holds no start of the

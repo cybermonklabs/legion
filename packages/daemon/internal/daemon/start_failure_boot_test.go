@@ -12,7 +12,7 @@ import (
 
 // A row stored ready, working or idle with a start failure, as a daemon of an earlier release
 // sharing the database writes one after migration 20261123212127 ran, is restored without it, in
-// the store as in the claim listing (dispatch://INFRA-5463). That holds for such a row with no
+// the store as in the claim listing. That holds for such a row with no
 // process recorded too, which the restore repairs to launch_uncertain: the start failure goes by
 // the state the claim's agent last reached. A claim stored suspended keeps its start failure:
 // nothing says its agent came up after that start.

@@ -301,7 +301,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 
 	// The lane: only the lowest unfinished state row of the project is claimable.
 	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, change("INFRA", "INFRA-1"))
+		enqueue(tx, change("ALPHA", "ALPHA-1"))
 		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: []DesignStep{DesignStepSpec}}, now))
 	})
 	due := func(project string, at time.Time) (state []OutboxRow, other []OutboxKind) {
@@ -323,8 +323,8 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	if seqs := stateSeqs(state); !slices.Equal(seqs, []int64{1}) || !slices.Equal(other, []OutboxKind{OutboxKindGatedStepsPublish}) {
 		t.Fatalf("LEGION's due rows = state rows at %v and %v, want the state row at 1 alone and the gated-steps publish its project key also carries", seqs, other)
 	}
-	if infra, _ := due("INFRA", now); len(infra) != 1 || infra[0].StateSeq != 1 || stateSeq("INFRA") != 1 {
-		t.Fatalf("INFRA's due state rows = %+v, want its own first row, at its own sequence 1: LEGION's lane holds no other project's", infra)
+	if infra, _ := due("ALPHA", now); len(infra) != 1 || infra[0].StateSeq != 1 || stateSeq("ALPHA") != 1 {
+		t.Fatalf("ALPHA's due state rows = %+v, want its own first row, at its own sequence 1: LEGION's lane holds no other project's", infra)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, ok, err := records.ClaimRow(ctx, tx, rows[1].ID, now, time.Minute)

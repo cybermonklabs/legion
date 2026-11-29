@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The parent and the open child most of these tests stand up (dispatch://INFRA-3320 R9 to R12):
+// The parent and the open child most of these tests stand up:
 // LEGION-208, a root of its own at work on its open pull request #42, and LEGION-209, a Dispatch
 // child of it that its architect filed and has not released, which is open (record.ChildOpen).
 const (
@@ -280,7 +280,7 @@ func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
 
 // The children-first notice suggests no move of a child under another issue of the parent's tree,
 // since an open child holds every phase start of the issue it stands under, so that issue would
-// wait too (dispatch://INFRA-3320 R11, "so the texts stop suggesting it"): the one move it names
+// wait too ("so the texts stop suggesting it"): the one move it names
 // takes a child out from under the parent to an issue outside its tree or to no parent, and it
 // says the child goes never under another issue of this tree, with the reason.
 func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.T) {
@@ -620,7 +620,7 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 // cwBackAsTesting is what waitingRefusal says of where a parent holding the start of testing,
 // reviewing or accepting (%[1]s, the start it holds) comes back once no child under it is open: as
 // testing, and to the start it holds only where its pull request merged during the wait
-// (ReturnFromChildren; dispatch://INFRA-3320 R12).
+// (ReturnFromChildren).
 const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait"
 
 // request_backward_move — the architect's and a worker's — and sign_off on a parent in

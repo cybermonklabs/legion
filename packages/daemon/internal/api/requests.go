@@ -54,7 +54,7 @@ var frozenAcceptedByName = []AcceptedField{
 			"which no daemon at contract 86 or later makes, so true is refused (READY_RETIRED)"},
 }
 
-// childRouteRemovedContract is the contract of version.go's entry for dispatch://INFRA-3178,
+// childRouteRemovedContract is the contract of version.go's entry,
 // which removed the child route removedChildRoute now answers: the owning architect writes the
 // child's status in Dispatch instead. frozenContracts names it, as the entry's constant.
 const childRouteRemovedContract = 205

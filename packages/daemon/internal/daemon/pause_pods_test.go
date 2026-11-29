@@ -30,7 +30,7 @@ func (c *factCollector) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (in
 	return intake.Result{}, nil
 }
 
-// Decision 22 of dispatch://INFRA-3759: the resume's one admission pass is a fact of its own,
+// Decision 22: the resume's one admission pass is a fact of its own,
 // intake.ProjectResumed, applied through the workflow's handlers and keyed on the ended pause, so
 // a resume applies it once and the resume of another pause applies its own. It is no controller
 // tick, which would queue a tick notice (internal/admit's
@@ -100,7 +100,7 @@ func podHoldEnd(t *testing.T, pool *store.Pool, issue string) string {
 	return end
 }
 
-// Decision 14 of dispatch://INFRA-3759: the stuck warning measures a resume from its stuck clock,
+// Decision 14: the stuck warning measures a resume from its stuck clock,
 // which the wake pacing's let-out moved past the wake's own moment, and passes over every resume
 // of a project paused now. Ten minutes after the wake, with the clock younger than that, nothing
 // is stuck; past the clock's ten minutes, a paused project is warned of nothing; once the pause
@@ -145,7 +145,7 @@ func TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject(t *testing
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: a pod's hold ends at the first ready of a role of the pod,
+// Decision 13: a pod's hold ends at the first ready of a role of the pod,
 // which reaches the daemon as the claim's durable ready (podResume).
 func TestAPodHoldEndsAtTheReadyOfARoleOfThePod(t *testing.T) {
 	t.Parallel()
@@ -178,7 +178,7 @@ func (c closeAuthorizingTrees) IssueSuspension(context.Context, string, store.Is
 	return c.act, nil
 }
 
-// Decision 13 of dispatch://INFRA-3759: a close, a park, a linger or a production check's look
+// Decision 13: a close, a park, a linger or a production check's look
 // that deletes the pod ends the pause's hold of it, as deleted; a suspension the store does not
 // authorize deletes nothing and leaves the hold standing.
 func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
@@ -216,7 +216,7 @@ func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
 	}
 }
 
-// Decision 12 of dispatch://INFRA-3759: no update round opens over a pod a project's pause holds,
+// Decision 12: no update round opens over a pod a project's pause holds,
 // however its configuration drifted; once the hold ends, the next sweep opens the round.
 func TestPodUpdateOpensNoRoundOverAPodAPauseHolds(t *testing.T) {
 	t.Parallel()
@@ -245,7 +245,7 @@ func TestPodUpdateOpensNoRoundOverAPodAPauseHolds(t *testing.T) {
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 }
 
-// Decision 12 of dispatch://INFRA-3759: a round over a pod a project's pause holds waits as an
+// Decision 12: a round over a pod a project's pause holds waits as an
 // operator's suspension does, past its bound and telling nobody, and its bound moves by the time
 // the pod was held. A hold of ten minutes from five minutes into the round keeps the pod at the
 // bound, a minute short of the moved bound the roles still have, and the moved bound replaces it.
@@ -291,7 +291,7 @@ func TestPodUpdateRoundWaitsOverAPodAPauseHoldsAndItsBoundMovesByTheHeldTime(t *
 	}
 }
 
-// dispatch://INFRA-4109 R1 and R2 with the project pause carried (task t11 of its plan): a role a
+// One change with the project pause carried (task t11 of its plan): a role a
 // project's pause stopped is the pause's, not R1's, while the pause still owes that role a launch
 // (podHolds.owes). The pause stopped the tester, suspended released, held the pod, and held the
 // tester's launch. Its resume ended the hold a minute before the round opened, because the
@@ -395,7 +395,7 @@ func (r *podUpdateRig) wantLaunchKeptForOwed(role, owed claim.Role) {
 	}
 }
 
-// dispatch://INFRA-4109 R1 with the project pause carried, as its architect set the rule in
+// One change with the project pause carried, as its architect set the rule in
 // review round 3: the round keeps the pod while the pause still owes a launch to any role it
 // stopped on the pod, read for each role from the store (store.PausePodHold.Owed, podHolds.owes),
 // never from the latest let-out of all the roles. The pause stopped the reviewer and the
@@ -491,7 +491,7 @@ func TestPodUpdateRoundKeepsThePodForEachRoleThePauseStillOwesALaunch(t *testing
 	})
 }
 
-// dispatch://INFRA-4109 review round 5: a daemon restart while the wake pacing parks the launch
+// One change review round 5: a daemon restart while the wake pacing parks the launch
 // that a project's pause held does not let the sweep replace the pod that the pause kept. The
 // members are those of pauseKeepsThePod: the implementer, which the pause stopped and the round
 // never asked, and the tester, which answered and which the daemon then suspended. The
@@ -550,7 +550,7 @@ func TestAPodlessRoundKeepsThePodForAHeldLaunchThatARestartLeftUncertain(t *test
 	})
 }
 
-// dispatch://INFRA-4109 review round 5: the launch that a project's pause still owes keeps the pod
+// One change review round 5: the launch that a project's pause still owes keeps the pod
 // that the pause kept where the launch forgets the role's session. The members are those of
 // pauseKeepsThePod, with the wake pacing off: the implementer, which the pause stopped and the
 // round never asked, and the tester, which answered and which the daemon then suspended. The
@@ -665,7 +665,7 @@ func (r *podUpdateRig) wantRefusedUnderTurn(line, reason string) {
 	}
 }
 
-// dispatch://INFRA-4109 review round 5: the last word on a replacement through a process reads
+// One change review round 5: the last word on a replacement through a process reads
 // the project pause's holds again under the pod's launch turn (replacementDue). A project's pause
 // held the pod and stopped no role. Its resume ended the hold a minute before the round opened
 // (recordPause). So when the sweep reads the holds, the pause owes no role a launch. An idle
@@ -701,7 +701,7 @@ func TestPodUpdateReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testin
 	rig.wantPodKept(fmt.Sprintf("the answer of the %s", woken))
 }
 
-// dispatch://INFRA-4109 review round 5: the last word on a replacement by issue reads the project
+// One change review round 5: the last word on a replacement by issue reads the project
 // pause's holds again under the pod's launch turn (issueReplacementDue). The members are those of
 // pauseKeepsThePod, with the wake pacing off: the implementer, which an idle release suspended
 // before the round's ask reached it, and the tester, which answered and which the daemon then
@@ -741,10 +741,10 @@ func TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testi
 	}
 }
 
-// dispatch://INFRA-4109 review round 6: each last word on a replacement reads whether a project's
+// One change review round 6: each last word on a replacement reads whether a project's
 // pause holds the pod from the holds it reads again under the pod's launch turn (clockUnderTurn,
 // roundClock.held). It makes no other read of the hold. A hold that stands on the pod refuses the
-// replacement whatever the clock says (decision 12 of dispatch://INFRA-3759). In each case no
+// replacement whatever the clock says. In each case no
 // pause holds the pod when the sweep reads the holds, so the sweep goes to the replacement. While
 // the runtime waits for the pod's launch turn, a project's pause opens and holds the pod
 // (holdPodUnderLaunchTurn). Only the last word can see that hold.
@@ -806,7 +806,7 @@ func TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-4109 R1 and R7 with the project pause carried, as its architect set the rule
+// One change with the project pause carried, as its architect set the rule
 // in review round 3: an open resume of the pause whose role has come up keeps nothing. The pause
 // stopped the implementer, suspended released, and held its launch. Its resume ended the hold a
 // minute before podUpdateStart, because the tester was live (recordPause). The wake pacing is off.

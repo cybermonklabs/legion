@@ -308,7 +308,7 @@ func TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill(t *testing.T) {
 // <owner>/<name> (the preparation's parse refusal, which it carries as intake.RefusedName beside
 // its reason) is no repository any App can be installed on, so the note asks only for a
 // repository. Either ends with the passes that apply the change, the issue's next event or the
-// next boot: since dispatch://INFRA-4401 nothing else reads the repository again.
+// next boot: nothing else reads the repository again.
 func TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -383,7 +383,7 @@ func TestARepositoryNoteTheRenamePassRewroteIsNotSaidAgain(t *testing.T) {
 // The rename pass and the correction are two writers of a record's repository, and they cannot
 // undo each other. Once the pass has written a configured pair's `to` over the `from` a record
 // held (record.RenameIssueRepository), Dispatch can still resolve the issue to the `from`, which
-// it does until its own repository moves (dispatch://INFRA-4412): the issue's next event, even one
+// it does until its own repository moves: the issue's next event, even one
 // whose preparation read GitHub for the `from`, reads the pair as one repository
 // (sameRepository) and writes nothing. The record stays on the `to`, no correction is recorded,
 // so no task names a repository the issue left and no pod is replaced for it, nothing waits, and

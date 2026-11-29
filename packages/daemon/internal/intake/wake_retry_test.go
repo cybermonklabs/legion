@@ -31,7 +31,7 @@ func TestAWaitingRetryIsNakedAfterItsDelayAtInfo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := &lockedBuffer{}
 			retry := &RetryLater{After: 30 * time.Second, Waiting: tc.waiting,
-				Err: errors.New("the agent_message wake for session-1 finds INFRA-12's implementer in a release")}
+				Err: errors.New("the agent_message wake for session-1 finds ALPHA-12's implementer in a release")}
 			handler := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, retry })
 			delivery := &wakeDelivery{data: envelopeJSON(t, "wake-"+tc.level, "envoy",
 				`{"kind":"agent_message","session":"session-1","at":`+at+`}`)}

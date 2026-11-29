@@ -16,10 +16,10 @@ import (
 )
 
 // rmOpenChild is a Dispatch child of a mid-phase member that Legion does not run: it stands in
-// backlog, so Dispatch shows it open under that member (dispatch://INFRA-3320 R9).
+// backlog, so Dispatch shows it open under that member.
 const rmOpenChild = "LEGION-310"
 
-// dispatch://INFRA-3320 R9 over dispatch://INFRA-5471's return: a re-admitted tree's first run
+// One change over the return: a re-admitted tree's first run
 // brings its mid-phase members back (admit's startMidPhaseMembers, workflow's StartPromotedWorker),
 // and a member with an open Dispatch child under it gets no role back. It moves to
 // awaiting_children holding the start of the phase it stands in, whichever run brings it back —
@@ -198,8 +198,8 @@ func stepStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.StepRecor
 	return slices.DeleteFunc(stepWrites(t, pool, key), func(w record.StepRecord) bool { return w.EndedAt != nil })
 }
 
-// dispatch://INFRA-3320 R9 at the promotion of a root handed over carrying its slot in
-// implementing, all three sides in one tree (Verification v13's k12, INFRA-3320 item 45):
+// One change at the promotion of a root handed over carrying its slot in
+// implementing, all three sides in one tree (Verification v13's k12):
 //
 //  1. the root's carried implementing starts at its promotion, with its worker's launch queued,
 //     open child or not: k12 exempts that start alone among carried worker phases;
@@ -305,7 +305,7 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 	}
 }
 
-// dispatch://INFRA-3320 R9 over a re-admitted tree a daemon of the release before promoted
+// One change over a re-admitted tree a daemon of the release before promoted
 // (promotedByEarlierRelease). Its promotion brought the members back and never cleared the mark of
 // their return, so the first pass of this release that finds the root's design gate open clears
 // the mark and starts no member. A member of that tree in the middle of implementing, with an open

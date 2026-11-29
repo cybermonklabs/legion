@@ -75,7 +75,7 @@ func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, [
 // on the transaction's own context.
 //
 // The read runs under a bound of the daemon's own (stateReadBound, Options.StateReadBound).
-// Before INFRA-3169 the only thing that ended this read was the client giving up, so a read that
+// Before a later change the only thing that ended this read was the client giving up, so a read that
 // never finished held its connection as long as the client held its socket, and 32 of those are
 // the whole pool.
 //

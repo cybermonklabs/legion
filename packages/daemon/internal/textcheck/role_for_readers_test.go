@@ -1,9 +1,9 @@
 package textcheck
 
-// The branch of dispatch://INFRA-2614 wrote this check in internal/workflow's role_for_test.go;
+// The branch wrote this check in internal/workflow's role_for_test.go;
 // it moved here because it walks every .go file of the module, test files included, and a row
 // keyed on a file of internal/workflow would put every test file of packages/daemon - this
-// package's and the live tests' among them - on daemon-go's filter (dispatch://INFRA-1413).
+// package's and the live tests' among them - on daemon-go's filter.
 //ci:reads packages/daemon/**/*.go walks every .go file under packages/daemon (../..,) and TestEveryReaderOfRoleForLeavesTheArchitectUnchanged parses each one
 
 import (
@@ -63,7 +63,7 @@ type roleForReader struct {
 // close by the retro's phase alone, the implementer, never the architect, even for an issue that
 // closes at admitted), or never reads admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
-// (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
+// (awaiting_children.go) is of the last kind: each of its readers runs only
 // past record.OpenChildHolds, which refuses admitted, or on the start a hold kept, which is never
 // admitted's. Where one reads accepting's architect it starts no phase worker: the return of a
 // parent whose pull request merged during the wait starts what a move into accepting starts, a

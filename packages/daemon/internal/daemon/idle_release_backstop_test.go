@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// dispatch://INFRA-2746 R1 at the release of a pod (check
+// One change at the release of a pod (check
 // c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its daemon row and its second, third,
 // fourth, fifth and seventh controls), through the writer a release's last step runs
 // (outbox.armBackstops) on the pause rig's store, with no pause: the released worker of
@@ -52,7 +52,7 @@ import (
 // The fifth control is a task of news alone (supervise.Delivery.NewsOnly), the second kind, which
 // the daemon sends a claim level with its row's entry whatever that claim completed
 // (newsClaimTakes): LEGION-208's reviewer in reviewing took entry 1, its row stands on entry 1
-// and records its approval, as OSSV-732's reviewer's approval stood while GitHub held the merge,
+// and records its approval, as the reviewer's approval stood while GitHub held the merge,
 // and it holds an unconfirmed task of news alone of the issue's run and phase whose send failed
 // before any turn. Nothing sends that news again, so the release arms its backstop, though the
 // reviewer owes its phase nothing. The same reviewer gets none holding nothing, holding a task of

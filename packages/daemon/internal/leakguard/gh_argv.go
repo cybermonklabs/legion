@@ -442,8 +442,8 @@ func ghAPIEndpoint(endpoint string) (kind ghEndpointKind, decodedPath, query str
 // value's text. It reads the pairs as GitHub stores them: parted at `&`, a key from its value at
 // the first `=`, and each read by url.QueryUnescape, so a `+` is a space. A `;` parts no pair and
 // stays in its value, decoded with the rest, as GitHub keeps it: api.github.com answered
-// `?per_page=1&x=a%62c;d` on 2026-11-25 with the pair `x=abc%3Bd` (spec v10's R5 of
-// dispatch://INFRA-3929), where url.ParseQuery refuses such a pair. A pair whose key or value
+// `?per_page=1&x=a%62c;d` on 2026-11-25 with the pair `x=abc%3Bd` (spec v10's R5)
+// where url.ParseQuery refuses such a pair. A pair whose key or value
 // does not unescape is skipped, as url.ParseQuery skips it, and the other pairs are still read.
 // url.ParseQuery's own answer is a map, which keeps neither the order of the pairs nor the text
 // each key and value had.
@@ -713,7 +713,7 @@ const jsonInputsOption = "--json"
 //     `--all` in other commands, so it cannot be added to the table above. What these files
 //     keep is the shared check, which reads every argument of the call, and the spec's own line
 //     on release assets, that reading inside them is the check's policy and not this issue's
-//     (dispatch://INFRA-1527, Goals and non-goals). No Legion role writes a gist: the roles
+//     (Goals and non-goals). No Legion role writes a gist: the roles
 //     post pull request and issue text, which the options above carry.
 var ghFileOptions = map[string]bool{
 	// The body of a pull request, an issue, a comment, a review or a revert. Twelve commands of

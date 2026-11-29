@@ -22,7 +22,7 @@ func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 
 // BackwardPairs is every move back of today's line, Order: the triangle over the seven working
 // phases of Order, 21 pairs. There is no move back of Order beyond them, since no phase of this
-// workflow waits for a merge somebody else makes (dispatch://INFRA-714). A task in another order
+// workflow waits for a merge somebody else makes. A task in another order
 // moves back by its own order (workflow's Walk.MovesBack), along 28 of the 42 pairs of MovePairs
 // (plan.CanMoveBack), so these 21 are the moves back of a task in the default steps, not of
 // every task.

@@ -85,7 +85,7 @@ type ArchitectStart struct {
 	// reader reads it for such a root alone.
 	MembersRun bool
 	// Resting is each root that rests on the root's approval and is still in the workflow, as
-	// restingRootsTask writes it (dispatch://INFRA-3320, R8), empty where there is none. It is a
+	// restingRootsTask writes it, empty where there is none. It is a
 	// fact of the record like the gate rows, so the reader fills it for every root: an ancestor
 	// the daemon recorded in no live tree when a root came to rest on its approval was queued no
 	// resting-root notice then (queueRestingRoot), and its start is where it hears of that root.
@@ -260,7 +260,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // carry on from, so a member that runs there leaves the root at rule 5.
 //
 // Each shape ends in a closing sentence of its own, which says what starts the tree's next work,
-// and every clause of it holds of the root the shape is written for (dispatch://INFRA-2614, R3).
+// and every clause of it holds of the root the shape is written for.
 // Only the fresh tree is told that nothing else starts it and that no message is coming, and only
 // while no member of its tree runs: it holds no gate row, so no person has a step of it to review,
 // and a child released under its closed gate waits for that gate (api's WaveReleaseResponse). A
@@ -280,8 +280,8 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // a tree that owes one still has to be taken up. Resting comes after it in every shape, the second
 // rule's among them, and before the shape's own words, so the closing sentence stays the last
 // (architectLead): the roots that rest on the root's approval are no decision of its tree and no
-// part of its first act, and the ancestor's architect is told of them whatever shape it is given
-// (dispatch://INFRA-3320, R8). The text carries no shape's label, so a task still carries the
+// part of its first act, and the ancestor's architect is told of them whatever shape it is given.
+// The text carries no shape's label, so a task still carries the
 // label of its own shape alone.
 func ArchitectStartTask(start ArchitectStart) string {
 	lead := architectLead(start)
@@ -451,8 +451,8 @@ func writeGateAsk(task *strings.Builder, steps []record.DesignStep, again string
 // gated list, so a deployment that gates no step still reports the one registration that opens
 // its gate; under that deployment no person approves anything, so no clause of it names one. A
 // step open on an ancestor's approval (record.DesignGate.OnBasis) names that approval
-// (basisApproval) and that no person approved the root's version, never that a person approved it
-// (dispatch://INFRA-3320, R2). A changes request below the registered version is an answer to a
+// (basisApproval) and that no person approved the root's version, never that a person approved it.
+// A changes request below the registered version is an answer to a
 // document the architect has moved past, which leaves the current version unanswered.
 func gateStanding(gate record.TreeGate) string {
 	steps := gate.Required()
@@ -508,8 +508,8 @@ func gatedDocuments(steps []record.DesignStep) string {
 // under its own power, which the derivation serves no first act, is rewritten into the kept
 // decisions' own text with no first-task instruction. Every rewrite names the roots that rest on
 // the root's approval as the record shows them then (Resting), after the decisions, as every shape
-// does (architectLead), so a task left naming no decision still names them (dispatch://INFRA-3320,
-// R8). The empty string is a task that names nothing, which its caller retires rather than sends.
+// does (architectLead), so a task left naming no decision still names them.
+// The empty string is a task that names nothing, which its caller retires rather than sends.
 //
 // entry is the phase entry the held task is of (supervise.Delivery.Entry), and it is what says
 // whether the task was the derivation's, not the task's text. A task that holds kept decisions

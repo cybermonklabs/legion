@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The first of dispatch://INFRA-2746 R1's two exceptions at the release of a pod (check
+// The first R1's two exceptions at the release of a pod (check
 // c-idle-keeps-nothing-for-a-claim-that-owes-nothing, holdsUndeliveredEntryTask): a released
 // claim behind its entry keeps its backstop only for an undelivered task of the issue's run and
 // phase that it still works (supervise.Delivery.StillWorked, which admission's owed-entry repair

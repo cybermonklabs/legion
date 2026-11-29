@@ -188,8 +188,8 @@ func hexSHA256(text string) string {
 // 2026-11-10, `public-leak-check.sh gh-guard pr comment 1 --body-file <file>` over a file holding
 // a credential exits 3, so the check opens the file a body option names (its own BODY_FILES, and
 // the `-F <key>=@<path>` form `gh api` takes). What it does not read is a deployment's private
-// names: with PUBLIC_LEAK_CHECK_REPO_NAMES and PUBLIC_LEAK_CHECK_INTERNAL off, which R6 of
-// dispatch://INFRA-1527 keeps them, the same call over a file holding a Tailscale MagicDNS host
+// names: with PUBLIC_LEAK_CHECK_REPO_NAMES and PUBLIC_LEAK_CHECK_INTERNAL off, which R6
+// keeps them, the same call over a file holding a Tailscale MagicDNS host
 // exits 0. So for those names the rule file is the whole of the cover, and a body option's file is
 // a hole in it: the same host inline in `--body` is refused.
 //

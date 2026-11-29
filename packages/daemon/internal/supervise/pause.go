@@ -1,6 +1,6 @@
 package supervise
 
-// The project's pause (dispatch://INFRA-3759): what a machine does while the daemon's project is
+// The project's pause: what a machine does while the daemon's project is
 // paused, as the plan's decisions say it. Four things, each written once, here:
 //
 //   - The gate (decision 7): a launch of a claim that is not the controller's runs nothing while
@@ -390,7 +390,7 @@ func (m *Machine) putStops(ctx context.Context, c Claim) error {
 // (awaitedPrompt) and its result is still to come). The result is what decides the task — a turn
 // that finished it retires it, and a provider's refusal of it takes it back for another prompt
 // (providerErrored) — so a stop made at the turn's end would retire a refused task and leave the
-// role owed nothing at the resume (check k1 of dispatch://INFRA-3759: a role whose turn a provider
+// role owed nothing at the resume (check k1: a role whose turn a provider
 // refuses keeps its task). Oh My Pi
 // writes the result right behind the turn's end, and a result that says the turn ran runs the
 // stop once it has decided the task, in a claim still idle (promptResulted, pauseHoldAtResult);

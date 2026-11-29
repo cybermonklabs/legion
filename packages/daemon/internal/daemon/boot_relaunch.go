@@ -77,12 +77,12 @@ func waitingLaunches(tokens []claim.Token) map[claim.Token]*wakepace.Place {
 // previous daemon's pacing when it stopped, and a wake is memory only, so this is the queue that
 // daemon was draining, rebuilt: placed instead as each goroutine reached the gate, its order was
 // chance, and a claim that had waited most of an hour went back to a random place behind hundreds
-// at each restart (dispatch://INFRA-5482).
+// at each restart.
 //
 // deaths is the claims whose record says their process died (recordedDeaths), whose relaunches
 // were the rest of that queue: each still standing over its dead process (recordedDeath) is placed
-// in the pacing's first queue, ahead of the restart's backlog (supervise.WakeQueue,
-// dispatch://INFRA-5682 R2), and its relaunch is posted with its place as the death's replay
+// in the pacing's first queue, ahead of the restart's backlog
+// (supervise.WakeQueue), and its relaunch is posted with its place as the death's replay
 // (supervise.RecordedDeath.Place). The boot passes them to its first pass alone; none is ever
 // refused, so none is retried.
 func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.Token]*wakepace.Place, deaths ...claim.Token) map[claim.Token]*wakepace.Place {
@@ -168,7 +168,7 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 // they record died: a live claim with its death charged (supervise.Claim.DeathCharged) and a
 // locator. The daemon before this one judged each process gone and charged its death, and the
 // relaunch it raised for it lived in its memory alone, a wake the pacing parked, which the restart
-// lost (dispatch://INFRA-5472). The boot relaunches each beside its unfinished launches
+// lost. The boot relaunches each beside its unfinished launches
 // (relaunchUnfinished), rather than when the runtime next reports the death: in a pod that lives
 // on — its roles container restarted — that report waits for the pod's launcher to reconnect, a
 // probe interval after boot, which put every such relaunch behind the whole of the boot's wave.
@@ -210,7 +210,7 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 
 // placeRelaunches places each of launches whose launch the gate would hold (supervise.PacedLaunch)
 // in the wake pacing's queue its claim's class names (supervise.WakeQueue): the first queue for a
-// recorded death (dispatch://INFRA-5682 R2) and for a claim whose message mark stands (R1), the
+// recorded death and for a claim whose message mark stands (R1), the
 // second for every other. Each queue is handed out in the order its claims' work was owed
 // (owedSince, compareOwed): the claim owed longest takes the earliest place. The first queue is
 // placed before the second, and every place is joined (wakepace.Pacer.Join) in the order it is

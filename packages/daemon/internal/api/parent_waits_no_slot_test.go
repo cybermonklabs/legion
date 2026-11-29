@@ -12,8 +12,8 @@ import (
 )
 
 // A parent waiting on its open Dispatch children, read through the state route
-// (dispatch://INFRA-3320 R13, and the state read of its check
-// dispatch://INFRA-3320/artifact/verification-md#b-k13): a plugin of the contract before
+// (the state read of its check):
+// a plugin of the contract before
 // gateBasisContract, the contract that added awaiting_children, knows neither of its words, so a
 // caller below that contract — one that states a contract below it, or one that states none from
 // a pod whose claims record a contract below shapedAnswersContract, the newest a pod reading

@@ -263,7 +263,7 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			want:    []string{"Your primary document version 3 on LEGION-208 was approved.", DesignApprovedWake},
 		},
 		{
-			// INFRA-3136 R2, review round 16: the approval that answered is the predicate's to judge
+			// Review round 16: the approval that answered is the predicate's to judge
 			// (SupersedingApproval), not the gate's. A newer version closed the gate and keeps the
 			// approval of version 3 as the one below the latest, so that approval still stands.
 			name: "an approval that answered the wait, below a newer version",
@@ -297,7 +297,7 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			not: []string{"The approval of version", DesignApprovedWake},
 		},
 		{
-			// INFRA-3136 R29: the architect registered another document on the step after the
+			// The architect registered another document on the step after the
 			// approval that answered, which starts a fresh row (gateRegistered), and the person
 			// approved that document. No later approval of the document approved replaced it, and
 			// no changes request cleared it: the step holds another document, which is named.
@@ -337,7 +337,7 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			not:  []string{"revise the primary document as they ask"},
 		},
 		{
-			// INFRA-3136 R29: the changes request that answered was of a document the step no longer
+			// The changes request that answered was of a document the step no longer
 			// holds, and the person approved the document registered after it. An approval of
 			// another document than the one reviewed answers no review of it (SupersedingApproval,
 			// asked of the document the review was of), so the review stands, and the resume says
@@ -379,7 +379,7 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3111: the person requested changes to version 13, which answered the wait, and
+// The person requested changes to version 13, which answered the wait, and
 // approved version 19 before the resume was sent. The resume names the approval and asks for no
 // revision and no registration of version 13; with no approval after it, the changes request is
 // still named, which is the control.
@@ -411,7 +411,7 @@ func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-2964: two approval requests were made for version 13 and the person approved
+// Two approval requests were made for version 13 and the person approved
 // the second; the mirror still holds the first open. The approval answers it, whichever request it
 // landed on (requestStands), so neither the resume nor the wait's start names it, while a request
 // made after the approval still stands.
@@ -521,7 +521,7 @@ func TestTheResumeTaskOfAGateWait(t *testing.T) {
 }
 
 // The resume of a root whose step stands on, or waits on, an ancestor's approval never says a
-// person approved the root's own document (dispatch://INFRA-3320, R1 and R2). An opening on an
+// person approved the root's own document. An opening on an
 // ancestor's approval names that approval: the ancestor, its document and the version a person
 // approved, and says no person approved the root's version, also once the step has closed again.
 // A step that stands open on such an approval is the design-approved wake, whatever answered the

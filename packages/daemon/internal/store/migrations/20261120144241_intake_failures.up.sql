@@ -1,6 +1,6 @@
 -- 20261120144241_intake_failures.up.sql — the intake's record of each message whose handling
 -- fails, the record of each pull request a new generation clears, and what a pull request
--- remembers of the heads it settled (dispatch://INFRA-1575).
+-- remembers of the heads it settled.
 --
 -- intake_failures holds one row per failing message of a durable consumer, keyed by the consumer,
 -- the stream sequence and the time JetStream stored the message, with the whole message: its

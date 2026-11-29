@@ -144,8 +144,8 @@ func TestProbeIsGone(t *testing.T) {
 }
 
 // A 404 reads as gone only where its body is the Envoy listener's own role refusal
-// (listenerwire.RoleRefusal, a JSON object with a non-empty error) naming no unresponsive holder
-// (dispatch://INFRA-2045 R5). A 404 of anything else — a proxy's page, an empty body, JSON of
+// (listenerwire.RoleRefusal, a JSON object with a non-empty error) naming no unresponsive holder.
+// A 404 of anything else — a proxy's page, an empty body, JSON of
 // another shape — says nothing of the role and reads as unknown, which is never a death verdict,
 // and its line says the body was not the listener's refusal. An earlier listener's refusal, an
 // error and no reason, is still the listener's own word, and reads as gone. The control: on main,
@@ -184,8 +184,7 @@ func TestA404IsGoneOnlyWhenItsBodyIsTheListenersRoleRefusal(t *testing.T) {
 
 // A holder the listener calls unresponsive is past its live window and inside its gone horizon: it
 // still holds the role and answers for itself once its heartbeats land, so the probe says Unknown
-// and the keeper leaves the controller alone rather than replacing a session that is working
-// (dispatch://INFRA-392).
+// and the keeper leaves the controller alone rather than replacing a session that is working.
 func TestProbeIsUnknownForAnUnresponsiveHolder(t *testing.T) {
 	var log bytes.Buffer
 	l := &listener{status: http.StatusNotFound, body: lapsed("unresponsive")}

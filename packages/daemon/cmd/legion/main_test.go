@@ -49,7 +49,7 @@ const testMainEnv = "LEGION_CMD_TEST_MAIN"
 // testCurlEnv names, to this package's test binary run as `legion` (TestMain), the stand-in curl
 // the leak guard's curl reads run (leakguardCurl). A run that names none has leakguardtest.NoCurl,
 // a path with no file, and so has every guard of this binary's own process unless its test sets
-// leakguardCurl: no guard here runs the system's /usr/bin/curl (INFRA-3904). The `legion` these
+// leakguardCurl: no guard here runs the system's /usr/bin/curl. The `legion` these
 // tests build links the same path (legionBuild).
 const testCurlEnv = "LEGION_CMD_TEST_CURL"
 
@@ -1257,7 +1257,7 @@ func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 // production-check line and the capability gaps, and the warning says what the refusal would
 // have said: the key, that nothing counts fix attempts, that no CI verdict sends work back on its
 // own — what a settlement names is told to the roles that work the issue
-// (dispatch://INFRA-714/spec R1) — that the architect decides when to stop, and that
+// — that the architect decides when to stop, and that
 // review_round_cap, the one cap left on an issue's review rounds, moves nothing. The refused keys
 // of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are the control that
 // the two kinds stay apart.
@@ -1269,7 +1269,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	warning := "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)\n"
+	warning := "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on\n"
 	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -1783,8 +1783,8 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 }
 
 // `legion config check` (`legion start --check-config` before the CLI moved onto cobra, which this
-// test's name, cited by dispatch://INFRA-4425's check K1, keeps) takes dispatch_token_broker from
-// the file alone (dispatch://INFRA-4425 R1): with none of the identity variables the daemon's own
+// test's name, cited check K1, keeps) takes dispatch_token_broker from
+// the file alone: with none of the identity variables the daemon's own
 // trade reads set (AGENT_SECRETS_URL, AGENT_SECRETS_MACHINE_IDENTITY,
 // AGENT_SECRETS_MACHINE_TOKEN_FILE), a file with the setting and no dispatch_token_file prints
 // Config OK and exits 0. The check reads a dispatch_token_transition_file as it reads
@@ -2534,9 +2534,9 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // this job's filter — a declared read applies to every compiled source file of a run — and a
 // documentation edit would then start the whole daemon Go lane. What holds the copy to the guide
 // is internal/textcheck's TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample, in the job
-// whose subject is a file's words (INFRA-1413). That the guide also names the words of the wait
+// whose subject is a file's words. That the guide also names the words of the wait
 // itself is one rule held in one place, workflow's TestTheShippedWordsNameTheWaitingLineBand,
-// which reads each out of the source that declares it. (INFRA-1100.)
+// which reads each out of the source that declares it.
 func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
@@ -2611,7 +2611,7 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 // in this job's filter — a declared read applies to every compiled source file of a run — and a
 // documentation edit would then start the whole daemon Go lane. What holds the copy to the
 // guide is internal/textcheck's TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock, in
-// the job whose subject is a file's words (INFRA-1413). That copy is its own file rather than
+// the job whose subject is a file's words. That copy is its own file rather than
 // more lines of awaiting_summary_extract.txt, which quotes the same sample, because the guide
 // keeps these two passages thirty lines apart and one quotation of one contiguous passage
 // cannot hold both; its header says the rest.
@@ -2621,7 +2621,7 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 // WaitingLineReason test), so a change to either side is read here as the change it is. What
 // this test holds is the shape the command prints around them: a guide that says the block
 // names the key, the place and the part, while the command prints something else, is the defect
-// it exists to catch. (INFRA-2554.)
+// it exists to catch.
 func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
 	t.Parallel()
 	const (
@@ -3016,7 +3016,7 @@ func TestPlainStateCountsTheMemoryArmsOfAProjectThatWritesNoBlock(t *testing.T) 
 // empty), so on a deployment that ran a release without this change those rows exist from the
 // upgrade on, and the memory line must not start counting them. The want is the line a binary of
 // legion-v20.8.1 (045ee0762538), a release without this change, printed for the same issues,
-// measured by INFRA-2566's tester on 2026-11-13.
+// measured by the tester on 2026-11-13.
 func TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads none, and an issue at implementing holds a slot.
@@ -3131,7 +3131,7 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 // there are; with none the line says so.
 //
 // The state body names no claim's suspender — every plugin parses it with the schema of its own
-// contract, and one whose answer side predates INFRA-1048 refuses a key it does not know — so the
+// contract, and one whose answer side predates a later change refuses a key it does not know — so the
 // command reads that from the operator claim list, with the bearer
 // --operator-token-file names (strandedSuspenders). Read without that flag, as a pane reads,
 // there is no bearer and a released claim reads as the suspended worker it is.
@@ -3205,7 +3205,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
 	// The phrase `legion state` puts before the claims a workflow start brings back
 	// (main.go's strandedPhrases), which names a retired claim beside a failed one and the acts
-	// that queue such a start (INFRA-1480).
+	// that queue such a start.
 	const workflowStart = "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission"
 	for _, tc := range []struct {
 		name, stranded, want string
@@ -3239,7 +3239,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 			stranded: `[{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`,
 			want:     "claims nothing will wake: 1 — " + workflowStart + " LEGION-210 reviewer\n",
 		},
-		// INFRA-945 R6: a claim whose idle pod the daemon released and whose wake never brought
+		// A claim whose idle pod the daemon released and whose wake never brought
 		// the pod back reads as that, under a move of its own, never as a suspension to resume or
 		// a failure to retry.
 		{
@@ -3253,7 +3253,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer, LEGION-209 tester; " +
 				workflowStart + " LEGION-210 reviewer\n",
 		},
-		// INFRA-1480: a retired claim needs the same workflow start a failed worker does, and the
+		// A retired claim needs the same workflow start a failed worker does, and the
 		// operator claim list still names the one a release suspended before its close retired it
 		// as released: the line names it under the workflow start, never as a pod coming back.
 		{
@@ -3419,7 +3419,7 @@ func TestPlainStateNamesEachRepositoryWithoutTheWebhookApp(t *testing.T) {
 // `withoutWebhookApp`, a key both releases write in one shape, and that list is what this CLI's
 // webhook App lines are read from (webhookAppLines). So the CLI prints the line that daemon's
 // list names, for acme/widgets here, and never says that no repository lacks the webhook App.
-// Found by the tester of dispatch://INFRA-4401 at a8076cb487b2, against a running daemon of
+// Found by the tester at a8076cb487b2, against a running daemon of
 // contract 152, whose own `legion state` printed `webhook App missing on sjawhar/legion-smoke: …`
 // where this CLI printed `webhook App missing: none`.
 //

@@ -348,7 +348,7 @@ func newsCarryingStarts() []newsCarryingStart {
 }
 
 // A task that carries news is sent once into a busy worker, as every task is
-// (dispatch://INFRA-3276 R4): a worker in a turn of its own answers the send busy, the answer
+// a worker in a turn of its own answers the send busy, the answer
 // records the claim working (recordBusyTurn), and nothing sends the task into that turn again —
 // not the sweep, not the shim's hello — so nothing reads its news again either. The turn's end
 // makes the one next send, and that send renders the news again from the record as it reads then

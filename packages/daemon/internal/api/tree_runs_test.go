@@ -44,8 +44,8 @@ func (projectedState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, 
 	return observed, nil, err
 }
 
-// The served `treeRuns` is the daemon's own answer to whether a root's tree runs (record.TreeRuns,
-// dispatch://INFRA-3320, R4), on every root it records, read through the route a session reads
+// The served `treeRuns` is the daemon's own answer to whether a root's tree runs
+// (record.TreeRuns), on every root it records, read through the route a session reads
 // its record from, over the state the projection builds from a real store. Five roots, each a
 // case no other field of the record decides alone: a root whose tree runs, true; a root whose
 // tree finished and lingers, false, though its lifecycle still stands open; a root a person moved

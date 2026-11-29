@@ -17,7 +17,7 @@ import (
 // move out of the workflow and of the boot pass (the outbox's releaseClaim) act only on an issue
 // whose record says it stopped (record.Stopped). While the issue runs, neither row releases the
 // Dispatch claim that the left session still holds on it, and the claim's new session cannot claim
-// the issue while Dispatch holds it for the left session (R5 of dispatch://INFRA-3144). So
+// the issue while Dispatch holds it for the left session. So
 // once the daemon has turned the release on (ReleaseLeftSessionClaims), that write queues, in its
 // own transaction (putClaim), where every write of a claim's session converges, one claim_release
 // row keyed by the claim's issue whose payload names the left session: the move and the release it

@@ -11,11 +11,11 @@ import (
 
 // A claim whose session a provider keeps refusing is compacted rather than started again: the
 // session, its workspace and everything it knows stay, and what goes is the length of the
-// transcript the provider is being asked to read (dispatch://INFRA-956 R3). `legion claims
+// transcript the provider is being asked to read. `legion claims
 // compact` and the controller's own compact both run it (api's compact), and this file is the
 // machine's half: taking the claim, asking Oh My Pi for a handoff (runtime.Conn's Compact), and
 // giving the claim back with its owed task sent again. Oh My Pi's `compact` is never asked for:
-// Anthropic refuses its summary request for a long Claude session (dispatch://INFRA-5798).
+// Anthropic refuses its summary request for a long Claude session.
 
 // ErrCompactInstructions is a compaction asked for with nothing to write the handoff document
 // to. The instructions are what keep the reviewer's entry in the document (api's
@@ -279,7 +279,7 @@ func (m *Machine) compactionLostProcess() {
 // ends it when the agent says it is not (askTurnOver), and the owed task goes on that end.
 //
 // A prompt of the task that the agent has accepted, or one still on its way to it, is left as it
-// is (dispatch://INFRA-5798 R1). The compaction is Oh My Pi's handoff (stream's Conn.Compact),
+// is. The compaction is Oh My Pi's handoff (stream's Conn.Compact),
 // which aborts no turn, where its `compact` aborted the turn the prompt started: the pinned Oh
 // My Pi refuses a handoff while a turn runs, a turn counting as running from a prompt's
 // admission, and it parks a prompt that reaches it while a handoff runs, admitting and
@@ -365,7 +365,7 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	// date it). The compaction closes that turn in its own write, so a daemon restarted during the
 	// compaction, which knows nothing of it, reads the claim stored working as in no turn rather
 	// than in the turn that was cut off, and ends nothing for it (the controller keeper's
-	// TurnPastBound, dispatch://INFRA-2045 R2).
+	// TurnPastBound).
 	if _, open := m.claim.OpenTurn(); open {
 		m.claim.LastTurnEnd = m.deps.Clock.Now()
 	}
@@ -383,7 +383,7 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 // It is turnEnded's shape, for the same reason: the claim was working, nothing of it is working
 // now, and what was held for that is owed now — the suspension an operator asked for while the
 // compaction ran, and the task the claim owes, which goes again whether the compaction ran or was
-// refused (dispatch://INFRA-956 R3). A claim that owes none is sent nothing.
+// refused. A claim that owes none is sent nothing.
 //
 // A compaction that ran puts the claim's run of provider-error turns back to zero, so the notice
 // at providerErrorRunTold can go a second time if the compacted session's turns go the same way;

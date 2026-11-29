@@ -110,7 +110,7 @@ func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client
 
 // Two shared clones that spell one repository in two ways leave the backfill no spelling to keep,
 // so it leaves the record as it is and says why, naming both, rather than move an issue's
-// workspace onto either by guess; the boot goes on (INFRA-4401 D11).
+// workspace onto either by guess; the boot goes on.
 func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -149,8 +149,7 @@ func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
 // that pull request is on it, in any case: one on another repository (the issue's own repository
 // or an ancestor's, set in Dispatch since, outranking the project's default) leaves the record as
 // it is and says why, naming the issue, both repositories and the fix, since a record on the wrong
-// repository would create branches there and disarm a stranger's pull request; the boot goes on
-// (INFRA-4401 D11).
+// repository would create branches there and disarm a stranger's pull request; the boot goes on.
 func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -200,8 +199,7 @@ func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testin
 // workspace a tmux daemon provisioned, which names the repository the issue works in. The fill
 // leaves a record whose resolution is elsewhere as it is and says why, naming the workspace and
 // the fix, rather than provision the issue anew in another repository and strand its unpushed
-// work; a workspace under the resolved repository, in any case, fills. The boot goes on
-// (INFRA-4401 D11).
+// work; a workspace under the resolved repository, in any case, fills. The boot goes on.
 func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -251,7 +249,7 @@ func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.
 // new name; a shared clone under the old name, which the workspace would keep, leaves the record
 // as it is, the log naming what fixes it; and a record already on the old name with no GitHub
 // spelling, which no later boot can rename, is left as it is, the log naming why. Neither stops
-// the boot (INFRA-4401 D11).
+// the boot.
 func TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

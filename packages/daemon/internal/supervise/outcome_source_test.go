@@ -36,8 +36,8 @@ import (
 // attempt short of its limit (budgetResets names each that may). Delete a check here when the
 // compiler comes to hold it.
 //
-// The negative control of the check c-the-outcome-is-not-a-string, in dispatch://INFRA-3136's
-// verification.md, names each shape of a match this test claims to find, and
+// The negative control of the check c-the-outcome-is-not-a-string
+// .md, names each shape of a match this test claims to find, and
 // TestOutcomeSourceFindsEachPlantedShape plants each one in a copy of one of these four packages
 // and holds the analysis here to finding it. The test follows the text from the sources named in
 // the negative control (refusalWords):

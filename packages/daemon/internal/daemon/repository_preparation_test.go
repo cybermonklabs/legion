@@ -500,7 +500,7 @@ func TestARepositoryARoleAppIsNotInstalledOnIsRefusedAndAdmittedAtTheNextPrepara
 // consumer's filters in the same pass, with no restart: work in a repository the project never
 // worked gets the same event service as work in one it did (R5). The repository caches follow
 // the same records, the repositories of the project's live records, and the state lists the
-// repository from the same moment (R6). Control (dispatch://INFRA-4401 check a-go, item 3b): with
+// repository from the same moment (R6). Control (item 3b): with
 // the record-driven path deleted (hearRecorded), the repository stays unheard.
 func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	t.Parallel()
@@ -543,10 +543,10 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 
 // A launch of an issue whose record names a repository the cache set does not hold — a production
 // check's look on a done issue, whose repository no live record names any longer — prepares that
-// repository first and adds it to the cache set and the heard set (issueLaunchRepository,
-// INFRA-4401 D8), so the pod it launches finds the repository's cache, with no restart. The launch
-// works the record's repository at the record's default branch. Control (dispatch://INFRA-4401
-// check a-go, item 3b): with the launch's preparation deleted (repositoryOf's launch path), the
+// repository first and adds it to the cache set and the heard set
+// (issueLaunchRepository), so the pod it launches finds the repository's cache, with no restart. The launch
+// works the record's repository at the record's default branch. Control
+// (item 3b): with the launch's preparation deleted (repositoryOf's launch path), the
 // repository is neither cached nor heard. The done record is written through the bare store, so
 // no read of the live records it would ask for replaces the cache set the launch adds to.
 func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {

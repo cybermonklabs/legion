@@ -26,7 +26,7 @@ import (
 // state-controller-claim fixture is the daemon's whole state over the same case, composed by
 // internal/daemon's TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds (seedDaemonController).
 //
-// It carries what Legion is waiting for too (INFRA-225), judged from the project's mirror: the
+// It carries what Legion is waiting for too, judged from the project's mirror: the
 // child LEGION-209, held at `admitted` behind an issue still in progress, and the waiting root
 // LEGION-210, behind one the daemon has never observed and so cannot call finished. LEGION-211
 // waits in the same line on an issue of its own, and is in neither `blocked` nor any judgement:
@@ -42,7 +42,7 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 	store := controllerClaimStore(architect, admitted)
 	architectLocator := sandboxLocator(architect, "legion-legion-legion-208", "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04", 1)
 	// The architect's session sent its live rows on a `claims/ready` of its own, measured at an
-	// idle tick of its own interval rather than at its boot (LEGION-663, INFRA-927), from the
+	// idle tick of its own interval rather than at its boot (LEGION-663), from the
 	// process the locator names, so the state carries a claim's capability report. The
 	// controller measures nothing and sends none, and its claim is on no issue besides.
 	reports := map[claim.Token]capabilities.Report{

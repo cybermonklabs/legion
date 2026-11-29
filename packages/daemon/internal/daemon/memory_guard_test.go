@@ -149,8 +149,7 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 // that notice once, to the controller's role topic while the registered controller session holds
 // the role live, as `memory-guard-kill on LEGION`, and to no other topic. The notice's reason is
 // the guard's note whole: the process, its pid, its size, the pod's reading and the limit, then
-// the advice, with no pointer to the controller's skill, which has no section for this notice
-// (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
+// the advice, with no pointer to the controller's skill, which has no section for this notice.
 func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

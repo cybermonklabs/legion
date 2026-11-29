@@ -10,7 +10,7 @@ import (
 
 // HeldReason is the one word for why the daemon runs nothing of an issue its own record holds in
 // the workflow and queues it nowhere: an issue that stands in neither the active set nor the
-// waiting line stands in the held list with this word beside it (C1 of dispatch://INFRA-3107).
+// waiting line stands in the held list with this word beside it.
 // The words are a closed list, read in one order by one ladder (HeldReasonOf), so that the
 // projected state and the controller's tick give one issue one word rather than each naming
 // whichever hold it noticed first.
@@ -201,7 +201,7 @@ func liveAncestry(issue Issue, live map[string]struct{}) []string {
 
 // reopensAtPromotion says whether root waits in the line for the promotion that opens its tree
 // while its design gate stands open: a re-admitted root whose tree's lifecycle is not open under
-// the workflow, which the gate leaves queued (ran, dispatch://INFRA-5471), or a root another tree
+// the workflow, which the gate leaves queued (ran), or a root another tree
 // handed over carrying an open gate. Such a tree is closed until that promotion opens it, and its
 // members wait for it: Waiting's hold of an unopened tree's members (its unopened set, over
 // AwaitsPromotion) offers none of them a phase. It is written over QueuedRoot with no slot term,
@@ -349,7 +349,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// these two are guarded: tree_closed and tree_parked ask the same of the record above, and
 	// every word below reads facts of the issue itself, so an issue with no recorded root that
 	// a Dispatch link holds still reads dispatch_blocker, which is C1's order (the architect's
-	// ruling of 2026-11-12T07:28Z on dispatch://INFRA-3107).
+	// ruling of 2026-11-12T07:28Z).
 	switch {
 	case recorded && root.AwaitingPerson():
 		return HeldRootAwaitingPerson, []string{issue.Tree}
@@ -386,7 +386,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	case HeldFor(issue, HoldTaskStopped) && !KeepsSlot(issue):
 		return HeldTaskStopped, nil
 	}
-	// The issue must not stand in held. Since dispatch://INFRA-2560 a hold from accepting, retro or
+	// The issue must not stand in held. A hold from accepting, retro or
 	// merging keeps no slot (KeepsSlot reads StandsAt), which makes this word reachable for a held
 	// issue, and its sentence — that the issue's workers run as they did — is false for an issue
 	// whose hold stopped its work. Such an issue reads the word of its hold above where it has one,

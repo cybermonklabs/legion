@@ -136,8 +136,8 @@ func (rig *readRig) endedWithNoRead(t *testing.T) {
 }
 
 // GitHub computes a pull request's merge state lazily, and it can go on answering `unknown` for a
-// head long after it holds it CONFLICTING: INFRA-4391's record read `unknown` for over an hour
-// while GitHub answered CONFLICTING and DIRTY (dispatch://INFRA-4374 R4). So a ladder whose fifth
+// head long after it holds it CONFLICTING: the record read `unknown` for over an hour
+// while GitHub answered CONFLICTING and DIRTY. So a ladder whose fifth
 // read still answers `unknown` is followed by more reads of the same head - the base's batch, one
 // GraphQL query of the open pull requests on main, which the rig answers as it answers a read of
 // pull request 86 - each after twice the wait of the one before up to twenty of the ladder's waits,
@@ -255,7 +255,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 }
 
 // A second read of a conflicting head whose five attempts read no answer - GitHub's UNKNOWN at
-// each, or no read that succeeded - releases the first read (dispatch://INFRA-4374 R2), and the
+// each, or no read that succeeded - releases the first read, and the
 // head is then followed as after a ladder that ended on `unknown` (R4): it is read again after
 // twice the ladder's wait, logged as a read after the ladder, and GitHub's CONFLICTING then is
 // recorded as a new first conflicting read of the head, which queues a second read of its own.
@@ -343,8 +343,8 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 }
 
 // The reads that follow GitHub's merge state are held in memory, so a restart ends them, and the
-// daemon's start read of every issue's pull request is what takes them up again (dispatch://
-// INFRA-4374 R4): a start read that finds GitHub still computing the head's merge - merge state
+// daemon's start read of every issue's pull request is what takes them up again (dispatch://):
+// a start read that finds GitHub still computing the head's merge - merge state
 // `unknown`, or `mergeable` null - queues a ladder for the issue, which reads GitHub again and
 // records the state it answers then. A start read that answers a state queues none. The issue
 // stands in testing, where none of the facts these reads apply owes a read

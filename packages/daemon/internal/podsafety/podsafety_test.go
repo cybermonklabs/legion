@@ -284,7 +284,7 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 // The issue's volume carries the pod's fsGroup, and the kubelet's ownership change for it sets
 // the set-group-ID bit on each of its directories, so Linux gives every directory made under one
 // that bit too, whatever mode its maker asked for. A role's tool that makes a directory 0700 under
-// TMPDIR then finds 02700: OSSV-775's four mode assertions failed in a pod's shared TMPDIR, and
+// TMPDIR then finds 02700: the four mode assertions failed in a pod's shared TMPDIR, and
 // passed under a 0700 temporary directory off that volume. So the role's setup leaves TMPDIR
 // without the bit — made new under a setgid parent, or found with it on a retained volume at a
 // role's relaunch — and a child its role makes 0700 is exactly 0700. The parent, the other

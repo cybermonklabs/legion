@@ -231,7 +231,7 @@ func TestTheRunAClaimServes(t *testing.T) {
 }
 
 // The retro run a claim's worker is on, which is what says a completion on a done issue is the
-// report of the retro Legion runs after its close (INFRA-5602), read from the same three sources
+// report of the retro Legion runs after its close, read from the same three sources
 // in the same order as the run, the entry and the look (serving): the task whose turn is running,
 // else what the claim was left serving, else, for a claim that has served nothing, the task it
 // may have read. It parts from the look in what takes it back. A phase task takes it back, and so

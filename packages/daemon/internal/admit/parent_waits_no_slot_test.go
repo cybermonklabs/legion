@@ -28,13 +28,12 @@ import (
 )
 
 // pnForwardMerge is the words of the forward-merge request no task of a parent carries: merge the
-// default branch forward, push, and complete. The return asks for no forward merge
-// (dispatch://INFRA-3320 R12).
+// default branch forward, push, and complete. The return asks for no forward merge.
 const pnForwardMerge = "merge the default branch main into the branch, push, and complete with a new handoff record"
 
 // pnBaseMerge is the sentence the testing task of a parent carries once, and the testing task of
 // an issue with no Dispatch child carries not at all: the tester's rule for every round of a
-// parent (dispatch://INFRA-3320 R12 and R14), where a parent is an issue with a Dispatch child of
+// parent, where a parent is an issue with a Dispatch child of
 // any status in the daemon's copy. The start of a phase worker of a parent in testing ends the
 // task it composed with it (workflow's withBaseMergeRun), the phase's resume task among them
 // (workflow's Engine.ResumeTask); workflow's task does not add it.
@@ -43,7 +42,7 @@ const pnBaseMerge = "Test the head merged with the tip of the pull request's bas
 // pnMergedChildren is the words with which the task a return starts names the children that
 // merged during the wait, each as pnMerged names it, in the order the wait recorded them
 // (record.ChildrenWait.Children): every child the wait was on whose record stands at done with its
-// pull request merged, and no other (dispatch://INFRA-3320 R12).
+// pull request merged, and no other.
 func pnMergedChildren(parent string, merged ...string) string {
 	return "These Dispatch children of " + parent + " merged during the wait: " + strings.Join(merged, ", ")
 }
@@ -624,8 +623,8 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 // its issue's run, and comes back with nobody acting where R12 takes it: a held planning or
 // implementing to that start, a held testing, reviewing or accepting to testing, every held start
 // to itself where its pull request merged during the wait, with no forward merge asked and the
-// children that merged named (dispatch://INFRA-3320 R11, R12, R13, and its check
-// dispatch://INFRA-3320/artifact/verification-md#b-k13, of which this package proves the wait, the
+// children that merged named
+// (of which this package proves the wait, the
 // returns, the tester's rule for every round of a parent, the blocked_by order, the grandparent,
 // the hand-over, the held list and the stalled measure). Every case runs through the workflow
 // engine and the admission pass as the daemon runs them.
@@ -1286,7 +1285,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	})
 
 	// A child parent that held accepting and whose pull request merged during the wait goes back to
-	// accepting on today's path into it (dispatch://INFRA-3320 R12): its own architect, whose claim
+	// accepting on today's path into it: its own architect, whose claim
 	// failed during the wait, is started again, as every phase start of a child starts it
 	// (workflow's reviveArchitect), and the accepting step's run opens under that architect
 	// (workflow's startNamedStep), so the architect's sign_off ends that run, passed, before the
@@ -1340,8 +1339,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 
 	// A reviewer the admission pass stops in the middle of reviewing, whose pull request then
 	// merges during the wait, goes back to reviewing on the task it was given, and that task is
-	// named its round once, by the raise of the return's own entry (dispatch://INFRA-3320 R12,
-	// workflow's namingTheReviewRound): the return's task names one commit and one entry, the
+	// named its round once, by the raise of the return's own entry
+	// (workflow's namingTheReviewRound): the return's task names one commit and one entry, the
 	// return's. The hold keeps the task as it was composed, with none of the round's sentences.
 	// Two entries are read: one this release raised, at the tester's pass, whose phases row keeps
 	// the task the reviewer was given as it was composed, and one the release before raised, whose
@@ -1544,7 +1543,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The held list of dispatch://INFRA-2964, on main: a waiting parent in a tree a person moved to
+	// The held list, on main: a waiting parent in a tree a person moved to
 	// the backlog reads its tree's reason, which the ladder reads before awaiting_children.
 	t.Run("a waiting parent in a tree on the backlog reads its tree's reason in the held list", func(t *testing.T) {
 		const root, member, grandchild = "LEGION-420", "LEGION-421", "LEGION-422"
@@ -1570,7 +1569,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnInNeitherList(t, state, member)
 	})
 
-	// The stalled-tree measure of dispatch://INFRA-2560, on main, reads a parent in awaiting_children
+	// The stalled-tree measure, on main, reads a parent in awaiting_children
 	// as it reads a parent whose first phase waits on its children: a wait on a child filed and not
 	// released is a wait by design while the project's line can move, and the line moves here
 	// because a claim of another tree is at work.

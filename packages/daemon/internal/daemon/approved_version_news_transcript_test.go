@@ -1,4 +1,4 @@
-// The reads part two of dispatch://INFRA-175's c-live (approved_version_news_sessions_live_test.go,
+// The reads part two of the c-live (approved_version_news_sessions_live_test.go,
 // built with -tags e2e) makes of a session's transcript and of the comments on an issue, the word
 // each of its runs ends with, the steps it makes and the picks of them, and the tests that hold
 // them against fixture transcripts written as Oh My Pi writes a session file: which steps and arms

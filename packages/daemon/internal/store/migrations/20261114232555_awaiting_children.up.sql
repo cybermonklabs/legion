@@ -1,6 +1,5 @@
 -- 20261114232555_awaiting_children.up.sql -- a parent that holds a phase start because a Dispatch
--- child of it is still open waits in a phase of its own, awaiting_children (dispatch://INFRA-3320
--- R11 to R13).
+-- child of it is still open waits in a phase of its own, awaiting_children.
 --
 -- The phase check gains awaiting_children beside the values 20261029120700_merging_closes_the_issue
 -- last wrote, so a write that moves an issue into the phase is accepted.

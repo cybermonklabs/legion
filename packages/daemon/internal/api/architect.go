@@ -38,8 +38,8 @@ type EmptyResponse struct{}
 //
 // BasisArtifactID, BasisVersion and Reason name a basis: the same step's document of an ancestor on
 // the issue's Dispatch child_of chain, at a version a person approved or an open approval request
-// asks a person to approve, and the architect's reason, which the daemon posts on the issue
-// (dispatch://INFRA-3320, R1). The three come together or not at all (refuseBasisInput), and the
+// asks a person to approve, and the architect's reason, which the daemon posts on the issue.
+// The three come together or not at all (refuseBasisInput), and the
 // daemon checks the basis against what Dispatch shows before it records it (registrationBasis).
 type GateRegisterRequest struct {
 	GrantID         string            `json:"grantId"`
@@ -1128,8 +1128,8 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	// No child enters the workflow beneath an ancestor the daemon has already accepted: that
 	// ancestor's own head is approved and on its way to the merge queue, and work released under
-	// it now would let it merge a head that does not carry that work (dispatch://INFRA-980,
-	// "Children first"). The whole wave is refused rather than part of it, as every other
+	// it now would let it merge a head that does not carry that work
+	// ("Children first"). The whole wave is refused rather than part of it, as every other
 	// refusal here is, so the architect retries one call. The chain is read from the records of
 	// the architect's tree, starting at the Dispatch parent of a child the records do not hold
 	// yet, and walks past a parent already done to whichever issue above it still merges. The
@@ -1442,7 +1442,7 @@ func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, t
 // it adopts, but it cannot read Dispatch there, and its mirror of those links can be older than
 // this request's own read — a person's re-parent and link are one edit, and the daemon's consumer
 // may not have delivered its event — so the links travel with the fact and hold the adopted child
-// as the mirror's own do (workflow's enterChild, dispatch://INFRA-714/spec R3).
+// as the mirror's own do (workflow's enterChild).
 func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChild {
 	var outside []intake.AdoptedChild
 	for _, child := range children {
@@ -1767,8 +1767,8 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 // childRunning is why rerun_child refuses child, which the record holds in the workflow
 // (CHILD_RUNNING), told as what the architect does next. The restart of a running child is the
 // owning architect's backlog, then rerun_child, and the daemon takes that backlog from its
-// Dispatch event (workflow's sessionStatusWrite), which the event consumer can deliver late
-// (dispatch://INFRA-3178/spec R1). So the refusal reads the child from Dispatch once. Where
+// Dispatch event (workflow's sessionStatusWrite), which the event consumer can deliver late.
+// So the refusal reads the child from Dispatch once. Where
 // Dispatch already shows a status that takes the child out of the workflow (record.OutOfWorkflow),
 // the architect wrote its move and the daemon has not taken it yet, so the architect calls again
 // once read_record shows the child at phase done. That move can also be one the daemon sets back,

@@ -14,7 +14,7 @@ import (
 )
 
 // The two counts a deployment under dispatch_token_broker reads before it removes
-// dispatch_token_transition_file (dispatch://INFRA-4425 R4): the launches since the daemon's boot
+// dispatch_token_transition_file: the launches since the daemon's boot
 // that carried the transition token, with the time of the last, and the live launches whose start
 // carried a Dispatch token, whichever daemon started them (Runtime.DispatchTokens).
 

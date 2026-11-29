@@ -21,7 +21,7 @@ import (
 //   - a root standing at phase.Admitted, whatever its design gate. record.AtWork answers false
 //     for such a root once its gate has opened, because no phase worker of it works there; its
 //     own architect still does, since it is the only role at work on the root itself, and the
-//     measured defect is a relaunched architect of such a root (dispatch://INFRA-2614).
+//     measured defect is a relaunched architect of such a root.
 //   - a root a hand-over carried in, in every phase that carries a run (record.Issue.CarriesRun)
 //     at the generation the hand-over opened, which the record states as the hand-over row of
 //     this generation (ArchitectCarried, the reading the catch-up makes). R5 names a root a
@@ -48,7 +48,7 @@ import (
 //     below that entry, 0 where no claim stands). The resume puts the root back at admitted, and
 //     where the answer opened the design gate the same admission pass promotes it to its first
 //     phase, so a start row of that resume that reaches no claim would otherwise leave the answer
-//     with nothing to send it: a lost row must lose none of it (dispatch://INFRA-2614 R4). It
+//     with nothing to send it: a lost row must lose none of it. It
 //     widens nothing by phase, since it holds only until the claim is given that entry. A root
 //     waiting on a person is left out: it stands there because its architect handed the work back
 //     after that resume, and the answer to the new wait raises an entry of its own and queues the
@@ -142,8 +142,8 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 // and the start of the row's entry takes its place in the claim's hands (supervise's
 // Delivery.SupersededBy, the comparison the claim's machine makes when that start's task arrives).
 // Held back by it, the sweep would write nothing on every pass while a lost start of the row's
-// entry left the claim with only that task, and the relaunch of the claim would send it first
-// (dispatch://INFRA-2614 R4, R5). Any other task of no run or of no entry is superseded by
+// entry left the claim with only that task, and the relaunch of the claim would send it first.
+// Any other task of no run or of no entry is superseded by
 // nothing: an operator's own, and a wake's (wakeRow), which says why the pod came back and is no
 // entry's work. The machine refuses the start's task behind it and sends it first, so it holds
 // the row back as owed answers. owed's other arms hold as they are: a start still queued, and a
@@ -213,8 +213,8 @@ const (
 // A start's age is counted from no earlier than floor, which admit's stall reading passes as the
 // end of the project's latest pause (its stallFloor): a pause holds every start (record's
 // pauseHolds), so a start queued before the pause ended has been the outbox's to run only since
-// then, as the stuck clocks restart at the resume (decision 14 and departure 2 of
-// dispatch://INFRA-3759). So the age read is the lesser of the start's Age and now less floor.
+// then, as the stuck clocks restart at the resume.
+// So the age read is the lesser of the start's Age and now less floor.
 // It is read as the lesser of two durations rather than from the later of two moments because
 // each duration is taken in one clock: Age in the store's, and now less floor in the daemon's,
 // which is the clock now is read in and the clock the resume wrote the pause's end in
@@ -225,8 +225,7 @@ const (
 // whatever its age, its lease and its attempts, and the two readings answer different questions.
 // Stranded asks whether nothing will start the claim again, and a failing start will, since the
 // outbox runs it again on its backoff, so Stranded leaves such a claim out. The arm asks whether a
-// start can still cure the claim, and a start that has run against it and left it as it was cannot
-// (the architect's reading of R7 at dispatch://INFRA-2614).
+// start can still cure the claim, and a start that has run against it and left it as it was cannot.
 func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
 	stop := actingStop(run, root)
 	lastStart := lastStartRow(run)
@@ -273,14 +272,14 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 // (ResumeAwaitedRoot), and the answer is the work that entry owes, which the derivation cannot
 // give: its shapes are a tree's first act, which is false of a root whose architect has run in
 // this generation, none of them names the answer, and the fresh tree's closes on "no message is
-// coming", which is false of a root whose person's answer stands
-// (dispatch://INFRA-2614/comment/03dd9487-b44d-4508-bc0e-268fe951b17e). So it writes the start the
+// coming", which is false of a root whose person's answer stands.
+// So it writes the start the
 // resume wrote: the wait it answers, no text, and the entry. The daemon renders that start's task
 // at its send from the record as it stands then (ResumeAwaitedRootTask, through its rootTask),
 // which asks whether the person's review the answer names is still their word
 // (SupersedingApproval). The text the row keeps is not sent: it was rendered at the raise, and a
-// person who approved the reviewed version since has answered the changes request it names
-// (dispatch://INFRA-3136/spec R2). The sweep sends it while the claim has not been given it,
+// person who approved the reviewed version since has answered the changes request it names.
+// The sweep sends it while the claim has not been given it,
 // whether the root stands at admitted or in a phase past admitted that the pass of the answer
 // promoted it to (ArchitectAtWork).
 func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow) error {

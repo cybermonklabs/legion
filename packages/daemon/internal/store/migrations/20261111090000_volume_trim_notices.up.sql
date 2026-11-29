@@ -9,7 +9,7 @@
 -- most three for one trimmer and episode, and at most one an hour for one pod. Those bounds are
 -- counted here rather than in the daemon's memory, because a daemon that restarts in the middle
 -- of a filling pod's episode would otherwise start the count over and tell that architect three
--- more times, which is exactly the pod already reporting at every sweep (INFRA-2009).
+-- more times, which is exactly the pod already reporting at every sweep.
 --
 -- One row per project, issue, pod uid, trimmer and episode, shaped as pod_holds is
 -- (20261102002500_pod_release_records.up.sql): a counted streak rather than a row per report,

@@ -591,7 +591,7 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // the pod whose roles must come back to push it.
 //
 // A project's pause's three holds are recorded too (IdleHoldPaused, IdleHoldPauseHeld,
-// IdleHoldUnownedPauseHeld, decision 12 of dispatch://INFRA-3759): each is a pod release would
+// IdleHoldUnownedPauseHeld): each is a pod release would
 // have taken that the pause kept on purpose, and a deployment that reads them can tell the
 // capacity a pause holds from capacity nothing holds.
 func recordableHold(hold workflow.IdleHold) bool {
@@ -700,7 +700,7 @@ func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int
 // failed (recordPodRelease). decision is the answer the teardown acts on. The record is what tells
 // each wake taken under the mark the release it ends, so a failed record is retried; and a release
 // that cannot finish must not run for ever, so the retries are bounded. R3's bound
-// (dispatch://INFRA-3589) is workflow.WakeHeldForRelease after the release's mark
+// is workflow.WakeHeldForRelease after the release's mark
 // (store.ReleaseDecision.MarkedAt), read on the outbox's clock, as the teardown's other steps
 // read it.
 //

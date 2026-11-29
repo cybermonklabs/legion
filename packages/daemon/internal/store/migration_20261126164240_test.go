@@ -133,7 +133,7 @@ func seedRunRetroIssues(t *testing.T, store *Store) {
 }
 
 // 20261126164240 adds run_retros, one row for each issue and run, which is the one source of
-// whether a run started and whether it had its retro (INFRA-5602's P1 and P2), and fills it from
+// whether a run started and whether it had its retro, and fills it from
 // what the database holds for each recorded issue's current run. The rows are the rules of that
 // fill: a run started where an issue stands in a phase that carries a run or has a step start of
 // its generation, and each issue above such an issue in its tree started the run too, so a parent

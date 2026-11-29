@@ -123,7 +123,7 @@ func (m *Machine) freshRun() { m.claim.TurnOutcomes = nil }
 
 // turnOutcome records the turn its producer reported and derives the claim's trailing run of
 // refused turns from the window that leaves. The run fails no claim, however long
-// (dispatch://INFRA-4508), and decides nothing: it is what the daemon answers the report with
+// and decides nothing: it is what the daemon answers the report with
 // (RefusedRun).
 //
 // What a refused turn's provider error does is decided once for each turn, by the one record of
@@ -138,7 +138,7 @@ func (m *Machine) freshRun() { m.claim.TurnOutcomes = nil }
 // has left is a turn of a process that is gone, recorded in its place and judged by nothing.
 //
 // A turn that ran no prompt of the daemon's — a phase reminder the plugin sent (pi.sendMessage),
-// an Envoy message, a background job's result — is held to dispatch://INFRA-4508's R1 as a
+// an Envoy message, a background job's result — is held to the R1 as a
 // prompt's turn is. A refusal whose status cannot clear (classifyProviderError) fails the claim at
 // once with CauseProviderError, and one the producer classed as OpenAI's cyber-policy refusal
 // (RequestTurnOutcome.Code) with CauseCyberPolicy whatever its status, so the workflow holds the
@@ -197,11 +197,11 @@ func (m *Machine) newestTurnOutcome(o TurnOutcome) bool {
 // freshSession is whether a retry of c starts a new session rather than relaunching the recorded
 // one, and why, for the line it logs: when the retry asks for one, with `legion claims retry
 // --fresh-session` or the controller's fresh_session, since a new session is an operator's or the
-// controller's choice (dispatch://INFRA-956's Design), and for every retry of a claim held for
+// controller's choice, and for every retry of a claim held for
 // OpenAI's cyber-policy refusal (Claim.HeldForCyberPolicy), whoever makes it. Every other retry —
 // its architect's retry_or_escalate, the next start of its role, an operator's retry that asks for
 // nothing — resumes the recorded session with fresh budgets, but for the two cases at the end,
-// whatever the claim's run of refused turns (dispatch://INFRA-4508's R5). That run is no sign that
+// whatever the claim's run of refused turns. That run is no sign that
 // the session is bad: a refusal that cannot clear fails the claim on the turn it ends, and holds
 // the issue, so a run is mostly refusals that can clear or carry no status, such as a team limit's
 // 429, which refuses every session of the team alike. A claim failed on a refusal that cannot clear
@@ -218,8 +218,8 @@ func (m *Machine) newestTurnOutcome(o TurnOutcome) bool {
 //
 // The two cases at the end are the project controller's, and each is decided in the launch, not
 // here: whatever this answers, the launch after the session's second end in a row since a
-// finished turn forgets the session and spawns a fresh agent (launchNow's replaceEndedSession,
-// dispatch://INFRA-2045 R1), and so does a launch no operator's request raised — the keeper's
+// finished turn forgets the session and spawns a fresh agent
+// (launchNow's replaceEndedSession), and so does a launch no operator's request raised — the keeper's
 // retry among them — of a session older than its age (replaceAgedSession, R3).
 func freshSession(c Claim, ev Event) (bool, string) {
 	asked := false

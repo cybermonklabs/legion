@@ -4,7 +4,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// 20261127202231 claim-left: dispatch://INFRA-3144 -- each issue of `GET /legion/v1/state` and of
+// 20261127202231 claim-left: each issue of `GET /legion/v1/state` and of
 // `GET /legion/v1/issues/{key}/record` gains `claimLeft`, `{holder?, reason, at}`
 // (`api.ClaimLeftView`, projected from the record's `issues.claim_left`, record.Issue.ClaimLeft):
 // the outcome of the newest claim release row (record.ClaimRelease, which the outbox's

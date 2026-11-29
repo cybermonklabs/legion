@@ -1,6 +1,6 @@
 package daemon
 
-// The fleet-wide update round (INFRA-419, folded into INFRA-484): one change to the pod template —
+// The fleet-wide update round (folded into): one change to the pod template —
 // the deployment's session store here — drifts the pod of every issue of the project at once. Each
 // issue's pod is a round of its own: it is replaced only once its own workers have answered, and
 // an answer in one issue's pod replaces no other issue's. Nothing of the round suspends a root
@@ -431,7 +431,7 @@ func (r *fleetRig) awaitRound(issue string, role claim.Role) supervise.Claim {
 // production: nothing of the worker's own runs, onto the claim's current launch through the
 // store's own call. In production every answer comes from a turn whose end sends such a report,
 // and before its bound a round waits for a claim with a process in its pod that has sent no
-// report since its last turn started (backgroundClaims, dispatch://INFRA-4203 R1). Without the
+// report since its last turn started (backgroundClaims). Without the
 // report, every round this rig's answers end early would hold to its bound.
 func (r *fleetRig) signal(issue string, role claim.Role, head string) {
 	r.t.Helper()
@@ -849,9 +849,9 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 // phase task made.
 //
 // The releases those projects' daemons ran, from before cybermonklabs/legion#2539, adopted before
-// every send and held none, which is the shape OSSV-343, OSSV-388, OSSV-400, BET-846 and
-// LINUX-1498 each recorded: a round opened while the implementer was mid-turn, and the other
-// roles' asks adopted the working copy under that turn (dispatch://INFRA-2695). The rig is wired
+// every send and held none, which is the shape a change, a change, a change, a change and
+// a change each recorded: a round opened while the implementer was mid-turn, and the other
+// roles' asks adopted the working copy under that turn. The rig is wired
 // as the daemon wires its supervisor (adoptingAsTheDaemonDoes), so who is in a turn is the
 // daemon's own answer (claimInTurn), read from the machines the round posts to.
 func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testing.T) {

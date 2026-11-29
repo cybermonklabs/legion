@@ -253,7 +253,7 @@ func (h *pauseHarness) wantActs(pauses, resumes int, endedBy, endedBySession str
 	}
 }
 
-// TestPauseRoutes is the API half of check k5 of dispatch://INFRA-3759: the pause and resume
+// TestPauseRoutes is the API half of check k5: the pause and resume
 // routes over the real pause service and a database of their own.
 func TestPauseRoutes(t *testing.T) {
 	controller := PauseActorView{Kind: "controller", Session: "ses_controller"}

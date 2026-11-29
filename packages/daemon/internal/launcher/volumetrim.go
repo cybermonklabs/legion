@@ -22,7 +22,7 @@ import (
 // oldest entries of the four reclaimable roots, and the episode number a report is counted
 // under. The report itself is volumereport.go's and the size walk it carries volumewalk.go's.
 // It runs in the launcher process, which is PID 1 of an issue pod's roles container, beside the
-// six roles whose caches fill the one volume they share, 50 GiB by default (INFRA-2009: a pod
+// six roles whose caches fill the one volume they share, 50 GiB by default (a pod
 // filled 45 GiB of 49, and a role's work was deleted by hand mid-round).
 //
 // Everything the trimmer reads of the machine is a field of the trimmer below, so a test drives a
@@ -321,7 +321,7 @@ func tickerChannel(every time.Duration) (<-chan time.Time, func()) {
 // trimmer while the launcher process lives — trimStopping ends run too, but with the container
 // that process is PID 1 of: everything else leaves the trimmer in this launcher process with
 // work still to do, which is what R1 of the design asks of it — a trimmer runs in each issue pod
-// whenever settings are in force, for the life of that pod (dispatch://INFRA-2009 spec) — and
+// whenever settings are in force, for the life of that pod — and
 // what the settings reaching every pod at its next connection is for.
 type trimEnding int
 
@@ -975,7 +975,7 @@ func (t *trimmer) riseAt(start float64) {
 // volumeFaultLimit (fault): R1 has the trimmer switch itself off "after three in a row", and a
 // panic of one kind with work of the other kind run between is not in a row with it. One row
 // that only a sweep ended, round 35's rule, switched off a volume below the high mark, which never
-// sweeps, at its third reading panic however many readings ran between (INFRA-2009: the
+// sweeps, at its third reading panic however many readings ran between (the
 // architect's comment ccc812fc, which reports that run and sets these two rows, round 36's rule);
 // one that any reading ended, round 34's, let a trimmer whose every report panics fault for the
 // life of the pod, since the readings of the pause after each sweep would end it.
@@ -1209,7 +1209,7 @@ type sweepOutcome struct {
 // 2026-11-11T08:05Z — and leave a symbolic link in its place. The launcher runs as the roles'
 // own uid in the container's mount namespace, where /var/run/legion/roles holds every role's
 // private, state and agent-secrets directories, so a link left there aims the sweep at another
-// role's files (INFRA-2009, review 6). A handle holds the descriptor the listing opened, which
+// role's files. A handle holds the descriptor the listing opened, which
 // keeps naming that directory whatever the path later names, and it is opened one element at a
 // time with the flags that refuse a link and never wait on a FIFO (dirHandle, volumedir.go).
 //
@@ -1689,8 +1689,7 @@ func (t *trimmer) list(ctx context.Context, used usedPaths, cutoff, deadline tim
 		// link the two agreed and the sweep listed and deleted in the link's target, with no
 		// line in the log at all. Measured against this very code on 2026-11-12, kernel
 		// 4.19.0-gvisor, under go1.27.3
-		// (TestAReclaimableRootUnderALinkedElementIsSkippedAndTheRestAreSwept; INFRA-2009,
-		// review 7). A link anywhere in the path now refuses the open instead, and the root is
+		// (TestAReclaimableRootUnderALinkedElementIsSkippedAndTheRestAreSwept). A link anywhere in the path now refuses the open instead, and the root is
 		// skipped with the line below naming it.
 		handle, err := openVolumeDir(reclaimable.Path)
 		switch {
@@ -1831,7 +1830,7 @@ func goCacheNotShards(children []fs.DirEntry) int {
 // resolved that link's own elements with the open this kernel does follow a link under, so
 // `0f -> zz/sh` beside `zz -> /bait` left the sweep listing and deleting in /bait/sh — measured
 // against this very code on 2026-11-12, kernel 4.19.0-gvisor, under go1.27.3
-// (TestAShardSwappedForARelativeLinkCrossingAnAbsoluteOneIsSkipped; INFRA-2009, review 7).
+// (TestAShardSwappedForARelativeLinkCrossingAnAbsoluteOneIsSkipped).
 func (t *trimmer) listShard(root *sweepDir, name string, dirs *[]*sweepDir) ([]fs.DirEntry, *sweepDir) {
 	path := root.pathOf(name)
 	handle, err := root.handle.open(name)

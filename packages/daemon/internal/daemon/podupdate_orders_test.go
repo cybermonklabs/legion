@@ -1,7 +1,7 @@
 package daemon
 
-// The ends of an update round over a pod, P, against every kind of member the round can have
-// (dispatch://INFRA-4425). Every end names a member by one fact, read by one predicate
+// The ends of an update round over a pod, P, against every kind of member the round can have.
+// Every end names a member by one fact, read by one predicate
 // (workOnRoundPod): the member had not answered the round, and its unpushed work may be on P's
 // disk, because an agent of it registered a session in P, P's disk holds work from before P (a
 // kept volume that an earlier pod of the issue mounted) and the member has a session or a pod in
@@ -39,7 +39,7 @@ package daemon
 // where it records a process in the pod in P's place by then; and one that shows no session, so
 // the set is known and empty (named nothing). No release came before P in any of these.
 //
-// Then the members of an issue whose idle release took an earlier pod, the rows INFRA-1484's
+// Then the members of an issue whose idle release took an earlier pod, the rows the
 // architect asked for (2026-11-22T17:33Z), each held to what main's idle release, which keeps no
 // saved workspace (#4869), leaves on P. An agent of each of the implementer and the tester
 // registered in an earlier pod, P0. The release of P0, which takes a pod only where the workspace
@@ -59,7 +59,7 @@ package daemon
 // for P, or comes up in P before its agent registers. These rows run on a pod with a volume of its
 // own, so each is named at no end, as each woken twin is. A rule under which a takeover takes the
 // pod's earlier work off the role, the loss of the tester's round 36
-// (dispatch://INFRA-4425/artifact/tester-round36-at-b7bca9a7-md), fails none of them. The six rows
+// fails none of them. The six rows
 // of TestATakenOverReleasedRoleIsNamedWhereALaterPodOfItsKeptVolumeWent hold that loss, since there
 // P mounts the kept volume of the release, and the role stays taken over to the round's end. Two
 // more rows hold the rule to an agent that ran somewhere: a released member whose session is
@@ -70,8 +70,8 @@ package daemon
 // project's pause stops as released, and whose resume by rule after the pause is refused for P
 // again, is named at no end, since a pause keeps the pod, and no agent of it ever ran.
 //
-// Then four orders that INFRA-1484's architect ruled on
-// (dispatch://INFRA-4425/comment/566feff4-2b27-41f2-89a9-b1a333d97ecd), each held to every end it
+// Then four orders that the architect ruled on
+// each held to every end it
 // reaches, and named at none: no agent of the implementer registered in P, and P, on a volume of
 // its own, holds nothing from before it. The operator, or the daemon, takes the released
 // implementer over, and P goes before any resume, or P is recreated and the resume that follows
@@ -87,8 +87,8 @@ package daemon
 // process names a failed claim with a session the round did not wait for (notWaitedFor), and the
 // read before the replacement is made whomever the line names (readPodWorkspace).
 //
-// Then the orders of a kept volume, which INFRA-1484's architect also ruled on
-// (dispatch://INFRA-4425/comment/65c8b607-a452-4d88-9bcd-624fd7ab8b27). A kept volume outlives its
+// Then the orders of a kept volume, which the architect also ruled on.
+// A kept volume outlives its
 // pod, and each role's start in a pod of a kept volume records that pod with its volume in the
 // store, as the pod's launcher does (launcherStarts), marked where an earlier pod of the issue
 // recorded the same volume. P0's release suspends both and keeps the volume, the tester's wake
@@ -514,7 +514,7 @@ func TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember(t *testing.T) {
 		{endPodGone, operatorTakeoverIntoPod, ""},
 		{endRecreated, operatorTakeoverIntoPod, ""},
 		{endRecreatedRefusing, operatorTakeoverIntoPod, ""},
-		// The four orders INFRA-1484's architect ruled on: a takeover before any resume, the parked
+		// The four orders the architect ruled on: a takeover before any resume, the parked
 		// wake, the woken role's own launch replacing the pod, and a role the release did not
 		// suspend.
 		{endPodGone, operatorTakeoverPodWent, ""},
@@ -626,7 +626,7 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		refusals.refuse(implementer, podUpdatePod)
 		rig.refusedFirstLaunch(implementer)
 	case pausedNeverRun:
-		// The tester's order (dispatch://INFRA-4425/artifact/tester-pausestop-test-md): refused for
+		// The tester's order: refused for
 		// P with no session, the implementer's retry meets a project's pause, whose gate stops it as
 		// released (supervise's pauseGate, pauseStopDue). The pause ends, and a resume by rule
 		// launches it again, which is refused for P again. A pause keeps the same pod, and no

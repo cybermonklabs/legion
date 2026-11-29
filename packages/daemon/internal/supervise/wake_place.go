@@ -48,7 +48,7 @@ func (w *wake) leave() {
 }
 
 // WakeQueue is the queue a paced wake of c waits in, and the one statement of the rule that sorts
-// them (dispatch://INFRA-5682 R1, R2): the first queue (wakepace.First) for a claim whose message
+// them: the first queue (wakepace.First) for a claim whose message
 // mark stands (Claim.MessageMarked) — a wake for a role with an Envoy message waiting, which Envoy
 // drops once it has kept it an hour — and for one whose death is charged (Claim.DeathCharged), the
 // relaunch of a role whose own process died; the second (wakepace.Second) for every other. A

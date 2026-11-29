@@ -34,7 +34,7 @@ const (
 // seedRetroAfterClose records the run key stands on as started, its retro step row as started,
 // and the retro Legion runs after key's close as open on that run, its agent the claim token
 // agent: what the close leaves for a run that had no retro (workflow's openRetroAfterClose), and
-// what the completion route reads to take the retro's report (INFRA-5602's P2). key is a root, its
+// what the completion route reads to take the retro's report. key is a root, its
 // own tree, as seedIssueAt records it. It answers the run.
 func seedRetroAfterClose(t *testing.T, h *harness, key string, agent claim.Token) uint64 {
 	t.Helper()
@@ -91,7 +91,7 @@ func newRetroAfterCloseClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	return implementer, run
 }
 
-// The report of the retro Legion runs after a done issue's close (INFRA-5602's s2, s3). The
+// The report of the retro Legion runs after a done issue's close. The
 // claim whose worker took that retro's task completes with the rating of the plan and its reason
 // and with no verdict: the route answers 200 and applies the one fact of that report, carrying
 // the run the claim serves, and does nothing else: no status write, since the status stays as

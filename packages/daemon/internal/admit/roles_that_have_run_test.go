@@ -238,7 +238,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		seedTree(t, pool, "", "")
 		// The member held its implementing start because a child of it is open, and every role
 		// of it has run, its own sub-architect among them. No role of a waiting parent is woken
-		// for its work (dispatch://INFRA-3320 R11): its next start is the one it holds, which the
+		// for its work: its next start is the one it holds, which the
 		// admission pass gives back once no open child is left. So the re-admission brings none
 		// of them back, and queues the member's branch alone, as for every member past admitted.
 		parent, waited := root, fixedNow.Add(-2*time.Hour)

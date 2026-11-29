@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// INFRA-3136 R2: whether a person's recorded decision is still that person's word is decided at
+// Whether a person's recorded decision is still that person's word is decided at
 // the moment a task about it is sent, and a changes request a later approval followed is not.
 // Here a person requested changes to the spec of a root in the backlog while nobody in its tree
 // could hear it,
@@ -23,7 +23,7 @@ import (
 // nothing, and so replaces nothing on the spec's reference. The re-admission's start must not
 // tell the new architect that the person requested changes: the person's word is the approval
 // that came after, and a task naming the changes request sends the architect to revise a spec
-// the person has just approved, which is dispatch://INFRA-3111's defect on the kept-decision path.
+// the person has just approved, which is the defect on the kept-decision path.
 func TestAChangesRequestKeptOnARootInTheBacklogIsNotNamedOnceThePersonsApprovalHandsItOver(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)

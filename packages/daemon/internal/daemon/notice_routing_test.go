@@ -234,7 +234,7 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		{name: "a child whose parent is in another tree", issue: "LEGION-5", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is not recorded", issue: "LEGION-4", kind: "child-closed", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is in another tree", issue: "LEGION-5", kind: "child-status", owner: "LEGION-1"},
-		// A resting-root notice is keyed by the ancestor (dispatch://INFRA-3320, R8), so an
+		// A resting-root notice is keyed by the ancestor, so an
 		// ancestor that is a member of a tree is told through its sub-architect where one runs.
 		{name: "an ancestor's resting-root notice under its running sub-architect", issue: "LEGION-2", kind: "resting-root", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
 		{name: "an ancestor's resting-root notice with no sub-architect", issue: "LEGION-2", kind: "resting-root", owner: "LEGION-1"},
@@ -520,7 +520,7 @@ func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 // its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
 // architect is suspended until re-admission, which starts it with the tree's record rather than
 // the notices of its close. Such a row finishes without delivery, with one log line naming the
-// notice kind and the issue. A resting-root notice (dispatch://INFRA-3320, R8) is keyed by the
+// notice kind and the issue. A resting-root notice is keyed by the
 // ancestor whose approval a root rests on, here LEGION-1, the root of its own tree: with that
 // tree's architect claim absent, retired or failed, it finishes the same way, and the ancestor's
 // next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).

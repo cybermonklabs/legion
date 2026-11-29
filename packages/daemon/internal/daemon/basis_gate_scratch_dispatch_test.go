@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The proofs of dispatch://INFRA-3320's checks k1 and k2 on the person-handover rig
+// The proofs of the checks k1 and k2 on the person-handover rig
 // (person_handover_scratch_dispatch_test.go): the real Dispatch server with its events on, a real
 // Postgres, a real NATS, and the daemon in this process. A root R that ran as a tree of its own
 // registers its spec step on the approval of an ancestor P, a view's way: P's primary document
@@ -646,7 +646,7 @@ func insertAtEnd(markdown string) map[string]string {
 	return map[string]string{"op": "insert", "after": "end", "markdown": markdown}
 }
 
-// k1 (dispatch://INFRA-3320, R1, R2, R4 and R8). A root R that ran as a tree of its own, set under
+// A root R that ran as a tree of its own, set under
 // P, whose primary document marks P1 to P3 and a person approved at its latest version, registers
 // its spec step on that approval: the step opens at the registration, R plans, nobody is asked,
 // and every reader names the basis and no person's approval of R's own document. The cap is 8, so
@@ -933,7 +933,7 @@ func onBasis(issue string, version int, served ...string) func(record.DesignGate
 	}
 }
 
-// k2's rig half (dispatch://INFRA-3320, R1 and R2). The daemon opens a step on a basis only for a
+// k2's rig half. The daemon opens a step on a basis only for a
 // root that is a view on the nearest reviewed ancestor, on a person's approval of that ancestor's
 // latest version, named in the call, where the ancestor carries legion and has not been accepted,
 // for the latest version of a root's document whose newest review is no changes request and which

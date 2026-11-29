@@ -26,7 +26,7 @@ var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 // as supervise.OutcomeAdoptionRefused.
 // The two are the far side's own answer about this workspace, so asking again in a minute changes
 // nothing by itself, and an unbounded retry of either is a silent stop: the task is never
-// delivered, nothing fails, and the claim waits for hours with no one told (INFRA-1480, where two
+// delivered, nothing fails, and the claim waits for hours with no one told (where two
 // planning tasks were held 31 and 33 hours by a stale lock). Charged, the claim runs out of budget
 // and fails, which the workflow reports.
 //
@@ -139,7 +139,7 @@ type Conn interface {
 	// Compact asks Oh My Pi to shorten its session's context with a handoff, the document
 	// written to customInstructions, and returns when it answers or bound runs out. It never
 	// asks for Oh My Pi's `compact`, whose summary request Anthropic refuses for a long Claude
-	// session (dispatch://INFRA-5798). Nil is a session shortened. A handoff Oh My Pi refused —
+	// session. Nil is a session shortened. A handoff Oh My Pi refused —
 	// one asked for in a turn, a session with nothing to hand off, a model call that failed —
 	// answered with no document, or answered with a result that is not an object, is a refusal
 	// carrying the reason (RefusalReason), and the session is not reported shortened; every other

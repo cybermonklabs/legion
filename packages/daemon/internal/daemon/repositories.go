@@ -58,7 +58,7 @@ type repositories struct {
 	//
 	// An entry is never dropped, and the reason is the spec's own rule rather than any cost a
 	// sweep would carry: the facts that record an issue are kept once the issue is recorded, and a
-	// refusal decides no later preparation (dispatch://INFRA-2543/spec, "Reading a fact at the
+	// refusal decides no later preparation ("Reading a fact at the
 	// moment of acting on it"). An entry's recorded read is the first of those two, the name and
 	// the default branch the issues on it are recorded with; the answers beside it are what legion
 	// state and the rename rule read, and a name a role App is not installed on is read again at
@@ -1104,7 +1104,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 // call, and a missing durable consumer has it create one, which reads the same pool for the
 // stream's stored position, so a transaction waiting on it asks the pool for a second connection
 // while holding one, and every connection of the pool sat idle in a transaction of that shape once
-// the stream answered slowly (INFRA-3169). It holds heardMu for both steps, the lock every write of
+// the stream answered slowly. It holds heardMu for both steps, the lock every write of
 // the held set takes (hearRepository), so a recording whose repository the snapshot missed adds it
 // after this publication and is never narrowed away by it. It clears heardPending once the
 // publication applies, and a failure is logged and left pending, for the refresher to run it again
@@ -2133,7 +2133,7 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // record (workflow.Config.HearRepository), and the consumer's filters change once that
 // transaction has committed and never before (store.OnCommit), so an admission rolled back
 // subscribes to nothing. That is what keeps the stream call out of the transaction and out of the
-// fact serializer as well (INFRA-3169): a commit hook runs after the commit returned the
+// fact serializer as well: a commit hook runs after the commit returned the
 // connection to the pool and released the advisory lock the serializer holds for the
 // transaction's life (intake.ApplyFact, intake.SerializeFacts), so the call waits on JetStream
 // holding neither. A write outside any commit scope — a test applying a record of its own —
@@ -2224,7 +2224,7 @@ func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Reposi
 // added (hearRepository) both publish through it — so no caller escapes the stand-in a test puts in
 // its place (setRepositories, which the boot leaves nil because the daemon's own answer is the
 // consumers it opened). It is called under no transaction of the pool: the call reaches JetStream
-// and, for a durable consumer that is missing, the pool itself (INFRA-3169).
+// and, for a durable consumer that is missing, the pool itself.
 func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories []ghrepo.Repository) error {
 	if w.setRepositories != nil {
 		return w.setRepositories(ctx, repositories)
@@ -2829,8 +2829,8 @@ func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]
 // (requestFollowOf says when, followRecorded), because nothing else in the running process
 // reads the change again: the event is consumed and its sequence recorded, with nothing waiting
 // on the record and nothing said, so only the issue's next event or the next boot would. A
-// waiting change is read again at the issue's next event or at the next boot: since
-// dispatch://INFRA-4401 nothing reads a repository no record names again, so nothing else would
+// waiting change is read again at the issue's next event or at the next boot:
+// nothing reads a repository no record names again, so nothing else would
 // apply it, whatever the repository. Any other resolution reads nothing and owes nothing.
 //
 // In the boot's listing (boot) GitHub is read for no repository, for the reason prepareListed

@@ -1,5 +1,4 @@
--- 20261117112334_pull_request_statuses.up.sql — the commit statuses of the checked head
--- (dispatch://INFRA-1997 R7).
+-- 20261117112334_pull_request_statuses.up.sql — the commit statuses of the checked head.
 --
 -- pull_requests.statuses is record.PullRequest.Statuses: the newest commit status of each context
 -- that the settlements the daemon applied for the checked head named, with its context, its state

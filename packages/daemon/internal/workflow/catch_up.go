@@ -52,7 +52,7 @@ import (
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
 // cap counts — so it takes its turn in the daemon's pacing: it is written held, with no due
 // moment (record.CatchUpHeldAt), and joins the pacing's queue once this fact commits
-// (Config.HoldCatchUp), whose let-out makes it due (dispatch://INFRA-5682 R1). The join is the
+// (Config.HoldCatchUp), whose let-out makes it due. The join is the
 // commit's hook rather than a step of the fact, so a fact that rolls back spends no turn, and a
 // start row that runs again after a crash joins once: the fact applies once for the row that
 // wrote it. A launch's own ready is held to nothing, since the launch took its turn at the
@@ -63,7 +63,7 @@ import (
 // of a relaunched architect can be this catch-up's rather than its prompt's, and the
 // architect then reads that its subagent died before it reads its issues. A prompt the claim's
 // machine sends tells the same record and is what marks it told, so a catch-up that is held,
-// superseded or never queued here costs nothing (dispatch://INFRA-3276 R3).
+// superseded or never queued here costs nothing.
 func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimReady) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -219,8 +219,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // must be told to do: the start row that moved the issue into this phase ran once, long before
 // this launch, and after a restart — the worker's process relaunched, its claim retried, its
 // session resumed — nothing else sends it anything. A tester that came back from a restart with no
-// task waited, and its issue waited with it, for 301 hours across 48 waits
-// (dispatch://INFRA-714 R7).
+// task waited, and its issue waited with it, for 301 hours across 48 waits.
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, its phase's role (RoleFor) is this claim's,
@@ -364,8 +363,8 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // already running, says what is the architect's own to do.
 //
 // The reason also names, for each listed issue still in the workflow, in key order, the roots
-// that rest on its approval and are still in the workflow (record.RestingRoots,
-// dispatch://INFRA-3320 R8), read for all of them at once (record.RestingRootsOn): their work holds
+// that rest on its approval and are still in the workflow
+// (record.RestingRoots), read for all of them at once (record.RestingRootsOn): their work holds
 // that issue's acceptance and its close, and a resting-root notice that told of one is ended
 // undelivered when the architect's claim has failed, as the phase-finished notice is, so the
 // reason names them beside the accepting list (restingClause).
@@ -375,7 +374,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // catch-up, each time for the issue the row is queued on: where the row is queued (QueueCatchUp),
 // and where the outbox delivers it (the daemon's readNoticeTree, inside the delivery's own read of
 // the tree), so what the architect reads is the record at the moment of delivery rather than at
-// the moment the row was written (dispatch://INFRA-2819).
+// the moment the row was written.
 func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, string, error) {
 	catchUp := record.CatchUpTree{Gates: []record.CatchUpGate{}}
 	root := claim.IsTreeRoot(issue.Key, issue.Tree)
@@ -400,7 +399,7 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, classify.DesignGateOpen(recorded)
 				// A step open on an ancestor's approval holds the version the root registered as
 				// its ApprovedVersion, which no person approved, so it states no approved version:
-				// the basis beside it is what opened the step (dispatch://INFRA-3320, R2).
+				// the basis beside it is what opened the step.
 				if recorded.ApprovedVersion != nil && !recorded.OnBasis() {
 					stated.Approved = *recorded.ApprovedVersion
 				}

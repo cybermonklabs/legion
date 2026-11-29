@@ -30,8 +30,7 @@ const (
 )
 
 // spMergeLine is the line that asks the implementer to end its forward-merge comment with the full
-// test round it owes, which no task of a parent carries: the return asks for no forward merge
-// (dispatch://INFRA-3320 R12).
+// test round it owes, which no task of a parent carries: the return asks for no forward merge.
 const spMergeLine = "`children merged: full test round`"
 
 // spPass runs one admission pass over the stored state in a transaction of its own, which settles
@@ -184,7 +183,7 @@ func spEntry(line []record.LineEntry, key string) *record.LineEntry {
 }
 
 // The admission pass moves a started parent an open Dispatch child holds into awaiting_children in
-// the three cases no transition meets (dispatch://INFRA-3320 R9): a parent in accepting, one whose
+// the three cases no transition meets: a parent in accepting, one whose
 // start is written and not delivered, and one whose worker is in the middle of its phase. Each
 // move goes through the engine's one move, so the parent shows in_progress and carries the moment
 // of the wait, its architect is told once, and no children-first notice is sent, since a started
@@ -396,7 +395,7 @@ func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
 }
 
 // When no open child is left the pass takes the parent back with nobody acting
-// (dispatch://INFRA-3320 R12): a held planning or implementing starts that phase with the task it
+// a held planning or implementing starts that phase with the task it
 // held, and a held testing, reviewing or accepting starts testing with a task that names the held
 // start and its reason and, since the parent has a Dispatch child, asks for the round on the head
 // merged with its base's tip once (pnBaseMerge). No task asks for a forward merge. The start

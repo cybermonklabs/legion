@@ -34,7 +34,7 @@ type selectors struct {
 	// named: the remotes are read after the command's own words, so a remote naming the
 	// repository an argument names leaves no entry of its own, and still says gh may act on the
 	// working directory's repository. A call whose remotes were read so is never run with the
-	// fallback directory (dir): R4 of dispatch://INFRA-3399 lets a read through only where the
+	// fallback directory (dir): R4 lets a read through only where the
 	// reader "finds no github.com remote there, whether or not it keeps that remote's entry".
 	readRemote bool
 }
@@ -150,7 +150,7 @@ func (s *selectors) onlyRepository() string {
 // writes nothing, and "" for every other call (TargetOf). Given one, a call that names at least
 // one item, whose every item dirFor answers as an owner the bundle holds no directory for, and
 // whose working directory's git remotes named no github.com repository for it (readRemote), runs
-// with the fallback rather than being refused (R4 of dispatch://INFRA-3399): the bundle holds no
+// with the fallback rather than being refused: the bundle holds no
 // token of that owner's, and a call that writes nothing changes nothing on GitHub with the pane's
 // own. Every other call gets the answer above, exactly as with no fallback: the first refusal in
 // the order its items were named, or the routing of them all.

@@ -69,8 +69,8 @@ type liveDispatchIssue struct {
 	priority       *liveDispatchPriority
 }
 
-// liveDispatchPriority is an issue's priorities as a Dispatch that resolves them serves them (J1 of
-// dispatch://INFRA-5793): own is the issue's own priority and resolved the one Dispatch resolves it
+// liveDispatchPriority is an issue's priorities as a Dispatch that resolves them serves them
+// own is the issue's own priority and resolved the one Dispatch resolves it
 // to, each a level from 0 for P0 to 3 for P3 or nil for null, and from the key of the issue the
 // resolved one comes from, "" for null, where it is the issue's own or none.
 type liveDispatchPriority struct {
@@ -124,8 +124,8 @@ func (b *liveDispatch) place(key, status, parent string, handed bool) {
 }
 
 // prioritize gives key, which the board holds, the priorities its reads answer from then on. An
-// issue no test prioritizes is answered with none of the three keys, as a Dispatch before
-// INFRA-5793 answers it, so every proof that gives none reads each of them as missing, never as a
+// issue no test prioritizes is answered with none of the three keys, as a Dispatch before a later change
+// answers it, so every proof that gives none reads each of them as missing, never as a
 // known none.
 func (b *liveDispatch) prioritize(key string, priority liveDispatchPriority) {
 	b.mu.Lock()

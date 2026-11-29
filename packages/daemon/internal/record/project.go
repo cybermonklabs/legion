@@ -33,7 +33,7 @@ const DoneStatus = "done"
 
 // AcceptedStatus says whether Dispatch shows an issue accepted: retro, the head the step before its
 // retro passed accepted, or done (DoneStatus). It is the Dispatch half of R1's first condition for
-// a basis (dispatch://INFRA-3320): register_gate refuses an ancestor Dispatch shows so, and the
+// a basis: register_gate refuses an ancestor Dispatch shows so, and the
 // daemon ends a step's wait on such an ancestor's request, wherever it reads the status.
 func AcceptedStatus(status string) bool {
 	return status == DoneStatus || status == "retro"
@@ -67,7 +67,7 @@ func OutOfWorkflow(status string) bool {
 }
 
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
-// and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
+// and notices carry. The daemon takes the owning architect's done,
 // backlog, icebox or triage on a child as it takes a person's move (workflow's
 // sessionStatusWrite). So the move is the architect's own status write in Dispatch, and no
 // operation of the legion tool makes it. Each thing the rule says stops a loss
@@ -112,8 +112,7 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 // it with EndChildRule and names each text that carries them. The daemon reads the architect's
 // status write on a child from that write's Dispatch event, and the event consumer can deliver
 // the event after the architect calls again. Until then the record holds the child in the
-// workflow and the refusal names it, so the architect waits for read_record to show its move
-// (dispatch://INFRA-3178 R1).
+// workflow and the refusal names it, so the architect waits for read_record to show its move.
 //
 // It lives here, beside EndChildRule, because the legion tool's description carries both texts
 // (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
@@ -187,7 +186,7 @@ func AcceptedPhase(p phase.Phase) bool {
 // held from one of them (StandsAt, AcceptedPhase). The head is the reviewed one only where the
 // task has a reviewer step; a plan with no reviewer step has no reviewed head. Work entering the
 // workflow beneath an issue in one of those phases would let that issue merge first, which is the
-// one thing a parent must not do (dispatch://INFRA-980, "Children first"). The head of a root
+// one thing a parent must not do ("Children first"). The head of a root
 // whose worker died in retro or merging is accepted still, so the hold must not let work in beneath
 // it: the line held no issue under such a root, the two doors let one in, and the close of a
 // root held from retro handed over nobody.
@@ -208,7 +207,7 @@ func Accepted(issue Issue) bool {
 }
 
 // BasisAcceptance says why ancestor no longer meets the daemon's half of R1's first condition for
-// a basis (dispatch://INFRA-3320), as the daemon's own store shows it now, or "" where it still
+// a basis, as the daemon's own store shows it now, or "" where it still
 // does: what the daemon last read of Dispatch shows it done or retro (AcceptedStatus), in its
 // mirror of Dispatch's issues or in its record of the ancestor; the record's own status is done
 // (DoneStatus); or the daemon records it in its retro or its merge (Accepted). Where neither the
@@ -884,8 +883,8 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // (Store.LiveIssues, which leaves out a root that is done or parked) — so a gate read over the
 // first set alone gave the tick the zero gate for a root it met only here, whose Open() is
 // false, and the member of that tree read design_gate where the state read the ladder's own
-// word. Read over both, one issue reads one word wherever it is read (C1 of
-// dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
+// word. Read over both, one issue reads one word wherever it is read.
+// It costs no further read: the keys join one Gates call.
 func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
@@ -1130,7 +1129,7 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // record names no earlier phase for the hold (StandsAt). Every other phase holds none: accepting,
 // retro and merging (in the default steps, the phases after the review); done, which has
 // finished; and awaiting_children, a parent waiting on its open children, which work under slots
-// of their own (dispatch://INFRA-3320 R11). A step after accepting whose phase keeps a slot waits
+// of their own. A step after accepting whose phase keeps a slot waits
 // for one again (workflow.StartOrOwe).
 //
 // It is written as one list so that a later change adds or removes one entry and every reader of
@@ -1463,7 +1462,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// owes: the promotion starts the member's phase role, which a start it already owes stands
 		// for (workflow.StartFor), and only then does the tree run. Without that, a start a lease hid
 		// from finishFencedStarts through the tree's close would put the member in the line before
-		// its tree had opened (dispatch://INFRA-5471).
+		// its tree had opened.
 		if _, waitingAsRoot := queuedKeys[issue.Key]; waitingAsRoot || inUnopenedTree(issue) {
 			hold(issue)
 			continue
@@ -1576,7 +1575,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// promotion opens the tree (inUnopenedTree). Such a root's gate is shut, and the gate's own
 		// skip below holds the member, but in two cases: a re-admitted root whose tree has no
 		// lifecycle open under the workflow, whose gate says nothing until its promotion (ran), and
-		// a root another tree handed over with an open gate (dispatch://INFRA-5471). A root whose
+		// a root another tree handed over with an open gate. A root whose
 		// label a person took off while its re-admission still owes its members their return takes
 		// no first phase of its own either: nothing hands its tree to the daemon, so the admission
 		// pass brings no member back (record.MembersReturnOwed), and a first phase would start its
@@ -1770,7 +1769,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // (Issue.MembersOwed) while its tree's lifecycle is not open under the workflow: its cleanup
 // reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a tree has
 // nothing open to run in, and only the promotion opens its next epoch, so the root stays queued
-// whatever its gate says, and that promotion brings the members back (dispatch://INFRA-5471). A
+// whatever its gate says, and that promotion brings the members back. A
 // re-admission inside the linger finds the lifecycle open, and the gate's opening makes that tree
 // run at once (MembersReturnOwed).
 //
@@ -1807,7 +1806,7 @@ func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGat
 // root is no queued root and no promotion will come for it. That is a re-admitted root whose
 // architect registered an approved design while the root still waited in the line: the promotion
 // that brings a re-admitted tree's members back (admit's returnOwedMembers) no longer comes, and
-// the pass brings them back instead, once, and clears the mark (dispatch://INFRA-5471). This
+// the pass brings them back instead, once, and clears the mark. This
 // release's promotion clears the mark itself, so a tree it opened never reads true here. A true
 // answer can also be a stale mark an earlier release's promotion left, which never names the
 // column (admit's promotedByEarlierRelease): the pass clears it and starts nothing (admit's

@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tree a linger hands a child of over in these tests (dispatch://INFRA-3320, R2 and R8): the
+// The tree a linger hands a child of over in these tests: the
 // old root LEGION-208, done and lingering, whose spec step rests on the approval of LEGION-100,
 // the ancestor, and LEGION-209, the child the hand-over makes a root of its own.
 const (

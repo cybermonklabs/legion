@@ -21,7 +21,7 @@ import (
 // launcher container, and no session is on it — every session is a row in the session database the
 // deployment names (Options.SessionStore). Workspace-init fills the clone directly on that volume
 // from the repository cache and GitHub. An ephemeral issue volume is created with its pod and
-// deleted with it (INFRA-80); a kept volume (runtime.kubernetes.sandbox.microvm.keep_volume) is
+// deleted with it; a kept volume (runtime.kubernetes.sandbox.microvm.keep_volume) is
 // carried to the issue's next pod as the last pod left it.
 // LauncherDir, LauncherPrivateDir, StateDir, GHConfigDir and AgentSecretsKeyDir are where a
 // launcher role's process finds its own launcher token projection, memory-backed private directory
@@ -413,8 +413,8 @@ const issueVolume = "issue"
 // annotationCacheUnusedAt. cacheVolume is a cache Sandbox's one claim template and cacheContainer
 // its pod's one container.
 //
-// annotationCacheOldUnusedAt is the annotation the sweep of a release before INFRA-4401 marked such
-// a cache with. The sweep reads it because INFRA-4401's A4 requires its first pass to take it off
+// annotationCacheOldUnusedAt is the annotation the sweep of a release before a later change marked such
+// a cache with. The sweep reads it because the A4 requires its first pass to take it off
 // every cache the sweep judges (sweepOldMarkedCache): a cache in the set loses it with the new one,
 // and one outside the set keeps the time of its first mark, the earlier of its marks that parse as
 // a time, retired at that pass when that mark is one retention old or more and otherwise marked
@@ -422,7 +422,7 @@ const issueVolume = "issue"
 // retention after its first mark (one none of whose marks parses is marked with the time of that
 // pass instead). A cache the sweep cannot judge keeps it, and the next boot's census refuses that
 // cache by name, so once that first pass has run no cache a daemon boots beside carries it. The
-// literal goes in dispatch://INFRA-3532's pull request, once A4's first pass has run on every
+// literal goes in the pull request, once A4's first pass has run on every
 // daemon, with sweepOldMarkedCache, the one `if` of sweepCache that calls it, and its key in
 // markUnused's patch: that pass, which reads it, is why A8 keeps it until then.
 const (

@@ -134,7 +134,7 @@ type Config struct {
 	// moves an approved issue on to its task's next step (accepting, in the default steps); and, by
 	// the gate classify.MergeStateReadOwed, a head move of an issue where a merge forward stands
 	// (classify.MergeForwardStands: implementing, or a phase after it on the task's line), which can
-	// turn the head conflicting with its base (dispatch://INFRA-4374 R0). The daemon answers it
+	// turn the head conflicting with its base. The daemon answers it
 	// with a ladder of reads (workflowRuntime.queueMergeState); nil asks for none, which is the
 	// API-only daemon and a test that drives the reads itself.
 	ReadMergeState func(issue string)
@@ -272,7 +272,7 @@ func (e *Engine) sameRepository(a, b string) bool { return e.cfg.RepositoryRenam
 // GitHub's merge state when the fact is one of those that can change it and the round it left
 // waits on the answer. It is here rather than in the handlers so that a handler's early return
 // cannot silently stop the ladder, and so the facts that ask are one list the compiler checks
-// rather than nine calls and a comment (dispatch://INFRA-714 R3).
+// rather than nine calls and a comment.
 func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	result, err := e.apply(ctx, tx, fact)
 	if err != nil {
@@ -427,7 +427,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	// The issue may be an ancestor that steps of other roots wait on, closed, whatever tree it is
-	// in or none (dispatch://INFRA-3320, R1), so this, which queues the pending-basis seed of each
+	// in or none, so this, which queues the pending-basis seed of each
 	// step its event is a cue for, runs before the record's own fences and before an unrecorded
 	// issue's return.
 	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
@@ -493,7 +493,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	//
 	// Here the mark goes past the sequence fence above and before the status fence below, because
 	// a movement is every Dispatch event of the issue that is new to the record, and not only one
-	// that moves its status (dispatch://INFRA-2560, R3: a Dispatch event of the issue). An event
+	// that moves its status (R3: a Dispatch event of the issue). An event
 	// the record has already applied stopped at that sequence fence and moves nothing; every event
 	// past it changes the record, whatever this handler then does with it. Where its status is new
 	// to the record the handler's own write is that change: an observation kept over the daemon's
@@ -678,7 +678,7 @@ const restartReason = "the issue was set to todo while its task was stopped"
 // One write of a session of the tree is not set back: the owning architect's done, backlog,
 // icebox or triage on a child of its tree (owningArchitectsMove). The architect decides that the
 // work of a child is done, folded into another issue or no longer needed, and the child's status
-// in Dispatch is the one field that records that decision (dispatch://INFRA-3178). For that write
+// in Dispatch is the one field that records that decision. For that write
 // the function answers that it did not handle it, so dispatchIssue takes the move as it takes a
 // person's: it drops the status writes it queued for the child, and the child leaves the workflow
 // (leave). Every other write of a session of the tree is set back. That is a status that moves
@@ -1035,7 +1035,7 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // children - which is past recording work at all; any while it stands at admitted; and one of a
 // phase whose entry was raised before the issue last moved into awaiting_children
 // (record.Issue.ChildrenWaitedAt), which outlives the wait: the wait stopped that phase, and the
-// return starts the work again on an entry of its own (dispatch://INFRA-3320 R10; ranUnreported
+// return starts the work again on an entry of its own (ranUnreported
 // reads it). Admitted is the architect's own phase (phase.RoleFor), which completes nothing
 // (handoff), and it comes before every phase a worker works, so no worker's phase there is one the
 // issue moved on from: the guard keeps the refusal a completion at admitted had while no role was
@@ -1909,7 +1909,7 @@ func missingList(list []record.VolumeMissing) string {
 // are told as lost, in a notice of the kind session-lost. A session that the pod's launcher, older
 // than this release, could not look up by its id, and that Oh My Pi did not resume by that id, is
 // told as forgotten, in a notice of the kind session-forgotten, and nothing says it was lost:
-// nothing of it was deleted, and a store may hold it still (dispatch://INFRA-4108 R3). The kind is
+// nothing of it was deleted, and a store may hold it still. The kind is
 // part of what the architect hears, since the outbox publishes each notice as `<kind> on <issue>`
 // (the daemon's noticeSummary), so that forget has a kind of its own.
 //
@@ -2142,7 +2142,7 @@ func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact 
 // The ends of the controller's notes of a process stopped for memory, which it reads in place of
 // a role's (memoryKillGoesOn, memoryKillHeavyWork). The controller has no worker's tools
 // reference, and its skill has no section for this notice, so each note gives its own brief
-// advice and points to no skill (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
+// advice and points to no skill.
 // controllerMemoryKillGoesOn says what goes on after a command of the controller's is stopped, in
 // the guard's note and the kernel's note of a command; it is not true of a process that runs the
 // controller's session, whose note says what happens instead (controllerKernelProtectedKillEnd).
@@ -2365,8 +2365,8 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // retryPhase gives issue the phase from back — a held issue leaves its hold — and starts that
 // phase's worker, told why it runs again. It re-decides no CI
 // result: a settlement that reached the issue while it was held moved nothing, as it would
-// have moved nothing had it arrived with the issue in its phase (dispatch://INFRA-714/spec
-// R1), so there is no standing red left for the retry to act on, and the restored worker reads
+// have moved nothing had it arrived with the issue in its phase
+// so there is no standing red left for the retry to act on, and the restored worker reads
 // the head's checks itself. From
 // reviewing a review round held open may already have both of its halves - the reviewer
 // completed before the hold, and its review was recorded while held - and ends here
@@ -2384,10 +2384,9 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // The release is logged as it commits: the issue, the phase it comes back to and the reason,
 // which is the architect's own words where its retry named any. An issue that was held logs the
 // release of its hold; one that stood in its phase, as an operator's stop leaves it, was held by
-// nothing, so it logs a restart of that phase instead and never a release
-// (dispatch://INFRA-5649 R2).
+// nothing, so it logs a restart of that phase instead and never a release.
 //
-// A release is a phase start like any other (dispatch://INFRA-3320 R9): a release into planning
+// A release is a phase start like any other: a release into planning
 // through accepting of a parent whose Dispatch child is open moves it to awaiting_children instead,
 // holding the retried phase with the task the retry would have given its worker (task) and the
 // retry's reason (awaitChildren), and starts nobody. The round of a reviewing release is not read
@@ -2537,7 +2536,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	}
 	// A parent waiting on its children stands in no phase a move back acts on, so the move is
 	// refused with the wait's own code before the table is read, which would only say that no
-	// backward row serves the phase (dispatch://INFRA-3320 R11).
+	// backward row serves the phase.
 	if issue.Phase == phase.AwaitingChildren {
 		return e.waitingRefusal(ctx, tx, *issue, w, actBackwardMove, fact.Requester)
 	}
@@ -2613,7 +2612,7 @@ const childrenLeave = "A child you released and a child you did not release leav
 
 // The three holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
 // work under it, by their refusal codes, in the order the daemon answers them when more than one
-// holds (dispatch://INFRA-3320, R8).
+// holds.
 const (
 	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
 	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
@@ -2826,25 +2825,25 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 //
 // It is refused while any issue beneath the one being accepted is still in the workflow
 // (OpenBeneath), with SIGNOFF_CHILD_IN_WORKFLOW naming them, since a parent is accepted only once
-// no issue beneath it is still in the workflow (dispatch://INFRA-980). It is accepted on a head
+// no issue beneath it is still in the workflow. It is accepted on a head
 // that need not carry its children's merges, once each check a role runs has a pass at that head
 // whose observed line names a base commit that carries every needed child's merge, and no base
 // carries that merge before the child merges: accepted first, the parent would reach retro and the
-// merge with no check of it run on its children's work, which is what dispatch://INFRA-980
-// forbids. The acceptance was held this way once before (dispatch://INFRA-229) and the hold was
+// merge with no check of it run on its children's work, which is what a change
+// forbids. The acceptance was held this way once before and the hold was
 // taken off because a parent's approved pull request then waited outside the merge queue and went
 // stale against its base. Now no phase of a parent starts while an open child stands under it, and
 // the admission pass that sees one moves a parent in accepting to awaiting_children, where it holds
 // no slot and from which it comes back as the first step of its walk after the implementer's,
 // testing on today's line, whose round runs on its head merged with the base's tip once that tip
-// carries the children's merges (dispatch://INFRA-3320 R9, R12). So the refusal is the backstop
+// carries the children's merges. So the refusal is the backstop
 // for a sign-off that comes before that pass, and the hold itself for a parent whose pull request
 // has merged, which the wait leaves where it stands.
 //
 // Past that, it is refused while a root whose step rests on the issue's approval is still in the
 // workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the issue is open
-// (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (acceptanceHeld,
-// dispatch://INFRA-3320 R8): the issue's requirements are proved by the checks of the issues under
+// (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order
+// (acceptanceHeld): the issue's requirements are proved by the checks of the issues under
 // it together, so it is accepted after them, before the admission pass that would move it. A
 // parent that the wait has already moved stands in awaiting_children, no phase that sign_off acts
 // on, and is refused with the wait's own code, naming its open children (waitingRefusal, R11).
@@ -2955,7 +2954,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// an issue with no plan rows counts by today's line.
 	//
 	// A parent with an open Dispatch child starts no phase of planning through accepting
-	// (dispatch://INFRA-3320 R9): the guard reads its open children after the row is chosen
+	// the guard reads its open children after the row is chosen
 	// (childrenHolding), and where one holds the start the parent moves to awaiting_children in
 	// its place (holdForChildren), whatever its tree's design gate reads. It is read before the
 	// counts because the counts run as they run today and say that the parent waits (R10): a move
@@ -3003,7 +3002,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	// An issue the daemon moves into retro or merging is accepted (record.Accepted), so it leaves
 	// R1's first condition, and every step of another root that waits on it as an ancestor ends
-	// its wait (dispatch://INFRA-3320). A step that stands open on it stays open (R3).
+	// its wait. A step that stands open on it stays open (R3).
 	if record.Accepted(issue) {
 		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, row.To)); err != nil {
 			return err

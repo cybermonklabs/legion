@@ -44,8 +44,8 @@ func TestGhWritesNothingReadsTheLeafAndTheMethod(t *testing.T) {
 	}
 }
 
-// graphQLQueryRead admits a query of GitHub's GraphQL API that writes nothing (R4 of
-// dispatch://INFRA-3399), and nothing else: `api graphql` typed first and exactly, then only raw
+// graphQLQueryRead admits a query of GitHub's GraphQL API that writes nothing
+// and nothing else: `api graphql` typed first and exactly, then only raw
 // and typed fields, headers that name no method override and no Content-Length, the output
 // filters and the pagination switches, in each of their spellings and each value in the next
 // word; exactly one raw `query` field and no other field naming the query; no typed value gh
@@ -76,7 +76,7 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 // fails here until the tag, the sha256 and that port all move.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
-	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
+	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, run ALPHA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
 	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
 	if err != nil {
 		t.Fatal(err)

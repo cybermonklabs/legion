@@ -366,8 +366,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 }
 
-// Every kind the lanes run is decided here as held by a project's pause or not (decision 9 of
-// dispatch://INFRA-3759), and the decision is the one list the outbox's claim reads (pauseHolds):
+// Every kind the lanes run is decided here as held by a project's pause or not
+// and the decision is the one list the outbox's claim reads (pauseHolds):
 // a kind added to a lane, a new lane's among them (OutboxLanes), fails this test until somebody
 // writes it below, held or not. "every row" is a kind the pause holds whole, "op start" the
 // supervise kind, whose start alone launches a role, and "" a kind that runs through the pause: a
@@ -375,12 +375,12 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 	decided := map[OutboxKind]string{
 		// Of the supervise ops only a start launches a role: a stop runs, and so does `retire_task`,
-		// which takes back a stopped phase's task and starts no turn (dispatch://INFRA-3320).
+		// which takes back a stopped phase's task and starts no turn.
 		OutboxKindSupervise:  "op start",
 		OutboxKindNotice:     "every row",
 		OutboxKindHookPrompt: "every row",
 		// A phase-ended message goes to one role of the issue and wakes a released one, as a hook
-		// prompt does (dispatch://INFRA-3320).
+		// prompt does.
 		OutboxKindPhaseEnded:        "every row",
 		OutboxKindRoleMessage:       "every row",
 		OutboxKindUpdateAsk:         "every row",
@@ -390,7 +390,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// (#4065).
 		OutboxKindMergeHoldsChanged: "every row",
 		// A merge forward's message goes to one role of the issue and wakes a released one, as a
-		// hook prompt does (main's dispatch://INFRA-4374).
+		// hook prompt does (main's).
 		OutboxKindMergeForward:     "every row",
 		OutboxKindCheckWake:        "every row",
 		OutboxKindCheckLook:        "every row",
@@ -400,10 +400,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindDispatchMessage:  "",
 		OutboxKindGateSeed:         "",
 		// A pending-basis seed reads Dispatch and applies what it read as a fact, as the gate seed
-		// does, and starts no turn (dispatch://INFRA-3320).
+		// does, and starts no turn.
 		OutboxKindPendingBasisSeed: "",
-		// A re-parent seed reads Dispatch for a root's new parent and starts no turn
-		// (dispatch://INFRA-3320).
+		// A re-parent seed reads Dispatch for a root's new parent and starts no turn.
 		OutboxKindReparentSeed:       "",
 		OutboxKindLingerClose:        "",
 		OutboxKindIssueSuspend:       "",
@@ -438,7 +437,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",
-		// The state events tell Dispatch what the daemon observes (dispatch://INFRA-3931) and
+		// The state events tell Dispatch what the daemon observes and
 		// start no turn. A pause's own claim moves are state changes Dispatch must see, so the
 		// pause holds none of them, and a paused project's state lane keeps publishing.
 		OutboxKindStateChange:    "",
@@ -1448,7 +1447,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
 			CatchUp: &CatchUp{Generation: 3, Launch: 2, CatchUpTree: CatchUpTree{
 				// The spec step on a person's approval, and two steps on an ancestor's basis, one
-				// open on its approval and one waiting on its request (dispatch://INFRA-3320, R2).
+				// open on its approval and one waiting on its request.
 				Gates: []CatchUpGate{
 					{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 3, Open: true},
 					{Step: DesignStepCriteria, Gated: true, Artifact: "artifact-208-verification", Version: 2, Open: true,
@@ -1608,7 +1607,7 @@ func TestARowsBackoffDoublesFromOneSecondUpToSixtyFourSeconds(t *testing.T) {
 	}
 }
 
-// A merge forward holds a role while it waits to land (dispatch://INFRA-2746 R1, the fifth term
+// A merge forward holds a role while it waits to land (the fifth term
 // of what a claim owes): the ask is the open ask of the head the pull request stands at
 // (OpenMergeForward: of that head, not landed, on a pull request that is open), its asked role
 // still owes the merge where the issue stands (MergeForwardOwedAt), its hold told the role that
@@ -1752,7 +1751,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	}
 }
 
-// A phase-ended message gives R10's words (dispatch://INFRA-3320 R10) in one of three forms, word
+// A phase-ended message gives R10's words in one of three forms, word
 // for word. Each says that the phase ended and no task follows, that a completion of it is
 // refused, and that the issue's next task comes once its children are finished, and ends with the
 // reason that names the open children.

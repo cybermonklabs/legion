@@ -1,6 +1,6 @@
 -- 20261126001514_pod_release_give_ups.up.sql — a release whose teardown gave up on its record is
 -- still a release of the pod for the reads of a pause's stop and for the close of a resume whose
--- pod went away (dispatch://INFRA-3589).
+-- pod went away.
 --
 -- One row is one release of an issue's pod whose teardown gave up on the release's record: every
 -- write of the record (store.Store.RecordPodRelease) failed until workflow.WakeHeldForRelease

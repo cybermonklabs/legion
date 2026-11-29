@@ -137,7 +137,7 @@ func TestOpenNamesTheUnreachableAddressAndNotThePassword(t *testing.T) {
 	}
 }
 
-// Each connection error of dispatch://INFRA-2597/spec R3, as Open itself returns it, is read as R3
+// Each connection error, as Open itself returns it, is read as R3
 // reads it (c-boot-db-retry case 4): no answer — a refused connection, a reset, a connection
 // closed before an answer, an attempt's own deadline, a host name that does not resolve — and the
 // codes that tell a client to try again later can clear at the next attempt; every other answer,
@@ -1086,19 +1086,19 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // build the database shapes a deployment really has: one that recorded the other release's
 // versions and none of this one's. The list is what
 // `jj diff --from main@origin --to @ --name-only packages/daemon/internal/store/migrations`
-// named on dispatch://INFRA-714's branch. A migration a later branch adds that rewrites
-// outbox_kind_check with a kind of its own belongs in it too, as dispatch://INFRA-3274's
+// named on the branch. A migration a later branch adds that rewrites
+// outbox_kind_check with a kind of its own belongs in it too, as the
 // 20261114031356, the role-holders publication's 20261116165926, the step record's
-// 20261117000528, the plan record's 20261117023932, dispatch://INFRA-4374's 20261119003157
-// (conflict_confirm and merge_forward), dispatch://INFRA-175's 20261119203047 (design_changes),
-// dispatch://INFRA-3320's 20261122154643 (the two basis seeds), cybermonklabs/legion#4065's
-// 20261126110259 (merge_holds_changed), dispatch://INFRA-3931's state events' 20261126163320
-// (state_change, state_admission and state_boot) and dispatch://INFRA-5602's 20261126164240
+// 20261117000528, the plan record's 20261117023932, the 20261119003157
+// (conflict_confirm and merge_forward), the 20261119203047 (design_changes),
+// the 20261122154643 (the two basis seeds), cybermonklabs/legion#4065's
+// 20261126110259 (merge_holds_changed), the state events' 20261126163320
+// (state_change, state_admission and state_boot) and the 20261126164240
 // (retro_bound) do: the case of a database main migrated applies a version left out of the list
 // before the list's own rewrites of that check, which do not name the later kind, so the row
 // seeded of that kind fails the upgrade. So does one that reads a column or a table a version of
 // the list adds, as t-e-54's 20261116144907 reads claims.abandoned_session (20261029121200),
-// dispatch://INFRA-5463's 20261123212127 reads claims.last_start_failure (20261029121000) and
+// the 20261123212127 reads claims.last_start_failure (20261029121000) and
 // 20261126164240 fills run_retros from step_starts (20261117004117) and phases.step_task
 // (20261117034837): applied before that version, it fails on the missing column or table. So does
 // one that changes a table a version of the list creates, as the givers of a plan version

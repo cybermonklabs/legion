@@ -176,8 +176,8 @@ func TestMemoryGuardEnabledFalseTurnsTheGuardOff(t *testing.T) {
 }
 
 // Each number of either pod kind is held to the wire's range, and the act share of both kinds to
-// 90, below the wire's 95, so that the urgent share stays at most 95% of the limit (INFRA-3531 R4
-// of spec version 43): both ends load, one past either end is refused naming the whole key and the
+// 90, below the wire's 95, so that the urgent share stays at most 95% of the limit
+// both ends load, one past either end is refused naming the whole key and the
 // range, so `legion config check` exits 1 saying where to look. The act share's 90 is written out
 // rather than read from shimwire.MemoryGuardConfigActMax, so a bound moved there fails here.
 func TestMemoryGuardRefusesEachNumberOutsideItsRangeNamingTheKey(t *testing.T) {

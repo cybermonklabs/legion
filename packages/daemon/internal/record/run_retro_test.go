@@ -6,7 +6,7 @@ import (
 )
 
 // A run's row tells three things apart that the close and every fence behind it read
-// (INFRA-5602's P1): a run whose retro never started, a retro that started inside the run before
+// a run whose retro never started, a retro that started inside the run before
 // its issue closed, which the run had and which is no retro after a close (a retro that passed,
 // one that moved the work back, one stopped at its bound, whichever step the row came from), and
 // the retro Legion runs after the close, which is open from its opening to its end. Only the

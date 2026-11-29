@@ -65,8 +65,7 @@ type claimsCall struct {
 
 // newClaimsCall gives cmd, one `legion claims` subcommand, its flags: the operator's three,
 // --json, and the --wait that bounds the whole call. Every subcommand takes it, so every one of
-// them answers — done, held until when, or refused with a reason — inside a bound the operator set
-// (dispatch://INFRA-714 R10).
+// them answers — done, held until when, or refused with a reason — inside a bound the operator set.
 func newClaimsCall(cmd *cobra.Command, stdout, stderr io.Writer) *claimsCall {
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names (required)", stdout, stderr)
 	c.withWait("how long the whole command may take before it refuses with what it was waiting for")

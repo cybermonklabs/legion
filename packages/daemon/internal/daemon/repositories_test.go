@@ -584,7 +584,7 @@ func TestARepositoryWithoutTheWebhookAppIsWorkedAndNamed(t *testing.T) {
 
 // A webhook App check Dispatch fails is no answer: the state names the repository with the
 // failure, and the repository is worked throughout, issues recorded on it. A gap is a bad answer,
-// so the refresher checks again while it stands (rereadBadAnswers, INFRA-4401 D6), and the state
+// so the refresher checks again while it stands (rereadBadAnswers), and the state
 // names nothing once Dispatch answers.
 func TestAFailedWebhookAppCheckIsNamedAndCheckedAgainWhileTheRepositoryIsWorked(t *testing.T) {
 	t.Parallel()
@@ -632,7 +632,7 @@ func withoutWebhookAppFor(w *workflowRuntime) {
 }
 
 // A repository only the record of one issue names is worked as any other is, so the state names
-// it without Dispatch's GitHub App, with why (INFRA-2543 R6): from the preparation that read GitHub
+// it without Dispatch's GitHub App, with why: from the preparation that read GitHub
 // for it, so from the record that first names it, and again at each read again of its bad answer,
 // which takes an App installed since. The repository is worked throughout and the issue recorded
 // on it: a missing Dispatch App refuses no work.
@@ -660,7 +660,7 @@ func TestARepositoryOnlyARecordNamesWithoutTheWebhookAppIsWorkedAndNamed(t *test
 
 // A daemon that boots over a live tree on a repository no other record names names it without
 // Dispatch's GitHub App from the refresher's first job, which checks Dispatch's webhook App on each
-// repository a record names (prepareAtStart, INFRA-4401 D10): no preparation of an issue's event
+// repository a record names (prepareAtStart): no preparation of an issue's event
 // is needed for it, so the gap stands on what the restarted process read itself.
 func TestARepositoryALiveRecordNamesIsNamedWithoutTheWebhookAppAfterARestart(t *testing.T) {
 	t.Parallel()
@@ -799,7 +799,7 @@ func TestTheStatesViewCarriesTheRepositoryCaches(t *testing.T) {
 }
 
 // The state's repositories are exactly the repositories the live records of its own read name
-// (INFRA-4401 D9), once each whatever their case, each from what GitHub last answered for the name
+// once each whatever their case, each from what GitHub last answered for the name
 // it is served under: both role Apps installed, one App missing, or nothing yet where GitHub has
 // not answered. A read a preparation kept for a repository no live record names puts nothing in
 // the state: the preparation of a person's own todo issue keeps one, and no tree works there.
@@ -826,7 +826,7 @@ func TestTheStatesRepositoriesAreTheOnesTheLiveRecordsName(t *testing.T) {
 // The state's withoutWebhookApp is each repository the live records name whose served name's entry
 // holds Dispatch's webhook App gap, under the name the records keep it under with that gap as its
 // reason, in the order of the block's live entries: the one place the block reports Dispatch's
-// webhook App (INFRA-4401 A6). A gap kept for a repository no live record names is in no list, and
+// webhook App. A gap kept for a repository no live record names is in no list, and
 // a state whose live repositories hold no gap lists none.
 func TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne(t *testing.T) {
 	t.Parallel()
@@ -1140,13 +1140,13 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 // role Apps' installations, GitHub's name and default branch. It launches on X at X's default
 // branch as GitHub names it, and the answer is kept for the issue while it holds its workspace, so
 // a second launch asks Dispatch nothing; once the workspace is gone the next launch reads Dispatch
-// again. An issue that resolves to no repository refuses that one launch with INFRA-4401 A3's
+// again. An issue that resolves to no repository refuses that one launch with a change A3's
 // text, and so do a Dispatch that does not answer, a role App that is not installed on the
 // repository and a read that did not answer, each naming its cause; the next launch of another
 // issue succeeds, so the daemon is up throughout.
 //
-// The control is issueRepository's read of the project's default back (dispatch://INFRA-4401
-// check a-go, item 5): no issue here names a repository the daemon holds a default for, so each
+// The control is issueRepository's read of the project's default back
+// no issue here names a repository the daemon holds a default for, so each
 // launch would refuse.
 func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 	t.Parallel()
@@ -1197,7 +1197,7 @@ func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 }
 
 // A later launch of an issue the workflow does not record puts the repository kept for the issue
-// back in the cache set once a read of the live records has replaced the set (INFRA-4401 D8:
+// back in the cache set once a read of the live records has replaced the set (
 // "unless a later launch names it again"): no record of the issue names the repository there, and
 // a repository out of the set is stamped at the sweep and retired after retain_hours while the
 // issue's pod still works in it. The launch answers from what is kept for the issue

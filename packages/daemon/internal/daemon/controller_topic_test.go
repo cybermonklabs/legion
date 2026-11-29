@@ -167,7 +167,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		PromptFailures: record.FailureBudget{Limit: limit.PromptFailures},
 		PromptRetires:  record.FailureBudget{Limit: limit.PromptRetires},
 		// The two causes the claim recorded, which the architect reading this line has no other
-		// way to learn (dispatch://INFRA-714 R6).
+		// way to learn.
 		StartFailure: "pane launch failed",
 	}}
 	if !reflect.DeepEqual(payload, want) {

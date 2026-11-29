@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R4 of dispatch://INFRA-3759: a resume launches each session the pause held something for,
+// R4: a resume launches each session the pause held something for,
 // once, and what was held for it is delivered to it then. A role message of the daemon's own that
 // the pause held for a role the pause stopped is such held work: the role was live when the pause
 // stopped it, so without the pause it would have had the message. Main's rule that a role message
@@ -147,7 +147,7 @@ func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t 
 	}
 }
 
-// The gap between a woken role's ready and its role claim (R4 of dispatch://INFRA-3759). An agent
+// The gap between a woken role's ready and its role claim. An agent
 // says it is ready before its plugin claims the role's Envoy topic, which it does at the session's
 // first turn or at the first-turn bound (supervise.SaidReady), and until then the listener answers
 // a publish to the role as it answers the stopped session: 404 holder_lapsed gone
@@ -191,8 +191,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	}
 }
 
-// A second pause that begins before the role the first pause stopped is back (R4 of
-// dispatch://INFRA-3759). The first resume marks the held role message with the first pause; its
+// A second pause that begins before the role the first pause stopped is back.
+// The first resume marks the held role message with the first pause; its
 // row runs, the listener answers gone, and the row waits for the role. The role is still released
 // when the second pause begins, so that pause stops nothing of it, but the test makes the row due
 // on both clocks while the second pause stands (makeDue), and the second resume marks it with the
@@ -247,8 +247,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	}
 }
 
-// A second pause whose stop of the returning role its resume cancels (R4 of
-// dispatch://INFRA-3759). The first pause stops the idle role, whose session reads gone, and a
+// A second pause whose stop of the returning role its resume cancels.
+// The first pause stops the idle role, whose session reads gone, and a
 // role message is held for it. After the first resume the row's publish is answered gone, the
 // listener reports the role's wake, and the wake pacing makes the role's launch. The second pause
 // begins before that launch is ready, so its stop of the role waits for the ready, and the second
@@ -322,8 +322,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	}
 }
 
-// The held role message's debt at its one statement, heldMessageOwed (R4 of
-// dispatch://INFRA-3759), over claim views of a role a pause stopped, the store answering which
+// The held role message's debt at its one statement, heldMessageOwed
+// over claim views of a role a pause stopped, the store answering which
 // pause stopped it. The row is owed under the pause of the claim's newest stop that ended
 // `stopped`, whichever pause held the row, while the claim is not gone or is released with an
 // issue that can be woken. The rows of the claim's states are every state supervise declares

@@ -241,7 +241,7 @@ func agedUnder(t *testing.T, root, path string, at time.Time) {
 // `openat(O_RDONLY|O_NOFOLLOW|O_DIRECTORY)` os.Root resolves every non-final element with
 // (volumedir.go, where it is measured), and the lstat of the same path the sweep checked its
 // handle against followed that very element too, so the two agreed and the sweep listed and
-// deleted in the link's target (INFRA-2009, review 7).
+// deleted in the link's target.
 //
 // What must happen instead: each element of the root's path is opened in turn, a link anywhere in
 // it refuses the open, and the root is skipped with a line naming it. The one root this case
@@ -304,8 +304,8 @@ func TestAReclaimableRootUnderALinkedElementIsSkippedAndTheRestAreSwept(t *testi
 // symbolic link when the sweep opened it is skipped, and the tree that link names is untouched.
 // Here the link stands at the root's own last element rather than above it, which is the element
 // os.OpenRoot resolved itself and the one the lstat of the root's path agreed with, so this is
-// the half of the swap the deleted path check was the only guard against (INFRA-2009, review
-// round 7): both review agents replaced that comparison with `if false` and the package stayed
+// the half of the swap the deleted path check was the only guard against
+// both review agents replaced that comparison with `if false` and the package stayed
 // green. What refuses it now is the open itself — one element at a time, O_NOFOLLOW and no
 // O_DIRECTORY, with the kind read off the descriptor's own fstat (volumedir_linux.go) — so
 // there is nothing left to compare a path against.
@@ -713,7 +713,7 @@ func sweepTrial(t *testing.T, f *trimFixture, target string, planted map[string]
 // the directory above meets each cover at its mount point, where unlinkat answers EBUSY in a
 // tree whose directories are writable, and Root.RemoveAll recurses only on EISDIR, EPERM or
 // EACCES: it passes the cover over unread, so a cover that still showed the container's own
-// files there kept the case green (INFRA-2009, review round 10, with the fixed root's private
+// files there kept the case green (with the fixed root's private
 // mount point bound onto itself). Named itself, the covered path is what the recursion re-opens,
 // and what it then deletes is whatever the deleter is shown there: an empty filesystem of its
 // own, or the container's files with the bait among them. At /proc, where the deleter is given

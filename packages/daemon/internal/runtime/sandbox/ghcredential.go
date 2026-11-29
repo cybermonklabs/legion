@@ -228,7 +228,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // launched with: each configured pair's `from` owner's directory holding the `to` owner's lease.
 // Its Secret records the repository's own owner, whose directory that layout holds, so it is
 // refreshed rather than refused, and neither loses nor gains what it reaches. A
-// pod projecting a `<owner>/<repo>` directory, which a daemon before INFRA-2543 cut one of for
+// pod projecting a `<owner>/<repo>` directory, which a daemon before a later change cut one of for
 // each repository of an owner, has each of those keys filled at every refresh with the lease that
 // repository routes to (ghconfig.RouteDir): no bundle of this daemon holds such a directory, yet
 // that pod's wrappers still read it, and a key left as its launch wrote it would expire within
@@ -347,7 +347,7 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 // owner alone, so it is handed bundle routed by owner (ghconfig.Bundle.RoutedByOwner): each
 // configured pair's `from` owner's directory holding the `to` owner's lease, as the daemon that
 // launched it chose. Every `<owner>/<repo>` directory a
-// projection names, which a daemon before INFRA-2543 cut, is filled with the lease that
+// projection names, which a daemon before a later change cut, is filled with the lease that
 // repository routes to (ghconfig.RouteDir, the rule `legion gh` and `legion git-credential`
 // route by): the owner's own for every repository but one a configured pair moved, which is
 // filled with the lease of the owner it moved to, the installation that holds it now. That lease

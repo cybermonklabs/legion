@@ -89,7 +89,7 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 }
 
 // rerun_child on a child the record still holds in the workflow is refused CHILD_RUNNING, and the
-// refusal says what the architect does next (dispatch://INFRA-3178/spec R1). The restart of a
+// refusal says what the architect does next. The restart of a
 // running child is the owning architect's backlog, then rerun_child, and the daemon takes that
 // backlog from its Dispatch event, which the event consumer can deliver late. So the refusal reads
 // the child from Dispatch once. Where Dispatch already shows a status that takes the child out of

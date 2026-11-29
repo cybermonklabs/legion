@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A P0 issue starts at once, outside the cap (C2 and C4 of dispatch://INFRA-5636, R10 of
-// dispatch://INFRA-3199): an issue is P0 when its own Dispatch priority is P0, the cap counts only
+// A P0 issue starts at once, outside the cap
+// an issue is P0 when its own Dispatch priority is P0, the cap counts only
 // the holders that are not P0, and every other hold on a start stays. Each case below stands at a
 // cap its holders that are not P0 fill, so a candidate that takes a slot took it outside the cap.
 // Every priority a case reads is taken from p0Priorities, never a sample of it.

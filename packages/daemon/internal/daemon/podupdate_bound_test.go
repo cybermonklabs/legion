@@ -1,8 +1,8 @@
 package daemon
 
-// The round's bound (dispatch://INFRA-2981 R2, R3, R5, R6, R8): a round ends as soon as every
+// The round's bound: a round ends as soon as every
 // claim it asks has answered, no turn runs and no claim's activity report holds it
-// (roundEnd.holding, dispatch://INFRA-4203 R1), and at its bound — pod_update_grace_minutes after
+// (roundEnd.holding), and at its bound — pod_update_grace_minutes after
 // it opened — whatever its roles said. An operator's suspension is the one wait the bound does not
 // step over, and the controller is told only of a round something holds past its bound, once, at
 // the bound. Each test moves the rig's held clock to the moment it decides at, and names that
@@ -440,7 +440,7 @@ func TestPodUpdateEndsTheRoundOfAnOperatorsSuspensionWhenItsPodIsGone(t *testing
 // and the displaced path brings the tester back in the pod that replaced it. The claims record
 // that other pod in the round's own place, which says the round's pod went whatever the
 // operator's suspension says, so the round ends at that sweep before any hold is read
-// (reconcileIssuePodUpdate, dispatch://INFRA-3276 R5), with nothing lost and nothing told, and
+// (reconcileIssuePodUpdate), with nothing lost and nothing told, and
 // nothing is replaced. Read the hold first, the round would wait for the operator's resume over a
 // pod that is gone, and tell the controller of a suspension that holds nothing.
 func TestPodUpdateEndsTheRoundOfAnOperatorsSuspensionWhenAnotherPodIsInItsPlace(t *testing.T) {
@@ -632,11 +632,10 @@ func suspendedAfterTheSnapshot(t *testing.T, by supervise.SuspendSource) (*podUp
 // A round whose claims stop recording a process in the round's pod between the sweep's snapshot
 // and its live read: the daemon suspended the one claim after the sweep read it, and the pod is
 // still there. There is no process to replace the pod through. The daemon suspended the claim
-// before the round's ask reached it, so the round does not wait for it (dispatch://INFRA-4109 R1),
+// before the round's ask reached it, so the round does not wait for it,
 // and nothing holds the pod (roundPodEnds). The sweep replaces the pod by issue at once, a minute
 // before the bound, and tells the controller nothing: no reading holds the round. The issue is
-// written that the implementer had not answered and that no process could read the workspace
-// (dispatch://INFRA-4109 R7).
+// written that the implementer had not answered and that no process could read the workspace.
 //
 // The told-once case is a replacement by issue that the runtime refuses. A minute before the
 // bound the refusal tells nobody. At the bound it holds the round past it, so the controller is
@@ -725,7 +724,7 @@ func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 	})
 }
 
-// A round open over a pod the runtime cannot read (dispatch://INFRA-4109 R5). The read decides
+// A round open over a pod the runtime cannot read. The read decides
 // nothing: no pod is replaced, the round stays open, and the next sweep reads the pod again. So a
 // runtime that keeps failing that read holds the round past its bound, and only a person can find
 // out why. A minute before the bound the controller is told nothing, since the bound may still

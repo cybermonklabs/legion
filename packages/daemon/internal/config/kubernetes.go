@@ -117,7 +117,7 @@ type Kubernetes struct {
 	// turn in progress and no turn due is kept before the daemon releases it, and how long after
 	// a release the backstop wakes the phase worker of the pod whose phase is open and that gets
 	// a backstop by the backstop's rule: it owes that phase, or it is of one of the two kinds
-	// dispatch://INFRA-2746 R1 excepts (internal/daemon's getsBackstop). For an issue the daemon
+	// a change R1 excepts (internal/daemon's getsBackstop). For an issue the daemon
 	// records as waiting on another issue (record.Issue.ReleasedForWaitAt), the backstop wakes
 	// the pod only workflow.WaitSilenceBound, 24 hours, after it was armed
 	// (pod_wake_backstops.armed_at; workflow's backstopWaits, internal/daemon's
@@ -184,7 +184,7 @@ func DefaultRepositoryCache() RepositoryCacheConfig { return defaultRepositoryCa
 // source `released` and deletes the pod, its disk and its Sandbox (IdleMinutes), and how long
 // after that release the backstop wakes (BackstopMinutes) the phase worker of the pod whose phase
 // is open and that gets a backstop by the backstop's rule: it owes that phase, or it is of one of
-// the two kinds dispatch://INFRA-2746 R1 excepts (internal/daemon's getsBackstop). The backstop
+// the two kinds a change R1 excepts (internal/daemon's getsBackstop). The backstop
 // stands in for a wait that raises no event of its own. For an issue the daemon records as waiting
 // on another issue (record.Issue.ReleasedForWaitAt), the backstop wakes the pod only
 // workflow.WaitSilenceBound, 24 hours, after it was armed (pod_wake_backstops.armed_at;
@@ -221,8 +221,8 @@ func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 // MemoryGuardConfig is `runtime.kubernetes.memory_guard`: the memory guard's settings, by the
 // kind of pod a launcher's guard runs in. IssuePods is every issue pod's; ControllerPod is the
 // project controller's pod's, the one a daemon under `controller: daemon` launches, whose launcher
-// runs the guard as PID 1 of the controller's container in gVisor (INFRA-3531), and in a microVM
-// the guest watch in its place, which no kind's settings reach (INFRA-4567). Each kind is settled
+// runs the guard as PID 1 of the controller's container in gVisor, and in a microVM
+// the guest watch in its place, which no kind's settings reach. Each kind is settled
 // from its own block alone, so a value written under one never moves the other.
 type MemoryGuardConfig struct {
 	IssuePods     MemoryGuardPodConfig
@@ -258,8 +258,8 @@ type MemoryGuardPodConfig struct {
 // DefaultMemoryGuard is the memory guard's settled configuration when the file sets none: on for
 // issue pods and for the controller's pod alike, each at the wire's own defaults
 // (shimwire.MemoryGuardActDefault and its three siblings) rather than copies of them, but for the
-// controller pod's own wait after a kill, shimwire.MemoryGuardControllerWaitDefault (R4 of
-// INFRA-3531). Those are also what each kind's launcher's guard runs by before any acknowledgement
+// controller pod's own wait after a kill, shimwire.MemoryGuardControllerWaitDefault.
+// Those are also what each kind's launcher's guard runs by before any acknowledgement
 // reaches it (memoryguard.Defaults, memoryguard.ControllerDefaults), so the one change a
 // measurement may make to a default moves both the launcher's start and every deployment's
 // setting.
@@ -427,9 +427,9 @@ func below(request, limit string) bool {
 
 // defaultResources is the two pods' reservations when the file sets none. An issue pod gets 2 CPU
 // and 8Gi, each requested in full, over an 80Gi disk limit and a 6Gi disk request: the size
-// INFRA's issue pods have run at since dispatch://INFRA-3504's roll (read 2026-11-25), with the
-// route and the guidance that take builds and whole test suites out of the pod in place
-// (dispatch://INFRA-1115, R1 to R4). Under gVisor every process of a pod uses whatever the pod has
+// INFRA's issue pods have run at since the roll (read 2026-11-25), with the
+// route and the guidance that take builds and whole test suites out of the pod in place.
+// Under gVisor every process of a pod uses whatever the pod has
 // free, so the pod's peak must fit its one number: an INFRA issue pod that still ran its own
 // builds, measured at 1-minute resolution, used its whole 19Gi for minutes while its reviewer ran
 // a review (2026-10-21). The disk limit bounds what the pod writes to the node's disk; the
@@ -1361,7 +1361,7 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 // keeps the settings it ran by and logs the refusal instead (memoryguard's Guard.Apply). The act
 // share's highest is shimwire.MemoryGuardConfigActMax, 90, below the wire's 95, for both kinds, so
 // that the urgent share stays at most 95% of the limit, below the kill point measured at 4 GiB
-// (INFRA-3531 R4 of spec version 43); a range narrowed here alone loads nothing the launcher
+// a range narrowed here alone loads nothing the launcher
 // refuses. A refusal names the whole key and both ends of its range, as the loader's other range
 // refusals do (agent_secrets' token_expiry_seconds).
 func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConfig, described func(*yaml.Node, string) (map[string]*yaml.Node, error)) (MemoryGuardPodConfig, error) {
@@ -2171,8 +2171,8 @@ const (
 // the Google service account, if the block names one, that the pod impersonates to sign in as that
 // login, under `cloudsql-iam`. Each kind names its own key and refuses the other's: an inert key is
 // refused, never ignored. The store is required, and must keep sessions in a database: `pvc`,
-// which an omitted `session_store` also settles to, is refused rather than taken as a silent default
-// (INFRA-80). It kept each session as a file on the issue's disk, and that disk is now the pod's
+// which an omitted `session_store` also settles to, is refused rather than taken as a silent default.
+// It kept each session as a file on the issue's disk, and that disk is now the pod's
 // own generic ephemeral volume, deleted with it: the file would die with the pod, and the next
 // launch would find no session to resume, so the claim would start a fresh agent without that
 // conversation (internal/supervise's startFresh).
@@ -2188,7 +2188,7 @@ func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store,
 	switch kind {
 	case ompsessions.StorePostgres, ompsessions.StoreCloudSQLIAM:
 	case ompsessions.StoreVolume:
-		return ompsessions.Store{}, errors.New(sessionStoreKey + " must name a store that keeps sessions in a database, and is required (INFRA-80):" +
+		return ompsessions.Store{}, errors.New(sessionStoreKey + " must name a store that keeps sessions in a database, and is required:" +
 			" an issue pod's disk is the pod's own ephemeral volume, deleted with the pod, so a session kept as a file on it ('pvc', also what an omitted session_store means) dies with it," +
 			" and the next launch finds no session to resume, so the claim starts a fresh agent without that conversation (internal/supervise's startFresh)")
 	default:

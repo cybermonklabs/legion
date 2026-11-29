@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The rows of the plan's decision table (dispatch://INFRA-3144/artifact/plan-md, "Decision table
+// The rows of the plan's decision table ("Decision table
 // of the executor") that the row of a session the daemon left behind reaches and that leave the
 // claim: the left session is the current session of another tree's claim or of the project
 // controller's claim, the operator holds the issue's tree, Dispatch names no actor for the claim,

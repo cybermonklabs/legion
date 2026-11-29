@@ -14,7 +14,7 @@ import (
 // leave either out, so a refusal that names them (RETRO_COMMIT_UNEXPECTED, HANDOFF_RECORD_MISMATCH)
 // asks for a change the agent cannot make, and the same call is refused the same way again. The
 // refusal names what the report lacks and the agent can add: the rating of the plan
-// (PLAN_RATING_REQUIRED, INFRA-5602's plan, state row s3), and nothing is recorded.
+// (PLAN_RATING_REQUIRED, state row s3), and nothing is recorded.
 func TestARetroReportWithNoRatingIsRefusedForTheRatingWhateverThePluginAttached(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

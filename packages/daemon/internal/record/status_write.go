@@ -91,7 +91,7 @@ type StatusWrite struct {
 	// names each case). Before each write the runner reads the issue's events after it and
 	// finishes the row without writing when a later event changed the status and the daemon did
 	// not write that event, so a set-back never writes over a move that came after the write it
-	// undoes: the owning architect's, or a person's (dispatch://INFRA-3178 R3). A row with zero,
+	// undoes: the owning architect's, or a person's. A row with zero,
 	// which an earlier release queued, writes as that release wrote it. That release decodes a
 	// payload strictly, so a rollback removes the key first (the way back of migration
 	// 20261120012547).

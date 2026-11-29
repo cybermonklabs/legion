@@ -35,8 +35,8 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 // keeps a slot: an issue in testing and one held from its implementing each gives its row back,
 // as one in implementing does.
 //
-// In accepting, retro or merging the phase rule decides first (record.KeepsSlot,
-// dispatch://INFRA-2560): those phases keep no slot (in the default steps, the phases after the
+// In accepting, retro or merging the phase rule decides first
+// (record.KeepsSlot): those phases keep no slot (in the default steps, the phases after the
 // review), so an issue in merging or in accepting holds no row however it waits, the pass's
 // ordinary release takes the row it was seeded with (admit's releaseSlots), no mark of a release
 // for a wait is written, because such an issue waits on nothing (blockers.waitsOf), and the issue

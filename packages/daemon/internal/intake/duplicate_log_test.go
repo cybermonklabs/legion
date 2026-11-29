@@ -16,7 +16,7 @@ const droppedDuplicateLine = "an intake fact was delivered again and dropped as 
 
 // Nothing else in the daemon reports a fact delivered a second time: a duplicate is dropped before
 // any handler runs (ApplyFact, facts.go) and acknowledged like an applied one, so this line is the
-// only place the rate of it can be read from (dispatch://INFRA-1113). A change that dropped the
+// only place the rate of it can be read from. A change that dropped the
 // line, or that left one of its fields behind, would take that rate away with nothing else
 // failing; hence a row of its own. A replay of a give-up whose fact was applied already writes the
 // same line, naming the record it replays, so a reader tells it from a redelivery.
@@ -43,7 +43,7 @@ func TestTheIntakeSaysSoWhenItDropsAFactDeliveredAgain(t *testing.T) {
 		// waited out, and only one that never answers fails the row, by name, before the binary's own
 		// timeout. The window is also what makes the count of one sound: a redelivery the count would
 		// see needs the whole window to pass before the handling's acknowledgement reaches the server.
-		// The campaign of dispatch://INFRA-1113 measured that trip at 516.8 ms at its largest, under
+		// The campaign measured that trip at 516.8 ms at its largest, under
 		// 16 busy loops on 2 CPUs, and the handler's own work and that trip together, about 717 ms, are
 		// far below this window. The progress keeper reports nothing here: it ticks at a third of the
 		// window (spec.AckWait/3 in consume.go), and each handling of this row acknowledges long

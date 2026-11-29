@@ -94,7 +94,7 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 // waiting on B and B in progress; the periodic turn re-reads B; and the release's read of W, as it
 // adopts W into a live tree, shows W waiting on B. In the first three W is a labelled todo root on
 // the waiting line with a slot free for it; in the fourth the tree's root waits on W, its open
-// child, in awaiting_children and holds no slot (dispatch://INFRA-3320 R11), so both slots stand
+// child, in awaiting_children and holds no slot, so both slots stand
 // free. In each W takes a slot only if the pass of the same fact reads a copy in which W waits on
 // nothing.
 //
@@ -196,7 +196,7 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 			t.Fatalf("%s = %#v, want it in the tree of %s at admitted: its first phase waits on %s", waiter, recorded, tree, blocker)
 		}
 		// The tree's root, in planning, now waits on its open child W in awaiting_children and holds
-		// no slot (dispatch://INFRA-3320 R11), so the one slot this case can show is one W took.
+		// no slot, so the one slot this case can show is one W took.
 		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
 			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
 		}

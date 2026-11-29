@@ -1,12 +1,12 @@
 package supervise
 
-// The pod's start gate: one session load at a time in an issue pod (dispatch://INFRA-5297). Under
+// The pod's start gate: one session load at a time in an issue pod. Under
 // Kubernetes every role of one issue runs in the issue's one pod, under one memory limit, and an
 // Oh My Pi process that resumes a long session peaks at about 4 GiB for some tens of seconds
 // while it reads the transcript. Each claim has a machine of its own, and nothing made one
 // machine's start wait for another's: two wakes that had passed the wake pacing while the first
 // launch was still bringing the pod up started their roles 0.25 s apart, the two loads met, and
-// the kernel killed the pod (LINUX-1301). The wake pacing (reserveWake) spaces wakes over the
+// the kernel killed the pod. The wake pacing (reserveWake) spaces wakes over the
 // whole project, and the pod's launch turn (the Sandbox runtime's lockPod) is given back as the
 // role's process starts, before its load; neither sees a load.
 //
@@ -54,15 +54,15 @@ package supervise
 //
 // A grant that reaches a machine while its project is paused starts nothing either: the pause's
 // gate holds the launch in the park's place and stops the claim for the pause, a launch owed, as
-// it holds every launch raised during a pause (podStartDue, pauseGate; decision 7 of
-// dispatch://INFRA-3759). A park can outlast the pause check its launch made before it parked by
+// it holds every launch raised during a pause
+// (podStartDue, pauseGate). A park can outlast the pause check its launch made before it parked by
 // minutes, so the grant checks again.
 //
 // A launch stops the process it let go before it parks (askPod, stopPrevious), so a parked launch
 // holds no running process, and what that process held is free while the other role loads.
 //
-// The order among the starts waiting in one pod is the spec's (dispatch://INFRA-5297/spec R3,
-// podQueue.next): the role whose task or message caused the pod's start goes first, and the others
+// The order among the starts waiting in one pod is the spec's
+// (podQueue.next): the role whose task or message caused the pod's start goes first, and the others
 // follow in the order their starts were asked. A start a request raised — a task, a message, an
 // operator's spawn, resume or retry, which is every launch revive makes — is such a cause, and
 // the earliest asked of those waiting goes first; one goes first, not every one, so a later
@@ -110,7 +110,7 @@ import (
 const podLoadBound = 2 * time.Minute
 
 // podLoadSettle is how long after its agent's registration a role's session load ends: the end
-// of a load the daemon keeps itself (dispatch://INFRA-5297/spec R2), because the registration
+// of a load the daemon keeps itself, because the registration
 // comes before the load's peak. The plugin registers inside Oh My Pi's session_start (pi-legion's
 // claim-session.ts), and in two resumes read every 0.5 s in an issue pod, of a 4.7 MB and a 75 MB
 // transcript, the process's memory kept rising after it and peaked 6.7 s and 16.4 s later. So a
@@ -120,7 +120,7 @@ const podLoadBound = 2 * time.Minute
 // all the same, and the load's own line is written then.
 const podLoadSettle = 30 * time.Second
 
-// The two lines the gate's record is read from (dispatch://INFRA-5297 R4 and R6): every process
+// The two lines the gate's record is read from: every process
 // start into an issue pod (podStarted) and every end of a load (PodStarts.finish), each at Info
 // through the machine's logger, which carries the claim.
 const (
@@ -732,8 +732,8 @@ func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 // wake is dropped, and its start leaves the gate as a failed launch at the end of this decision
 // (endPodPark), as a start that stop cut short in the runtime ends (launchTries, podStartFailed).
 //
-// A grant that reaches a machine whose project is paused starts nothing either (decision 7 of
-// dispatch://INFRA-3759): the park can hold a launch for minutes after the pause check its try
+// A grant that reaches a machine whose project is paused starts nothing either
+// the park can hold a launch for minutes after the pause check its try
 // made (launchTries), so the grant checks again, as a wake's turn does (wakeNow). The wake gives
 // up its hold, which leaves the gate as a failed launch at the end of this decision (endPodPark),
 // and the pause's gate holds it in the park's place and stops the claim for the pause in its next

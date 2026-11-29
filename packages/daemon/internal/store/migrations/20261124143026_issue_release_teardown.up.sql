@@ -1,5 +1,4 @@
--- 20261124143026_issue_release_teardown.up.sql — a release's teardown records the release once
--- (dispatch://INFRA-3149).
+-- 20261124143026_issue_release_teardown.up.sql — a release's teardown records the release once.
 --
 -- What this changes, first: issue_releases gains teardown, '' or 'reached', the note the teardown
 -- of the release of a pod no role can use writes on its mark when an attempt of it comes to the

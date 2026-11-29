@@ -278,7 +278,7 @@ func TestRepositoryCorrectionAddsNoReasonWhereNothingDisagrees(t *testing.T) {
 // The rename pass and the correction are two writers of a record's repository that cannot undo
 // each other, and neither the pass nor the event after it replaces a pod. The pass writes a
 // configured pair's `to` over the `from` the record held (record.RenameIssueRepository); Dispatch
-// still resolves the issue to the `from` until its own repository moves (dispatch://INFRA-4412),
+// still resolves the issue to the `from` until its own repository moves,
 // so the issue's next event names the `from`, whose preparation read GitHub for it. The event
 // reads the pair as one repository (the engine's sameRepository) and corrects nothing, and the pod
 // built from the `from` reads as on the record's repository (repositories.left), so no round

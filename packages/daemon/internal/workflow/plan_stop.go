@@ -152,7 +152,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, issue record.Iss
 // a person before its first step (stopRefusal), and a parent waiting in awaiting_children, which no
 // hold is from either (issues_held_from_check): its stop is refused WAITING_ON_CHILDREN, naming
 // its open children and the architect's levers over them, as its sign-off and its move back are
-// (waitingRefusal, dispatch://INFRA-3320 R11).
+// (waitingRefusal).
 //
 // An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes no stop of
 // its tasks from its owner: the experiment decides how the issue is done. The stop is
@@ -251,7 +251,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // would otherwise hold back every later ask of its head (mergeForward asks once for each head).
 // The act is task_restarted, which the log line names: no row of the table moves a held issue.
 //
-// The start of step 1 is a phase start like any other (dispatch://INFRA-3320 R9): where a Dispatch
+// The start of step 1 is a phase start like any other: where a Dispatch
 // child of the issue is open and its pull request has not merged, the task moves to step 1 all the
 // same, and the issue waits in awaiting_children holding that start, with the task step 1's worker
 // would have been given and the restart's reason as its cause (awaitChildren), in place of the

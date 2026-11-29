@@ -223,7 +223,7 @@ func TestABusyCodeOutcomeChargesNothingAndTheCodelessBusySentenceIsChargedAndLog
 			t.Fatalf("logs = %q, want one line that the refusal carried no code", lines)
 		}
 		line := lines[at[0]]
-		for _, want := range []string{"session_busy", "dispatch://INFRA-3538", "error=" + ompBusySentence,
+		for _, want := range []string{"session_busy", "never from a refusal's words", "error=" + ompBusySentence,
 			"agent=RPC protocol v2, release not named by the hello", "claim=" + string(testClaim), "unloggedSinceLast=0"} {
 			if !strings.Contains(line, want) {
 				t.Errorf("the line %q does not carry %q", line, want)

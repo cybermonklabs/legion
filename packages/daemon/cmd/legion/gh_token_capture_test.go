@@ -65,7 +65,7 @@ func sentWithoutCredentials(requests []capturedRequest) string {
 // marker that is not origin's `base`, an origin URL gh may read otherwise — and one naming an owner
 // the bundle does not hold are refused with exit 2 and send nothing, but a read naming only such
 // owners where no remote names a github.com repository for it, which carries GH_CONFIG_DIR's token
-// (R4 of dispatch://INFRA-3399); no alias or extension runs, none is installed, and gh's own help
+// no alias or extension runs, none is installed, and gh's own help
 // and version answer.
 func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	t.Parallel()
@@ -687,7 +687,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	for _, scheme := range []string{"git+https://github.com/sjawhar/legion.git", "ftp://github.com/sjawhar/legion", "ftps://github.com/sjawhar/legion", "file://github.com/sjawhar/legion", "github.com://sjawhar/legion", "git@github.com/sjawhar:legion"} {
 		rows = append(rows, row{workspace([][]string{origin, {"remote", "add", "upstream", scheme}}), nil, []string{"pr", "list", "--json", "title"}, "", "more than one owner"})
 	}
-	// R1 of dispatch://INFRA-3399: the marked fork checkout, acme's fork whose upstream is
+	// R1: the marked fork checkout, acme's fork whose upstream is
 	// sjawhar's and whose origin carries gh's default marker, `remote.origin.gh-resolved base`, as
 	// the issue clone a pod provisions does. gh resolves a command of the groups that read the
 	// marker to origin's repository there, gh api naming no repository among them, so it carries
@@ -746,7 +746,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		check(tc.dir, tc.env, tc.args, tc.owner, tc.refuse)
 	}
 
-	// R4 of dispatch://INFRA-3399: a read naming only owners the bundle holds no directory for,
+	// R4: a read naming only owners the bundle holds no directory for,
 	// octocat here and other in one row, where no remote of the working directory names a
 	// github.com repository for it, runs with GH_CONFIG_DIR's directory rather than being refused:
 	// in home, which is no git repository, and in the marked fork checkout, whose remotes the

@@ -153,7 +153,7 @@ func TestHeardRepositoriesKeepGitHubsSpellingOverThePairs(t *testing.T) {
 //     second row, where it would address the repository the transfer has not yet moved the name
 //     away from.
 //   - An unanswered read counted as not served fails I0's first row, where the pair is served as
-//     configured until GitHub answers (INFRA-4401 D2).
+//     configured until GitHub answers.
 func TestTheRenameRuleResolvesARecordedRepositoryOverTheSixInstallationStates(t *testing.T) {
 	t.Parallel()
 	const recordedOld, recordedNew = renameFrom, renameTo
@@ -282,8 +282,8 @@ func transferredRuntime(t *testing.T, installs *installations, tokens *mintingTo
 // owner's: the refresher's first job reads both names (readPairs) and prepares the record's
 // repository under the name the rename rule serves it as (prepareLive), so the mint of a role's
 // token, the read of its default branch and the gh bundle's owner alias (bundleDirs'
-// renames.OwnerAliases) are each the new owner's. Control (dispatch://INFRA-4401 check a-go, item
-// 6): with served meaning a repository that a record names, sjawhar/legion is served under its own
+// renames.OwnerAliases) are each the new owner's. Control
+// with served meaning a repository that a record names, sjawhar/legion is served under its own
 // name and each of the three goes to sjawhar, whose installation covers nothing.
 func TestARecordOnAPairsOldNameGetsTheNewOwner(t *testing.T) {
 	t.Parallel()
@@ -310,7 +310,7 @@ func TestARecordOnAPairsOldNameGetsTheNewOwner(t *testing.T) {
 }
 
 // An issue Dispatch resolves to a configured pair's old name, with nothing read for either name
-// yet, is recorded on the pair's new name (INFRA-4401 D1): GitHub answers that neither role App is
+// yet, is recorded on the pair's new name: GitHub answers that neither role App is
 // installed on the old name, which a transfer leaves, so the preparation prepares the pair's other
 // name too and both Apps answer installed there (prepareRead). The record takes GitHub's name and
 // default branch of the new name, and the read is kept under both names, so the issue's apply
@@ -339,7 +339,7 @@ func TestAnIssueResolvingToAPairsOldNameIsRecordedOnItsNewName(t *testing.T) {
 }
 
 // A boot whose installation read of a configured pair's `to` does not answer still serves the
-// pair as configured (INFRA-4401 D2): until GitHub has answered both role Apps' reads of the `to`,
+// pair as configured: until GitHub has answered both role Apps' reads of the `to`,
 // a record on the `from` is served under the `to`, so the mint of its role's token is the new
 // owner's, never the old owner's, whose installation no longer covers the repository (the outage
 // of 2026-11-06, api/handoff_rename_test.go). Control: with an unanswered read counted as not

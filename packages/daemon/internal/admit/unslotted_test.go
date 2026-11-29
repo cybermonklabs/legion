@@ -145,7 +145,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 }
 
 // A root recorded in the workflow at a status only a running tree has, whose tree nothing will
-// open again — the state dispatch://INFRA-129 reported, which an earlier release left — is
+// open again — the state a change reported, which an earlier release left — is
 // released at the boot read, even with a slot free: nothing starts for it, and the controller is
 // told nothing, since it reads the released root from the state. Its tree holds no lifecycle,
 // which is what says a tree runs now: a root of a tree that does run can hold no slot while it

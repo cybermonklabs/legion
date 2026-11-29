@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tree the tests of this file run (dispatch://INFRA-3178): a root with two children, each child
+// The tree the tests of this file run: a root with two children, each child
 // with an architect of its own and one issue under it.
 const (
 	ownerRoot       = "LEGION-1"

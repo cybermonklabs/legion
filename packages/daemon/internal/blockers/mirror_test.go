@@ -254,7 +254,7 @@ func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 // An adoption carries the release's own read of each child, and the mirror writes what that read
 // carries: the status, the keys the child waits on and the parent it showed, each at the read's
 // sequence. The parent is among them because the children-first rule (record.ChildWaitsOf) reads
-// the child under the parent the read showed (dispatch://INFRA-714/spec R3); a reading that did
+// the child under the parent the read showed; a reading that did
 // not carry it would leave the parent an older reading wrote.
 func TestMirrorWritesTheParentAnAdoptionRead(t *testing.T) {
 	pool := migratedPool(t)

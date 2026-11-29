@@ -6,8 +6,8 @@ package supervise
 // session id where the session store holds the session, and otherwise forgets the session once,
 // charged nothing. It never spawns a fresh agent while it still records the session: the fence
 // refuses that agent's registration as another session (claim.SameAgentRefusal), the plugin exits
-// on the 409, and the claim was launched the same way again until launch_failure_limit failed it
-// (dispatch://INFRA-4108 R1). The start through a pod launcher older than the lookup, which has
+// on the 409, and the claim was launched the same way again until launch_failure_limit failed it.
+// The start through a pod launcher older than the lookup, which has
 // Oh My Pi resume the session by its id itself, is walked state by state in
 // session_by_id_states_test.go (R3), and the ends that are charged nothing and the log lines in
 // session_by_id_ends_test.go.
@@ -28,19 +28,19 @@ import (
 )
 
 // idSession and idSessionFile are a real Oh My Pi session and the path its transcript is stored
-// under, captured with `printf '%s\n' "$PI_SESSION_FILE"` in a Legion pod on 2026-11-19 (the plan
-// of dispatch://INFRA-4108, "Output of another system that the code reads"). The file's name ends
+// under, captured with `printf '%s\n' "$PI_SESSION_FILE"` in a Legion pod on 2026-11-19
+// ("Output of another system that the code reads"). The file's name ends
 // in `_<session id>.jsonl`, which is what a lookup by the id finds. otherSession is a session a
 // process registers as in place of idSession: a fresh agent an earlier release spawned, or a resume
 // that came back as another session. newSession is the session of the fresh agent a forget starts.
 // Each file is named the way Oh My Pi names one, for its own session.
 const (
 	idSession        = "01a1f5de-4835-7667-b005-e99e3e17edd3"
-	idSessionFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T22-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e17edd3.jsonl"
+	idSessionFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-alpha-4108--/2026-11-19T22-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e17edd3.jsonl"
 	otherSession     = "019a9f3e-2c41-7b5d-8e60-4f1a2b3c4d5e"
-	otherSessionFile = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-20T08-41-03-117Z_019a9f3e-2c41-7b5d-8e60-4f1a2b3c4d5e.jsonl"
+	otherSessionFile = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-alpha-4108--/2026-11-20T08-41-03-117Z_019a9f3e-2c41-7b5d-8e60-4f1a2b3c4d5e.jsonl"
 	newSession       = "019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f"
-	newSessionFile   = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-20T09-05-44-302Z_019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f.jsonl"
+	newSessionFile   = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-alpha-4108--/2026-11-20T09-05-44-302Z_019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f.jsonl"
 )
 
 // byIDClaim is the harness's claim in state at generation, recording idSession and no file, as the
@@ -296,8 +296,8 @@ func (r *byIDRig) readyAs(session string) {
 // daemon's (Deps.PluginContract).
 func (r *byIDRig) olderContract() int { return r.deps.PluginContract - 1 }
 
-// The launch paths of a claim that records a session and no file, as the plan of
-// dispatch://INFRA-4108 lists them ("Lists named before the code"): every caller of launch,
+// The launch paths of a claim that records a session and no file, as the plan
+// lists them ("Lists named before the code"): every caller of launch,
 // launchAfter, revive and relaunchAfterFailure that can reach such a claim, and the repoint and the
 // displacement, which relaunch an agent that has not registered. Each path's first start call is a
 // Resume of the recorded session by its id, with no file, and no path spawns a fresh agent while

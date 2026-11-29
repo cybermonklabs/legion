@@ -1,5 +1,5 @@
 -- 20261125163328_message_wake_pacing.up.sql — what the wake pacing's two queues keep in the store
--- (dispatch://INFRA-5682): the mark of a claim whose role has an Envoy message waiting, and
+-- the mark of a claim whose role has an Envoy message waiting, and
 -- whether a resume's stuck clock is stopped for a launch that waits in the pacing's queue.
 --
 -- claims.message_mark_at is the moment a wake for a waiting Envoy message marked the claim, and

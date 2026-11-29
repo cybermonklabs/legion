@@ -20,7 +20,7 @@ import (
 // of the issue's Dispatch state reaches admission here but what the outbox's own read answered.
 // That read's repository is what the fact carries (intake.Handover.ResolvedRepo), and these tests
 // read what admission makes of it — the same following of Dispatch's resolution a live event and
-// the boot listing make (the engine's ApplyRepositoryChange). dispatch://INFRA-2865 measured what
+// the boot listing make (the engine's ApplyRepositoryChange). One change measured what
 // its absence costs: a new generation opened on the repository the issue had left.
 
 // fencedRoot is the done root lingering after its sign-off, and fencedChild the member it

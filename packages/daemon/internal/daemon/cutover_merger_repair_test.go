@@ -110,7 +110,7 @@ const cutoverEntrySweep = time.Second
 
 // TestTheCutoverStartsTheMergersTheOldBuildLeftStopped holds that the first boot of this release on
 // a record legion-v19.57.3 left gives a merging task to each merger nothing else would start
-// again, once, and that no later boot does it again (dispatch://INFRA-3274/spec R2). Under
+// again, once, and that no later boot does it again. Under
 // legion-v19.57.3 a merger's READY moved its issue to `awaiting_merge`, where the daemon merged and
 // no role worked, so the idle release stopped the merger's pod there and armed no backstop for it.
 // Migration 20261029120700 moves every such issue to `merging`, where the merger now merges, and
@@ -205,13 +205,13 @@ const cutoverEntrySweep = time.Second
 //   - Its line for each of them names the slot mark of the start it owed, and that mark is the one
 //     workflow.StartOrOwe writes for a start of `merging`, read here from a start StartOrOwe
 //     writes for a control issue in `merging` inside a transaction the test rolls back. The start
-//     takes the mark the slot rule gives `merging` and no mark of the repair's own (decision D9
-//     of dispatch://INFRA-3274's plan), which is no mark, since `merging` holds no slot
+//     takes the mark the slot rule gives `merging` and no mark of the repair's own
+//     which is no mark, since `merging` holds no slot
 //     (record.KeepsSlot), so it is claimable at once, as any start of `merging` is.
 //   - E's merger is not started while its gate is closed, and gets exactly one merging task once
 //     the test opens the gate. The opening approves version 2 of the spec over the version 1 the
 //     upgrade recorded the merger's phase as having taken (20261119203047_design_news), so the
-//     merger also gets the news of that version once (dispatch://INFRA-175), and its start waits
+//     merger also gets the news of that version once, and its start waits
 //     until what changed is recorded (mergerWaitsForTheDesignGate).
 //   - A's merger is relaunched and gets exactly one task, the merging task; G's merger claim is
 //     resumed and gets exactly one task, the same merging task. That is the architect's case,
@@ -232,7 +232,7 @@ const cutoverEntrySweep = time.Second
 //
 // The second boot: G's merger completes with no merge, which records a READY head on its phase
 // row again, and the idle release suspends it again and arms no backstop for it, since its
-// completion stands (dispatch://INFRA-2746 R1). G then matches the repair's selection again. The
+// completion stands. G then matches the repair's selection again. The
 // daemon boots again on the same store, and the repair starts nothing: G's merger gets no start,
 // and the boot's one record of the repair names 0 mergers. A repair keyed on anything that changes
 // at each boot would start G again here. T's tester is still not started. Once the outbox holds
@@ -1008,7 +1008,7 @@ func (r *cutoverRig) bootsApplied(t *testing.T) int {
 // backstop for the merger. The merger's completion stands on its phase row (its READY head)
 // while the issue stays in merging on an open pull request, so it owes its phase nothing, and a
 // release arms no backstop for a released claim that owes nothing and holds no task that no turn
-// has confirmed (dispatch://INFRA-2746 R1, armBackstops): any work it gets later comes as a
+// has confirmed (armBackstops): any work it gets later comes as a
 // task or a message of the daemon's, which wakes the pod once it is sent.
 // The release arms its backstops before it forgets its mark (ClearIssueRelease), so once the
 // merger stands suspended by `released` and the mark is gone, every backstop that release arms is
@@ -1048,7 +1048,7 @@ func (r *cutoverRig) releaseAgain(t *testing.T, issue cutoverIssue) {
 		t.Fatalf("read the backstops of %s's merger: %v", issue.key, err)
 	}
 	if armed != 0 {
-		t.Fatalf("the release of %s armed %d open backstops for its merger, want none: its completion stands, so it owes its phase nothing (dispatch://INFRA-2746 R1)",
+		t.Fatalf("the release of %s armed %d open backstops for its merger, want none: its completion stands, so it owes its phase nothing (dispatch://ALPHA-2746 R1)",
 			issue.key, armed)
 	}
 }
@@ -1316,8 +1316,8 @@ func (a *cutoverAgent) serve() {
 			a.mu.Lock()
 			// The daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch) is
 			// no task: it tells the relaunched process what its relaunch ended, and a merger
-			// relaunched onto the current plugin is given it at its ready, before any task
-			// (dispatch://INFRA-3276 R3). What this rig counts is the tasks a merger is given.
+			// relaunched onto the current plugin is given it at its ready, before any task.
+			// What this rig counts is the tasks a merger is given.
 			if !(supervise.Delivery{ID: f.DeliveryID}).Relaunch() {
 				a.tasks = append(a.tasks, f.Message)
 			}

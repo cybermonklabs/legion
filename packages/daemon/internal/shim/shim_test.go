@@ -1773,7 +1773,7 @@ func TestAdoptWorkingCopyRunsTheJJOnPATHWithNoLEGIONJJPATH(t *testing.T) {
 // it stays the change it was, holding what it held. Either way the adoption is one read of the
 // working copy and the one change it needs.
 //
-// INFRA-53's case (R3 of dispatch://INFRA-2695): an empty undescribed working copy the previous
+// The case: an empty undescribed working copy the previous
 // phase role left, as a `jj split` of its work into a described commit leaves one, becomes the
 // incoming phase role's, and the described commit under it keeps its id and its author.
 func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t *testing.T) {
@@ -2110,7 +2110,7 @@ func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testin
 // (.github/actions/install-jj installs it; the worker image's ARG JJ_TOOL names the same release):
 // a release of sjawhar/jj whose vendored gix-pack maps each pack as chunks kept resident up to a
 // budget, JJ_PACK_MAPPED_LIMIT, where upstream gix-pack maps it whole, and under gVisor the first
-// read of a pack mapped whole counts all of it as the process's memory (dispatch://INFRA-4036). A
+// read of a pack mapped whole counts all of it as the process's memory. A
 // pin of a release built without that patch, an older one or a later one whose gix raise leaves
 // its [patch.crates-io] entry unused, maps every pack whole again, and no other test sees it: on
 // the small repositories tests build, the two read alike. The variable tells them apart: the

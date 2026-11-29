@@ -142,7 +142,7 @@ func staticCredentialToken(role claim.Role) string {
 
 // staticOwnerToken is the lease staticCredential renders for role on an owner other than the
 // issue's: that owner's own installation lease, which a role's bundle holds at the role's own
-// permissions and no narrower (appauth.GitHubCredential, INFRA-2543).
+// permissions and no narrower (appauth.GitHubCredential).
 func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(appauth.AppRoleFor(role)) + "_lease_" + owner
 }
@@ -1225,7 +1225,7 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			// such a pod is on its way out - then waited for a pod this controller was never
 			// going to create. That is what red this package's pod-drift row about 4 times in
 			// 100 under load, at every bound it was given, with the controller reading
-			// `generation 3, Running, pod uid-pod-13 terminating` for ever (INFRA-985).
+			// `generation 3, Running, pod uid-pod-13 terminating` for ever.
 			if started, ok := terminating[pod.UID]; ok && time.Since(started) >= time.Duration(g.suspendDelay.Load()) {
 				_ = g.kube.Tracker().Delete(podsGVR, testNamespace, pod.Name)
 			}

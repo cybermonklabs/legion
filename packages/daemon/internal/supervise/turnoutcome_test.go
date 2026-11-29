@@ -77,7 +77,7 @@ func refusedUntilA400(t *testing.T) (*harness, int) {
 	return h, limit
 }
 
-// A run of refused turns fails no claim, however long it is (dispatch://INFRA-4508). Each turn
+// A run of refused turns fails no claim, however long it is. Each turn
 // here ends as an Oh My Pi worker's turn ends when its provider is overloaded: the producer
 // reports it refused, and the prompt's result names a 529, an error that can clear. Twenty-five
 // such turns in a row, far past the launch failure limit at which the run used to fail the claim,
@@ -259,7 +259,7 @@ func TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession(t *testi
 }
 
 // A retry resumes the recorded session with fresh budgets, whoever makes it, unless it asks for a
-// new session (dispatch://INFRA-4508's R5, check c-retry-keeps-session): a run of refused turns,
+// new session (check c-retry-keeps-session): a run of refused turns,
 // however long, is the claim's own count of refusals, mostly ones that can clear — a team limit's
 // 429 refuses every session of the team alike — and no sign that its session is bad. Two runs here
 // are of twenty refused turns, each a plugin turn's report, one with a 429 and one with no status;

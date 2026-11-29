@@ -261,7 +261,7 @@ func TestStaleReviewIsAReviewTheGateAlreadyFollowedWithAnother(t *testing.T) {
 
 // A review of version 13 is superseded by the person's approval of a later version whatever its
 // mark, and by an approval of version 13 itself only when the review does not come after that
-// approval; a gate that records no approval supersedes nothing. The replay is dispatch://INFRA-3111:
+// approval; a gate that records no approval supersedes nothing. The replay is a change:
 // a changes request of version 13 followed by the approval of version 19.
 func TestReviewSupersededIsAReviewAnApprovalFollowed(t *testing.T) {
 	at := time.Date(2026, 11, 11, 20, 3, 22, 0, time.UTC)

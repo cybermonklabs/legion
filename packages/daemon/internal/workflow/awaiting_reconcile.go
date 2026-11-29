@@ -238,7 +238,7 @@ func (e *Engine) leaveGateOff(ctx context.Context, tx pgx.Tx, root record.Issue,
 const gateOffAnswer = ", answered with the design gate off"
 
 // basisOpenedAnswer marks the detail of a wait answered as an approval where an ancestor's
-// approval opened the step (dispatch://INFRA-3320, R1 and R2), as gateOffAnswer marks the gate-off
+// approval opened the step, as gateOffAnswer marks the gate-off
 // answer. That answer is recorded, and shown on the API, as AnsweredByApproval: the contract's
 // answeredBy enum has no value of its own for it. No person approved the root's version, so the
 // detail names the ancestor's approval after this mark (approvalDetail), and the resume
@@ -260,7 +260,7 @@ func approvalDetail(version int, gate *record.DesignGate) string {
 // basisEndedAfter joins, to the detail of a wait already answered, what then ended its step's
 // wait on an ancestor's request (tellPendingEnded): an act on the root's own document can answer
 // the wait and end that step's wait at once, as a person's approval of the root's own document
-// does, and the resume names both (dispatch://INFRA-3320, R1). A newline joins them, since the
+// does, and the resume names both. A newline joins them, since the
 // detail of no act holds one: a review's reason is quoted (changesDetail).
 const basisEndedAfter = "\n" + basisEndedAnswer
 
@@ -342,7 +342,7 @@ type awaitDecision struct {
 //     architect is told of it where it stands (actTellInPlace); otherwise the root enters
 //     awaiting_person (actEnter).
 //
-// Rule 0 is the spec's own condition (dispatch://INFRA-980, "Which issue needs a slot"): a root
+// Rule 0 is the spec's own condition ("Which issue needs a slot"): a root
 // enters awaiting_person only while it holds a slot, which now says the daemon has started it
 // and it stands in a phase that keeps a slot (record.KeepsSlot); a root at admitted whose gate has
 // never opened keeps that slot through a wait on another issue (blockers.waitsOf). It is read as
@@ -437,7 +437,7 @@ func withHuman(asks []record.RootAsk, gate *record.DesignGate) (questions []reco
 // (classify.ReviewSuperseded), at the approved version and at the row's newest event of its own
 // standing — its newest open or close (Seq) and its newest turn (WaitingOnSeq). An approval the
 // person gave on a later request of the same version answers it, which is
-// dispatch://INFRA-2964's measured case: two requests for one version, the approval on the second,
+// the measured case: two requests for one version, the approval on the second,
 // and the first left open on the mirror. A hand-back or a version that moved the request after the
 // approval is newer than it, so that request stands.
 func requestStands(gate record.DesignGate, ask record.RootAsk) bool {
@@ -521,8 +521,8 @@ func waitSubject(asks []record.RootAsk, steps []record.DesignStep, gates map[rec
 // it names no person's decision, only the sentence of what the relaunch ended, which the
 // architect reads whether or not the root waits — entering the wait leaves the architect running.
 // So it holds neither the wait nor the telling of a person's act, which would otherwise wait
-// behind that sentence for as long as the agent's own turns kept it unread
-// (dispatch://INFRA-3276 R3). Nor is news of the approved design alone, queued as a start
+// behind that sentence for as long as the agent's own turns kept it unread.
+// Nor is news of the approved design alone, queued as a start
 // (startsWork) or held as a task (supervise.HoldsWork): it hands the architect no work of the
 // root's, and the start can wait on its backoff for as long as the architect's turn runs.
 func owed(run record.RoleRun) (string, bool) {
@@ -753,7 +753,7 @@ const DesignApprovedWake = "this resume is your design-approved wake"
 // be approved, nor asked about as a person's approval: under an armed gate it is said as answered
 // while the gate was off.
 //
-// A step on an ancestor's approval (dispatch://INFRA-3320, R1 and R2) is never said to be approved
+// A step on an ancestor's approval is never said to be approved
 // by a person. A wait an ancestor's approval answered (basisOpenedAnswer) names that approval and
 // says that no person approved the root's version, and a step that stands open on such an approval
 // at the resume is said so, as the design-approved wake. A step that still waits on an ancestor's

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// The retro after a close (dispatch://INFRA-5602). An issue Legion started whose last run had no
+// The retro after a close. An issue Legion started whose last run had no
 // retro gets that retro after its close, as a merged issue gets its production check after its
 // merge: the close keeps the retro's agent and its session, starts its step row, and hands it a
 // task with no phase, fenced on the run's record (record.RunRetro) rather than on the issue's

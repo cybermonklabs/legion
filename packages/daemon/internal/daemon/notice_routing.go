@@ -134,8 +134,8 @@ type recomposedCatchUp struct {
 // workflow.QueueCatchUp composed it: a root's whole tree, a child's own issue and every issue
 // under it, so a child's architect is never told the whole tree), and what the architect is told
 // is the record at this read, the one the owner walk and the fence see, rather than at the moment
-// the row was queued: a gate registered between the two reached the architect at its old version
-// (dispatch://INFRA-2819). A child's catch-up claims no kept decision, so it carries no Kept and
+// the row was queued: a gate registered between the two reached the architect at its old version.
+// A child's catch-up claims no kept decision, so it carries no Kept and
 // Decided stays empty. The reason it composes keeps the sentence of what the architect's last
 // process ended that the row was queued with (record.CatchUp.Relaunch,
 // workflow.CatchUpReason): that sentence is of what ended before the launch, which this read does

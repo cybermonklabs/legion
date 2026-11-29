@@ -457,7 +457,7 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 // are. A tree every quiet issue of which is held by one of the five is working as designed:
 // something the daemon itself knows about will move it, and telling the controller it has
 // stopped would send a person to read a tree that is exactly where the rules put it. The fifth
-// is a parent waiting in awaiting_children on its open children (dispatch://INFRA-3320 R13),
+// is a parent waiting in awaiting_children on its open children,
 // which the measure reads as it reads a first phase that waits on its children.
 //
 // The fourth wait, the cap's own hold, stands here in both its shapes, because they are held
@@ -485,7 +485,7 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 // a role nothing brings back; and
 // two mixed trees, each with one issue in a wait of the daemon's and one that has simply
 // stopped. The mixed two are what holds the rule to every quiet issue rather than any
-// (dispatch://INFRA-2560, R5): a rule answered on one member would silence a tree whose other
+// a rule answered on one member would silence a tree whose other
 // member nothing is going to move. They are the control for the waits as well: the pass that
 // leaves the waiting trees alone is a pass that still names every tree that has stopped.
 //
@@ -604,7 +604,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		idle(stopped, stopped)
 
 		// 7. An issue whose phases have started, waiting in awaiting_children on an open Dispatch
-		// child of its own that nobody has released (dispatch://INFRA-3320 R9). The measure reads
+		// child of its own that nobody has released. The measure reads
 		// that phase as it reads a first phase that waits on its children (R13): a wait on a child
 		// nobody released is a wait by design while the project's line can move, which this
 		// project's can, so its tree is not told.
@@ -654,8 +654,8 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		// has stopped in its retro. The second wait is the child's, and the root is told with
 		// it: the same mixture as the tree above, read from the other side of the tree and through
 		// another of the five. The root stands past the phases whose starts an open child holds:
-		// in implementing it would wait on this child in awaiting_children (dispatch://INFRA-3320
-		// R9), a wait by design on a child the daemon has released.
+		// in implementing it would wait on this child in awaiting_children
+		// a wait by design on a child the daemon has released.
 		const mixedBlocked, mixedBlockedChild, mixedBlocker = "LEGION-600", "LEGION-601", "LEGION-609"
 		seedQuietRoot(t, pool, mixedBlocked, "K", phase.Retro)
 		seedQuietChild(t, pool, mixedBlocked, mixedBlockedChild, "K1", phase.Admitted, "todo")
@@ -794,8 +794,8 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		}
 	})
 
-	// The liveness clause of the silencing rule, in both directions (dispatch://INFRA-2560,
-	// R5). The trees above are its first half: they stand in a project whose line can still
+	// The liveness clause of the silencing rule, in both directions.
+	// The trees above are its first half: they stand in a project whose line can still
 	// move, since the trees that have stopped hold slots no wait of the daemon's silences. The
 	// two projects below hold nothing but trees that wait by design, which is where the clause
 	// decides, and each stands on a database of its own — the clause is a fact of a whole
@@ -944,7 +944,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		}
 	})
 
-	// The liveness clause reads "at work" as R6 defines it (dispatch://INFRA-2560, R6, which the
+	// The liveness clause reads "at work" as R6 defines it (which the
 	// architect ruled reaches this clause too): a phase worker the daemon names silent — up
 	// between turns in ready, holding no task, its last step older than
 	// `worker_silence_minutes` (workflow.SilentPhaseWorker) — makes no phase change and no
@@ -1012,7 +1012,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 // are the other half of the rule — an idle agent waits to be prompted, and a suspended, failed
 // or retired one is not coming back on its own — and a tree with nothing but those has stopped.
 //
-// R6 (dispatch://INFRA-2560) adds one exception, and the second pass below holds it with its
+// R6 adds one exception, and the second pass below holds it with its
 // control: a phase worker the daemon itself names silent — up between turns in ready, holding
 // no task, its last step older than `worker_silence_minutes` (workflow.SilentPhaseWorker) — is
 // no work under way, so a tree whose only claim is that worker is named; the same tree with

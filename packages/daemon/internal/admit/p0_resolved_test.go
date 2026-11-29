@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Admission reads the priority Dispatch resolves (C1 and C2 of dispatch://INFRA-5636 v13, J1 and J3
-// of dispatch://INFRA-5793): `resolved_priority`, the issue's own priority else the nearest
+// Admission reads the priority Dispatch resolves
+// `resolved_priority`, the issue's own priority else the nearest
 // ancestor's that has one, beside `priority`, the issue's own, with `priority_from`, the issue it
 // comes from. A P0 issue for admission is one Dispatch resolves to P0, directly or by inheritance;
 // where Dispatch sends no `resolved_priority` only an issue's own P0 is, and no Legion tree fallback
@@ -257,7 +257,7 @@ func TestAPresentNullReplacesAnInheritedP0(t *testing.T) {
 }
 
 // An ancestor's change of priority or of parent reaches a member as an update of the member itself,
-// whose `changed` names the resolved priority alone (J3 of dispatch://INFRA-5793), from an ancestor
+// whose `changed` names the resolved priority alone, from an ancestor
 // in another project. The pass that applies it reads the new value — a member moved into a P0 chain
 // starts at that pass at a full cap, one moved out keeps its slot and counts against the cap — and
 // the update is no work of the member's own, so the holder's movement mark stays where it was, read

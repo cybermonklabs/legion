@@ -36,7 +36,7 @@ func (s *toldMarks) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventI
 }
 
 // A parent whose plan has no acceptance step stands held before its retro while a Dispatch child of
-// it is open (record.HoldForChildren, dispatch://INFRA-3320 R8): here a child its architect filed
+// it is open (record.HoldForChildren): here a child its architect filed
 // and never released, which the daemon keeps no record of. Its close in Dispatch changes the
 // daemon's mirror alone and writes no issue of the parent's tree, so no settle of the engine reads
 // it: the admission pass reads the facts of every held parent (childrenWaits, workflow's

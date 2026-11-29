@@ -64,7 +64,7 @@ func (h *harness) abandonSession() string {
 // and the first task the agent that replaces it is given names that session, quoted, why it was
 // left, the issue's branch and the handoffs committed on it. Nothing in a new session says that an
 // older one existed, so a worker given the bare task would read an empty transcript as a fresh
-// start and do again what the abandoned session already pushed (dispatch://INFRA-714, item 4 of
+// start and do again what the abandoned session already pushed (item 4 of
 // the refusal section).
 func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *testing.T) {
 	h := newHarness(t)
@@ -150,8 +150,7 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 // takes that prompt is what marks it told — not the acknowledgement, which Oh My Pi gives at a
 // prompt's admission and can still follow with a busy answer — so the task after it is the task
 // alone. Marking it where the send started instead left the first task the fresh session actually
-// read without the branch, the handoffs and the sentence that says an older session existed at all
-// (dispatch://INFRA-714).
+// read without the branch, the handoffs and the sentence that says an older session existed at all.
 func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	h := newHarness(t)
 	refusal := h.abandonSession()

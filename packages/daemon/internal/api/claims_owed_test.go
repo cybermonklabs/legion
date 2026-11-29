@@ -75,7 +75,7 @@ func machineOf(t *testing.T, c liveClaim) *supervise.Machine {
 	return machine
 }
 
-// The defect this route cures (dispatch://INFRA-2746): a reminder state kept per process nagged
+// The defect this route cures: a reminder state kept per process nagged
 // every role whose phase had finished, and started again as open at every restart. The answer is
 // read from the record instead, so it follows the workflow as the workflow moves the issue, and a
 // restarted process reads what its predecessor would have.
@@ -135,7 +135,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 
 // Within the role's own phase the answer reads the entry the claim serves against the entry its
 // row stands on, as the completion route's entry fence reads the two (claimServes, entryFence), so
-// it never tells a claim it owes a completion that fence refuses (dispatch://INFRA-2746 R1). A
+// it never tells a claim it owes a completion that fence refuses. A
 // reviewer level with its row whose row records its completion owes nothing: its round waits for
 // a review, and the daemon sends a level claim no entry's work. The same row raised to an entry
 // the claim does not serve leaves the claim behind it, and it owes nothing there either, though
@@ -176,7 +176,7 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	reviewer.owesNothing(t)
 }
 
-// The answer reads the record one way (dispatch://INFRA-2746 R1): every claim it tells it owes a
+// The answer reads the record one way: every claim it tells it owes a
 // completion would have that completion taken at the head the pull request stands at, and in each
 // shape in which the end-of-turn reminder reminded a role that owed nothing, the role is told it
 // owes nothing. Each subtest builds its shape through the daemon's own workflow — completions the
@@ -730,7 +730,7 @@ func reviewersOwnReview(t *testing.T, h *harness, engine *workflow.Engine, revie
 }
 
 // mergeForwardAsked has the workflow confirm that #42's head conflicts with main, as the daemon
-// confirms it (dispatch://INFRA-4374): a first CONFLICTING read, and a second one a minute later.
+// confirms it: a first CONFLICTING read, and a second one a minute later.
 // The base's rules are left unread, which is a reason the daemon acts on a confirmed conflict
 // (record.ConflictRulesUnread). The issue keeps its phase, in; the role the daemon asks there -
 // the implementer before merging, the merger in merging (cybermonklabs/legion#4979) - is asked to
@@ -823,7 +823,7 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 	}
 }
 
-// The merger merges (dispatch://INFRA-714): merging is its working phase, with no wait for the
+// The merger merges: merging is its working phase, with no wait for the
 // daemon's merge after it, so a merger whose issue stands in merging with its pull request open
 // owes that phase, and the answer names it. The merged pull request is what finishes merging
 // (workflow.PhaseFinished), and a merged root stands in merging until the rest of its tree
@@ -843,8 +843,8 @@ func TestClaimOwedIsTheMergeUntilTheMergersPullRequestIsMerged(t *testing.T) {
 
 // A claim the daemon has failed owes nothing, whatever its phase: the failure is the daemon's own
 // word that the claim's work is its architect's to decide. This is what ends the reminding of a
-// session whose provider refuses its turns with a status that cannot clear (dispatch://INFRA-264,
-// dispatch://INFRA-4508): the report of a reminder's own turn, which ran no prompt of the
+// session whose provider refuses its turns with a status that cannot clear
+// the report of a reminder's own turn, which ran no prompt of the
 // daemon's, is sent over `POST /legion/v1/claims/turn-outcome` marked unprompted with the status
 // the provider refused it with, a 400 fails the claim at once, and the one delayed reminder a
 // refused turn arms asks this route before it goes. A run of refusals fails no claim, so a
@@ -903,13 +903,13 @@ func TestClaimOwedIsNoLookItsTesterHasNotTaken(t *testing.T) {
 	tester.owes(t, "the production check of LEGION-209")
 }
 
-// The daemon's own delivery of a relaunch's record is no work of the claim's (supervise.HoldsTask,
-// dispatch://INFRA-3276): it carries the sentence of what the last let-go ended and no run, no
+// The daemon's own delivery of a relaunch's record is no work of the claim's
+// (supervise.HoldsTask): it carries the sentence of what the last let-go ended and no run, no
 // entry and no look, so a claim holding it is answered by the record and by what it was left
 // serving, as a claim holding nothing is, whether or not a turn has confirmed that delivery. A
 // tester left serving a look of a done issue's open check owes that look. A tester in its own open
 // phase that was left serving no run serves none (claimServes), so it owes nothing: the completion
-// route refuses its completion HANDOFF_NO_RUN (dispatch://INFRA-2746 R1).
+// route refuses its completion HANDOFF_NO_RUN.
 func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 	opened := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	for _, confirmed := range []time.Time{{}, opened.Add(time.Hour)} {
@@ -991,8 +991,8 @@ func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 
 // A daemon that cannot say which role works a phase answers 500, not "nothing owed": the answer
 // says only what the record says, and an empty answer would give a guess as the record's word.
-// The reminder reads the 500 as a read that failed, which reminds no one (dispatch://INFRA-2746
-// R7); the daemon's silence sweep sends a quiet worker that owes its phase its task again.
+// The reminder reads the 500 as a read that failed, which reminds no one
+// the daemon's silence sweep sends a quiet worker that owes its phase its task again.
 func TestClaimOwedIsAFailureWhereTheDaemonCannotReadWhoWorksThePhase(t *testing.T) {
 	h := newHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1014,7 +1014,7 @@ func (unreadableIssues) Issue(context.Context, pgx.Tx, string) (*record.Issue, e
 // A daemon that cannot read the claim's issue record answers a failure, not "nothing owed": an
 // empty answer on every failed read would give the store's failure as the record's word that the
 // claim owes nothing. The reminder reads the failure as a read that failed, which reminds no one
-// (dispatch://INFRA-2746 R7), and the daemon's silence sweep sends a quiet worker that owes its
+// and the daemon's silence sweep sends a quiet worker that owes its
 // phase its task again.
 func TestClaimOwedIsAFailureWhereTheDaemonCannotReadTheIssueRecord(t *testing.T) {
 	h := newHarness(t)

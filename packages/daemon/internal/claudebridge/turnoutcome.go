@@ -29,7 +29,7 @@ var errReportTimeout = fmt.Errorf("the daemon gave no answer within the report's
 // bridge ends is reported to the daemon, clean or refused, with the bridge's own sequence within
 // its launch generation (POST /legion/v1/claims/turn-outcome). The daemon derives the claim's run
 // of refused turns from those reports and answers each report with it; the run fails no claim
-// (dispatch://INFRA-4508) and decides nothing. A turn that ran no prompt of the daemon's — one an
+// and decides nothing. A turn that ran no prompt of the daemon's — one an
 // inbox delivery started, the phase hook's reminder among them, or one Claude Code started itself
 // when a background task finished — is judged by the daemon from its report alone, since no
 // prompt result comes for it (supervise's turnOutcome), so its report says so and carries the

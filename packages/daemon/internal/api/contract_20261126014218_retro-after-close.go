@@ -1,6 +1,6 @@
 package api
 
-// 20261126014218 retro-after-close: dispatch://INFRA-5602 -- when an issue Legion started closes
+// 20261126014218 retro-after-close: when an issue Legion started closes
 // `done` and the newest run that started had no retro, Legion runs that retro after the close, and
 // `POST /legion/v1/handoff/complete` on a `done` issue takes its report. A completion from the claim
 // that serves the retro after the close (the task of no phase that the retro's start row carries,

@@ -1,5 +1,5 @@
 -- 20261112012123_issue_repository_correction.up.sql -- an issue's repository is Dispatch's fact,
--- and the record follows a correction of it instead of refusing one (dispatch://INFRA-3136/spec R3).
+-- and the record follows a correction of it instead of refusing one.
 --
 -- Until now the record's repository, default branch and GitHub spelling were write-once: the
 -- upsert in record.(*Postgres).PutIssue carried a condition that matched no row whose repository

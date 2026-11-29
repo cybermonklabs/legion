@@ -28,8 +28,8 @@ func TestTheDisksOfAnIssuesPodsArriveWith20261124182040(t *testing.T) {
 		return err
 	}
 	if err := exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('INFRA-945', 'INFRA-945', 'INFRA', 'root', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
-		t.Fatalf("record INFRA-945: %v", err)
+		values ('ALPHA-945', 'ALPHA-945', 'ALPHA', 'root', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		t.Fatalf("record ALPHA-945: %v", err)
 	}
 	const disks = `select issue || '/' || pod_uid || '/' || to_char(kept_since at time zone 'UTC', 'HH24:MI:SS') || '/' || holds_earlier_work
 		from issue_pod_disks order by issue, pod_uid`
@@ -45,10 +45,10 @@ func TestTheDisksOfAnIssuesPodsArriveWith20261124182040(t *testing.T) {
 	}
 	// A role's start in a pod of a kept volume records that pod with its volume.
 	at := time.Date(2026, 11, 23, 9, 30, 0, 0, time.UTC)
-	if err := store.StartKeptPod(ctx, "infra", "INFRA-945", "pod-of-a-kept-volume", at); err != nil {
+	if err := store.StartKeptPod(ctx, "infra", "ALPHA-945", "pod-of-a-kept-volume", at); err != nil {
 		t.Fatalf("this release's start in a pod of a kept volume: %v", err)
 	}
-	if got, want := rowsAsText(t, store, disks), []string{"INFRA-945/pod-of-a-kept-volume/09:30:00/false"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, store, disks), []string{"ALPHA-945/pod-of-a-kept-volume/09:30:00/false"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after this release's start the table holds %v, want %v", got, want)
 	}
 
@@ -66,16 +66,16 @@ func TestTheDisksOfAnIssuesPodsArriveWith20261124182040(t *testing.T) {
 		kept  *time.Time
 		mark  *bool
 	}{
-		{"the same issue and pod again", "INFRA-945", "pod-of-a-kept-volume", &at, new(true)},
-		{"a row with no pod", "INFRA-945", "", &at, new(true)},
-		{"a row with no kept volume", "INFRA-945", "pod-of-a-later-pod", nil, new(true)},
-		{"a row with no mark", "INFRA-945", "pod-of-a-later-pod", &at, nil},
+		{"the same issue and pod again", "ALPHA-945", "pod-of-a-kept-volume", &at, new(true)},
+		{"a row with no pod", "ALPHA-945", "", &at, new(true)},
+		{"a row with no kept volume", "ALPHA-945", "pod-of-a-later-pod", nil, new(true)},
+		{"a row with no mark", "ALPHA-945", "pod-of-a-later-pod", &at, nil},
 	} {
 		if err := exec(insert, refused.issue, refused.pod, refused.kept, refused.mark); err == nil {
 			t.Fatalf("%s was written, want it refused", refused.what)
 		}
 	}
-	if got, want := rowsAsText(t, store, disks), []string{"INFRA-945/pod-of-a-kept-volume/09:30:00/false",
+	if got, want := rowsAsText(t, store, disks), []string{"ALPHA-945/pod-of-a-kept-volume/09:30:00/false",
 		"OTHER-8/pod-of-a-kept-volume/09:30:00/true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the table holds %v, want %v", got, want)
 	}

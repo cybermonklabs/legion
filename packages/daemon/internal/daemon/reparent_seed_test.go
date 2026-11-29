@@ -45,8 +45,8 @@ func (d *reparentDispatch) DocumentVersion(_ context.Context, artifactID string,
 // status, its primary document's approval and that version's requirement blocks. Where the parent
 // carries the legion label, is not accepted, holds a person's approval of its latest version and
 // marks a requirement block there, the root and the parent's tree's architect are told R1's path:
-// the root can be written as a view on the parent and register its design gate on that approval
-// (dispatch://INFRA-3320, R2). Where any of those fails, both are told today's words: the root's
+// the root can be written as a view on the parent and register its design gate on that approval.
+// Where any of those fails, both are told today's words: the root's
 // work reaches the parent's tree only through that tree's own issues.
 func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 	t.Parallel()

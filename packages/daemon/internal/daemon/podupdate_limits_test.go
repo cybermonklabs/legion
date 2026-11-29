@@ -1,6 +1,6 @@
 package daemon
 
-// The two limits on how fast the sweep opens pod rounds (INFRA-1116): pod_update_max_open_rounds,
+// The two limits on how fast the sweep opens pod rounds: pod_update_max_open_rounds,
 // how many issues may hold an open round at once, and pod_update_rounds_per_minute, how many
 // rounds one sweep may open. One change to the pod template drifts every pod of the project at
 // once, and with neither limit set the first sweep after it asks every worker of every issue to

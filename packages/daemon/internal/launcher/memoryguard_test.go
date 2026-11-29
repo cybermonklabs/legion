@@ -767,7 +767,7 @@ func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheT
 // Oh My Pi's helpers start helpers of their own. In an INFRA issue pod on 2026-11-14 the agent's
 // `__omp_worker_daemon_broker` was the parent of `__omp_worker_lsp_mux`, the same executable,
 // and that helper was the parent of gopls; the head's classifier, run over that pod's real /proc,
-// spared the broker and not the multiplexer. INFRA-3531's rule, which W1 takes, protects every Oh
+// spared the broker and not the multiplexer. The rule, which W1 takes, protects every Oh
 // My Pi helper, the Oh My Pi executable started with an `__omp_worker_` selector other than its
 // eval kernel, known by its place in the tree: a helper that a helper of the agent started is as
 // much Oh My Pi's own as one the agent started. What a helper runs that is not Oh My Pi (gopls),
@@ -814,7 +814,7 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 }
 
 // The shim starts the CodeGraph warm-up during its agent's session load, beside the agent, and its
-// end ends no session, so the guard may end it and all it starts. In INFRA-2709's pod after its
+// end ends no session, so the guard may end it and all it starts. In the pod after its
 // relaunch at 23:42Z on 2026-11-22 one Oh My Pi held 1.34 GB and the warm-up 523 MB, and the pod
 // was killed twice with the guard able to end nothing: the classifier then spared every direct
 // child of the shim. The warm-up is told by its command, the image's `codegraph` script under its
@@ -1803,7 +1803,7 @@ func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *
 }
 
 // The controller's launcher in a microVM pod keeps the memory rule of a microVM pod rather than
-// the gVisor guard (INFRA-4567). As the container's first process, the single-role form with
+// the gVisor guard. As the container's first process, the single-role form with
 // MicroVM logs the one off line through the role's own log, builds no guard, so its manager holds
 // none, and runs the guest watch over the controller's classifier (controllerClassifier): one scan
 // raises what the guard may end of the controller's tree and keeps the launcher, what its pid
@@ -1815,7 +1815,7 @@ func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *
 // whose acknowledgement carried kernelKills, whatever it says of the guard, as the daemon's answer
 // to the controller does beside its guard settings; one of guard settings alone, an earlier
 // daemon's answer, or of neither drops them with the line a microVM issue pod's launcher writes.
-// Without MicroVM the controller's launcher runs the guard, as INFRA-3531 has it: the guard ends
+// Without MicroVM the controller's launcher runs the guard: the guard ends
 // the largest at the mark, its manager holds the guard, the guest watch is never built, and its
 // reports go where guard settings came and are dropped where kernelKills alone did.
 func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
@@ -1949,8 +1949,8 @@ func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
 }
 
 // When the guard stops for a rise in the controller's pod, its line names each process it could not
-// read, the pid, and the size where its memory map reads, and it ends neither (INFRA-3531 R3 of
-// spec version 29). The shell command Oh My Pi ran has started pid 1760, whose executable and smaps
+// read, the pid, and the size where its memory map reads, and it ends neither.
+// The shell command Oh My Pi ran has started pid 1760, whose executable and smaps
 // do not read, and pid 1761, whose executable does not read and whose smaps reads 500 MiB; what the
 // guard may end of the controller's tree holds 200 MiB, under the floor. At the mark it gives the
 // rise up with reason nothing to end, ends no process, and its line ends with
@@ -2161,7 +2161,7 @@ func TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsS
 }
 
 // The first kill comes at the first reading at the mark on the reads the band holds, before the
-// guard reads any smaps at that reading (INFRA-3531 T16). In the band the Python kernel grows 100
+// guard reads any smaps at that reading. In the band the Python kernel grows 100
 // MiB at each reading beside the shell command, which holds at 400 MiB, so by the band's reads the
 // kernel has grown and the guard decides on the held reads alone: where none of them had grown, it
 // would read the held processes' smaps again at the mark (memoryguard's rereadHeld), which this
@@ -2170,7 +2170,7 @@ func TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsS
 // command 900 MiB larger, the most grown and the largest. The guard still ends the kernel, which
 // the band's reads name, and reports it at its size at the band's last reading and at the reading
 // at the mark. It reads the command's 1300 MiB only after the kill, and the command's size as of
-// the kill is the one the decision held, 400 MiB (INFRA-3531 R1: its size at the reading the kill
+// the kill is the one the decision held, 400 MiB (its size at the reading the kill
 // was sent at), so at the next reading, which has not fallen, the command has grown 900 MiB since
 // the kill and the guard ends it there.
 func TestControllerPodMemoryGuardEndsAtTheMarkTheProcessTheBandsReadsNameThoughAReadThereWouldNameAnother(t *testing.T) {
@@ -2220,8 +2220,8 @@ func TestControllerPodMemoryGuardEndsAtTheMarkTheProcessTheBandsReadsNameThoughA
 }
 
 // Where no held process grew over the window at the mark, the guard reads again there the smaps of
-// the held processes that grew in the band or have a single band read, and of no other (INFRA-3531
-// T17): the shell command Oh My Pi ran has started a Python pool before the band, whose parent holds
+// the held processes that grew in the band or have a single band read, and of no other
+// the shell command Oh My Pi ran has started a Python pool before the band, whose parent holds
 // a block of 1.5 GiB and whose three forked workers sleep through every band reading, each reporting
 // the block as its own. As the reading reaches the mark the rig rewrites the newest worker's smaps
 // 200 MiB larger, which a read there would rank first; the guard does not read the workers again,
@@ -2290,7 +2290,7 @@ func TestControllerPodMemoryGuardReadsAgainAtTheMarkTheGrowersTheBandSawAndNotTh
 
 // With the band's readings 200 ms apart, as a throttled pod's come, the window at the reading at
 // the mark, 200 ms after the band's last, holds one read of each process and shows no growth, and
-// the guard orders the held processes over the band's own last window (INFRA-3531 T17): the grower
+// the guard orders the held processes over the band's own last window: the grower
 // a command started grew 64 MiB between the band's two readings, beside a Python pool's three
 // sleeping workers, each reporting a block of 1.5 GiB as its own. As the reading reaches the mark
 // the rig rewrites the grower's smaps 24 MiB smaller and the newest worker's 200 MiB larger, so
@@ -2341,7 +2341,7 @@ func TestControllerPodMemoryGuardOrdersByTheBandsLastWindowWhereItsReadingsCome2
 	}
 }
 
-// The latepool shape in the controller's tree (INFRA-3531 R1 of spec version 27): the shell
+// The latepool shape in the controller's tree: the shell
 // command Oh My Pi ran has started a Python pool before the band, whose parent holds a block of 1.5
 // GiB and whose three forked workers sleep through the band's three readings, each reporting the
 // block as its own. A grower the command starts between the band's last reading and the mark is in
@@ -2386,7 +2386,7 @@ func TestControllerPodMemoryGuardEndsAGrowerStartedSinceTheBandsLastReadingBefor
 
 // guardEnded is one of the guard's ended lines as a test reads it: the process it ended, the rule
 // that put it first, where the sizes it was chosen by came from, and how much of its size its rank
-// did not count (INFRA-3531 R3 of spec version 31, R1 of spec version 33).
+// did not count.
 type guardEnded struct {
 	pid         int
 	rule, sizes string
@@ -2433,8 +2433,8 @@ var (
 // The tester's latepool runs at 4 GiB in the controller's tree, replayed with their traces'
 // readings and times: `4g-latepool-6gd5t` and `4g-latepool-v5s8l` at 23fdd92f,
 // `4g-latepool-54nzl`, `4g-latepool-kxv5k` and `4g-latepool-zxhnw` at d22d8da3, and
-// `4g-latepool-djcvt` and `4g-latepool-rjm8m` at 18c3c5bb (INFRA-3531 R1 of spec versions 33 and
-// 34, verification version 24). The shell command Oh My Pi ran starts the probe, a python3 parent
+// `4g-latepool-djcvt` and `4g-latepool-rjm8m` at 18c3c5bb.
+// The shell command Oh My Pi ran starts the probe, a python3 parent
 // that fills a block of 2.4 GB over the band's first readings, beside Oh My Pi at a quarter of the
 // limit.
 // It forks three sleepers, each running its program and reporting its block as its own: between
@@ -2464,8 +2464,8 @@ var (
 // its growth since the stay's first kill, at a reading with no grower's step inside the window;
 // the parent and its forks show no growth. At a reading at or above the urgent share, 92.5% of the
 // limit, it ends every grower that grew over the window and, since the parent and its forks are not
-// new to the stay, every grower new to it, the first by its tier and each other by the urgent rule
-// (INFRA-3531 R1 of spec versions 39, 41 and 42). With the six growers ended, at the readings
+// new to the stay, every grower new to it, the first by its tier and each other by the urgent rule.
+// With the six growers ended, at the readings
 // left, which fall, it ends the largest: the probe's parent, at its whole 2.4 GB, its own program
 // not its parent's, the shell's; then, no read parent discounting the forks any longer, the forks,
 // the newest first, each at its whole size. Neither the parent nor a fork ends while a grower
@@ -2633,7 +2633,7 @@ func TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatR
 			// reading at the mark (new_read=3:0). A launcher test reaches no read of the guard's but
 			// Observe, so the interval the reads took passes there: the guard reads the parent, the
 			// first of its reads always, and then a grower, which the search takes before the forks
-			// (INFRA-3531 R1 of spec version 38), and ends it.
+			// and ends it.
 			name: "the forks ranking at nothing at their band read and the reads at the mark taking the interval (rnr56)",
 			band: []guardReplayReading{{7754, 0}, {8129, 102 * time.Millisecond}, {8368, 103 * time.Millisecond},
 				{8368, 101 * time.Millisecond}, {8368, 102 * time.Millisecond}, {8368, 104 * time.Millisecond},
@@ -2712,8 +2712,7 @@ type guardLatepoolRun struct {
 	// newRead is the first kill's new_read, and lastNewRead, where set, the last kill's; atMark is
 	// how many kills the reading at the mark sends, one where it is 0: at or above the urgent share,
 	// every process that grew over the window and, where the decision holds a process that is not
-	// new to the stay, every one new to it with memory of its own (INFRA-3531 R1 of spec versions
-	// 39, 41 and 42).
+	// new to the stay, every one new to it with memory of its own.
 	newRead, lastNewRead string
 	atMark               int
 	want                 []guardEnded
@@ -2842,8 +2841,8 @@ func replayGuardLatepool(t *testing.T, run guardLatepoolRun) {
 }
 
 // In the controller's tree, after a kill, a dip below the mark that stays in the band ends the rise
-// and not the stay, and the order's third tier counts growth since the stay's first kill across it
-// (INFRA-3531 R1 of spec version 37). The tester's runs `8g-latepool-r2`, `8g-latepool-r3` and
+// and not the stay, and the order's third tier counts growth since the stay's first kill across it.
+// The tester's runs `8g-latepool-r2`, `8g-latepool-r3` and
 // `8g-latefork2-r1` at 15bdbd3c under gVisor at 8 GiB, replayed with their traces' readings and
 // times through the first kill after the dip, as the guard's core replays them
 // (TestMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill): the
@@ -2956,7 +2955,7 @@ func guardHeldBeside(t *testing.T, started ...guardProcess) (*guardRig, *lockedB
 }
 
 // In the controller's tree, at the reading at the mark, where none of the held processes grew, the
-// guard reads the processes new to the stay in three groups (INFRA-3531 R1 of spec version 38):
+// guard reads the processes new to the stay in three groups:
 // those with one band read that held memory of their own at it, then those started since the
 // band's last reading, then those with one band read that ranked at nothing at it, forks whose
 // parent's size covered their own. The python3 program pid 1700, pool.py of 1 GiB, runs through
@@ -3030,8 +3029,8 @@ func TestControllerPodMemoryGuardReadsAtTheMarkTheNewWithMemoryOfTheirOwnThenThe
 }
 
 // In the controller's tree, a new process that runs its parent's executable with other arguments,
-// or another executable, has run a program of its own, and ranks by its whole size (INFRA-3531 R1
-// of spec version 33). The python3 program pid 1700, of 1 GiB, forks before the band's last reading
+// or another executable, has run a program of its own, and ranks by its whole size.
+// The python3 program pid 1700, of 1 GiB, forks before the band's last reading
 // pid 1701, which runs its program and reports 1 GiB and 2 MiB, and starts pid 1702, of 300 MiB,
 // with each case's executable and arguments; the shell command starts pid 1720, of 250 MiB. At the
 // mark nothing has grown, and of the three new to the stay the guard ends pid 1702, at its whole
@@ -3078,7 +3077,7 @@ func guardNewRead(log *lockedBuffer, pid int) string {
 
 // In the controller's tree, the reading at the mark reads again the executable and arguments of a
 // held process whose smaps it reads where the band read it running its parent's program
-// (INFRA-3531 R1 of spec version 34, verification version 24): a process the band read between its
+// a process the band read between its
 // fork and its exec carries its parent's identity there. The python3 program pid 1700, of 1 GiB,
 // starts pid 1701 before the band's last reading, which reads it with pid 1700's executable and
 // arguments, reporting pid 1700's 1 GiB as its own. By the reading at the mark pid 1701 runs
@@ -3130,7 +3129,7 @@ func TestControllerPodMemoryGuardRanksAHeldProcessThatHasRunAnotherProgramSinceT
 	}
 }
 
-// The zrr4d shape in the controller's tree (INFRA-3531 R1 of spec version 31, the tester's run
+// The zrr4d shape in the controller's tree (the tester's run
 // `4g-latepool-zrr4d` at 778c42de): the probe's parent holds a block of 1.5 GiB and has forked three
 // sleepers that run its program before the band, each reporting the block as its own; six growers,
 // its children that run a program of their own, start before the band's last reading, which reads
@@ -3171,7 +3170,7 @@ func TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeA
 
 // At the first reading at the mark, the guard reads the processes started since the band's last
 // reading the newest first, within half an interval of the reading at the mark by its clock, one at
-// least, and ends the largest of those it read (INFRA-3531 R1 of spec version 28). A Python pool's
+// least, and ends the largest of those it read. A Python pool's
 // workers sleep through the band beside Oh My Pi; as the reading reaches the mark the shell command
 // starts pid 1710, of 300 MiB, and then pid 1711, of 100 MiB. Where the reading at the mark itself
 // takes 80 ms by the guard's clock, past the budget of 50 ms, as on a pod whose CPU the host
@@ -3235,14 +3234,14 @@ func TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIn
 }
 
 // After a kill in the controller's tree, the next in the order is the one that grew the most since
-// that kill where nothing grew over the window and no process is new to the stay (INFRA-3531 R1 of
-// spec version 31): readings more than the window apart, as a throttled pod's come, leave one read
+// that kill where nothing grew over the window and no process is new to the stay
+// readings more than the window apart, as a throttled pod's come, leave one read
 // of each process in the window. The shell command Oh My Pi ran has started a Python pool, whose
 // parent holds a block of 1.5 GiB and whose three forked workers sleep, each reporting the block
 // as its own, and a grower smaller than the block; the band reads each of them twice. At the first
 // reading at the mark nothing has grown and none is new, and the guard ends the largest: the
 // parent, since each worker runs its program and ranks by what it holds over the parent's size
-// (INFRA-3531 R1 of spec version 33); its end frees nothing, its workers keeping its pages. The
+// its end frees nothing, its workers keeping its pages. The
 // next reading comes 400 ms later with the grower 64 MiB larger and the reading not fallen: over
 // the window nothing grew, but the grower grew since the kill, and the guard ends it, not a worker.
 func TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow(t *testing.T) {
@@ -3296,7 +3295,7 @@ func TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWid
 }
 
 // A kill on the band's held reads in the controller's tree has as each process's size as of it the
-// size the decision read, and not a read made after the kill (INFRA-3531 R1), in the shape of
+// size the decision read, and not a read made after the kill, in the shape of
 // `8g-latepool-q56hm` at 7356e0f6. The shell command Oh My Pi ran has started three growers, pids
 // 1710 to 1712, which step 64 MiB at each reading of the band; at the first reading at the mark,
 // 3500 MiB, the guard ends pid 1712, the largest of equal growth, on the band's held sizes. The two
@@ -3364,7 +3363,7 @@ func TestControllerPodMemoryGuardMeasuresGrowthSinceAKillOnHeldSizesFromTheSizes
 }
 
 // In the controller's tree, a process the reading's table lists but whose smaps the reading could
-// not read keeps its size as of the kill (INFRA-3531 R1): its growth since the kill counts once it
+// not read keeps its size as of the kill: its growth since the kill counts once it
 // is read again. The shell command Oh My Pi ran runs three Python programs; at the first reading,
 // at the mark, the guard ends the largest, pid 1700, of 900 MiB, which exits and frees nothing.
 // Pid 1701, python3 grow.py of 300 MiB, grows 64 MiB at the next reading, 400 ms later, which
@@ -3411,7 +3410,7 @@ func TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTh
 // After a kill of the rise, the largest process new to the stay is ended before a larger process
 // that is not and did not grow, and before one that grew only since the stay's first kill; then
 // the one that grew since that kill before the largest; and where nothing grew and nothing is new,
-// the largest is ended (INFRA-3531 R1 of spec versions 31 and 34). The shell command Oh My Pi ran
+// the largest is ended. The shell command Oh My Pi ran
 // runs three Python processes, which the band reads twice. At the first reading at the mark none is
 // new and none grew, and the guard ends the largest, pid 1700. 400 ms later, the reading not
 // fallen, pid 1710 has grown 64 MiB since that kill, which has the guard go on, and two processes

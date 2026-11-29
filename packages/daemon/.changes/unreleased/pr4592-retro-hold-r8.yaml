@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   A parent whose task's last step is not the owner's acceptance, such as an owner's plan
   `implementer reviewer`, waits before its retro on the same three facts that hold its sign-off
-  (dispatch://INFRA-3320 R8): an issue beneath it still in the workflow, a root of any tree whose
+  an issue beneath it still in the workflow, a root of any tree whose
   design-gate step rests on its approval and is still in the workflow, and a Dispatch child of it
   still open, a child never released included. Before, the pass of such a last step moved the
   parent into its retro, which counts as its acceptance, while a root still rested on it or a

@@ -16,7 +16,7 @@ const controllerStart = "Legion controller start: follow skill://legion-controll
 
 // controllerUp is the project controller's claim brought up on its session and through one
 // finished turn, which makes it a session that has worked (SessionRun.TurnFinished): the shape
-// every replaced session had in the outages of dispatch://INFRA-2045.
+// every replaced session had in the outages.
 func controllerUp(t *testing.T) *harness {
 	t.Helper()
 	h := newHarnessOf(t, controllerClaim())
@@ -86,7 +86,7 @@ func (h *harness) wantEnds(want int) {
 }
 
 // After two launches of one controller session in a row end before the session finishes a turn,
-// the next launch starts a fresh session (dispatch://INFRA-2045 R1). An end is a death the
+// the next launch starts a fresh session. An end is a death the
 // machine charges, before or after the controller says ready; a finished turn resets the count,
 // and ready alone does not; an end the machine charges nothing is not counted; the count is the
 // claim's record, so a daemon restart keeps it; and a session that has never finished a turn is
@@ -280,7 +280,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 	})
 }
 
-// A replacement under R1 is logged, and the fresh session is told (dispatch://INFRA-2045 R4): one
+// A replacement under R1 is logged, and the fresh session is told: one
 // Warn line names the claim, the old session, the reason and how each of the two launches ended;
 // one line at the fresh session's ready names the old and the new session; and the fresh
 // session's first prompt names the old session and the reason, and says that messages sent to the
@@ -350,8 +350,8 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 
 // A controller record an earlier release wrote can hold an abandoned session that was already told
 // (an operator's forget-session, say) and no ReadyNamed mark, which no migration writes. Its next
-// ready is no fresh session's ready, and writes no line that names a replacement
-// (dispatch://INFRA-2045 R4). The control: with the line written for any abandoned session that
+// ready is no fresh session's ready, and writes no line that names a replacement.
+// The control: with the line written for any abandoned session that
 // carries no mark, this record writes it.
 func TestAToldReplacementAnEarlierReleaseRecordedNamesNoFreshSession(t *testing.T) {
 	c := controllerClaim()

@@ -141,8 +141,8 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if cfg.RolesDir == "" {
 		// The controller pod's memory watch, before the role's first connection, so the container
-		// is watched while the daemon is away: the guard under gVisor (INFRA-3531), the guest
-		// watch in a microVM (INFRA-4567). Only a launcher that is the container's first process
+		// is watched while the daemon is away: the guard under gVisor, the guest
+		// watch in a microVM. Only a launcher that is the container's first process
 		// runs one, as only that one runs the reaper above, and any other logs a line instead
 		// (serveMemoryGuard). Run returns once its loop has, as the roles form's below does.
 		memory := serveMemoryGuard(ctx, cfg, managers, pids)

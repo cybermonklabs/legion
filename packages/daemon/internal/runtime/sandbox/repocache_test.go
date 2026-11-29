@@ -313,7 +313,7 @@ func TestEnsureRepositoryCacheCreatesSuspendedWritesTheSecretThenSetsRunning(t *
 	}
 }
 
-// The cache pod takes its tokens from files the kubelet keeps current (INFRA-1254).
+// The cache pod takes its tokens from files the kubelet keeps current.
 // refreshCacheTokens rewrites the cache's Secret every minute, and the kubelet rewrites the files
 // of a Secret volume in place when that Secret changes — but only for a volume mounted whole: a
 // mount with a non-empty subPath is copied once when the container starts and never written
@@ -1043,9 +1043,9 @@ func TestTheSweepKeepsTheServedNamesCacheAndMarksTheRecordedOnes(t *testing.T) {
 	}
 }
 
-// A cache the sweep of a release before INFRA-4401 marked under the old annotation
-// (annotationCacheOldUnusedAt) loses it at the first pass of this release's sweep, as INFRA-4401's
-// A4 requires, and retires one retention after its first mark, the earlier of its marks that parse
+// A cache the sweep of a release before a later change marked under the old annotation
+// (annotationCacheOldUnusedAt) loses it at the first pass of this release's sweep
+// and retires one retention after its first mark, the earlier of its marks that parse
 // as a time. Five caches meet one first pass:
 //  1. outside the cache set, marked under the old annotation half a retention before the sweep: it
 //     carries that time under annotationCacheUnusedAt and no old annotation, is kept at a sweep one
@@ -1060,7 +1060,7 @@ func TestTheSweepKeepsTheServedNamesCacheAndMarksTheRecordedOnes(t *testing.T) {
 //
 // Each has one INFO line naming the cache, its repository, the old annotation's value and what
 // the pass did. The old marks are written as the literal, as an earlier release left them;
-// dispatch://INFRA-3532's pull request deletes the literal and this test with
+// the pull request deletes the literal and this test with
 // annotationCacheOldUnusedAt. The controls, each run in a copy of the tree: the old annotation
 // left in place (markUnused's patch without annotationCacheOldUnusedAt), which fails cases 1, 3, 4
 // and 5, each cache still carrying it; the old mark ignored (sweepOldMarkedCache never taking

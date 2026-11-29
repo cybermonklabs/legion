@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tree of the test below (dispatch://INFRA-3178, the plan's list L2): a root and one child. The
+// The tree of the test below (the plan's list L2): a root and one child. The
 // root's architect owns the child, and the child's implementer is a phase worker of it. A write in
 // Dispatch names its session, and the daemon finds the writer's claim by that session alone.
 const (
@@ -357,7 +357,7 @@ func (r *ownerMoveRig) restored(after int64) {
 }
 
 // The owning architect's move of a child stands over every status write of the child that the
-// daemon queued or has in flight when the move arrives (dispatch://INFRA-3178 R3, the plan's list
+// daemon queued or has in flight when the move arrives (the plan's list
 // L2). Each row puts the writes in its order through the daemon's two handlers, as the consumer
 // applies Dispatch's events, and runs the outbox's status executor against a Dispatch that answers
 // from one event log. "In flight" is a set-back whose lease the lane took before the owner's

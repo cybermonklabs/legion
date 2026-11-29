@@ -7,7 +7,7 @@ import (
 )
 
 // mind is the keeper's look at a controller that runs: ready, working or idle. A working claim's
-// turn open longer than turnBound is ended (TurnPastBound, dispatch://INFRA-2045 R2), through the
+// turn open longer than turnBound is ended (TurnPastBound), through the
 // machine's own row for it; the rule is off at 0. The keeper stops no live controller for any
 // other reason: a session older than `controller_session_max_age_hours` is replaced inside the
 // next relaunch the daemon makes anyway (supervise's replaceAgedSession, R3), never by the keeper.

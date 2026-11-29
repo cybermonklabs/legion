@@ -1,5 +1,4 @@
--- 20261119232419_pod_backstop_armed_at.up.sql — the moment each idle backstop was armed
--- (dispatch://INFRA-2746 R9).
+-- 20261119232419_pod_backstop_armed_at.up.sql — the moment each idle backstop was armed.
 --
 -- pod_wake_backstops.armed_at is store.PodWakeBackstop.ArmedAt: the instant the release that
 -- armed the backstop computed its due_at from (internal/daemon's armBackstops, through

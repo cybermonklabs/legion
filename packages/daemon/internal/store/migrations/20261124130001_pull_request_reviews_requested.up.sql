@@ -14,8 +14,8 @@
 -- Why: GitHub's merge state is its answer to the reader, not its verdict on the merge, so the
 -- review round ends on `blocked` once the head is MERGEABLE, no check of it is running, its own
 -- checks have concluded and no review is asked for, and the merger's merge is what GitHub answers
--- about the merge (classify.MergeOutcomeOf,
--- dispatch://INFRA-4192/comment/1c89885e-5e89-42f7-8122-9cdc697d0ccd).
+-- about the merge
+-- (classify.MergeOutcomeOf).
 --
 -- Every existing row takes the values that say no read wrote them: reviews_requested null,
 -- head_checks '', null_mergeable_reads 0, and null_mergeable_since and evidence_read_at the zero

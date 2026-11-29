@@ -1,6 +1,5 @@
 -- 20261112215432_delivery_resume.up.sql — a held task that resumes an answered root carries the
--- wait it answers, so its text is written at each send and not when it was queued
--- (dispatch://INFRA-3136 R2, dispatch://INFRA-3111).
+-- wait it answers, so its text is written at each send and not when it was queued.
 --
 -- resume is the wait the resume task of a root a person answered answers
 -- (supervise.Delivery.Resume, record.Awaiting as JSON), with the id of the delivery it was written

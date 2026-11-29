@@ -34,7 +34,7 @@ func staticCredentialToken(role claim.Role) string {
 
 // staticOwnerToken is the lease staticCredential renders for role on an owner other than the
 // pane's own: that owner's own installation lease, which a role's bundle holds at the role's
-// own permissions and no narrower (appauth.GitHubCredential, INFRA-2543).
+// own permissions and no narrower (appauth.GitHubCredential).
 func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(appauth.AppRoleFor(role)) + "_lease_" + owner
 }
@@ -700,7 +700,7 @@ func servesOneOf(repos ...ghrepo.Repository) func(ghrepo.Repository) bool {
 // Repository (ClaimRepository), are both of them that pane. What its directories hold is what
 // every role's bundle holds — the lease of the owner each one is named for, at the role's own
 // permissions — since what a role may do is its App's installation and not what its claim
-// records (appauth.GitHubCredential, INFRA-2543 R2). Neither pane is logged as a failure.
+// records (appauth.GitHubCredential). Neither pane is logged as a failure.
 func TestAPaneWithNoRepositoryIsRenderedForThatSameAbsentRepository(t *testing.T) {
 	ctx := context.Background()
 	var logs strings.Builder
@@ -819,7 +819,7 @@ func TestAPaneRecordedOnAPairsFromKeepsRefreshing(t *testing.T) {
 // of every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so
 // the panes of one issue running as one App cost the tick one read rather than one apiece. The
 // memo is the walk's own: the next walk builds afresh, which is what a bundle's directories
-// must rest on (INFRA-2543 R2). A build that fails is kept by nothing, so the walk's next pane
+// must rest on. A build that fails is kept by nothing, so the walk's next pane
 // of that App asks again and its failure names its own claim.
 func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	ctx := context.Background()

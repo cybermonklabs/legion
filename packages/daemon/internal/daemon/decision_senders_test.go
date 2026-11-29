@@ -112,7 +112,7 @@ var decisionReviewSentences = []struct{ phrase, renderer string }{
 
 // Every sender of a person's design decision asks the one predicate whether that decision is
 // still the person's word (workflow.SupersedingApproval), so no sender decides it for itself and
-// no sender asks the changes-request rule itself (dispatch://INFRA-3136/spec R2).
+// no sender asks the changes-request rule itself.
 // A sender is a function of internal/workflow, internal/daemon or internal/admit, outside its
 // tests, whose body
 //

@@ -735,7 +735,7 @@ func TestARegistrationUnderTheGateOffApprovesWhateverTheGateHeld(t *testing.T) {
 // A design decision's notice carries where Dispatch recorded the review it reports (the live
 // event's mark), so when nobody in the tree hears it and the outbox keeps it for the root's next
 // start, the kept decision is weighed against the gate's approval by Dispatch's own order and not
-// by the daemon's clock (dispatch://INFRA-3136 R2).
+// by the daemon's clock.
 func TestADesignDecisionsNoticeCarriesDispatchsMarkOfTheReview(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)

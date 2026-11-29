@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The controller notices of an outage (dispatch://INFRA-1585, R2 (a) to (c)): the idle rig, its
+// The controller notices of an outage (a change, R2 (a) to (c)): the idle rig, its
 // real NATS and its real Envoy listener, with a controller stand-in beside the pods
 // (idleRigController), and the listener's session windows shortened so that a controller session
 // the listener stops hearing from is unresponsive, then gone, and its role claim freed within the

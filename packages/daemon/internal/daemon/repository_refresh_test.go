@@ -2304,12 +2304,12 @@ func TestARecoveryWhoseNoticeFailsPastItsBoundWaitsItsBackoff(t *testing.T) {
 // orbit/gadgets, against a Dispatch whose repository settings name zeta/extra for the project as
 // well. The partner cybermonklabs/widgets is heard and not cached, zeta/extra is in neither set,
 // and the boot asks Dispatch nothing under /api/v1/settings/repo-projects. Controls
-// (dispatch://INFRA-4401 check a-go, item 3): with the boot's sets read from those settings
+// with the boot's sets read from those settings
 // again, zeta/extra is heard and cached, and the count of requests under the route is not 0; with
 // each pair's partner added to the cache set (refreshCacheRepositories storing the live
 // repositories with the partner of each pair whose `from` they hold), cybermonklabs/widgets is
 // cached. Its stand-in Dispatch serves the repo-projects route only to prove that the boot asks it
-// nothing (INFRA-4401 P5), and dispatch://INFRA-3532's own change deletes that route's case, with
+// nothing, and the own change deletes that route's case, with
 // the rename pass.
 func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 	t.Parallel()
@@ -2358,7 +2358,7 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 
 // Each of the refresher's six jobs (refreshRepositories) runs on its own cause, with nothing in
 // the sub-test standing in for it: each sub-test fails with its job deleted from the refresher and
-// nothing in its place (dispatch://INFRA-4401 check a-go, item 7). republishHeard, job 4, keeps a
+// nothing in its place. republishHeard, job 4, keeps a
 // test of its own besides (heard_republish_test.go).
 func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 	t.Parallel()

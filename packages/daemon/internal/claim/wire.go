@@ -48,7 +48,7 @@ type RegisterResponse struct {
 // from the registration because registration is the plugin's first act and readiness is its last:
 // the role claim on Envoy, the session attribution, and the tool gate all happen in between.
 // Capabilities is a report a claimed session sends after its boot, from the interval it runs
-// while it is idle (LEGION-663, INFRA-927); a boot's ready and a role-regain's carry none, and
+// while it is idle (LEGION-663); a boot's ready and a role-regain's carry none, and
 // the controller sends no report either.
 type ReadyRequest struct {
 	ClaimToken   Token             `json:"claimToken"`
@@ -224,12 +224,12 @@ func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
 // place an operator sees the count being made.
 //
 // Failed is whether this report failed the claim. A run of refused turns fails no claim
-// (dispatch://INFRA-4508), so only one kind of report does: that of a turn that ran no prompt of
+// so only one kind of report does: that of a turn that ran no prompt of
 // the daemon's (TurnOutcomeRequest.Unprompted) and that the provider refused with a status that
 // cannot clear, a 4xx other than 401, 403, 408 and 429, or that the producer classed as OpenAI's
 // cyber-policy refusal (TurnOutcomeRequest.Code), whatever its status. Either fails the claim at
 // once and holds the issue for its architect, as such a prompt's result does; the second under
-// cause cyber_policy. A daemon from before dispatch://INFRA-4508 set it when the report took the
+// cause cyber_policy. A daemon from before a later change set it when the report took the
 // run to the launch failure limit. This is where the rule is stated, with its TypeScript mirror
 // (LegionTurnOutcomeResponse in packages/contracts/src/legion-api.ts); every other reader of
 // Failed points here.
@@ -240,7 +240,7 @@ type TurnOutcomeResponse struct {
 
 // ActivityRequest is a live role's session reporting what it is doing, after each of its turns
 // and whenever the report's content changes, so the idle rule can decide whether the session's
-// pod may be released (INFRA-945). It carries no generation: it decides nothing about the claim,
+// pod may be released. It carries no generation: it decides nothing about the claim,
 // and a relaunch mints a secret of its own, so the secret the registration issued is the whole
 // fence. A claim with no report after its last turn is never released, which is what makes a host
 // that cannot report safe.

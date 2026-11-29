@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A turn that ends in a provider error does not retire its task (dispatch://INFRA-956 R2). The
+// A turn that ends in a provider error does not retire its task. The
 // work is still owed: the claim used to go idle holding nothing, and the only way to give the
 // task back was an edit of the daemon's store. The task is kept here, and the same session is
 // prompted with it again after a wait that grows to a limit, with no attempt limit and no new
@@ -93,7 +93,7 @@ func promptRetryDelay(attempt int) time.Duration {
 // the turn did read it, it is told twice rather than lost.
 //
 // The decision is made here, from this prompt's own result and nothing else
-// (dispatch://INFRA-956/comment/4fa88c00-3313-4008-8eea-d7f95a04e24d): the status the provider
+// the status the provider
 // answered, or Oh My Pi's class of the failure, either holds the issue (classifyProviderError) or
 // the task goes to the same session again on the ladder. Oh My Pi's Retryable flag is logged and
 // read by nothing: the status and the class decide.
@@ -292,7 +292,7 @@ type providerErrorClass struct {
 // The words are a cyber-policy refusal or the session's cost cap by name, with the status when
 // the refusal carried one, else the HTTP status the provider answered, else nothing more than that
 // a provider failed. A refusal's own explanation is itself refused when it is sent back
-// (dispatch://INFRA-956/artifact/cause-evidence-md), so the provider's text reaches neither the
+// so the provider's text reaches neither the
 // prompt they are written into nor the controller's notice. A content filter's refusal carries no
 // status, so it is the last of these.
 //
@@ -303,8 +303,8 @@ type providerErrorClass struct {
 // case the second exists for. Every other error sends the task again:
 //
 //   - an outage (httpoutage.Is), is the provider saying "not now", which the ladder waits out;
-//   - 401 and 403 are a credential, which is the fleet's and not this claim's work
-//     (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3). Failing every claim
+//   - 401 and 403 are a credential, which is the fleet's and not this claim's work.
+//     Failing every claim
 //     whose turn hits one is worse than sending the task again: the notice at
 //     providerErrorRunTold (tellOfProviderErrors) tells a person at six such turns in a row;
 //   - no status at all is a turn that ends with nothing but a message, three kinds among them.

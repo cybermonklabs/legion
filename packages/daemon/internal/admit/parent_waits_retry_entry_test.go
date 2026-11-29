@@ -18,7 +18,7 @@ import (
 // implementer is retried on entry 3, completes implementing, and the tester's failure raises its
 // entry 4 with the work of that failure. When a child then opens with the implementer in the
 // middle of entry 4, the admission pass holds entry 4's work, not the task of the retry of
-// entry 3, and the return starts implementing on it (dispatch://INFRA-3320 R9 and R12).
+// entry 3, and the return starts implementing on it.
 func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *testing.T) {
 	pool := migratedPool(t)
 	admission := pwAdmission(t, 2)

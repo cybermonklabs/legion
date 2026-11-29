@@ -1,6 +1,6 @@
 package api
 
-// 20261125161436 role-identities: INFRA-4172 (cybermonklabs/legion) -- every workflow role's pane
+// 20261125161436 role-identities: a change (cybermonklabs/legion) -- every workflow role's pane
 // and pod is told LEGION_ROLE_IDENTITIES (runtime.RoleIdentitiesVariable), every role's git
 // identity as JSON: one object from each role of claim.Roles to `{"name": …, "email": …}`, the
 // identity that role's App commits as, keys sorted (runtime.RoleIdentities). The push step of

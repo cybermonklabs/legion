@@ -8,4 +8,4 @@ body: |-
     still waits the backoff.
 time: 2026-11-23T12:31:55Z
 custom:
-    Issue: INFRA-1075
+    Issue: refresher-hold-bound

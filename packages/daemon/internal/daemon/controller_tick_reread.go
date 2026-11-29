@@ -81,7 +81,7 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueSta
 //
 // parents is every issue whose phases have started (record.StartedParents): one in planning
 // through accepting, held from one of them, owing its worker a start, or waiting in
-// awaiting_children (dispatch://INFRA-3320 R13), and every parent held before its retro (R8), which
+// awaiting_children, and every parent held before its retro (R8), which
 // an open Dispatch child holds as well: the keys of record.LineFacts.RetroHolds, which holds an
 // entry for each such parent (record.RetroHeldParents) whatever holds it. A child filed under
 // such an issue is in no mirror row until a listing shows it, and the admission pass holds the

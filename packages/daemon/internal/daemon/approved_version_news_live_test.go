@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The driver of part one of dispatch://INFRA-175's c-live: one approval request covers a root's
+// The driver of part one of the c-live: one approval request covers a root's
 // spec and its Verification document, and an approved new version of either reaches the worker
 // holding each affected issue's phase, naming what changed, without the daemon moving an issue or
 // stopping a turn. scripts/e2e/approved-version-news.sh builds this driver with `-tags e2e` and
@@ -341,7 +341,7 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 
 // rootIssuesFixture is the first run's trees, each named for the step that drives it. No root
 // stands in planning through accepting while a child of it is open: the first admission pass would
-// move such a root to awaiting_children and stop its worker (dispatch://INFRA-3320 R9), so a step
+// move such a root to awaiting_children and stop its worker, so a step
 // would read a phase the boot left. A root with children stands in a phase that wait does not
 // hold instead: merging (a6), retro (r6), or admitted, where its own first phase waits for its
 // children (a5-child, whose root's checks A5 changes, while a5's own root tests alone).

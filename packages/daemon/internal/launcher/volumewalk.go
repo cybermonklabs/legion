@@ -208,7 +208,7 @@ type sizeWalk struct {
 // mount namespace, where /var/run/legion/roles holds every role's private, state and
 // agent-secrets directories — a path each role's own namespace covers with an empty tmpfs
 // (roleinit_linux.go). The names and the bytes read there went into the notice the daemon
-// publishes to the issue's architect (INFRA-2009, review 6). It is the fault the sweep had, on
+// publishes to the issue's architect. It is the fault the sweep had, on
 // the read side, and the sweep's fix is sweepDir (volumetrim.go).
 //
 // What a handle guarantees, and the one rule that makes it hold: a name with no separator in it

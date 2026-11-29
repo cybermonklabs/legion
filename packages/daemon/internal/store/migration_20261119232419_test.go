@@ -13,7 +13,7 @@ const backstopArmedAtVersion = 20261119232419
 
 // 20261119232419 adds pod_wake_backstops.armed_at, the moment the release that armed a backstop
 // computed its due time from, which the backstop of an issue waiting on another issue is
-// measured from (dispatch://INFRA-2746 R9). No row written before it says when it was armed, so
+// measured from. No row written before it says when it was armed, so
 // every row the upgrade finds, open or fired, reads its own due time: such a row holds the pod of
 // a waiting issue at most backstop_minutes past a day. A row inserted afterwards by a write that
 // does not name the column — a rolled-back release's own arming, or a test's insert by hand —

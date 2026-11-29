@@ -16,7 +16,7 @@ import (
 
 // endedByTheWait is the phase-ended message the admission pass queues when it stops a parent's
 // tester in the middle of testing because a Dispatch child of it is open (workflow's
-// StopForChildren, dispatch://INFRA-3320 R10).
+// StopForChildren).
 var endedByTheWait = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 	Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 

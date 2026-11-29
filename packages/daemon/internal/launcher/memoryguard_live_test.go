@@ -29,7 +29,7 @@ import (
 
 // The live test's environment. TestControllerPodMemoryGuardLiveSandbox runs only where
 // memoryGuardLiveEnv is 1, the switch of the issue pod's live test (internal/memoryguard's
-// TestMemoryGuardLiveSandbox), which the measurement Jobs of INFRA-3531 set and CI does not, and
+// TestMemoryGuardLiveSandbox), which the measurement Jobs set and CI does not, and
 // controllerLiveScenarioEnv names its scenario. TestMain's guard would take both out of the test
 // process, as it takes every LEGION_ variable, so this file has it keep them (guardKeep).
 //
@@ -101,7 +101,7 @@ const (
 	// versions 39, 41 and 42), or after its wait of 1 second, until none is left.
 	controllerLivePoolBound = 5 * time.Minute
 	// controllerLivePoolGrowers is how many growers the pool starts at once: six of `grow`'s rise
-	// about 1.5 GiB a second together, the fastest rise INFRA-3531's tester measured.
+	// about 1.5 GiB a second together, the fastest rise the tester measured.
 	controllerLivePoolGrowers = 6
 	// controllerLiveGrowerStep is the rise in the guard's reading that the traced scenarios' verdict
 	// reads as a grower's growth (judgeTrace): a grower adds 64 MiB a step, where the protected
@@ -157,13 +157,13 @@ const (
 )
 
 // The scenarios' commands, each run by python3 as the agent's child. controllerLiveGrowScript adds
-// 64 MiB every quarter second until it is killed, INFRA-3557's grow-64. controllerLiveMappedScript
+// 64 MiB every quarter second until it is killed, the grow-64. controllerLiveMappedScript
 // writes a file of the bytes its second argument names at the path its first names, maps it
 // shared and read-only, reads one byte of every page so each is resident, keeps it mapped for 60
 // seconds and exits 0: its pages are the file's, which the cgroup's counter counts and AnonPages
 // does not.
 //
-// controllerLiveSharedScript is the shared-page probe of INFRA-3531's tester (2026-11-17): it
+// controllerLiveSharedScript is the shared-page probe of the tester (2026-11-17): it
 // writes every page of a block of the bytes its first argument names and forks three children
 // that only sleep, which share the block's pages and under gVisor each read them as their own,
 // then starts the grower its third argument holds (controllerLiveGrowScript), writes its own pid,
@@ -178,7 +178,7 @@ const (
 //
 // controllerLiveSharedPoolScript and controllerLiveLatePoolScript are the tester's probes of a
 // fast rise over a high baseline, of the same day, their text as the tester wrote it
-// (dispatch://INFRA-3531/artifact/tester-evidence-a97e6a44-2026-11-17-tar-gz), so a run measures
+// so a run measures
 // what the tester measured. Each starts six growers at once, each the grow one-liner it holds
 // itself (controllerLiveGrowScript's). controllerLiveSharedPoolScript runs protpool and
 // sharedpool: where its second argument names a block of bytes, it writes every page of one and
@@ -375,7 +375,7 @@ print("probe: done", flush=True)
 
 // TestControllerPodMemoryGuardLiveSandbox runs the controller pod's memory guard for real, in the
 // launcher that is this container's first process, on the container's own /proc and memory
-// cgroup, against one scenario (controllerLiveScenarioEnv). INFRA-3531's Jobs run it in gVisor
+// cgroup, against one scenario (controllerLiveScenarioEnv). The Jobs run it in gVisor
 // pods of 4 GiB and 8 GiB, whose script builds the test binary with `go test -c` and execs it, so
 // the binary is PID 1 and containerInit holds of it as it holds of a deployed launcher: nothing
 // here fakes the guard's /proc, cgroup, clock, kill or classifier.
@@ -401,7 +401,7 @@ print("probe: done", flush=True)
 // keeps it mapped for 60 seconds. It passes where the guard said it started and nothing ends: no
 // report, and the reader exits 0 on its own.
 //
-// `shared` is the shared-page probe of INFRA-3531's tester: a python3 parent writes a block of 3/8
+// `shared` is the shared-page probe: a python3 parent writes a block of 3/8
 // of the limit and forks three children that only sleep, each of which, as the parent does, reads
 // under gVisor larger than the grower it starts next, `grow`'s. It passes where the first process
 // the guard ends is the grower, the one that grew the most and not the largest, the pod lived to
@@ -1119,7 +1119,7 @@ func (r *controllerLiveRun) awaitTraced() (pass, fail string) {
 // awaitGrowers waits, within controllerLivePoolBound, for every grower the probe's pids name
 // (names) to have exited and for the probe itself to have exited, and answers why not, naming each
 // grower that still lived. The probe's exit alone does not do: where the guard ends the probe's
-// parent before its last grower, as it did in three sharedpool runs of INFRA-3531 T17, the
+// parent before its last grower, as it did in three sharedpool runs, the
 // parent's exit comes while that grower still grows, and the run has still to show the guard
 // ending it and the pod living through that. Each grower is held by a pidfd opened here, right
 // after the guard's first kill, and has exited once that pidfd reads readable, or once the pidfd
@@ -1566,7 +1566,7 @@ func (r *controllerLiveRun) judgeTrace(names map[int]string) (wentOn int, fail s
 // may end a sleeping fork or the parent, and so may a kill after one at a reading less than
 // controllerLiveGrowerStep above that kill's; a kill sent beside another at the same reading ended
 // a process that grew over the guard's window or, where the decision held one that is not new to
-// the stay, one new to it with memory of its own (INFRA-3531 R1 of spec versions 39, 41 and 42),
+// the stay, one new to it with memory of its own,
 // and is counted apart, since it is neither the first of its rise nor the guard's answer to a
 // later reading.
 func (r *controllerLiveRun) printKinds(names map[int]string) string {
@@ -1612,7 +1612,7 @@ func (r *controllerLiveRun) printKinds(names map[int]string) string {
 
 // controllerLiveRise is where k stands in its rise, as its trace line and printKinds mark it:
 // `same-reading` for a kill sent beside the one before it at the same reading, at or above the
-// urgent share (INFRA-3531 R1 of spec version 39); else `first-of-rise` for the trace's first kill
+// urgent share; else `first-of-rise` for the trace's first kill
 // and a kill after a reading of the guard's below the mark, and `after-a-kill` for one that
 // follows a kill of the same rise at a later reading.
 func controllerLiveRise(k controllerLiveTraceKill) string {
@@ -1630,8 +1630,8 @@ func controllerLiveRise(k controllerLiveTraceKill) string {
 // and last, the one of them whose process exited last, -1 where the exit of one of them was not
 // measured. At a reading at or above the urgent share the guard ends every process it may end that
 // grew over its window and, where the decision holds one that is not new to the stay, every one
-// new to it with memory of its own, and it waits after them until every one has exited (INFRA-3531
-// R1 of spec versions 39, 41 and 42), so its go-on is judged from the last of those exits; below
+// new to it with memory of its own, and it waits after them until every one has exited
+// so its go-on is judged from the last of those exits; below
 // that share a reading's kills are one, and end is i+1.
 func controllerLiveReadingKills(kills []controllerLiveTraceKill, i int) (end, last int) {
 	last = i
@@ -1913,7 +1913,7 @@ const controllerLiveSizesQueue = 256
 // goroutine of its own, so the guard's loop waits for none of it, and it begins a few milliseconds
 // after the reading, as the guard's own reads of that reading do: the line says what the guard
 // could read there, so a run where the guard went on with nothing after a kill shows whether a
-// grower had grown since it (INFRA-3531, verification version 37).
+// grower had grown since it.
 //
 // It answers the stop, which closes the watch's queue and so runs once: startGeneration keeps it
 // on the run as stopSizes, whose calls after the first do nothing, and finish calls that at its
@@ -2323,7 +2323,7 @@ type controllerLiveReading struct {
 // reading, a process the guard ended beside the first of that reading at a reading at or above
 // the urgent share, where it ends every process it may end that grew over its window and, where
 // the decision holds one that is not new to the stay, every one new to it with memory of its own
-// (INFRA-3531 R1 of spec versions 39, 41 and 42), which keeps the first's firstOfRise; and exitAt
+// which keeps the first's firstOfRise; and exitAt
 // the time the pidfd the sink opened on the process it ended first read readable, the process's
 // exit, zero while it has not or where it was not measured; exitNote says why it was not, or how
 // it was where that was not the pidfd's own word (sink).

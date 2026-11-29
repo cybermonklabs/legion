@@ -28,7 +28,7 @@ func basisOf(ancestor string, version int, registered time.Time) GateBasis {
 
 // A step a basis opened reads open to every reader of whether a step is open, with no rule of
 // their own: GateOpen, the tree's gate and its first opening. The waiting line's moment for that
-// opening is the daemon's own time of the registration (k1 of dispatch://INFRA-3320), never a
+// opening is the daemon's own time of the registration, never a
 // zero time, since the basis's approval is a place in the ancestor's event log and the step
 // records no approval of its own; a step a person opened keeps the moment of that approval, and
 // the tree's moment is the later of its steps'.

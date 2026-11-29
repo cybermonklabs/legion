@@ -37,7 +37,7 @@ import (
 )
 
 // The tests of this file are the release of the Dispatch claim a session holds once the daemon has
-// left that session behind (dispatch://INFRA-3144): the claim write that moves a claim off a
+// left that session behind: the claim write that moves a claim off a
 // session it recorded queues a claim release naming that session (store.ReleaseLeftSessionClaims),
 // a move of an issue out of the workflow releases the claim of any session its own tree recorded,
 // current or left behind, and each release that leaves a claim on purpose says why in the issue's
@@ -880,7 +880,7 @@ func (r *leftRig) wantReleasedBy(issue, holder, row string) {
 }
 
 // wantNoUnattributedLine holds that no release left a claim as one the daemon cannot attribute to
-// the issue's tree, the arm the case of dispatch://INFRA-3108 took.
+// the issue's tree, the arm the case took.
 func (r *leftRig) wantNoUnattributedLine() {
 	r.t.Helper()
 	if lines := loggedLines(r.t, r.logs.String(), claimUnattributedLine); len(lines) != 0 {
@@ -907,7 +907,7 @@ func (r *leftRig) admitRoot(session string) claim.Token {
 }
 
 // addChild records leftChild in the root's running tree, in planning at generation 1 and holding
-// its slot, and launches the child's own architect (dispatch://INFRA-3915), up on session.
+// its slot, and launches the child's own architect, up on session.
 func (r *leftRig) addChild(session string) claim.Token {
 	r.t.Helper()
 	parent := leftRoot
@@ -1111,15 +1111,15 @@ var leftHolders = []leftHolder{
 	}},
 }
 
-// R1 of dispatch://INFRA-3144: a move of an issue to backlog, icebox or triage takes it out of the
+// R1: a move of an issue to backlog, icebox or triage takes it out of the
 // workflow, and releases the Dispatch claim its own tree's session holds, in every generation of
 // that tree. Its own tree's session is the issue's own architect in three ways: the claim's current
 // session; a session a fresh session left behind earlier in that generation, whose own release
 // Dispatch refused while it read that session live, so the move's release meets it once Dispatch
 // reads it gone; and a session claim_sessions holds for a claim of the tree with no release queued
 // for it, as a session left behind before this change was deployed is held (departure D1). Each
-// holds the claim of a root, and of a child, where the child's own architect holds it
-// (dispatch://INFRA-3915). The tree runs a second generation after the first move, through a
+// holds the claim of a root, and of a child, where the child's own architect holds it.
+// The tree runs a second generation after the first move, through a
 // person's todo and the admission pass that re-admits it, and the same move releases the claim of
 // that generation's session. No release leaves a claim as one the daemon cannot attribute.
 func TestAMoveOutOfTheWorkflowReleasesTheClaimOfItsOwnTreesSessionInEveryGeneration(t *testing.T) {
@@ -1259,7 +1259,7 @@ var leftArms = map[record.ClaimLeftReason][]leftArm{
 	},
 }
 
-// R2 of dispatch://INFRA-3144: where the daemon leaves a claim on purpose, the reason is in the
+// R2: where the daemon leaves a claim on purpose, the reason is in the
 // record a role reads, and not in its log alone. Each value of record.ClaimLeftReasons is reached
 // by the arm of the executor the plan's decision table gives it, and read back through GET
 // /legion/v1/issues/{key}/record, decoded as plain JSON as read_record hands it on: `claimLeft`
@@ -1348,7 +1348,7 @@ func wantLeftAt(t *testing.T, left map[string]any, before, after time.Time) {
 	}
 }
 
-// R3 of dispatch://INFRA-3144, in the order dispatch://INFRA-3108's Dispatch events and the daemon's
+// R3, in the order the Dispatch events and the daemon's
 // log show it. The root's first architect session S1 claims the root. S1's claim fails, and S1's
 // process with it. The controller's fresh_session starts the architect again in a new session S2,
 // which does not claim the root, and S2's claim fails too. A person moves the root to backlog, and
@@ -1411,7 +1411,7 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	r.wantNoUnattributedLine()
 }
 
-// R4 of dispatch://INFRA-3144: a claim held by the session that works a claim of the issue's tree
+// R4: a claim held by the session that works a claim of the issue's tree
 // now stays, and no claim release takes it; Dispatch is sent no DELETE at all. The move's row that
 // runs after a re-admission leaves its holder's claim, since the issue is in the workflow again,
 // and records why (`issue-runs`). The left session's row acts only on the session it names: a
@@ -1682,7 +1682,7 @@ var leftControllerPaths = []leftControllerPath{
 	}},
 }
 
-// R5 of dispatch://INFRA-3144: when the daemon leaves a session behind for a claim, by a fresh
+// R5: when the daemon leaves a session behind for a claim, by a fresh
 // session or by any other start in a new session, it releases the Dispatch claim that session
 // holds on the claim's issue. Every path of the plan's "Which paths leave a session behind" that
 // has an issue is a row: startFresh for each of its three causes, retry's fresh session from a

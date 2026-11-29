@@ -445,7 +445,7 @@ type IssuePodReader interface {
 // issue alone, and returns when the runtime no longer has that pod. It is ReplacePod for a round
 // with no claim left to name the pod through: every role of the pod is suspended or between
 // launches, so no claim records a locator in it, and ReplacePod has no process to act through
-// (internal/daemon's podlessRound and roundWithNoProcessInItsPod, dispatch://INFRA-4109 R7).
+// (internal/daemon's podlessRound and roundWithNoProcessInItsPod).
 // Without it such a round holds the pod, and the issue's next launch goes into a pod that the
 // round is about to replace.
 //
@@ -707,7 +707,7 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 // RoundPodEnds is the daemon's reading of the pod update round over a live issue pod a launch
 // would keep: whether the round open over podUID, the live pod of token's issue, has ended by the
 // daemon's rule for a round with no role process in its pod (internal/daemon's
-// roundPodEndsAtLaunch, dispatch://INFRA-4109 R7). The runtime asks it under the pod's launch turn.
+// roundPodEndsAtLaunch). The runtime asks it under the pod's launch turn.
 // A yes has the launch replace the pod as the round's own replacement and start its role in a new
 // pod, so the role is launched once rather than into a pod the round is about to replace. An error
 // fails the launch as any of its steps does.

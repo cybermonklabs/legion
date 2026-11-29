@@ -965,7 +965,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 // directory and the token file those flags name and exits 1 when either is absent
 // (shim.ReadAgentSecretsFlags), and a live pod a launch keeps may have been built before the
 // runtime enrolled, so it carries neither. Such a role is started without them and runs without
-// the broker until the update round replaces its pod (INFRA-484, keptPod) — once every worker of
+// the broker until the update round replaces its pod (keptPod) — once every worker of
 // the pod has done the steps of its update message (supervise.UpdateTask) and answered, no turn
 // runs and no claim's activity report holds it (internal/daemon's roundEnd.holding), or at the
 // round's bound — and a process that refused to start would push nothing and answer nothing.

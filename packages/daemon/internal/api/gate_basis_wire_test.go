@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A step on an ancestor's basis answers words of its own (dispatch://INFRA-3320, R2): a step a
+// A step on an ancestor's basis answers words of its own: a step a
 // basis opened reads `open_on_basis`, never `approved`, with the root's version registered as its
 // `approvedVersion` and the ancestor's approval beside it, and a step that waits on the ancestor's
 // open request reads `pending_on_basis`, never `waiting`, with the person's approval of the root's

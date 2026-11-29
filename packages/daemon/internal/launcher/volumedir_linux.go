@@ -32,8 +32,8 @@ const volumeOpenFlags = syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLO
 // /legion is the pod's mount point, and scratch, go, scratch/bun and scratch/bun/install under
 // it are directories a role may rename and leave a link in the place of, with no race at all. A
 // path resolved in one call follows that link — and so does an lstat of the same path, which is
-// why the handle and the path agreed and the sweep went on to delete in the link's target
-// (INFRA-2009, review 7). An element that is a link is refused here instead, naming the element.
+// why the handle and the path agreed and the sweep went on to delete in the link's target.
+// An element that is a link is refused here instead, naming the element.
 func openVolumeDir(path string) (*dirHandle, error) {
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {

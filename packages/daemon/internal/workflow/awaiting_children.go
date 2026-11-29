@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A parent starts no phase while a Dispatch child of it is open (dispatch://INFRA-3320 R9). In
+// A parent starts no phase while a Dispatch child of it is open. In
 // place of a start of planning, implementing, testing, reviewing or accepting, the daemon moves
 // the parent to awaiting_children, where it holds no admission slot and no role of it works, and
 // keeps the start it held for the moment no open child is left (record.Issue.ChildrenWait). This
@@ -25,13 +25,12 @@ import (
 
 // AwaitingChildrenNoticeKind is the kind of the notice a parent's architect is told when the
 // parent enters awaiting_children (awaitingChildrenNotice). It replaces the phase-finished notice
-// of the start the move held, since that notice tells the architect that a phase started
-// (dispatch://INFRA-3320 R10).
+// of the start the move held, since that notice tells the architect that a phase started.
 const AwaitingChildrenNoticeKind = record.NoticeKind("awaiting-children")
 
 // waitingOnChildren is the refusal code of request_backward_move, sign_off and stop_task on a
 // parent in awaiting_children (waitingRefusal): each acts on a phase or on the task standing in
-// one, and the parent stands in none (dispatch://INFRA-3320 R11).
+// one, and the parent stands in none.
 const waitingOnChildren = "WAITING_ON_CHILDREN"
 
 // childrenHold is one move of a parent into awaiting_children (Engine.awaitChildren): the start
@@ -83,7 +82,7 @@ type childrenHold struct {
 // read it already, so the move reads it no second time. In one transaction it
 //
 //   - writes in_progress where the record shows another status (Engine.status): the parent's
-//     work is under way in its children (dispatch://INFRA-3320 R11). Where that write would
+//     work is under way in its children. Where that write would
 //     replace a status that accepts the parent (record.AcceptedStatus, retro), it first ends every
 //     step of another root that waits on the parent's approval request (endsAcceptedBases);
 //   - writes the phase with the held start — its phase, its task, its reason naming the open
@@ -219,7 +218,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 // end names it as the pending-basis seed's read would (ancestorLeft): a seed the same event queued
 // (readBasisOnCue) can run after this write lands and read issue in_progress, the same status
 // it read before the acceptance, so without this the wait would outlive the
-// acceptance (dispatch://INFRA-3320 R1). The move still enters awaiting_children and writes
+// acceptance. The move still enters awaiting_children and writes
 // in_progress (R11); a write from any other status ends nothing here, and its waits are left to
 // the seed's read.
 func (e *Engine) endsAcceptedBases(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
@@ -369,7 +368,7 @@ func openChildNames(open []record.OpenChild) string {
 // (childrenHold.Back). It carries the summary and the verdict the phase-finished notice it
 // replaces carried, and the phase the parent left. The architect's levers are the children: the
 // notice names no move of a child under another started issue, which would make that issue wait
-// too (dispatch://INFRA-3320 R11).
+// too.
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) record.Notice {
 	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
 		parent, hold.Start, hold.Cause, parent, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
@@ -386,7 +385,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 }
 
 // StopForChildren is the admission pass's move of a started parent that an open Dispatch child
-// now holds (dispatch://INFRA-3320 R9), through the one move into awaiting_children
+// now holds, through the one move into awaiting_children
 // (awaitChildren), and answers whether it moved the parent. open is the parent's open children as
 // the pass judged them (record.LineFacts.StartedParentWaits), and owed the starts the parent owes
 // its workers that no lane holds (its own rows of record.LineFacts.OwedRows). The pass meets three
@@ -549,7 +548,7 @@ func acceptedEntry(row record.PhaseRow) bool {
 }
 
 // ReturnFromChildren takes issue back from awaiting_children once no open Dispatch child stands
-// under it (dispatch://INFRA-3320 R12): the admission pass calls it on the pass that finds the
+// under it: the admission pass calls it on the pass that finds the
 // last open child gone (admit's childrenWaits), with nobody acting.
 //
 //   - A held start of planning or implementing starts that phase, with the task the start held,
@@ -791,7 +790,7 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 
 // waitingRefusal refuses act — request_backward_move, sign_off or stop_task (actBackwardMove,
 // actSignOff, actStopTask) — of requester on issue, which stands in awaiting_children
-// (WAITING_ON_CHILDREN, dispatch://INFRA-3320 R11): each acts on a phase or on the task standing
+// (WAITING_ON_CHILDREN): each acts on a phase or on the task standing
 // in one, and the parent stands in none, so none writes anything. The reason names the open
 // children as the daemon reads them now, the start the parent holds and where the return takes it
 // on w, the walk of its run, which the caller has read (goesBack). To the architect, whose

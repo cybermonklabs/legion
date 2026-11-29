@@ -539,7 +539,7 @@ func (t installedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]st
 }
 
 // The bundle holds a directory for every account the review App is installed on, whatever the
-// project's records name (dispatch://INFRA-4401 A3, check a-go, item 12): installed on acme and
+// project's records name: installed on acme and
 // globex, of which no record names a repository — the rule serves none and no rename is
 // configured — it answers each account's directory with that account's own lease, and both in
 // `installed`. Control: with the bundle's accounts narrowed to the ones the records name, none
@@ -615,8 +615,8 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 // act as: the bundle's directories are the App's installations, so an App installed nowhere is
 // a bundle with no directory to serve (appauth.ControllerCredential). The code keeps its name for
 // the clients already deployed, and the sentence says what is true, that the App is installed on
-// no account, so the controller has no GitHub owner, and names no configuration
-// (dispatch://INFRA-4401 A3, check a-go, item 12). Control: with contract 152's text put back
+// no account, so the controller has no GitHub owner, and names no configuration.
+// Control: with contract 152's text put back
 // (`no repository owner is configured for GitHub App tokens`), the answer's text is refused.
 func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
 	h := newHarness(t)

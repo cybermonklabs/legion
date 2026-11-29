@@ -69,12 +69,12 @@ const (
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
-	// that process's role why it is gone (INFRA-3557). The settings the guard runs by travel the
+	// that process's role why it is gone. The settings the guard runs by travel the
 	// other way, on the launcher_hello_ack (LauncherMemoryGuard).
 	TypeLauncherMemoryKill = "launcher_memory_kill"
 	// The cache trimmer in a launcher process reports a sweep of the pod's volume, unasked: the
 	// daemon reads it as the one word it has on a volume filling under the roles that share it,
-	// and tells the issue's architect (INFRA-2009). The settings the trimmer runs by travel the
+	// and tells the issue's architect. The settings the trimmer runs by travel the
 	// other way, on the launcher_hello_ack (LauncherVolumeTrim).
 	TypeLauncherVolumeReport = "launcher_volume_report"
 	// The shared public leak check's two directions: the daemon pushing the check's packed
@@ -235,7 +235,7 @@ type LauncherHelloAck struct {
 	// role so, or the project's controller where the report is of the controller's pod. The
 	// daemon sets it on every launcher's acknowledgement, an issue pod's and the controller's pod's
 	// alike, whether or not it sends MemoryGuard, since the controller's pod runs in a microVM where
-	// the project's sandbox is one (INFRA-4567); a daemon of an earlier release sets it on the issue
+	// the project's sandbox is one; a daemon of an earlier release sets it on the issue
 	// pods' alone. A microVM pod's launcher sends its kill reports only on a connection whose
 	// acknowledgement carries it, whatever MemoryGuard says, so a daemon built before it, which
 	// sends no member, never reads a kernel's kill with the guard's words; a gVisor pod's launcher
@@ -281,7 +281,7 @@ type LauncherMemoryGuard struct {
 // because a guard cannot be armed with a zero interval or wait.
 //
 // MemoryGuardControllerWaitDefault is the controller pod's wait after a kill in place of
-// MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its guard's start
+// MemoryGuardWaitDefault, an issue pod's: its guard's start
 // (memoryguard.ControllerDefaults) and the daemon's default for
 // `runtime.kubernetes.memory_guard.controller_pod`. It is below the 3.4 seconds this issue's tester
 // measured from a kill that freed nothing to the host's kill of a 4 GiB pod, so the controller's
@@ -289,7 +289,7 @@ type LauncherMemoryGuard struct {
 //
 // MemoryGuardConfigActMax is the highest act share the daemon's loader takes for either pod kind,
 // `runtime.kubernetes.memory_guard.issue_pods.act_percent` and `controller_pod.act_percent`
-// (INFRA-3531 R4 of spec version 43): the urgent share, the mark plus half the distance from the
+// the urgent share, the mark plus half the distance from the
 // mark to the limit, is then at most 95% of the limit and stays below the lowest kill point this
 // issue's tester measured at 4 GiB, 96.88% on 2026-11-18; at an act share of 95 the urgent share
 // would be 97.5%, at or above that kill point. Both kinds run the guard's one core, so both take
@@ -317,7 +317,7 @@ const (
 // LauncherMemoryKill is one process of a role that was stopped because the pod was out of memory:
 // ended with SIGKILL by the launcher's memory guard, or, in a microVM pod, stopped by the pod's own
 // kernel (Cause). The launcher sends it, unasked, on the connection of the role whose process it
-// was, and the daemon tells that role why the process is gone (INFRA-3557).
+// was, and the daemon tells that role why the process is gone.
 //
 // Guard is the identifier the guard minted for itself when the launcher process started, and
 // Sequence the guard's own count of its kills, from 1: together they name the kill once, so a
@@ -502,7 +502,7 @@ const (
 
 // LauncherVolumeReport is one sweep of the pod's volume as the launcher's cache trimmer ran it.
 // The launcher sends it unasked, and the daemon tells the issue's architect: nothing else in the
-// system sees a volume the roles of an issue share fill under them (INFRA-2009).
+// system sees a volume the roles of an issue share fill under them.
 //
 // Trimmer is the identifier the trimmer minted for itself when the launcher process started. It
 // is what makes a restarted roles container a new counting line for the daemon's notice bounds
@@ -796,7 +796,7 @@ type GetState struct {
 // with `data: null` for a handoff that made no document, and `success: false` with the reason
 // for one it refused, a turn in progress among them.
 //
-// The daemon sends it where it sent `compact` before dispatch://INFRA-5798, and never `compact`:
+// The daemon sends it where it sent `compact` before a later change, and never `compact`:
 // `compact` writes its summary from the history quoted as text in one message, which
 // Anthropic's classifier refuses for a long Claude session.
 //
@@ -883,7 +883,7 @@ func (f PromptResult) Reason() string {
 // ToolExecutionStart is Oh My Pi beginning one tool call of a turn, and ToolExecutionEnd that
 // same call finishing. They are the only frames that say an agent mid-turn is still moving: the
 // daemon stamps each on receipt and keeps the last of them on the claim, so a turn whose agent
-// has stopped stepping is found rather than read as hours of work (INFRA-1274).
+// has stopped stepping is found rather than read as hours of work.
 //
 // ToolCallID is what pairs an end with its start, and the only thing that does: two calls of one
 // tool in one assistant message come back with byte-identical ToolName and Args, and their ends

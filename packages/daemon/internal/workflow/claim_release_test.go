@@ -27,8 +27,7 @@ import (
 // Each parking row asserts the whole set of rows the departure queued, not the release alone: the
 // park suspends every role of what it parks, and queues the suspension and, for a root, the
 // linger's close. That set is how the test shows the release was added to the park and replaced
-// nothing. No row disarms a pull request, since the daemon changes no merge setting of any
-// (dispatch://INFRA-714 R2).
+// nothing. No row disarms a pull request, since the daemon changes no merge setting of any.
 func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 	t.Parallel()
 	// A root's park acts on its whole tree: six suspends and an IssueSuspend for each of its two

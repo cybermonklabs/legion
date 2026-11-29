@@ -95,7 +95,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // Such a pod is replaced by an update round, which first asks every role in it to do the steps
 // of its update message (supervise.UpdateTask) and answer, and then ends the pod (ReplacePod):
 // replacing it at a launch would end every role's turn in it and delete the issue's disk with
-// everything unpushed on it (INFRA-484). A launch into a drifted pod is therefore an ordinary
+// everything unpushed on it. A launch into a drifted pod is therefore an ordinary
 // launch, the install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which brings
 // this launch's agent onto the current plugin without a fresh pod. Its role is started as the
 // kept pod was built, from the volumes and mounts of that pod's own stored template (keptBy,
@@ -106,11 +106,11 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // daemon can read is replaced at the launch instead, as every drifted pod was before the round.
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
-// no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
+// no process in its pod (Options.RoundPodEnds): no role process runs in
 // it, and nothing holds it — no suspension that holds (the operator's or the controller's), no
 // project pause, and, before the round's bound, no role that holds the round's ask it has not
 // answered. The round would replace such a pod a moment later, so a role started
-// in it would have its first turn ended and be launched a second time, as INFRA-4455's tester was
+// in it would have its first turn ended and be launched a second time, as the tester was
 // on 2026-11-19. The daemon is asked under the pod's launch
 // turn, so the round's bound is read when the launch runs rather than when the role was resumed,
 // and a yes has this launch make the round's own replacement: the Suspended patch names the pod
@@ -363,7 +363,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A live pod a round covers that this launch would keep may be the pod of an update round
 	// that is over: no role process runs in it, and nothing holds it, so the round is about to
 	// replace it. A role started in it now would have its first turn ended by that replacement
-	// and be launched a second time (dispatch://INFRA-4109 R7, INFRA-4455's tester). So the
+	// and be launched a second time. So the
 	// daemon reads the round when the launch runs (Options.RoundPodEnds), and a round that is
 	// over has its pod replaced here, as the round's own replacement and not a launch's: the
 	// Sandbox is suspended under the round's mark, and the role starts in a new pod. A kept volume
@@ -389,7 +389,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// configuration now reads (keptBy): a drifted pod the update round has not replaced yet
 		// carries neither an enrollment nor an overlay the configuration gained after it was
 		// created, and a start naming either would refuse to run, never register, and so never
-		// answer the round that is to replace it (INFRA-484). Where the stored template says
+		// answer the round that is to replace it. Where the stored template says
 		// nothing the daemon can read, it cannot tell what the pod carries, and the launch
 		// replaces the pod where it stands, which is what every launch into a drifted pod did
 		// before the round existed.
@@ -678,7 +678,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // role is started as its pod was built (launcherCommand, roleOperatorEnv, mainEnvironment) and
 // runs degraded until the update round replaces the pod — able to do the steps of that round's
 // update message (supervise.UpdateTask) and answer it, where a start naming what its pod cannot
-// carry would refuse to run at all (keptPod, INFRA-484).
+// carry would refuse to run at all (keptPod).
 // The same enrollment decision writes the generation's address record (recordAddresses), so the
 // record says what the start said.
 //

@@ -22,7 +22,7 @@ import (
 )
 
 // A person's changes request whose notice waits in the outbox is published only while it is
-// still the person's word (dispatch://INFRA-3136/spec R2). The workflow asks when it queues the
+// still the person's word. The workflow asks when it queues the
 // notice (workflow's tellChanges), and the delivery asks again of the gates as they stand when it
 // runs (readNoticeTree's stillOwed): the row's first attempt finds no session holding the
 // architect's role, as while its pod is released or relaunching, and waits; the person's approval
@@ -217,8 +217,8 @@ func soleNoticeRow(t *testing.T, pool *store.Pool, kind record.NoticeKind) queue
 }
 
 // A person's changes request relayed to the controller, because nobody in its tree hears it
-// (parkDecision), is told only while it is still the person's word (dispatch://INFRA-3136/spec
-// R2). The relay asks when it writes the controller's row, and the publish asks again
+// (parkDecision), is told only while it is still the person's word.
+// The relay asks when it writes the controller's row, and the publish asks again
 // (controllerNotice), of the decision the row carries: the version, Dispatch's mark of the review
 // and the document reviewed, which the relay copied from the request's own notice. The row's
 // first attempt finds no session holding the controller's role, and waits; the person's approval
@@ -385,7 +385,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 
 // A person's changes request the outbox still holds when a clear of its generation runs is
 // finished by that clear, unpublished, once the person's approval followed it
-// (dispatch://INFRA-3136/spec R2): the clear deletes the issue's gates, the only record of that
+// the clear deletes the issue's gates, the only record of that
 // approval, so the request's next attempt, asked of no gate, would read as the person's word
 // again. The request waits for its tree's architect, whose role no session holds, or, relayed
 // because that architect's claim failed, for the controller, whose role no session holds; the
@@ -578,7 +578,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 // A person's changes request on a tree nobody in it hears is both kept for the root's next start
 // or catch-up and relayed to the controller (record.RelayParkedDecision), and wherever the two are
 // asked whether the request is still the person's word they answer alike
-// (dispatch://INFRA-3136/spec R2): the kept row holds the document reviewed, as the relay does
+// the kept row holds the document reviewed, as the relay does
 // (record.ParkedDecision.Artifact, record.Notice.Artifact), so the approval of a document the
 // step's gate has moved to answers no review of the one it left, for either. The request is on
 // artifact-1 at version 3, and the architect's claim failed, so the outbox relays it and the relay

@@ -316,7 +316,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// controllerReach): the accounts it read the review App installed on, less any whose
 	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
 	// They are not the owners of the repositories the state lists (api.RepositoriesView.Live):
-	// the repositories the live records name bound no token's reach (INFRA-2543), so those name
+	// the repositories the live records name bound no token's reach, so those name
 	// too few owners where the review App is installed on an account no live record names a
 	// repository of, and no owner at all where no record is live while the controller's gh still
 	// holds its directories (daemon.RepositoriesClause). It is the sentence
@@ -511,7 +511,7 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // The block decides nothing of the controller's addressing, which names the owners of the gh
 // bundle the daemon answers after the mint (controllerStartGitHubCredential): the review App's
 // installation, and not the repositories the live records name, bounds what the controller's gh
-// reaches (INFRA-2543).
+// reaches.
 //
 // An empty `live`, or one whose every repository a role App is missing from, is never a refusal:
 // this route cannot tell a daemon with no workflow (which always serves that shape) from a

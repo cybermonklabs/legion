@@ -131,8 +131,8 @@ type ReleaseWokenRow func(role claim.Role, generation uint64, wake DroppedWake) 
 // cancelled — a release that suspended no role resumes none, so an empty answer there is the
 // whole story rather than a release whose claims another path took over.
 //
-// A cancel made while the project is paused queues no resume (decision 12 of
-// dispatch://INFRA-3759): the pause holds every role of the project, and a resume would be a
+// A cancel made while the project is paused queues no resume
+// the pause holds every role of the project, and a resume would be a
 // start the pause holds anyway. It records each role it would have resumed as stopped by that
 // pause instead (stopReleasedForPause), with the pod held and the backstop the stop transaction
 // arms, and answers the pause and those roles (ReleaseCancelled.Pause, Stopped). paused is what
@@ -382,7 +382,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 }
 
 // ReleaseCancelPause is what a cancel made while the project is paused needs beside the store
-// (decision 12 of dispatch://INFRA-3759): the moment the stops it records, the pod's hold and a
+// the moment the stops it records, the pod's hold and a
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
 // issue's open phase's worker arms (the idle release's backstop_minutes; zero arms none, as
 // where the deployment releases no pod), which role works an issue's open phase
@@ -402,7 +402,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // serves from the whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the
 // cancel reads no run of its own and asks it whatever run the claim was left serving: a fresh
 // claim whose first task of the issue's run is not yet delivered serves that task's run and owes
-// its phase. A worker that owes its phase nothing gets no backstop (dispatch://INFRA-2746 R1),
+// its phase. A worker that owes its phase nothing gets no backstop,
 // since a backstop would wake it to do nothing, but for the two kinds of claim that rule keeps,
 // each holding a task of the issue's run and phase that no turn has confirmed, which waits for
 // the claim to come back: internal/daemon's getsBackstop is their one statement.
@@ -466,8 +466,8 @@ type ReleaseCancelled struct {
 
 // stopReleasedForPause records, for a cancel made while held is open, each role the release had
 // stopped as stopped by that pause, through RecordPauseStopTx, the writer the stop transaction
-// records a role the pause stops by (internal/daemon's projectPause.stopTx, decision 6 of
-// dispatch://INFRA-3759): its stop, owing a launch where a wake taken since the release already
+// records a role the pause stops by
+// (internal/daemon's projectPause.stopTx): its stop, owing a launch where a wake taken since the release already
 // owes it one (openPodResume); on the first record of its stop, the pod's hold, whatever the
 // pod's other roles do, as the stop transaction holds it while its pause stands: an update round
 // past its bound or an idle rule would otherwise take a pod that holds the stopped roles'
@@ -516,7 +516,7 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 // waited for, so the records would count a pod's return for a release that did not take that
 // pod. The cancel keeps the wake as the launch that the pause owes the role, so its resume now
 // names the pause and release 0, as every held wake's resume does
-// (pod_resumes_held_wake_pairs_with_no_release, decision 15 of dispatch://INFRA-3759). Its kind,
+// (pod_resumes_held_wake_pairs_with_no_release). Its kind,
 // its times and its seen release stay. These are the resumes that dropWakesUnderRelease deletes
 // while the project runs. roles are the names of the claims of the mark's set that are still
 // suspended as `released` (stillReleasedRoles). The cancel reads those names once and gives the
@@ -711,7 +711,7 @@ func releasedRoleNames(roles []releasedRole) []string {
 // count a pod return for a release that did not take that pod. With no first turn it would also be
 // warned and recorded stuck, and it would refuse the role's next wake until a later release closed
 // it. The wake's own start stays: it is the start of the path that took the claim over. It
-// finishes without acting under a close or a linger (decision 10 of dispatch://INFRA-3759), and it
+// finishes without acting under a close or a linger, and it
 // waits for an operator's resume under an operator's suspension. The cancel has already told that
 // start in the words of a release that did not finish (retellWakesOf), which read this resume as
 // the wake taken under the mark before this delete.

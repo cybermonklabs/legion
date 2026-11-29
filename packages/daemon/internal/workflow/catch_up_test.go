@@ -170,7 +170,7 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	}
 }
 
-// INFRA-3136 R2 at the moment a catch-up is composed: a decision kept for a running tree is named
+// One change at the moment a catch-up is composed: a decision kept for a running tree is named
 // only while it is still the person's word (classify.ReviewSuperseded), asked of the gate as it
 // stands. Nothing clears this tree's gate, so the catch-up itself is what asks. A changes request
 // the person's approval came after is dropped, and its row deleted. A changes request made after

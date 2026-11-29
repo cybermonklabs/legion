@@ -17,11 +17,11 @@ import (
 )
 
 // A head GitHub has answered for reaches its base's reads, and they read it until GitHub's answer is
-// recorded (dispatch://INFRA-4374 R4), though one step fails once after that answer: the record's
+// recorded, though one step fails once after that answer: the record's
 // read of the pull request, as a transient error of the database fails it; the mint of the
 // implement token for the base's query, as a mint GitHub does not answer in time fails it; GitHub's
 // REST read, which answers 403 once the implement App's REST budget is spent, the failure this
-// batch exists for (dispatch://INFRA-3663); or the record's write of GitHub's answer. Each row arms
+// batch exists for; or the record's write of GitHub's answer. Each row arms
 // its failure at one of GitHub's answers (after), and the next step of that kind fails:
 //
 //   - After a climb's last `unknown`, and after a second read whose attempts all read `unknown`,

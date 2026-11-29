@@ -12,7 +12,7 @@ import (
 )
 
 // turnBound is the bound these tests end a controller turn past (controller_turn_bound_minutes'
-// default, dispatch://INFRA-2045 R2).
+// default).
 const turnBound = 90 * time.Minute
 
 // inATurn is the controller handed its start message and in the turn that message began, a second
@@ -62,7 +62,7 @@ func displacedTurn(h *harness) {
 	}
 }
 
-// The machine's half of dispatch://INFRA-2045 R2, on the harness's moved clock: a controller turn
+// The machine's half, on the harness's moved clock: a controller turn
 // open longer than its bound is ended when the keeper says so (TurnPastBound), whether or not steps
 // still arrive in it, and the end counts under R1; the machine re-reads the turn first, and leaves
 // alone a turn inside the bound, a turn that ended, and a turn begun since the keeper's read.

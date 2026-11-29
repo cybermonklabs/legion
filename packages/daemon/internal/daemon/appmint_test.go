@@ -376,8 +376,8 @@ func linesBeforeServing(logged, msg string) []string {
 // (prepareAtStart), which this source refuses as it refuses every other. GitHub is asked for no
 // installation token at all, since every lease the daemon asks goes to this source.
 //
-// The control is a mint per owner put back into the key proof (INFRA-4401 P4; dispatch://INFRA-4401
-// check a-go, item 8): proveAppKeys asking the token source for each role's token on acme. That
+// The control is a mint per owner put back into the key proof
+// proveAppKeys asking the token source for each role's token on acme. That
 // mint is refused and the boot stops.
 func TestTheBootProvesEachAppKeyWithItsInstallations(t *testing.T) {
 	t.Parallel()
@@ -522,7 +522,7 @@ func (k *keyProofHolds) InstalledOwners(ctx context.Context, role appauth.AppRol
 // asked for; an attempt of the logins read may still outlast its bound on a loaded box, pending
 // or transient, which is the boot doing its job, so no line of the logins read is counted.
 // Control: with InstalledOwners answering its caller's bare ctx.Err() in token mode too, as it did
-// before INFRA-4401's review 5996655281, each attempt the bound ends is transient, and the boot
+// before the review 5996655281, each attempt the bound ends is transient, and the boot
 // refuses once the three are spent, naming the key proof's context deadline exceeded.
 func TestABootWaitsForATokenCommandThatOutlastsEveryAttemptOfTheKeyProof(t *testing.T) {
 	t.Parallel()

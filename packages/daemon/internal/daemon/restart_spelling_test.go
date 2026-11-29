@@ -105,7 +105,7 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 // from one read of GitHub, before GitHub intake subscribes, so it is heard in GitHub's spelling; a
 // repository GitHub cannot read leaves the record as it is, the log naming the issue, and the
 // boot goes on hearing nothing for it, rather than subscribing in a spelling its events are not
-// published under (INFRA-4401 D11).
+// published under.
 func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

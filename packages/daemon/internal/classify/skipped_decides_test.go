@@ -30,7 +30,7 @@ func withoutConclusions(runs []record.AttemptRun) []record.AttemptRun {
 }
 
 // A run GitHub concluded skipped decides everything a run that succeeded decides
-// (dispatch://INFRA-4135 R2): every reader that decides from a run's conclusion takes one row, and
+// every reader that decides from a run's conclusion takes one row, and
 // each row is decided once with its run succeeded and once with it skipped, and must come to the
 // same answer. The fence keeps each name's newest run whole whichever of the two it concluded, a
 // skipped run makes its name neither failing nor cancelled, it is a run on the head it was reported

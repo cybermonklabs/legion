@@ -1,6 +1,6 @@
 package tmux
 
-// A claim can record the session its agent registered and no file of it (dispatch://INFRA-4108).
+// A claim can record the session its agent registered and no file of it.
 // Under tmux its launch resumes the session by its id, from the file the daemon's own host finds
 // for it in the pane's sessions directory; a fresh agent names no session, and no pane resolves an
 // id on its own.
@@ -24,7 +24,7 @@ import (
 // pod's working directory.
 const (
 	resumeSessionID = "01a1f5de-4835-7667-b005-e99e3e17edd3"
-	resumeFolder    = "--legion-workspaces-cybermonklabs-legion-infra-4108--"
+	resumeFolder    = "--legion-workspaces-cybermonklabs-legion-alpha-4108--"
 )
 
 // homed is a fake server runtime whose panes' HOME is under its state directory, so the pane's Oh

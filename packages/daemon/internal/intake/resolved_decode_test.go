@@ -40,8 +40,8 @@ import (
 // 00000000-0000-7000-8000-000000000001 and 00000000-0000-7000-8000-000000000002; every other value
 // is as the filter left it, and the file was then formatted with `bunx biome format --write`.
 //
-// The other files there were captured on 2026-11-27 from a Dispatch stack of
-// dispatch://INFRA-5793, which sends `resolved_priority` and `priority_from` beside `priority` on
+// The other files there were captured on 2026-11-27 from a Dispatch stack
+// which sends `resolved_priority` and `priority_from` beside `priority` on
 // the issue of every issue event: packages/dispatch's `bun e2e/harness-up.ts`, read with the
 // command above, DISPATCH_URL being its server and DISPATCH_TOKEN_FILE holding its shared token.
 // resolved-<v>.json is the log of ACME-12, the issue whose listing row, detail read and status

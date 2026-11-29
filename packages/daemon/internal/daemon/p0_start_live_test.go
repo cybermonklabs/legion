@@ -1,5 +1,5 @@
-// The booted-daemon proof of the P0 start and of the P0 bound set live: check c-bound-boot of
-// dispatch://INFRA-5636, and booted evidence for its C1, C2 and C4. A P0 issue starts at once while
+// The booted-daemon proof of the P0 start and of the P0 bound set live: check c-bound-boot
+// and booted evidence for its C1, C2 and C4. A P0 issue starts at once while
 // the regular cap is full, the bound legion.yaml gives decides the first admission pass, and a bound
 // the operator or the controller sets to a number, sets to none or clears decides the next pass,
 // with no restart.

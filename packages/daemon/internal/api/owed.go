@@ -46,7 +46,7 @@ type OwedResponse struct {
 // claimOwed is a live role's session asking, at the end of its turn, what its claim owes now. It
 // is what the end-of-turn reminder renders in both harnesses, so the session keeps no model of
 // the issue's phase: a process restarted or replaced asks again and reads the same answer, which
-// a reminder state held in the process cannot give (dispatch://INFRA-2746).
+// a reminder state held in the process cannot give.
 //
 // It authenticates as claims/activity does — a blank field by its name with 400, a claim this
 // daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
@@ -60,7 +60,7 @@ type OwedResponse struct {
 // reminder written into its session reaches nobody who can act on it. A failed claim holds no
 // secret any more (supervise.NormalizeClaim drops the capability of every state that holds none),
 // so its session cannot prove it holds the claim, and a refusal would read to the reminder as a
-// read that failed. A failed read reminds no one (dispatch://INFRA-2746 R7), but it is no answer:
+// read that failed. A failed read reminds no one, but it is no answer:
 // the reminder reads it as a daemon that could not say what the claim owes (UNREAD_CHECK in
 // packages/pi-shared/src/phase-reminder.ts), where this daemon can. So a claim this daemon holds
 // failed, asked from the session it records, is answered that nothing is owed without the secret:
@@ -68,15 +68,15 @@ type OwedResponse struct {
 // GET /legion/v1/state already serves. That is the answer that ends the reminding of a session
 // whose provider refuses its turns with a status that cannot clear: the daemon fails the claim on
 // the first such turn, a reminder's own included, which it judges from the turn-outcome report
-// (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the one delayed reminder
+// (`POST /legion/v1/claims/turn-outcome`), and the one delayed reminder
 // each refused turn arms asks this route before it goes. A run of refusals that can clear fails
 // no claim, so its reminders keep their pace.
 //
 // A daemon that reads no issue record, or does not know which role works a phase
 // (Options.Pool, Options.RoleFor), answers 500 rather than "nothing owed": the answer says only
 // what the record says, and an empty answer would give a guess as the record's word. The reminder
-// reads the 500 as a read that failed, which reminds no one and arms no reminder
-// (dispatch://INFRA-2746 R7). A phase worker that owes its phase and goes quiet is sent its task
+// reads the 500 as a read that failed, which reminds no one and arms no reminder.
+// A phase worker that owes its phase and goes quiet is sent its task
 // again by the daemon's silence sweep (tellSilentPhaseWorkers in internal/daemon/silence.go), not
 // by a reminder.
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +159,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // role that works each phase (phase.RoleFor), and owner the architect that owns c
 // (owningArchitect), which every answer about a recorded issue names, owed or not.
 //
-// The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
+// The answer reads the record one way. Every claim it tells it owes a
 // completion would have that completion taken by the completion route (answerCompletion), the
 // work done, at the head the pull request stands at: it is never refused as of no run
 // (HANDOFF_NO_RUN), of a run the issue has left (HANDOFF_STALE_GENERATION), of an entry the phase

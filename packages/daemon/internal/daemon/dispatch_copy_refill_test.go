@@ -18,7 +18,7 @@ const copyRefillLine = "workflow: the first boot on this release refilled the co
 
 // The first boot of a project on this release empties that project's rows of the copy of
 // Dispatch's issues and fills them from its listing, in the boot's own transaction, and records
-// that it did; a later boot refills nothing (dispatch://INFRA-3320/spec R16).
+// that it did; a later boot refills nothing.
 //
 // The database is the one the release before leaves, seeded as that release's daemon left the
 // copy: <P>-1 under <P>-OLD at 5, a parent 20261103183833_issue_slots took from the daemon's

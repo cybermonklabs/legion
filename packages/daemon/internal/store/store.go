@@ -49,7 +49,7 @@ const sessionResetBound = 5 * time.Second
 // transaction with no statement running, and idleBound the value this pool's connections carry
 // (Open). It is set once, on the pool, because the invariant is the pool's and not any one call
 // site's: no transaction of this daemon idles on purpose, so one setting enforces it and no
-// caller can forget it. The measured failure it answers is INFRA-3169, where all 32 connections
+// caller can forget it. The measured failure it answers is a change, where all 32 connections
 // of the production pool sat `idle in transaction` and every claim write and state read timed
 // out behind them.
 //
@@ -178,7 +178,7 @@ const DSNSetting = "postgres_dsn (or LEGION_POSTGRES_DSN)"
 
 // OpenRetryable reports whether err, an error Open returned, is one the next attempt to open the
 // store can clear: the database gave no answer, or it answered with a code that tells the client
-// to try again later (dispatch://INFRA-2597/spec R3). It reads the error's types from a closed
+// to try again later. It reads the error's types from a closed
 // list, in this order, and never its text:
 //
 //   - A *pgconn.PgError anywhere in the chain — inside the *pgconn.ConnectError pgx wraps a refused

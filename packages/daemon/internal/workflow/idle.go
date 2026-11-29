@@ -149,7 +149,7 @@ const (
 	// not passed and the pod is not this rule's to take yet.
 	IdleHoldUnownedNotIdle
 
-	// The three holds below are a project's pause's (decision 12 of dispatch://INFRA-3759).
+	// The three holds below are a project's pause's.
 	// IdleHoldPaused is both rules' (IdleRelease, UnownedPodRelease), and the daemon records it
 	// too for a release a pause cancelled at its workspace check (releaseHold in internal/daemon);
 	// IdleHoldPauseHeld is the idle rule's; and IdleHoldUnownedPauseHeld is the second rule's,
@@ -294,8 +294,7 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //
 //   - the daemon's project is not paused (IdleHoldPaused), and no pause holds the pod
 //     (IdleHoldPauseHeld). A pause keeps every pod of its project and starts no release, and a
-//     pod it held stays after the resume until a role of it is ready again (decision 12 of
-//     dispatch://INFRA-3759);
+//     pod it held stays after the resume until a role of it is ready again;
 //
 //   - the pod is not a root's that waits on an answer a person has not given. A root whose answer
 //     has come waits only for the pass that resumes it on its slot and qualifies, and the children of a root that waits on a
@@ -760,8 +759,8 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     pods.DeclineUnreadRetry;
 //
 //   - the daemon's project is not paused (pods.IdleView.Paused). The release's own transaction
-//     marks no release while the project is paused (store.Store.ReleaseIdleIssue, decision 12 of
-//     dispatch://INFRA-3759), so a pod this rule would otherwise release is kept, and the hold
+//     marks no release while the project is paused
+//     (store.Store.ReleaseIdleIssue), so a pod this rule would otherwise release is kept, and the hold
 //     says what kept it (IdleHoldPaused).
 //
 // The quiet conjunct comes before the last three, where the idle rule's comes last but for its

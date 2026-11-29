@@ -1,7 +1,7 @@
 package supervise
 
 // A worker the environment kills is restarted in its own session and told why, and the deaths that
-// restart it are counted against the work they interrupted: dispatch://INFRA-714 R6. A root
+// restart it are counted against the work they interrupted: a change R6. A root
 // architect died six times in 54 minutes, was never told why, and its claim kept nothing a reader
 // could have asked.
 
@@ -106,7 +106,7 @@ func TestADeathWithNoTurnOpenAndNothingPendingIsNotCounted(t *testing.T) {
 // the turns they find. Nothing else records the end of a turn whose agent died — only the agent's
 // own turn end does — so without this an interrupted turn stayed open for ever and the parked
 // relaunched agent, idle with nothing pending, had every later death charged against it until the
-// claim failed (dispatch://INFRA-714 finding 6).
+// claim failed.
 func TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateIdle)
@@ -166,8 +166,8 @@ func TestAFailedStartIsKeptBesideTheLastDeathsCause(t *testing.T) {
 
 // A failed start's cause goes with the launch failures it names once the agent comes up: the
 // claim then holds no start failure, so a reader who finds the claim launching again later is not
-// shown a refusal from before the agent last ran as the reason it is not running now
-// (dispatch://INFRA-5463). The death's cause stays, since the record of that death names it.
+// shown a refusal from before the agent last ran as the reason it is not running now.
+// The death's cause stays, since the record of that death names it.
 func TestAFailedStartsCauseGoesWhenTheAgentComesUp(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)

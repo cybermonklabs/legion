@@ -1,7 +1,7 @@
 package daemon
 
-// A round over a pod its claims no longer record, as dispatch://INFRA-1583's implementer claim held
-// one from 2026-11-12 (dispatch://INFRA-3276, R5). Round `pod:0a389176…` was ended by its own
+// A round over a pod its claims no longer record, as the implementer claim held
+// one from 2026-11-12. Round `pod:0a389176…` was ended by its own
 // replacement, which posted the end to every member's machine. Four machines took it; the
 // implementer's was in a relaunch, the daemon stopped before it took the post, and the post went
 // with the daemon, since it lives in memory alone. The boot restored the round from the store,
@@ -10,14 +10,14 @@ package daemon
 // next task, and it held the one open-round slot `pod_update_max_open_rounds` gave the project,
 // for 13 hours, until a person cleared it by hand.
 //
-// The other fault of this file is the same end made again at every sweep (dispatch://INFRA-4109
-// R6). On OSS Verify's daemon on 2026-11-18, OSSV-522's round replaced its pod at 07:13:36Z. The
+// The other fault of this file is the same end made again at every sweep.
+// On OSS Verify's daemon on 2026-11-18, the round replaced its pod at 07:13:36Z. The
 // implementer's machine was in a relaunch, and it takes the events posted to it only once that
 // relaunch is done, so its claim kept the round. Every sweep from 07:14:31Z to 07:24:31Z decided
 // the round again and posted the end again, 11 times, and the implementer took the 11 ends at
 // once at 07:25:09Z.
 //
-// The first test uses nothing INFRA-3276's change adds: laid over the commit before that change,
+// The first test uses nothing the change adds: laid over the commit before that change,
 // it fails there, because the round stays open after the sweep and the issue waiting for the slot
 // stays held. The tests of R6 fail over the commit before R6's change: there each sweep decides
 // the ended round again, posts its end again, writes on the issue again, and counts a slot for it.
@@ -120,7 +120,7 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	}
 }
 
-// OSSV-522's round, as the rig holds it (dispatch://INFRA-4109 R6). Every member of the round has
+// The round, as the rig holds it. Every member of the round has
 // answered, and the round replaces its pod. The pod's processes end with it, and the tester's
 // machine is relaunching its process when the sweep posts the end, so that end waits behind the
 // relaunch and the tester's claim keeps the round. The implementer's claim still records the pod
@@ -203,7 +203,7 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	}
 }
 
-// The same round with a member that had not answered (dispatch://INFRA-4109 R6). The pod goes
+// The same round with a member that had not answered. The pod goes
 // for a failure of its own before the implementer answers, so what the implementer had not pushed
 // went with the disk, and the implementer's machine is relaunching its process. The first sweep
 // that reads the pod gone writes one message on the issue and ends the round
@@ -247,9 +247,8 @@ func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
 
 // A restart forgets the rounds the sweep has ended (podUpdateEnded). The post that carries an end
 // lives in the daemon's memory, so a daemon that stops before a machine takes the post loses it,
-// and the store keeps the round on that claim for the next boot to restore (dispatch://INFRA-3276
-// R5). The daemon that boots ends the round once more, and then not again
-// (dispatch://INFRA-4109 R6).
+// and the store keeps the round on that claim for the next boot to restore.
+// The daemon that boots ends the round once more, and then not again.
 //
 // Here the round's pod goes with every member answered, and the first daemon ends the round once.
 // The daemon stops while the tester's machine is relaunching, before that machine takes the end.

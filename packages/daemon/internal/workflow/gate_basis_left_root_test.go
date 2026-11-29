@@ -16,7 +16,7 @@ import (
 )
 
 // A root that leaves the workflow takes its step's wait on the ancestor's request with it
-// (dispatch://INFRA-3320, R3 and R8): the ancestor's architect hears that the root left, and
+// the ancestor's architect hears that the root left, and
 // nothing of the root after that. Moved to the backlog or closed, the root keeps its step closed
 // with no basis when the person then approves the ancestor's version, whether that approval comes
 // as its live event, followed by a pending-basis seed's read of it, or as that read alone, as the
@@ -90,7 +90,7 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 // A step still waiting on an ancestor's request on a root out of the workflow, as a release that
 // does not end such waits at a root's leave leaves it (a rollback, then this release again), ends
 // with nobody told when the pending-basis seed that request's close queues reads it closed with no
-// approval, as the person's approval opens nothing there (dispatch://INFRA-3320, R3 and R8): the
+// approval, as the person's approval opens nothing there: the
 // root's tree runs nothing, so neither architect has a step to hear of. The root is moved to the
 // backlog in the store, with no leave of this release, and the ancestor's close withdraws the
 // request: the step stays closed, registered on the root's own document with no basis and resting
@@ -128,7 +128,7 @@ func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestClo
 }
 
 // A registration that carries a basis on a root that has left the workflow takes no basis
-// (dispatch://INFRA-3320, R3 and R8): the root's architect can still be in the turn the leave
+// the root's architect can still be in the turn the leave
 // suspends, and its register_gate on an ancestor's approval, pending or standing, then lands after
 // the leave. The step is written as a registration with no basis writes it: registered on the
 // root's own document, closed, with no basis and resting on nothing. Nobody is told anything of a

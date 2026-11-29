@@ -729,7 +729,7 @@ func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 }
 
 // The controller's launcher, the single-role form, in a microVM pod whose deployment names the
-// endpoint (INFRA-4567), serves it as an issue pod's launcher does: it listens before the role's
+// endpoint, serves it as an issue pod's launcher does: it listens before the role's
 // first connection, and so before its first generation, names the address it bound in its own
 // environment, exchanges what the token file holds for a token of the pool it was named, and
 // tells each generation that address in both variables, over whatever the daemon's start command

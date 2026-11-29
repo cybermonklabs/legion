@@ -21,10 +21,10 @@ import (
 // completion or leaves owing its phase.
 const idleRigOwesNothing = "owes-nothing"
 
-// dispatch://INFRA-2746 R1, through the daemon a deployment runs (check
+// Through the daemon a deployment runs (check
 // c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its daemon row): the release of a pod whose
 // open phase's role has its completion recorded, while the issue stays in that phase, arms no
-// backstop for that role, since that role owes nothing a wake could bring back. OSSV-732's
+// backstop for that role, since that role owes nothing a wake could bring back. The
 // reviewer is the shape: its completion stood while its issue stayed in reviewing, waiting on a
 // code-owner review. The control, the same release with no completion recorded, arms the open
 // phase's backstop as it always has.
@@ -62,7 +62,7 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopForItsRole(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-2746 R1's last sentence, through the daemon a deployment runs: a claim that
+// a change R1's last sentence, through the daemon a deployment runs: a claim that
 // owes nothing holds no reminder wake, so no reminder holds its pod. The idle release reads what
 // the record holds of each claim's role through the reader the daemon hands the store when it
 // attaches the release (attachIdleRelease, store.ReadIdleRecordsWith, record.FillIdleClaims), and
@@ -254,7 +254,7 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 	return got, read
 }
 
-// The other half of dispatch://INFRA-2746 R1 at the release of a pod (check
+// The other half at the release of a pod (check
 // c-idle-keeps-nothing-for-a-claim-that-owes-nothing): a released claim that owes nothing and
 // holds no task that no turn has confirmed gets no backstop, and its later work still brings
 // its pod back, as a daemon task once it is sent. The implementer's completion is recorded and

@@ -635,7 +635,7 @@ func TestAPathOpenVolumeDirRefusesIsQuotedInItsError(t *testing.T) {
 // the container's own mount namespace: a role that renames a child of the root and leaves a
 // symbolic link in its place after the walk has listed it used to aim every target under that
 // child at a tree of its own, whose bytes then went to the issue's architect in the trim
-// report's sizes (INFRA-2009, review 6, the same shape as the sweep's).
+// report's sizes (the same shape as the sweep's).
 //
 // The link shape this case leaves is the one that tells the open the walk makes now from the one
 // it replaced: `scratch -> zz/sh` beside `zz -> /bait`, a relative link that stays lexically

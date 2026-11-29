@@ -3,7 +3,7 @@ package sandbox
 // What the pod's own reason for its end becomes on the observation the supervisor reads
 // (runtime.Observation.PodEnd): an eviction for ephemeral storage is written on the pod and
 // nowhere else, so it is read on both branches of Runtime.ended — the one where the resolved
-// container has a terminated state and the one where it has none (INFRA-2009).
+// container has a terminated state and the one where it has none.
 
 import (
 	"fmt"

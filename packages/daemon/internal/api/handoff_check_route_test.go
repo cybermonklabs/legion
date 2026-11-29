@@ -231,8 +231,8 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 // (MISSING_FIELD), an answer that names a field rather than the cause. The route names the cause
 // instead and says what the agent does next. A late implementer or merger turn after the close
 // lands here, and so does a look's report that left out checkOpenedAt. Nothing is recorded either
-// way, so the answer is the whole of it, and it names whose report the issue takes (INFRA-5602's
-// s4): the check's role, which reports on a look, and the agent of the retro after the close,
+// way, so the answer is the whole of it, and it names whose report the issue takes
+// the check's role, which reports on a look, and the agent of the retro after the close,
 // which reports that retro, so a report of either from any other session says who has one to make.
 // A retro's report from a claim that is not the retro's agent, and a look's report that left out
 // checkOpenedAt where only that retro is open, name that agent rather than saying no role has
@@ -305,7 +305,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		})
 	}
 
-	// INFRA-5602's s20, driven through the workflow's own close: the agent the close keeps for the
+	// Driven through the workflow's own close: the agent the close keeps for the
 	// retro is mid-turn in another phase, and that turn's completion is of a phase the done issue no
 	// longer runs. It is refused with nothing recorded, naming the retro, whose task the outbox
 	// queued behind the running turn; once that turn ends, the retro's own turn reports it.
@@ -360,7 +360,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 }
 
 // closedBehindAnImplementingTurn drives a root's run as far as its close while the implementer's
-// turn of implementing runs (INFRA-5602's s20). LEGION-208's owner gives its plan, `implementer
+// turn of implementing runs. LEGION-208's owner gives its plan, `implementer
 // reviewer`, and its first step starts as the admission pass starts it, which starts the run; the
 // implementer takes its implementing task, and a person sets the issue done while that turn runs.
 // The run had no retro, so the close keeps the implementer, the agent of the retro on main, for

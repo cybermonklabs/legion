@@ -75,8 +75,8 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // one that raises the relaunch again, is what changes it.
 //
 // The credit of the refresh gate a machine may hold goes back at the end of the decision this
-// refusal belongs to, which is where every credit of this lane goes back (endRefreshLane,
-// dispatch://INFRA-2712 R1), unless a launch of the lane is still owed there (laneLaunchOwed).
+// refusal belongs to, which is where every credit of this lane goes back
+// (endRefreshLane), unless a launch of the lane is still owed there (laneLaunchOwed).
 // This is the refusal of every launch there is, wherever it came from — the launch path's own
 // pre-check, the recheck the wake's turn makes and the relaunch a failure raises (launchAfter,
 // runWake, relaunchAfterFailure) — and a refused launch raises no wake. So a refused launch of
@@ -94,7 +94,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // Why the retry such a refusal may arm carries the intent, and what holding the credit through
 // it costs the gate, is where retryHolding and the gate state it (retryHolding, RefreshGate): the
 // launch that retry makes then waits under the lane that raised it rather than under the launch
-// kind every other launch takes (reserveWake, dispatch://INFRA-2712 R4). A retry armed here with
+// kind every other launch takes (reserveWake). A retry armed here with
 // the bare relaunch would park under `launch`, where the reader this kind exists for counts no
 // refresh of a claim the lane is still working through, and where the machine holds no credit for
 // it, so a relaunch of the lane would wait in the pacing outside the gate's bound

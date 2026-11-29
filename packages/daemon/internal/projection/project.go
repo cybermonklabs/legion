@@ -515,7 +515,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// (atWorkInSlotlessPhase).
 	//
 	// The running roots are the term that says an issue in accepting, retro or merging is at work: it holds no
-	// slot since dispatch://INFRA-2560, so no list of the three places it and the answer turns
+	// slot, so no list of the three places it and the answer turns
 	// on whether its tree runs at all (whyStates, atWorkInSlotlessPhase). They are read from the
 	// records and the facts this pass already holds, so the reading costs no query, and they
 	// are read from the same facts as the live trees of the block (record.LiveRoots) — live is
@@ -527,7 +527,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// rather than leaving a reader to rebuild it from the fields beside it, which decide it in no
 	// case alone: a root a re-admission left waiting in the line runs nothing whatever its
 	// architect's claim reads, and a root a person answered runs while it waits there for its
-	// resume (dispatch://INFRA-3320, R4). Another project's root carries none, since this pass
+	// resume. Another project's root carries none, since this pass
 	// reads the lifecycles of this daemon's project alone.
 	for _, issue := range own {
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {

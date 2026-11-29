@@ -165,7 +165,7 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 }
 
 // A failed commit status moves no issue, in any phase, as a failed check run moves none
-// (dispatch://INFRA-714/spec R1): the settlement that names it is told to the three roles, which
+// the settlement that names it is told to the three roles, which
 // decide what it means, and nothing else happens - no phase moves, no notice reaches the
 // architect, no worker is started and no return is counted.
 func TestAFailedStatusMovesNoIssue(t *testing.T) {

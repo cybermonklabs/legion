@@ -169,7 +169,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // waitOnMachine). A hold protects a turn and a process, and this claim has neither — the launch
 // its wake holds has not been made — so the suspension has nothing to wait for, and the wait is
 // dear. A wave's queue is hundreds of claims let out at a few wakes a minute, so a claim far down
-// it waits tens of minutes, and for that long both halves of R2 of dispatch://INFRA-976/spec fail:
+// it waits tens of minutes, and for that long both halves of R2 fail:
 // the claim does not "still decide" the suspend, since an operator's drain, a park or a tree close
 // lands only at the wake's turn (wakeNow), and it loses it as well, since the hold lives in memory
 // alone (holdSuspension) and an operator's suspend writes no outbox row — a restart inside those
@@ -187,7 +187,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // A claim whose launch waits for its issue pod's start does not wait either (askPod, wake.park):
 // the launch has let its process go and parked on the machine with no process started, waiting
 // only for another role's session load, and a suspension, a release or a deletion of the pod
-// never waits (dispatch://INFRA-5297). It is decided where it arrives by the same branch, and the
+// never waits. It is decided where it arrives by the same branch, and the
 // suspension takes its start out of the pod's gate as a suspension at the end of its decision
 // (suspended, endPodPark), where the launch writes that it was cut short.
 //
@@ -203,11 +203,11 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // stopped (letProcessGoFor) and the claim suspended now, with the parked launch owed, as the
 // pause's gate stops a process it held a launch over (pauseStopDue). Held until a ready instead,
 // the stop would land only at the wake's turn, which over a wave is tens of minutes out, and a
-// restart inside them would forget it and leave the claim to the boot (decision 4 of
-// dispatch://INFRA-3759's plan: a parked wake with no process is stopped at once).
+// restart inside them would forget it and leave the claim to the boot (decision 4
+// a parked wake with no process is stopped at once).
 //
 // Each of them meets a launch, which a project pause's stop owes the role at the resume
-// (PauseStop.LaunchOwed, decision 6 of dispatch://INFRA-3759's plan): the start this suspension
+// (PauseStop.LaunchOwed): the start this suspension
 // cancelled, the wake parked over no process or over the process it would replace, and the launch
 // the hold waits on until ready (Machine.heldLaunch).
 //

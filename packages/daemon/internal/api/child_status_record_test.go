@@ -176,8 +176,8 @@ func TestTheEndChildRuleGolden(t *testing.T) {
 	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
 }
 
-// The restart of a running child is its owning architect's backlog, then rerun_child
-// (dispatch://INFRA-3178/spec R5). The root architect writes backlog on the child in Dispatch, and
+// The restart of a running child is its owning architect's backlog, then rerun_child.
+// The root architect writes backlog on the child in Dispatch, and
 // the daemon takes that write from its event as it takes a person's move: the child leaves the
 // workflow at the write's own sequence. rerun_child then starts the child's next run in the record
 // within its own request, as the todo move's event would, without waiting for that event: the
@@ -268,8 +268,8 @@ func TestControllerStatusOnAnotherProjectsIssueRecordsNothing(t *testing.T) {
 
 // close_root ends only a tree root. Its refusal of a child tells the architect how a child leaves
 // the workflow instead: by the status write of the architect that owns it, in Dispatch
-// (record.EndChildRule), and never by an operation the daemon no longer serves (dispatch://INFRA-3178
-// R6). Each check that refuses it says so: the route's check of the issue the request names
+// (record.EndChildRule), and never by an operation the daemon no longer serves.
+// Each check that refuses it says so: the route's check of the issue the request names
 // (rootArchitectOf), and the workflow's check of the record the close fact reads (workflow's
 // closeRoot). Each row holds only that much of the wording.
 func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {

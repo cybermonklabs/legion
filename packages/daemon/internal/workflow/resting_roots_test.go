@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The issues of k10 (dispatch://INFRA-3320, R8): P is LEGION-100 (basisAncestor), R is LEGION-208
+// The issues of k10: P is LEGION-100 (basisAncestor), R is LEGION-208
 // (gatedRoot), a root whose spec step rests on P's approval, S a root of its own that is a
 // Dispatch child of P and opened its step on a person's approval of its own document, C a child a
 // linger handed over from R's tree with R's step carried, M a member of P's own tree, U a Dispatch
@@ -40,7 +40,7 @@ func restingBasis() *record.GateBasis {
 // restingReturn is the sentence of the SIGNOFF_CHILD_OPEN refusal of P (LEGION-100) that says
 // where a parent in accepting goes once its open children are finished: into awaiting_children,
 // and back by itself to the start it held, a held acceptance as testing (workflow's
-// ReturnFromChildren; dispatch://INFRA-3320 R8 and R12).
+// ReturnFromChildren).
 const restingReturn = "Unless the pull request of LEGION-100 has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again. "
 
 // seedAcceptingAncestor records P as the root of a running tree of its own in accepting, on its
@@ -153,7 +153,7 @@ const restingMover = "Each is a tree of its own: its own architect, or a person,
 // to a handed-over child or not, and for its open Dispatch children, a root of its own among them,
 // in R8's order after the issues beneath it; and its architect hears when each resting root starts
 // to rest on it and when it closes or leaves the workflow, at its start when the daemon recorded it
-// in no live tree then, and in each catch-up (k10, dispatch://INFRA-3320 R8).
+// in no live tree then, and in each catch-up.
 func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 	t.Parallel()
 	t.Run("a resting root holds the sign-off until it is done, and the merge then closes the ancestor", func(t *testing.T) {

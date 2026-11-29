@@ -114,7 +114,7 @@ func (s *Postgres) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID
 // ForgetProcessed removes the processed-events row of one fact, so the same fact id applies again
 // when it is sent anew. ApplyFact uses it for a refused production check report — the report of
 // a look is one fact id, and a refusal of it must not stand as the answer to the implementer's
-// next report of that same look (dispatch://INFRA-714/spec R12) — and for a fact a handler left
+// next report of that same look — and for a fact a handler left
 // unspent (intake.Result.Unspent).
 func (s *Postgres) ForgetProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) error {
 	if _, err := tx.Exec(ctx, "delete from processed_events where source = $1 and event_id = $2", source, eventID); err != nil {
@@ -1353,8 +1353,8 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		}
 	}
 	// fix_attempts, blocked_attempts and head_counted are stopped columns: nothing counts a fix
-	// attempt since dispatch://INFRA-956 R4, and nothing reads them at all since a CI result
-	// stopped moving an issue (dispatch://INFRA-714/spec R1), so they are kept rather than
+	// attempt, and nothing reads them at all since a CI result
+	// stopped moving an issue, so they are kept rather than
 	// dropped so a rollback to the daemon before either still runs. Each is `not null` with no
 	// default (migration 0004), so a new row is given its zero here and no write ever touches it
 	// again; planned_red, required, required_workflows and required_workflows_head are stopped too
@@ -2075,7 +2075,7 @@ func ChangesRequest(payload OutboxPayload) (Notice, bool) {
 // names the ancestor's document (Notice.Ref) and carries the review's mark and the document
 // reviewed (Notice.Review, Notice.Artifact). Asked on the ancestor, it is asked of the ancestor's
 // own gate, so a person's approval of that document after the review answers it
-// (dispatch://INFRA-3136/spec R2); asked on the root, whose gates hold no step of another issue's
+// asked on the root, whose gates hold no step of another issue's
 // document, it stands (workflow.RefSuperseded). The daemon's test of the senders of a person's
 // decision reads this switch, as it reads SpecDecision's, so a kind added here is a kind it holds
 // every writer of to the one predicate.
@@ -3721,7 +3721,7 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // was a phase with no task and nothing saying so: no error and no row behind it, a claim owing
 // no task of the new work, so every completion its worker reported was refused, and no restart
 // cured it, since the record a restart rebuilds the claim from carries that same row. Only a
-// start under a row of its own did (dispatch://INFRA-2800).
+// start under a row of its own did.
 //
 // A row under a live lease is left where it is: its slot came, its lane has it, and the caller's
 // row is the next start, written beside it. A lapsed lease is no lane holding anything — the
@@ -3928,7 +3928,7 @@ const outboxLaneFree = `not (outbox.kind = any($5::text[]) and exists (select 1 
 			where running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1))`
 
 // outboxPauseFree is the rule that a row a project's pause holds (pauseHolds) waits while an open
-// pause names its project (decision 9 of dispatch://INFRA-3759). A row's project is the Dispatch
+// pause names its project. A row's project is the Dispatch
 // key its issue column starts with, as DueRows scopes it, and project_pauses keys a pause by that
 // same key, so a row of another project on the same database is never held. The rule is built
 // once from pauseHolds with each kind and op written in as an SQL literal, so the one list is what
@@ -4248,7 +4248,7 @@ var heldRowsSQL = `select ` + outboxColumns + `, (select min(running.id) from ou
 
 // PauseHeldRows is every row of project's issues that the project's open pause holds at now
 // (outboxPauseFree negated) and that is due and under no live lease, by next_at then id: what the
-// state lists under the pause (decision 25 of dispatch://INFRA-3759). It is the lanes' own rule
+// state lists under the pause. It is the lanes' own rule
 // read back, so what it lists is exactly what the lanes hold for the pause, and it lists nothing
 // while no pause is open. A row not yet due waits on its own time and is listed once it comes
 // due; a row a lane leased before the pause runs to its end and is not listed. project is the

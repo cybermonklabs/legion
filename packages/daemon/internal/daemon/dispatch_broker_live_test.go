@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The rig of dispatch://INFRA-4425's checks K2, K3 and K4, and of dispatch://INFRA-4799's C2:
+// The rig of the checks K2, K3 and K4, and:
 // every Dispatch client a Legion deployment runs, writing with a credential the secrets broker
 // issued, and a tool's reads through `dispatch proxy`, against a real broker, a real Dispatch and
 // the real clients. scripts/e2e/dispatch-broker.sh runs it.
@@ -1320,7 +1320,7 @@ func decodedFact(fact intake.Fact, err error) string {
 
 // TestTheDaemonWritesAsItselfOnlyInItsProject is K2. "Only in its project" is the name of #4392's
 // check, whose rule held a token that names a project to the writes of that project; it is no
-// longer the rule (dispatch://INFRA-4799's R8), and the name stays because C3's run names it.
+// longer the rule, and the name stays because C3's run names it.
 // Under dispatch_token_broker the daemon's own client, with the identity of P's daemon account,
 // posts an issue message (PostMessage, its one conversation write) on an issue of P and on an issue
 // of Q; on that issue of Q it also sets a status and writes a step record, its rating, a plan and
@@ -1888,14 +1888,14 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // conversation file, a picture uploaded to /agents/<session>/artifacts through the client's
 // agentArtifact (the call `dispatch message --in-reply-to` makes for a picture); three writes of
 // the dispatch command on objects of Q, which a token that names one project makes as a
-// credential that names none does (dispatch://INFRA-4799's R8): a comment on Q's issue, a
+// credential that names none does: a comment on Q's issue, a
 // blocked_by link from P's issue to Q's, and a new title of Q's issue; and with the daemon's token
 // for P, one call of each method of internal/dispatch's client. The result is a table: the write,
 // the route, the status. A row of it that is not 2xx fails the test, and is a defect to report.
 //
 // Control: the same scripts with a token of OtherProjectAccount (project Q), whose entry fixes the
 // session other-project-worker. A token that names one project writes another project's objects
-// (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
+// so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating and its
 // plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
 // other-project-worker is no daemon's session. The table names each request that names no issue,
@@ -1919,7 +1919,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	withP = append(withP, r.pluginScript(clients, role, "P", refs, role.session)...)
 	daemon := &daemonRefs{handoff: refs.handoff, edited: refs.documents["plugin"], ask: refs.asks["plugin"]}
 	withP = append(withP, r.daemonScript(daemonClient, "P", daemon, since)...)
-	// INFRA-4799's R8: the role's token of P writes objects of Q, as a credential that names no
+	// The role's token of P writes objects of Q, as a credential that names no
 	// project does.
 	onQ := []rigWrite{
 		r.commandWrite(role, env, "comment on "+r.qIssue, "comment", "--issue", r.qIssue,
@@ -2042,7 +2042,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 const proxyLifetime = 420 * time.Second
 
 // proxyRenewBefore is DEFAULT_RENEW_BEFORE_MS of packages/cipher-client/src/token-client.ts, the
-// rule dispatch://INFRA-4799's R4 holds the proxy to. The proxy's one client trades again this
+// rule the R4 holds the proxy to. The proxy's one client trades again this
 // long before a token's expiry, and never before half of the life the token had when it landed
 // (renewalAt). A 420 s token has less than twice this, so the client renews it at its half life,
 // about 210 s after it landed. C2's bound, 1 + T / (L - 300 s), allows one renewal every 120 s,
@@ -2073,7 +2073,7 @@ const proxyPace = 100 * time.Millisecond
 var proxyExitPattern = regexp.MustCompile(`^dispatch proxy: (\d+) requests, (\d+) trades, (\d+) after BROKER_TOKEN_NOT_ACTIVE$`)
 
 // proxyClient is the tool C2 runs under `dispatch proxy`: a Python script of the standard library
-// alone, as INFRA-4430's tools are, whose one connection is the proxy's unix socket. It reads its
+// alone, as the tools are, whose one connection is the proxy's unix socket. It reads its
 // orders from input.json beside it and writes what it was answered to output.json beside it
 // (proxyClientRun). The routes and bodies are Dispatch's own: GET /api/v1/issues pages with limit
 // and offset and answers {issues, total, limit, offset} (issue_page.go, parseIssuePage); GET
@@ -2229,14 +2229,14 @@ type proxyClientRun struct {
 	Error   string  `json:"error"`
 }
 
-// TestTheProxyServesAToolRunWithOneTradeForEachRenewal is dispatch://INFRA-4799's C2. With the
+// TestTheProxyServesAToolRunWithOneTradeForEachRenewal is the C2. With the
 // broker's access tokens living 420 s, `dispatch proxy` runs in a role's environment of P with
 // proxyClient as its command, which reaches Dispatch through the proxy's unix socket alone. The
 // client reads back 64 KiB of random bytes the role uploaded to P's issue as a file, at GET
 // /api/v1/artifacts/<id>/versions/1; posts one comment on that issue twice under one
 // Idempotency-Key; and for 480 s, longer than two renewal periods of a token of that lifetime,
 // 420 s, since the proxy renews a token at its half life, reads pages of P's issues and of each
-// issue's events, the reads INFRA-4430's work-cost makes, starting one request each 100 ms at
+// issue's events, the reads the work-cost makes, starting one request each 100 ms at
 // most. Each token the run presents is read back at the broker's introspection when it is first
 // presented, while it is live (commandIntrospecting). The result is a table: T, the proxy run's
 // wall time; L, the lifetime; the proxy's exit line; the client's requests and their answers; the

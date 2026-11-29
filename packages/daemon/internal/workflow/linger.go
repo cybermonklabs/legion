@@ -112,7 +112,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 		}
 		// A root whose step rests on an ancestor's approval ends here the wait that ancestor's
-		// sign-off and close hold for it (dispatch://INFRA-3320, R8), whichever way it leaves, so
+		// sign-off and close hold for it, whichever way it leaves, so
 		// that ancestor's architect is told, and a step of it that waits on an ancestor's approval
 		// request ends that wait with nobody told, so no approval opens it later (leaveBases).
 		if err := e.leaveBases(ctx, tx, issue, status); err != nil {
@@ -304,8 +304,8 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 
 // leftNotice is the reason of the child-closed or child-status notice that tells the architect
 // above child that it left the workflow at status (leave). It starts with "<KEY> is <status>",
-// and it names after that what the move leaves for that architect to act on
-// (dispatch://INFRA-3178/spec R4). The first is the child's pull request while it is open: the
+// and it names after that what the move leaves for that architect to act on.
+// The first is the child's pull request while it is open: the
 // daemon closes no pull request, and a merge of it later closes nothing (merged). The second is
 // each recorded issue under the child that is not done, with its status, in key order: the move
 // ends the child alone, so an issue under it in the workflow runs on, and one out of the workflow
@@ -619,8 +619,8 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 // (its bound plus the look bound), rolls back unapplied, and its row runs again then — or sooner,
 // since the close of the tree's last open check re-arms the row (closeCheck).
 //
-// An open retro after a close holds no other issue (P8 of dispatch://INFRA-5602, as its architect
-// ruled in dispatch://INFRA-5602/comment/cb340baf-4cb2-4c11-8ae2-801e623daa5e): the retro moves
+// An open retro after a close holds no other issue (as its architect
+// ruled): the retro moves
 // nothing, so it delays no hand-over, admission or start. The close applies at its deadline with
 // such a retro open, hands each member over as it does with none, and writes every close row but
 // the tree_close rows and the workspace removal of each member whose retro after its close is open:

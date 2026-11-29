@@ -30,7 +30,7 @@
 // first two hundred characters — so FarSideErrorRunes is more room than the diagnosis asks for and
 // far less than the text can be. What the bound cuts is the rest of a relayed command's output: a
 // refused adoption carries the wedged command's whole stderr, measured at about a megabyte
-// (INFRA-1480), which would otherwise be stored on every failed attempt and served again in every
+// which would otherwise be stored on every failed attempt and served again in every
 // listing that reads the record. The start is what is kept because that is where the far side
 // names the failure. The cut counts runes rather than bytes, so it can never make the text invalid
 // again by ending inside a character. Nothing of the far side's answer is lost this way, only

@@ -15,7 +15,7 @@ import (
 )
 
 // The cases here are where news of the approved design meets the work an entry hands a role
-// (dispatch://INFRA-175 meeting dispatch://INFRA-2614): which of a task of news alone and a task
+// (meeting): which of a task of news alone and a task
 // of an entry a worker is sent first, what a task of news alone raises of the claim's entry and
 // handshake, and what a resent task of an entry records of the news its own prompt carried.
 
@@ -181,7 +181,7 @@ func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
 // given or of the handshake over its entry: queued to a claim given entry 2 whose handshake of
 // that entry no turn has confirmed, it leaves the given entry and the handshake as they stand, and
 // a turn that takes it confirms nothing of that entry, so the state does not read the entry as one
-// the worker took (dispatch://INFRA-2614 R6), and the sweep still reads the claim as owed the
+// the worker took, and the sweep still reads the claim as owed the
 // entry's work while it holds nothing else. Its retirement after that turn leaves the served entry
 // too.
 func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {

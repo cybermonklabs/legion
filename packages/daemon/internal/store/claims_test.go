@@ -164,7 +164,7 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 // The retro run a claim serves (claims.serving_retro_run) and the retro run its pending task is
 // of (pending_task_deliveries.retro_run) round-trip beside the production check look the claim
 // serves and its task is of, as a restart reads them: a claim rebuilt without them would route
-// the report of its retro after a close as a phase completion (INFRA-5602). The claim also serves
+// the report of its retro after a close as a phase completion. The claim also serves
 // a look and the task is of a run and an entry, so a column written under another's name is read
 // back as the wrong field and fails by its field. The claim and the delivery are compared whole
 // (sameClaim), the look's times as instants.
@@ -197,7 +197,7 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 // The record of this task's sends that never reached a turn round-trips with the delivery: how
 // many failed, when the last of them failed and the error it failed with. A restart rebuilds
 // every claim from this table, so a record lost here is a claim that has waited days on a send
-// which never lands and says nothing of it after the next restart (INFRA-1480). The last
+// which never lands and says nothing of it after the next restart. The last
 // failure's time is compared as an instant: Postgres hands a timestamptz back in the session's
 // zone, not the one it was written in.
 func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T) {
@@ -250,8 +250,8 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 // text fit: the NUL is stored as U+FFFD, and every other character as it was written.
 //
 // Pinned here against the real server. A write of this text once failed, and that failure
-// returned before the refused adoption was charged, so the send was re-sent with no bound
-// (INFRA-1480). The raw text is taken now and reads back whole, with U+FFFD where the NUL was, so
+// returned before the refused adoption was charged, so the send was re-sent with no bound.
+// The raw text is taken now and reads back whole, with U+FFFD where the NUL was, so
 // the diagnosis an operator reads survives a restart.
 func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testing.T) {
 	t.Parallel()
@@ -379,8 +379,8 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 }
 
 // The ladder a provider error puts a task on outlives the daemon that armed it: the count says
-// which step the next send waits, and the sentence is what that send puts in front of the task
-// (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
+// which step the next send waits, and the sentence is what that send puts in front of the task.
+// The claim's own run of such turns is beside them, because that is
 // what the provider-errors notice is counted from, and neither a restart nor a re-put of the
 // delivery under a new id may lose either.
 func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
@@ -485,7 +485,7 @@ func TestAClaimsPluginContractRoundTrips(t *testing.T) {
 // The mark of a launch that had Oh My Pi resume the claim's session by its id itself
 // (AgentResumeGeneration) is a column of its own: a daemon restarted between that launch and its
 // agent's registration reads the mark back, and with it whether the launch's end is charged and
-// whether the claim's next try forgets the session (dispatch://INFRA-4108 R3). The claim marked
+// whether the claim's next try forgets the session. The claim marked
 // is one launched at generation 7 that records its session and no file; once its agent registered
 // with the file, the mark is 0, no such launch outstanding, and reads back as 0.
 func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
@@ -711,7 +711,7 @@ func TestTheCauseDigestIsTheFNV1a64OfTheCausesBytes(t *testing.T) {
 // What the daemon charged for the death of the process a claim records round-trips: a restart
 // builds every claim from this table and has charged nothing of its own, so a claim restored
 // without this is charged a second death for the one dead process it stands over, which costs
-// that claim what supervise.Claim.DeathCharged states (INFRA-956). It round-trips with the
+// that claim what supervise.Claim.DeathCharged states. It round-trips with the
 // deaths it charged, which the same write carries.
 func TestWhatAClaimsDeathWasChargedRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -736,7 +736,7 @@ func TestWhatAClaimsDeathWasChargedRoundTrips(t *testing.T) {
 
 // The round a claim left is a column of its own, and it is read back exactly as it was written:
 // the daemon decides from it what the pod of a round took with it when it went, and a restart
-// has nothing else to read that from (INFRA-484). It round-trips independently of the round the
+// has nothing else to read that from. It round-trips independently of the round the
 // claim records, which a claim that leaves keeps.
 func TestTheRoundAClaimLeftRoundTrips(t *testing.T) {
 	t.Parallel()

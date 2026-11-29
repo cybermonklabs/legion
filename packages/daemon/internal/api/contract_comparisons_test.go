@@ -17,7 +17,7 @@ import (
 )
 
 // contractComparisonRow is one row of the Design's table of what each comparison of a contract
-// number reads (dispatch://INFRA-1569/spec, "What each comparison reads"), under that row's own
+// number reads ("What each comparison reads"), under that row's own
 // name. compares are the comparisons of the code the row names. declares are the declarations
 // it names where its code is no comparison of its own: a number or a table that another row's
 // comparison reads, a check that the walk cannot read as Go (a script the daemon renders), or a
@@ -123,7 +123,7 @@ var contractComparisonRows = []contractComparisonRow{
 	// The claim start entry's row (contract_20261127094305_claim-start.go), which answers a caller
 	// below it a start that waits for its issue's slot, or one refused after the fresh session's
 	// forget, as before, and serves it the agent actions' answer without `phaseNotRestarted`
-	// (dispatch://INFRA-5649 R3); the Design's table predates the entry.
+	// the Design's table predates the entry.
 	{row: "A claim's start answered as before", compares: []comparisonSite{
 		comparedIn("internal/api/freshsession.go", "server.answersAsBefore", "at.restore < entryNumber(claimStartContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
@@ -238,7 +238,7 @@ func TestEveryContractComparisonHasARow(t *testing.T) {
 	}
 	for i, c := range walk.comparisons {
 		if !named[i] {
-			t.Errorf("%s:%d, in %s: %s compares a contract number, and no row of the table names it: name it in the row of the Design's table (dispatch://INFRA-1569/spec, \"What each comparison reads\") whose code it is, or add a row there and here",
+			t.Errorf("%s:%d, in %s: %s compares a contract number, and no row of the table names it: name it in the row of the Design's table (dispatch://ALPHA-1569/spec, \"What each comparison reads\") whose code it is, or add a row there and here",
 				c.file, c.line, c.function, c.expr)
 		}
 	}

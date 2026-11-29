@@ -15,7 +15,7 @@ import (
 )
 
 // The release of a waiting parent's quiet pod arms no backstop for any role of it
-// (dispatch://INFRA-3320 R11): the phase no role works has no worker whose wake is due
+// the phase no role works has no worker whose wake is due
 // (workflow.OpenPhaseRole answers none for awaiting_children), so the release's arming
 // (outbox.armBackstops) cancels the backstops an earlier release armed, as every arming does,
 // and arms none. The control is the same release of the same issue in implementing, which arms
@@ -87,7 +87,7 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 }
 
 // The daemon releases the quiet pod of a parent waiting on its open Dispatch children as it
-// releases any quiet pod (dispatch://INFRA-3320 R11): the idle rule reads the issue's phase for
+// releases any quiet pod: the idle rule reads the issue's phase for
 // nothing but a phase reminder (workflow.IdleRelease), so the idle pass
 // (workflowRuntime.releaseIdlePods) writes the same three rows for the same quiet pod — the save,
 // the role stop and the teardown — and the drain leaves its implementer suspended by `released`

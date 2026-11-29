@@ -61,8 +61,8 @@ type DispatchIssue struct {
 	Resolved record.Resolved
 	// ResolvedOnly says the event changed nothing of the issue but the priority Dispatch resolves it
 	// to: its `changed` names `resolved_priority` or `priority_from` and nothing else, as the event
-	// Dispatch appends on an issue whose ancestor's priority or parent changed (J3 of
-	// dispatch://INFRA-5793). It is no work of the issue's own, so it marks no movement
+	// Dispatch appends on an issue whose ancestor's priority or parent changed.
+	// It is no work of the issue's own, so it marks no movement
 	// (record.Issue.MovedAt).
 	ResolvedOnly bool
 	// Labels is the issue's labels as the observation showed them, in Dispatch's order. The copy
@@ -469,7 +469,7 @@ type GateAboveDispatch struct {
 func (f GateAboveDispatch) namedIssue() (string, bool) { return f.Read.Key, true }
 
 // BasisReview is one review of an ancestor's document that a seed read from Dispatch for a step on
-// that ancestor's approval (dispatch://INFRA-3320, R1 and R3): where Dispatch recorded it in the
+// that ancestor's approval: where Dispatch recorded it in the
 // ancestor's event log (Mark: its time, and its sequence where the read gave one: the review list
 // gives none, so only the review the document's approval shows carries it), who gave it (Actor),
 // and the reason it gave (dispatch.Review.Reason), "" for none.
@@ -480,7 +480,7 @@ type BasisReview struct {
 }
 
 // AncestorRead is Dispatch's view now of the issue of an ancestor whose approval request a step
-// of another root waits on, read as register_gate reads it (dispatch://INFRA-3320, R1's first
+// of another root waits on, read as register_gate reads it (R1's first
 // condition): its status, and whether it carries dispatch.LegionLabel (dispatch.Issue.HandedOver).
 type AncestorRead struct {
 	Status     string
@@ -489,7 +489,7 @@ type AncestorRead struct {
 
 // BasisRead is Dispatch's state now of what a step waits on, closed, when it waits on an
 // ancestor's request for a person's approval of a version of the ancestor's document
-// (dispatch://INFRA-3320, R1): the document's approval as Dispatch derives it (Approval: its
+// the document's approval as Dispatch derives it (Approval: its
 // latest version, its latest review with that review's sequence, time and reviewer, and the
 // request open on it), the ancestor's issue (Ancestor), and, where the approval shows that request
 // no longer open with no approval of the version (workflow's RequestClosed), the request's close as
@@ -565,7 +565,7 @@ func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
 // root that ran as a tree of its own and that a person made a child of a live tree: the root
 // (Issue), the parent, the root of the live tree the parent is in (Tree), and why the root stays a
 // tree of its own (Ran). BasisVersion is the version of the parent's primary document that R1's
-// path can rest the root on (dispatch://INFRA-3320, R1 and R2): the document's latest version,
+// path can rest the root on: the document's latest version,
 // where a person approved that version, the parent carries the legion label, Dispatch shows it
 // neither retro nor done, and that version marks requirement blocks. It is 0 where any of those
 // fails. The workflow posts the message on the root and tells the architect of Tree, and names
@@ -792,7 +792,7 @@ func (LingerDeadline) namedIssue() (string, bool) { return "", false }
 
 // ProjectResumed is the resume of the daemon's project's pause, applied as a synthetic fact once
 // the resume has committed and never decoded from an event (internal/daemon's
-// projectPause.Resumed, decision 22 of dispatch://INFRA-3759). It is the resume's one admission
+// projectPause.Resumed). It is the resume's one admission
 // pass: the pause held every promotion, and the pass runs now rather than at the next pass the
 // rule of admit.Admission.Apply runs, which names this fact among those that run it whatever they
 // wrote; the workflow engine and the blockers mirror do nothing for it. Unlike the controller's
@@ -809,8 +809,8 @@ type ProjectResumed struct{}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
-// P0BoundChanged is a change of the project's P0 bound while the daemon runs (dispatch://INFRA-5636
-// C3), applied as a synthetic fact by the P0 bound routes (api's changeP0Bound) and never decoded
+// P0BoundChanged is a change of the project's P0 bound while the daemon runs
+// applied as a synthetic fact by the P0 bound routes (api's changeP0Bound) and never decoded
 // from an event. Change is the change as the store records it: a set to a number
 // (store.P0BoundSet, Bound from 1 to 2147483647, which the route refused anything else against), a
 // set to none (store.P0BoundUnbounded, no bound whatever legion.yaml says), or a clear
@@ -925,7 +925,7 @@ type PullRequestReview struct {
 	// ReadFromList is whether the daemon's own read of GitHub's list of the pull request's
 	// reviews produced this fact (daemon's reviewToApply) rather than the review's webhook, which
 	// the decoder never sets it from. The list answers with GitHub's current commit_id for every
-	// review it holds (LegionHead, dispatch://INFRA-1557), where the webhook's envelope carries
+	// review it holds (LegionHead), where the webhook's envelope carries
 	// the commit_id the event was delivered with, so the workflow lets a person's listed review
 	// decide no round while the same person's webhook review decides as it always has
 	// (workflow's refusesRound).
@@ -999,7 +999,7 @@ func (r PullRequestReview) LegionSession() string {
 //
 // The workflow holds a review the review App submitted to this rather than to CommitID because
 // GitHub rewrites commit_id to the pull request's current head, so its REST record of a review
-// can name a head the review never saw (dispatch://INFRA-1557). Nothing rewrites the body a
+// can name a head the review never saw. Nothing rewrites the body a
 // review was submitted with, so the footer is the review's own word for the code it read, and it
 // is the only thing a force push back to an earlier head cannot forge: no clock tells those
 // heads apart.
@@ -1432,7 +1432,7 @@ func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 // parkDecision).
 //
 // Basis is the ancestor's approval the registration rests the step on, or, while its Pending is
-// set, the ancestor's open approval request the step waits on (dispatch://INFRA-3320, R1), as
+// set, the ancestor's open approval request the step waits on, as
 // register_gate checked it against Dispatch: the ancestor and its document for the step, the
 // version, where Dispatch recorded the person's approval in the ancestor's event log and who gave
 // it (both zero while pending), the ancestor's requirement references the root's checks serve, the
@@ -1673,8 +1673,8 @@ func (f CloseRoot) Message() string {
 // a running agent, each as the runtime said it and empty when the claim has none: the two answer
 // different questions — a worker that kept dying and a worker that could never start — and the
 // failure record a notice of this fact carries, where the fact names a Cause, holds both whole,
-// since the architect reading it has no other way to learn either (dispatch://INFRA-714 R6;
-// workflow's noticeFailure). A worker-died's reason names neither whole: it names the first line
+// since the architect reading it has no other way to learn either
+// (workflow's noticeFailure). A worker-died's reason names neither whole: it names the first line
 // of Death only where its notice carries no failure record, Cause is supervise.CauseDied and no
 // PodEnd was read, which is the tree architect's notice alone, and StartFailure nowhere
 // (workflow's deathReason).
@@ -1764,7 +1764,7 @@ func (f SessionStoreFault) namedIssue() (string, bool) { return f.Issue, true }
 // (shimwire.LauncherMemoryKill). It is never decoded from an event: the launcher's frame reaches
 // the runtime, and the daemon's Kubernetes wiring applies one fact per report under the id
 // `memory-guard-kill:<guard>:<sequence>`, which names the kill once, so a report the launcher sent
-// twice is applied once (INFRA-3557). For the kernel's kill, <guard> is the id of the launcher's
+// twice is applied once. For the kernel's kill, <guard> is the id of the launcher's
 // guest watch (memoryguard.Guest).
 //
 // Issue, Token and PodUID are the launcher session's own (the issue its pod is of, the claim of
@@ -1808,7 +1808,7 @@ func (ControllerMemoryGuardKill) namedIssue() (string, bool) { return "", false 
 // trimmer in that pod's launcher process swept the cache roots and the volume was still above
 // its low mark when it stopped, or the trimmer has switched itself off after three faults. It is
 // never decoded from an event — the launcher's frame reaches the runtime, and the daemon's
-// Kubernetes wiring applies one fact per report under an id of its own (INFRA-2009).
+// Kubernetes wiring applies one fact per report under an id of its own.
 //
 // Issue is the issue whose pod reported, PodUID the pod the launcher is authenticated for, and
 // Report everything the sweep said, as the record keeps it. The workflow's handler decides from
@@ -1919,7 +1919,7 @@ type DaemonBooted struct {
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 
 // CutoverMergerRepair is the one-time boot repair of the mergers the `awaiting_merge` cutover
-// left stopped (dispatch://INFRA-3274/spec R2): an earlier build's idle release stopped the
+// left stopped: an earlier build's idle release stopped the
 // merger's pod while its issue waited in `awaiting_merge`, which no role worked, so it armed no
 // backstop, and the migration that moved the issue to `merging` gave the merger no task. It is
 // never decoded from an event. The boot applies it once per Dispatch project, under a fixed
@@ -2731,7 +2731,7 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 // backfillLater), so no read of the records is published over an issue an admission recorded
 // meanwhile. The subscription update itself is outside this lock and outside any transaction of
 // that pool: a stream call made under either left every connection of the pool idle in a
-// transaction waiting on JetStream (cybermonklabs/legion#3786, dispatch://INFRA-3169), so the
+// transaction waiting on JetStream (cybermonklabs/legion#3786), so the
 // daemon's publication of the whole heard set reads the records in a transaction of its own and
 // calls JetStream after it, and a recording's own update runs in the commit hook, after the
 // transaction returned its connection and Postgres released this lock (internal/daemon's

@@ -86,7 +86,7 @@ func requireTmux(t *testing.T) {
 // `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl
 // (leakguardtest.NoCurlLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
 // bound stopped that gh's REST read would otherwise read through the system's /usr/bin/curl, with
-// a token of the rig's bundle (INFRA-3904).
+// a token of the rig's bundle.
 func standins(t *testing.T) (legion, omp string) {
 	t.Helper()
 	standinOnce.Do(func() {

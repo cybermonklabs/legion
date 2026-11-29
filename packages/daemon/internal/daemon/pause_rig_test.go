@@ -1,6 +1,6 @@
 package daemon
 
-// The whole-daemon rig of a project pause's checks k1 to k4 (dispatch://INFRA-3759, plan task t10):
+// The whole-daemon rig of a project pause's checks k1 to k4:
 // one daemon booted through run, on a database of its own, with the workflow newIdleWakeRig boots
 // (idle_rig_test.go) — a Dispatch stand-in that lists the rig's issues, NATS from internal/testnats
 // with the notification stream the boot's connect requires, the workflow's App tokens and a GitHub

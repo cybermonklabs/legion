@@ -151,7 +151,7 @@ func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 	}
 
 	// The resume answers once its start is under way, 202 with the claim launching
-	// (dispatch://INFRA-5649 R4); the start is read once it ended.
+	// the start is read once it ended.
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/resume", "LEGION-209", claim.RoleImplementer),
 		http.StatusAccepted, AgentActionResponse{State: "launching"})
 	startEnded(h, token)
@@ -192,7 +192,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	}
 
 	// The issue holds no admission slot here, so the phase's start waits for one and the answer
-	// names the wait (dispatch://INFRA-5649 R1).
+	// names the wait.
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleImplementer),
 		http.StatusAccepted, AgentActionResponse{State: "retired", PhaseNotRestarted: string(token) + " stays retired, and the start of its phase implementing " +
 			"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"})
@@ -290,7 +290,7 @@ func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
 			}
 
 			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil); recorder.Code != http.StatusAccepted {
-				t.Fatalf("the operator's resume = %d, want 202, its start under way (dispatch://INFRA-5649 R4); body %s", recorder.Code, recorder.Body)
+				t.Fatalf("the operator's resume = %d, want 202, its start under way (dispatch://ALPHA-5649 R4); body %s", recorder.Code, recorder.Body)
 			}
 			if got := h.stored(token).State; got != supervise.StateLaunching {
 				t.Fatalf("after the operator's resume the claim is %s, want launching", got)
@@ -399,7 +399,7 @@ func TestTheOperatorLiftsItsOwnSuspensionAndTheControllers(t *testing.T) {
 		h := freshSessionHarness(t, &phaseRestarter{})
 		token := controllerSuspendedImplementer(t, h)
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil); recorder.Code != http.StatusAccepted {
-			t.Fatalf("the operator's resume = %d, want 202, its start under way (dispatch://INFRA-5649 R4); body %s", recorder.Code, recorder.Body)
+			t.Fatalf("the operator's resume = %d, want 202, its start under way (dispatch://ALPHA-5649 R4); body %s", recorder.Code, recorder.Body)
 		}
 		if got := h.stored(token).State; got != supervise.StateLaunching {
 			t.Fatalf("after the operator's resume the claim is %s, want launching", got)

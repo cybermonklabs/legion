@@ -755,7 +755,7 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 // are queued in one transaction that takes it, as every other writer of the row does.
 //
 // While the project is paused it queues nothing, as the entry sweep's gate answers no then
-// (admit's OwesEntryWork, decision 11 of dispatch://INFRA-3759). The pause holds every start a
+// (admit's OwesEntryWork). The pause holds every start a
 // reconcile queues (record's pauseHolds), so a tree owed news stays owed until the resume, and
 // the backstop would queue a reconcile of each such tree at every tick of the pause, each of
 // which asks Dispatch again what an earlier one could not read, to send nothing. A reconcile a

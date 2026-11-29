@@ -190,7 +190,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 }
 
 // issueSlotsMigration is the migration that gives an issue its own slot, the first schema change
-// of this release (dispatch://INFRA-980). preReleaseStore withholds it, so every test of the first
+// of this release. preReleaseStore withholds it, so every test of the first
 // boot watches Store.Migrate apply it.
 const issueSlotsMigration = 20261103183833
 
@@ -220,7 +220,7 @@ const dispatchValueSequencesMigration = 20261120055717
 //
 // It is built rather than checked in because the first boot on the release is reachable no other
 // way: nothing on intake.DaemonBooted says which boot is the first, so the grant that keeps every
-// working issue at its turn is the migration's own (dispatch://INFRA-980, "The first boot above
+// working issue at its turn is the migration's own ("The first boot above
 // the cap is a migration, not a boot rule"), and the only way to watch that grant is to arrive at
 // it from the schema that precedes it.
 func preReleaseStore(t *testing.T) *store.Store {

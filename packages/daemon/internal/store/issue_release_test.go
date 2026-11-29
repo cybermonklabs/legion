@@ -1166,7 +1166,7 @@ func TestAReleasesMarkRecordsTheClaimsItsStopsSuspended(t *testing.T) {
 // has taken the pod, and the record names the release's mark (RecordPodRelease). A
 // teardown that reads such a mark is one run again after a later step failed, and it acts
 // whatever woke the pod since, since nothing undoes a pod that is gone (the reviewer's second
-// read-ahead of dispatch://INFRA-3589, D1). The role stop reads no record, and the wake cancels it.
+// read-ahead). The role stop reads no record, and the wake cancels it.
 func TestAWakeTakenAfterTheMarkCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1364,7 +1364,7 @@ func queueSupervise(t *testing.T, st *Store, req record.SuperviseRequest) int64 
 	return id
 }
 
-// R3 and R4 (dispatch://INFRA-3589, fix B): a wake takes only a released claim, so a wake of a
+// R3 and R4: a wake takes only a released claim, so a wake of a
 // role this release has recorded as `released` came after that record, and the record is the
 // release's point of no return. Such a wake cancels neither a later role stop of the release nor
 // its teardown: the release runs to its end, and the wake's start waits for the teardown and

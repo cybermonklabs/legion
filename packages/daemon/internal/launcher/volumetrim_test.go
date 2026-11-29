@@ -49,7 +49,7 @@ func init() {
 }
 
 // The volume the cases model: fifty thousand million bytes, about the 50 GiB claim of the issue
-// pod this was written for (INFRA-2009's pod filled 45 GiB of 49), and divisible by a thousand
+// pod this was written for (the pod filled 45 GiB of 49), and divisible by a thousand
 // so that one cache entry is exactly a tenth of a percentage point of it. A case can then say
 // in points what a sweep must free and read the answer off the number of deletions.
 const (
@@ -86,7 +86,7 @@ type fixtureFile struct {
 // constant without a line here fails every case of this file rather than quietly going
 // unguarded.
 var fixtureProtectedFiles = map[string]string{
-	"workspaces":                       "cybermonklabs/legion/infra-2009/packages/daemon/go.mod",
+	"workspaces":                       "cybermonklabs/legion/alpha-2009/packages/daemon/go.mod",
 	"repos":                            "github.com/cybermonklabs/legion/.jj/repo/store/op_heads",
 	"scratch/state":                    "planner/omp/profile.json",
 	"scratch/data":                     "omp/sessions.sqlite",
@@ -99,7 +99,7 @@ var fixtureProtectedFiles = map[string]string{
 }
 
 // fixtureRoleWork is a role's own work in $TMPDIR, outside any `go-build` directory: the clone a
-// role made in the pod's scratch, which is what the hand deletion of INFRA-2009 destroyed and
+// role made in the pod's scratch, which is what the hand deletion destroyed and
 // which the trimmer's $TMPDIR rule — Go's own build trees and nothing else — must leave alone.
 const fixtureRoleWork = "scratch/tmp/role-work/clone/.jj/repo/store/op_heads"
 
@@ -914,7 +914,7 @@ func TestTheTrimmerRefusesSettingsOutsideItsRangesAndStaysOff(t *testing.T) {
 		// The value a daemon of another release could send, and the one the reviewer of this
 		// work measured in a pod: at 2147483647 minutes the sweep's cutoff read 2035-09-05,
 		// after the sweep's own start, because the minutes are multiplied into a time.Duration
-		// of int64 nanoseconds (INFRA-2009, review round 5). The refusal is written from the
+		// of int64 nanoseconds. The refusal is written from the
 		// wire's own constant, as the loader's two cases are (config's volume_trim_test.go).
 		{"a minimum age past the maximum, whose cutoff would land after the sweep's own start",
 			shimwire.LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: shimwire.VolumeMinAgeMax + 1, IntervalSeconds: 30},
@@ -992,7 +992,7 @@ func TestTheTrimmerRefusesSettingsOutsideItsRangesAndStaysOff(t *testing.T) {
 func TestAnAgeWhoseCutoffWouldOverflowNeverSweepsAnEntryWrittenMomentsAgo(t *testing.T) {
 	t.Parallel()
 	// The value the reviewer of this work measured in a pod: the cutoff read 2035-09-05, after
-	// the sweep's start (INFRA-2009, review round 5).
+	// the sweep's start.
 	const overflowingAge = 2147483647
 	f := newTrimFixture(t, 2)
 	// At the high mark and never falling, so a sweep that starts deletes every entry it listed
@@ -1199,9 +1199,9 @@ func TestAnEntryExactlyTheMinimumAgeOldIsDeletedAndOneASecondInsideItIsKept(t *t
 // (TestAnAgeWhoseCutoffWouldOverflowNeverSweepsAnEntryWrittenMomentsAgo) and every other value
 // in this package is derived from the constant, so with shimwire.VolumeMinAgeMax raised to
 // 200000000 — past 153,722,868, where the sweep's cutoff wraps into the future and every entry
-// of every root becomes eligible however recently it was written (list; INFRA-2009, review
-// round 5) — the whole package was green (measured on 2026-11-12; INFRA-2009, review rounds 7
-// and 8).
+// of every root becomes eligible however recently it was written
+// (list) — the whole package was green
+// (measured on 2026-11-12).
 //
 // The loader bounds the same key by the same constant (config's readVolumeTrim, and "an age
 // past the maximum" in its volume_trim_test.go), so one value is refused on both sides of the
@@ -1977,8 +1977,8 @@ func TestTheGoCacheRuleReachesOnlyTheSuffixedNamesInsideAShard(t *testing.T) {
 // in this pod's own go1.27.3) — without comparing two constants of this repository, which no
 // Go release can move: with the thirty minutes alone this case passed with the slack anywhere
 // from fifteen minutes to sixty-one, and with an entry a minute rather than a second past the
-// hour it passed with the slack at sixty-one too, measured against this very case (INFRA-2009,
-// review round 6). Without the stale one the case would pass on a sweep that deleted nothing
+// hour it passed with the slack at sixty-one too, measured against this very case.
+// Without the stale one the case would pass on a sweep that deleted nothing
 // at all, and both counts are asserted non-zero before either behaviour is read.
 //
 // Its second control is an entry of another root at the same thirty minutes, which the same
@@ -1986,7 +1986,7 @@ func TestTheGoCacheRuleReachesOnlyTheSuffixedNamesInsideAShard(t *testing.T) {
 // is a literal and none is read off goCacheMtimeSlack, because a case staged from the constant
 // it tests moves with it — with the constant at two hours, and with the hour given to every
 // rule, the earlier form of this case and the whole of this package passed, since every entry
-// any fixture stages is at least two hours old (ageOf; INFRA-2009, review round 5).
+// any fixture stages is at least two hours old (ageOf).
 func TestAGoCacheEntryInsideGosMtimeHourSurvivesAndAnOlderOneIsDeleted(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2183,7 +2183,7 @@ func TestTheSweepReadsItsProgressFromTheVolumeAndNotFromTheBytesItUnlinked(t *te
 	const entries = 1200
 	f := newTrimFixture(t, 0)
 	root := f.roots[1] // GOCACHE, whose entries are single files, as bun's cached files are
-	links := filepath.Join(f.root, "workspaces", "cybermonklabs", "legion", "infra-2009", "node_modules")
+	links := filepath.Join(f.root, "workspaces", "cybermonklabs", "legion", "alpha-2009", "node_modules")
 	mkdirFixture(t, links)
 	for at := range entries {
 		shard := filepath.Join(root.Path, fmt.Sprintf("%02x", at%16))
@@ -2211,7 +2211,7 @@ func TestTheSweepReadsItsProgressFromTheVolumeAndNotFromTheBytesItUnlinked(t *te
 	// volume it was started for, since the kernel accounts a deletion asynchronously, and one
 	// more goes on deleting caches the roles are taking back as fast as they are freed. The
 	// sweep stops at another count than this one when either number moves, which is what a
-	// comparison of the constants could not say (INFRA-2009, review round 6).
+	// comparison of the constants could not say.
 	const (
 		readEvery     = 100
 		stallReadings = 3
@@ -2374,7 +2374,7 @@ func placeRefusedProcess(t *testing.T, proc string, pid int, cwd string) int {
 // sweep and again at least once a second during it" allows and bounds — a longer age leaves a
 // tool that starts under a running sweep unprotected for that long on the full volume the sweep
 // is deleting from, and a shorter one spends another pass over /proc per sweep than the design
-// measured, which is six entries read per process of the pod (INFRA-2009, review round 6).
+// measured, which is six entries read per process of the pod.
 func TestAProcessThatStartsAfterTheSweepBeganStillProtectsItsEntry(t *testing.T) {
 	t.Parallel()
 	// Of the trimmer's own clock, moved at the entry boundary after the first deletion.
@@ -2616,8 +2616,7 @@ func TestAnEntryWrittenASecondAfterTheTimeItsListingReadIsSkipped(t *testing.T) 
 // that asked its questions of the entry's path string would resolve that link on every one of
 // them and unlink what it points at; in this pod the launcher runs as the roles' own uid in the
 // container's mount namespace, where /var/run/legion/roles holds every other role's private,
-// state and agent-secrets directories, so the link can be aimed at another role's files
-// (INFRA-2009, review 6).
+// state and agent-secrets directories, so the link can be aimed at another role's files.
 //
 // The case plays the role. It waits for the sweep's first deletion, by which time the listing
 // is over, then renames the cache home and one shard of the Go build cache away and puts links
@@ -3257,7 +3256,7 @@ func TestTheThreeEndingsTakeEffectAtTheNextEntryBoundary(t *testing.T) {
 	// shorter one cuts the sweep of a full volume — 25 to 40 seconds to order a 17 GiB build
 	// cache alone — before it has deleted its way down to the low mark. The advance is this
 	// case's own figure and not volumeSweepBudget, because a case staged from the constant it
-	// tests moves with it and fails for no value of it (INFRA-2009, review round 6).
+	// tests moves with it and fails for no value of it.
 	for _, tc := range []struct {
 		name    string
 		advance time.Duration
@@ -3710,8 +3709,8 @@ func TestASweepThatFreesLessThanAPointStartsNoSweepForTenIntervals(t *testing.T)
 // same constant, so a copy whose pause is nought drives no interval, compares no count and
 // stays green while the trimmer sweeps on every interval of a volume it cannot bring down —
 // the listing of a 17 GiB build cache once a minute in the process that is PID 1 of the roles
-// container, which is the cost rule 2 of the design exists to stop (dispatch://INFRA-2009 spec,
-// "When the low mark cannot be reached"). Measured by the tester at
+// container, which is the cost rule 2 of the design exists to stop
+// ("When the low mark cannot be reached"). Measured by the tester at
 // 2ba2c7ad44b174963ff159cc66d4bfecf9d6d300: with volumeQuietIntervals set to 0 the package's
 // own suite was green.
 //
@@ -3754,7 +3753,7 @@ func TestThePauseAfterASweepThatFreedUnderAPointIsTenIntervals(t *testing.T) {
 // Both halves are staged from the volume the reading models and never from
 // volumeSweepMinFreedPoints — one entry carries every byte the sweep can free and the others
 // carry none — so the figure the trimmer computed for itself is what decides, as the ten
-// intervals are counted out in the case above (INFRA-2009, review round 6).
+// intervals are counted out in the case above.
 func TestThePauseIsEngagedByASweepUnderAPointAndNotByOneOverIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -3870,7 +3869,7 @@ func TestAPanicIsRecoveredAndThreeInARowSwitchTheTrimmerOff(t *testing.T) {
 	// a row it stays off and sends one last report saying so". The three are counted out here
 	// rather than read off volumeFaultLimit, and both sides of the number are read — the
 	// trimmer is still running after the second, and only the third switches it off — so a
-	// limit moved either way turns this case red (INFRA-2009, review round 6). A smaller limit
+	// limit moved either way turns this case red. A smaller limit
 	// switches the pod's only protection off over a panic or two that an interval apart may
 	// never repeat; a larger one keeps a trimmer that panics on every interval running in the
 	// process that is PID 1 of the roles container while the volume it no longer guards fills.
@@ -4211,7 +4210,7 @@ func TestAReportHeldAtTheSwitchOffGoesIntoTheLastReportAndIsSentNoOtherWay(t *te
 // process that is PID 1 of the roles container: a panic that escapes it ends the container and
 // every role in it. tick recovers its own interval; these are the paths the goroutine runs outside
 // that recovery (run), each made to panic through a seam the trimmer already takes, its send or its
-// logger. At e6725f56 each of the first four ended this test process (INFRA-2009, review round 34).
+// logger. At e6725f56 each of the first four ended this test process.
 //
 //   - The resend of a held report in the wait for settings (awaitSettings' flush) is a fault as
 //     tick's are: written with its stack, counted in the sweep row toward three in a row, since a
@@ -4227,7 +4226,7 @@ func TestAReportHeldAtTheSwitchOffGoesIntoTheLastReportAndIsSentNoOtherWay(t *te
 //     panic leaves each of those lines to fall over inside run's own contain, where it is dropped:
 //     the trimmer still counts its faults, switches itself off and ends, and the test process
 //     stands. With either of those two contains taken out the panic leaves the trimmer's goroutine
-//     and ends this test process (INFRA-2009, review round 36).
+//     and ends this test process.
 func TestAPanicOutsideTheIntervalIsContainedAndCounted(t *testing.T) {
 	t.Parallel()
 	// written is the one line the trimmer wrote holding want.
@@ -4569,7 +4568,7 @@ func script(percents ...float64) func(int) volumeUsage {
 // own path through the same boundary, where each start is a sweep that reports, is
 // TestTheAnchorOfAnEpisodeNoRiseRaisedIsTheLowestStartOfItsReportedSweeps. The points are this
 // case's own figures and not volumeRisePoints, because a case staged from the constant it tests
-// moves with it (INFRA-2009, review round 6).
+// moves with it.
 func TestAFloorFivePointsAboveTheAnchorRaisesTheEpisodeAndOneUnderItDoesNot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -4628,8 +4627,7 @@ func TestAFloorFivePointsAboveTheAnchorRaisesTheEpisodeAndOneUnderItDoesNot(t *t
 // episode, of which the daemon tells the architect three. The rule raises the first rise at the
 // sweep from 94.8%, where the starts of 92.6% and 94.8% both stand five points above the 86%,
 // and anchors episode 2 at their floor, 92.6%; the second comes at the first sweep from 100%,
-// after the one from 99.2%. The points are this case's own figures and not volumeRisePoints
-// (INFRA-2009, review round 6).
+// after the one from 99.2%. The points are this case's own figures and not volumeRisePoints.
 func TestASlowFillIsReportedAgainAtEachFivePointsItsSweepStartsClimb(t *testing.T) {
 	t.Parallel()
 	f := newTrimFixture(t, 0)
@@ -6576,8 +6574,8 @@ func TestASweepWhoseWalkPanicsLeavesItsRefusedReadsForTheNextReport(t *testing.T
 	}
 }
 
-// "Three in a row" keeps one row for each kind of the trimmer's work (R1, as the architect's
-// comment ccc812fc on INFRA-2009 reads it, round 36's rule): a report's panic adds to the sweep
+// "Three in a row" keeps one row for each kind of the trimmer's work (as the architect's
+// comment ccc812fc reads it, round 36's rule): a report's panic adds to the sweep
 // row, which only a sweep run to its end ends, and a tick that only reads the volume, in a pause
 // or below the high mark, ends the reading row alone. So a trimmer whose every report panics,
 // with the ten-interval pause after each sweep, switches itself off at its third panic and tries

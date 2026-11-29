@@ -30,4 +30,4 @@ body: |-
   round again so the thirty-minute bound holds.
 time: 2026-11-24T14:01:52.986536229Z
 custom:
-    Issue: INFRA-4192
+    Issue: merge-wait-ends-on-blocked

@@ -55,7 +55,7 @@ import (
 
 // placesSessions is why an operator's pod may not set a variable that decides where Oh My Pi keeps
 // a session: Legion places a pod's sessions where a resume reads them, which under the Kubernetes
-// runtime is the session database and nothing else, a pod's disk dying with the pod (INFRA-80).
+// runtime is the session database and nothing else, a pod's disk dying with the pod.
 const placesSessions = "it decides where Oh My Pi keeps the session a resume reads"
 
 // baseline are the variables Apply sets where the pod's environment leaves them unset or empty,
@@ -223,7 +223,7 @@ var ScratchVariables = []string{"TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GO
 // the kubelet's ownership change for it sets that bit on each of the volume's directories, so
 // Linux gives it to every directory made under one, whatever mode its maker asked for: a tool a
 // role runs that makes a directory 0700 in its TMPDIR, as test suites do, would find 02700
-// (OSSV-775, four mode assertions of OSS Verify's that fail there and pass under a 0700
+// (four mode assertions of OSS Verify's that fail there and pass under a 0700
 // temporary directory off the volume). Clearing the bit on TMPDIR, the one directory every
 // role's tools make their own directories directly under, gives those directories the mode
 // asked for. It is cleared on a TMPDIR this call makes and on one it finds, a retained volume's

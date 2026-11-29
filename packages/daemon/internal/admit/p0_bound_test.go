@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The P0 bound (C3 of dispatch://INFRA-5636, R10 of dispatch://INFRA-3199): it has no value unless
+// The P0 bound: it has no value unless
 // legion.yaml gives one, and with no value every P0 issue that waits only for a slot starts. A
 // value set while the daemon runs — a number, or none whatever legion.yaml says — replaces
 // legion.yaml's until it is cleared, and the next admission pass uses it with no restart: each

@@ -12,9 +12,9 @@ import (
 )
 
 // A parent waiting in awaiting_children stands in `admission.blocked` with its open children and
-// in neither `admission.active` nor `admission.waiting` (dispatch://INFRA-3320 R11), and
+// in neither `admission.active` nor `admission.waiting`, and
 // `admission.held` names it awaiting_children with those children beside. It does so also when a
-// blocked_by link holds it as well, which overrides dispatch://INFRA-3036's rule that an issue a
+// blocked_by link holds it as well, which overrides the rule that an issue a
 // link holds stands in the line for the whole wait: the phase keeps no slot, so the line places no
 // entry of the parent and judges no link of it, and its row in `blocked` names its open children
 // alone. A child it waits on that is done is no part of the row.

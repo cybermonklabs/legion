@@ -320,7 +320,7 @@ func TestATurnAfterTheMarkCancelsTheReleaseAndStartsTheWokenRoleOnce(t *testing.
 	}
 }
 
-// R3 of dispatch://INFRA-3589, for the resume. The release's stop suspends the implementer as
+// R3, for the resume. The release's stop suspends the implementer as
 // `released`, and its record of that on the mark fails, so the mark does not record the role
 // (unrecordedStops). A wake of the implementer is taken while the project runs and the release
 // stands, after an earlier release of the pod, so its resume names that earlier release. No cancel
@@ -413,7 +413,7 @@ func architectsWake(t *testing.T, st *Store, at time.Time) func() int64 {
 	}
 }
 
-// The reviewer's read-ahead of dispatch://INFRA-3589 at 9e3e6d92, minor 2. The release's stop
+// The reviewer's read-ahead at 9e3e6d92, minor 2. The release's stop
 // suspends the implementer as `released`, and its record of that on the mark fails, so the mark
 // does not record the role (unrecordedStops). A wake of the implementer takes a resume and queues
 // its start. Then an operator suspends the claim. That start now waits for the operator's resume,
@@ -494,7 +494,7 @@ func TestACancelDeletesTheWakeOfARoleItsMarkDoesNotRecordThatAnotherPathTookOver
 	}
 }
 
-// R3 of dispatch://INFRA-3589: a cancel queues a start for the role. The release's stop suspends
+// R3: a cancel queues a start for the role. The release's stop suspends
 // the implementer as `released`, and its record of that on the mark fails (ReleaseSuspendedClaim),
 // so the mark does not record the role and the stop's row stays queued (unrecordedStops). The
 // architect's stop has not run when the cancel comes. No wake of the implementer was taken, so no

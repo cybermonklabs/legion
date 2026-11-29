@@ -1,9 +1,9 @@
 package workflow
 
 // A process an issue pod's memory guard ended is told to the role whose process it was, on that
-// role's own topic, and to nobody else (dispatch://INFRA-3557). One the controller pod's guard
+// role's own topic, and to nobody else. One the controller pod's guard
 // ended, or its microVM's own kernel stopped, is told to the project's controller alone, in a
-// controller notice of its own for each kill (dispatch://INFRA-3531, dispatch://INFRA-4567).
+// controller notice of its own for each kill.
 
 import (
 	"bytes"
@@ -173,7 +173,7 @@ func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token
 // reason names the process by its executable alone, with none of its arguments, its pid, its size,
 // the pod's reading and its limit, says that the controller's session goes on and that the same
 // program is not to be run again unchanged, and points to no skill of the controller's, which has
-// no section for this notice (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
+// no section for this notice.
 // Nothing else is queued. A second kill is a second notice, though the first is still unsent: each
 // is a program the controller lost.
 func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *testing.T) {

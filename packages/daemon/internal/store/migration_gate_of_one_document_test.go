@@ -14,7 +14,7 @@ import (
 
 // A deployment that gates spec alone runs trees gated on one document, and every gate registered
 // before this release is such a tree: nothing wrote a criteria row before the architect could
-// register one (dispatch://INFRA-175, option b'). The upgrade must leave such a tree exactly as
+// register one (option b'). The upgrade must leave such a tree exactly as
 // gated as it stood, and owe its work nothing.
 //
 // A spec gate open at version 3 is registered on the schema before the release, with a member at

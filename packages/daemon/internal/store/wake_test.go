@@ -180,7 +180,7 @@ func TestTwoWakesOfOneRoleInSeparateTransactionsTakeOnce(t *testing.T) {
 
 // R5: the backstop is a stored row with a due time, so it survives the daemon that armed it. A
 // store opened again over the same database reads the same row due, with the moment it was armed
-// (dispatch://INFRA-2746 R9, which measures a waiting issue's backstop from it), and the
+// (which measures a waiting issue's backstop from it), and the
 // conditional fire is what makes a backstop two passes read wake its pod once.
 func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	t.Parallel()
@@ -236,7 +236,7 @@ func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 
 // An arming that names no arm time is refused and writes no row, as one that names no due time
 // is: the zero time would be the year 1, which reads as armed a day and more ago, and would wake
-// the pod of an issue waiting on another issue at its first due tick (dispatch://INFRA-2746 R9).
+// the pod of an issue waiting on another issue at its first due tick.
 func TestAnArmedBackstopWithNoArmTimeIsRefused(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)

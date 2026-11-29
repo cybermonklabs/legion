@@ -39,7 +39,6 @@ import (
 // whose subject is a file's words, where a documentation edit is the run that should start: it
 // holds each copy to the text it was taken from, and carries the one check no copy can carry.
 // Neither half alone is the guarantee: together they are the one the four tests used to give.
-// (INFRA-1413.)
 //
 // What these tests prove: that the api package's copy is every window of the seven texts
 // that names the field's contract, in their own bytes; that every quotation of the workflow
@@ -81,7 +80,7 @@ const (
 	// them, with the indent and the one `//`, `*` or `#` comment marker the next line opens with:
 	// onOneLine's rule for a wrapped line, below. The repository's semantic line breaks let a
 	// sentence break there, in Markdown and YAML as in a Go or TypeScript comment, and a pattern
-	// that read only a space passed every wrapped mention over without a word (INFRA-4004). A
+	// that read only a space passed every wrapped mention over without a word. A
 	// blank line between the two is a paragraph break, and no mention.
 	waitingLineNamed  = `(?:contract|below)(?:[ \t]+|[ \t]*\n[ \t]*(?:(?://|\*|#)[ \t]*)?)(\d+)`
 	waitingLineWindow = 220
@@ -124,7 +123,7 @@ var waitingLineContractTexts = []string{
 // Four of the five files outside packages/daemon that state where the line puts an issue whose
 // work came back, as internal/workflow's band test names them. The fifth,
 // skills/legion-controller/references/admission.md, is in neither list because no unit test reads
-// the words of a skill (INFRA-5720). The list is written out here
+// the words of a skill. The list is written out here
 // rather than read from that test, which this file may not import, and it is what the committed
 // copy is held to: a section deleted there would otherwise take that file's coverage with it,
 // since the product half reads the sections and no longer the files. It is also what the ban
@@ -552,7 +551,7 @@ func waitingLineContractWindowsIn(named *regexp.Regexp, name, text string) []quo
 // cybermonklabs/legion#3659 wrapped packages/pi-legion/AGENTS.md's "after contract 85's" across
 // two lines, and the scan, which read only a space between the two, found no window there; that
 // run failed only because the copy had been taken from the text before the wrap, and a window
-// first written wrapped would never have reached the copy at all (INFRA-4004). Each case is a
+// first written wrapped would never have reached the copy at all. Each case is a
 // shape the seven texts are written in, and each wrapped mention in it must yield its window; a
 // blank line between the word and a number is a paragraph break, and yields none.
 //

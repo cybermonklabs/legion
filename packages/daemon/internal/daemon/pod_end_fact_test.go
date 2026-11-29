@@ -16,7 +16,7 @@ import (
 // both paths that build one (applyTerminal): the terminal hook the supervisor calls as the claim
 // fails, and the boot's replay of a failed claim no daemon applied, which builds the fact from the
 // claim the restarted daemon read back (replayTerminal). The second is what lets a worker-died
-// written after a restart still name an eviction (INFRA-2009). The claim here fails on its first
+// written after a restart still name an eviction. The claim here fails on its first
 // death, an eviction with its turn open, under a launch failure limit of one, so the failure
 // keeps the pod end that death wrote (supervise's died). The negative control is applyTerminal
 // building the fact without the claim's pod end: both facts then carry none.

@@ -21,7 +21,7 @@ import (
 )
 
 // The P0 bound routes are the controller's set_p0_bound and clear_p0_bound, the routes the `legion`
-// tool calls (C3 of dispatch://INFRA-5636): each change is applied through the daemon's own
+// tool calls: each change is applied through the daemon's own
 // admission, in force from its own pass on with no restart, and answered with the bound the state
 // then reads. legion.yaml's bound here is 3.
 

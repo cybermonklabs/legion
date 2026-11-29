@@ -302,7 +302,7 @@ func populatedRecord(s *seeding) {
 	// held ladder reads before dispatch_blocker); LEGION-211's came with its hand-over; LEGION-210's
 	// architect registered a version after the one its person approved, so its gate waits;
 	// LEGION-212's reviewer asked for changes at the version Dispatch holds and the architect was
-	// told. Two steps rest on the ancestor LEGION-200's spec (dispatch://INFRA-3320, R1 to R3), as
+	// told. Two steps rest on the ancestor LEGION-200's spec, as
 	// workflow's registration writes them through record.OpenOnBasis and record.PendOnBasis.
 	// LEGION-207's architect registered its spec on a person's approval of version 5 of LEGION-200's,
 	// so the step stands open on that basis at the version it registered, which no person approved.

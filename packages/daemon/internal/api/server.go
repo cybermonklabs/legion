@@ -38,7 +38,7 @@ const readHeaderTimeout = 10 * time.Second
 
 // stateReadBound is how long the state route gives its whole read — its repeatable-read
 // transaction and the statements inside it — before it answers a failure and ends that
-// transaction (stateRoute, Options.StateReadBound). Until INFRA-3169 the route's only bound was
+// transaction (stateRoute, Options.StateReadBound). Until a later change the route's only bound was
 // whether its client was still waiting, so a read that never finished held its connection for as
 // long as the client held the socket, and 32 of those are the whole pool.
 //

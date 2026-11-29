@@ -457,7 +457,7 @@ func noStopSettle(t *testing.T) {
 // TestWarmCodegraphIndexHoldsASecondNonZeroExit: a build that failed with a status of its own is
 // recorded `exit N` with its count, and allows one more build at the next warm-up, since an exit
 // can be one that does not repeat (`database is locked`); a second exit in a row holds every later
-// warm-up on the disk, and an exit 0 after the first removes the record (INFRA-5717 R2, spec v12).
+// warm-up on the disk, and an exit 0 after the first removes the record.
 func TestWarmCodegraphIndexHoldsASecondNonZeroExit(t *testing.T) {
 	// Not parallel: noStopSettle changes codegraphStopSettle, and the rows change PATH and os.Stderr.
 	noStopSettle(t)
@@ -554,7 +554,7 @@ index) exit 1 ;;
 
 // TestWarmCodegraphIndexInBackgroundRunsAHostsBuildWithoutThePodsGuard: the daemon's warm-up of a
 // tmux host's workspace runs as it did before the cap, but with CODEGRAPH_NO_WAL_DEFER=1
-// (INFRA-5717 spec v12): its build stays in the daemon's process group, CodeGraph picks its own
+// its build stays in the daemon's process group, CodeGraph picks its own
 // parse pool, and a build that exited non-zero leaves no record, so the next provisioning builds
 // again. A host's workspace never gets the new disk that would let a record go.
 func TestWarmCodegraphIndexInBackgroundRunsAHostsBuildWithoutThePodsGuard(t *testing.T) {

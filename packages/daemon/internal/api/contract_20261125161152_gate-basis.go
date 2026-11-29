@@ -2,7 +2,7 @@ package api
 
 import "github.com/sjawhar/legion/daemon/internal/record"
 
-// 20261125161152 gate-basis: dispatch://INFRA-3320 -- a root's design-gate step can stand open on an ancestor's
+// 20261125161152 gate-basis: a root's design-gate step can stand open on an ancestor's
 // approval, or wait, closed, on an ancestor's open approval request: a basis. Three surfaces
 // move.
 // `POST /legion/v1/gates/register` (`api.GateRegisterRequest`) takes three optional fields that
@@ -98,7 +98,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // this number. Nor are the new notice kinds `basis-ended`, `basis-changes-requested` and
 // `resting-root`, which reach an architect's session as text, as every notice kind does.
 // The same contract carries a parent's wait on its open children, a new phase value
-// `awaiting_children` (dispatch://INFRA-3320 R11 to R13). `GET /legion/v1/state` serves an issue in
+// `awaiting_children`. `GET /legion/v1/state` serves an issue in
 // it with `phase: awaiting_children`, which `LEGION_WORKFLOW_PHASES` names, and an
 // `admission.held` entry for such a parent with `reason: awaiting_children`, which
 // `LEGION_HELD_REASONS` names. A caller below this entry's contract knows neither word — its phase enum and its held
@@ -119,7 +119,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // `POST /legion/v1/phase/backward`, `POST /legion/v1/signoff` and 219's `POST /legion/v1/tasks/stop`
 // on a parent in that phase answer one more refusal, `WAITING_ON_CHILDREN`, naming its open
 // children and the start it holds: each acts on a phase or on the task standing in one, and the
-// parent stands in none (dispatch://INFRA-3320 R11). The refusal's shape
+// parent stands in none. The refusal's shape
 // is the one every refusal has. The new notice kind `awaiting-children`, which tells the parent's
 // architect of the wait in place of the phase-finished notice of the start it holds, is no part
 // of this number either: it reaches an architect's session as text, as every notice kind does.
@@ -138,13 +138,13 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // acts on the children, and gives none of the architect's rules, since a worker ends no child.
 // Each refusal keeps its code and the shape every refusal has, so no reader's parse moves.
 // The forward merge of main at c4196c824b7d brought in 213's `caches`, a third word of a
-// capability row's `source` (dispatch://INFRA-4036, 213's entry above), whose value strip runs
+// capability row's `source` (213's entry above), whose value strip runs
 // beside this entry's two in `valueStrips()` and serves it to a caller at 213 and
 // above, so this entry's own records name `caches` in the domain of `capabilities.*.source` as
 // 213's do.
 //
 // gateBasisContract is the daemon contract that let a root's gated step stand open on an
-// ancestor's approval or wait on an ancestor's approval request (dispatch://INFRA-3320, R1 and R2), served each root whether its tree runs, and added the phase
+// ancestor's approval or wait on an ancestor's approval request, served each root whether its tree runs, and added the phase
 // awaiting_children and the held word of that name (R11 to R13). It added two keys to an issue:
 // the gated step's `basis`, which rides only on a step of the two status words it added, and each
 // root's `treeRuns`. A plugin before it is served the state without `treeRuns`, which one built

@@ -150,7 +150,7 @@ func TestPinnedJJKeepsWhatEverySideOfAMergeHolds(t *testing.T) {
 				"and here both sides rewrite the same lines of it, so the merge is a conflict", version, s.show("@"))
 		}
 	})
-	// VB1: in R5 of dispatch://INFRA-4149/spec the virtual merge base that sjawhar/jj#4's merge
+	// VB1: in R5 the virtual merge base that sjawhar/jj#4's merge
 	// builds, which holds the merge bases' sides between conflict marker lines as git writes them,
 	// is a term of a conflict and never a resolved file, whatever jj operation later merges that
 	// conflict, a rebase, an abandon and a squash among them. Each case builds a merge whose merge
@@ -212,7 +212,7 @@ func TestPinnedJJKeepsWhatEverySideOfAMergeHolds(t *testing.T) {
 			for line := range strings.Lines(held) {
 				if strings.HasPrefix(line, "<<<<<<<") {
 					t.Errorf("%s leaves a clean f holding a `<<<<<<<` line, the virtual merge base's text as a resolved file:\n%s"+
-						"want a conflict at f, or a text with no `<<<<<<<` line: R5 of dispatch://INFRA-4149/spec keeps the virtual merge base a term of a conflict, never a resolved file, whatever jj operation later merges that conflict", version, held)
+						"want a conflict at f, or a text with no `<<<<<<<` line: R5 of dispatch://ALPHA-4149/spec keeps the virtual merge base a term of a conflict, never a resolved file, whatever jj operation later merges that conflict", version, held)
 					break
 				}
 			}

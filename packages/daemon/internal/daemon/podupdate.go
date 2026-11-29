@@ -49,7 +49,7 @@ import (
 // the controller's) is one of them. So is a claim whose agent a project's pause stopped, while
 // the pause still owes that agent a launch: the one exception (podHolds.owes,
 // roundClock.passesOver). Any other claim the daemon suspended is not one of
-// them: it runs no process and no turn in the pod (dispatch://INFRA-4109 R1). What such a claim
+// them: it runs no process and no turn in the pod. What such a claim
 // left unpushed is on the pod's disk, which the read before the replacement reads through a role
 // whose process runs in the pod, or through the pod's launcher where none does
 // (readPodWorkspace), and the replacement's line names what the read found. Every role claim of one
@@ -107,13 +107,13 @@ import (
 //     The end is posted to each member, and a machine in a relaunch takes the post only once the
 //     relaunch is done, so its claim keeps the round until then. While it does, the sweep reads
 //     that claim as the end leaves it: it decides the end once, and the round holds no
-//     open-round slot (reconcileIssuePodUpdate, dispatch://INFRA-4109 R6). A daemon that has
+//     open-round slot (reconcileIssuePodUpdate). A daemon that has
 //     just booted has lost this record and the posts not taken yet, and it makes the end once
-//     more for each claim the store still holds in the round (dispatch://INFRA-3276 R5).
+//     more for each claim the store still holds in the round.
 //   - What the launches into an issue's pod decided of the round over it
 //     (podUpdateLaunchReplaced). A launch reads the round as it runs, and where the round is over
 //     with no role process in its pod, the launch replaces the pod as the round's own replacement
-//     (roundPodEndsAtLaunch, dispatch://INFRA-4109 R7); the sweep that then reads that pod gone,
+//     (roundPodEndsAtLaunch); the sweep that then reads that pod gone,
 //     or another pod in its place, ends the round as that replacement, with its lines and its
 //     message (endRoundALaunchReplaced). The record also holds each launch the reading kept the
 //     pod for, so a second launch at once reads the first as a process in the pod. A daemon that
@@ -137,8 +137,8 @@ import (
 // Neither ends a round, pauses one, or holds back the ask of one: the gate stands only where
 // a new round would open, so a change reaches a few pods first and the rest as those finish.
 //
-// A pod a project's pause holds (store's project_pause_pod_holds, decision 12 of
-// dispatch://INFRA-3759) is neither replaced nor given a round: the pause kept the pod and the
+// A pod a project's pause holds
+// (store's project_pause_pod_holds) is neither replaced nor given a round: the pause kept the pod and the
 // work on its disk for its stopped roles. A round over it waits as it waits for a suspension that
 // holds, tells nobody, and its bound moves by the time the pod was held, counted on to the
 // let-out of the last launch the pause held for a role of the pod (roundBound). A role it stopped
@@ -290,7 +290,7 @@ func (s *supervision) podUpdateGroups(claims []supervise.Claim) ([]string, map[s
 // (store.Store.PausePodHoldsSince): each hold that stands on the pod, each that ended, or whose
 // pause let out a launch of the pod, since the oldest round of the sweep opened, and each whose
 // pause still owes a role of the pod a launch, with each role it owes one
-// (store.PausePodHold.Owed, decision 12 of dispatch://INFRA-3759).
+// (store.PausePodHold.Owed).
 type podHolds []store.PausePodHold
 
 // held is whether a hold stands on the pod now: a round over it waits, and no round opens over
@@ -328,7 +328,7 @@ func (h podHolds) since(opened, now time.Time) time.Duration {
 // (store.PausePodHold.LetOut), which is the sweep's own now while such a launch still waits in
 // the wake pacing's queue: a role whose launch waits its turn in the wake pacing can answer no
 // round, and the pause, not the role, kept it from taking a turn, as the stuck clock of its
-// resume counts nothing before that let-out either (decision 14 of dispatch://INFRA-3759). A hold
+// resume counts nothing before that let-out either. A hold
 // a deletion ended counts to that end: the pod is gone.
 func heldUntil(hold store.PausePodHold, now time.Time) time.Time {
 	switch {
@@ -428,14 +428,14 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 // on, drift or no drift: once opened, a round ends only by replacing its pod, or because that pod
 // is gone. Only then is a complete round acted on, and only then is a round opened or kept open.
 //
-// The sweep decides the end of a round once (dispatch://INFRA-4109 R6). Every end it makes is
+// The sweep decides the end of a round once. Every end it makes is
 // posted to the round's members and kept as the issue's ended round (endPodUpdates,
 // podUpdateEnded). The post is asynchronous: a member whose machine is in a relaunch takes it
 // only once the relaunch is done, and its claim records the round until then. While a claim
 // records that round, the sweep reads the claim as the end leaves it, in no round
 // (withoutRound), and it decides, logs, posts and writes on the issue nothing of that round.
 // Read as it stands, the round would be ended again at every sweep, with its end posted to each
-// member again and its message written on the issue again: OSSV-522's round was ended at each of
+// member again and its message written on the issue again: the round was ended at each of
 // 11 sweeps while its implementer's machine relaunched. Within one daemon a post to a machine's
 // queue is never lost (inbox), so the end reaches every member.
 //
@@ -453,7 +453,7 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 // over a replaced pod is read from the claims, so that boot makes the end once more. Waiting for
 // the pod in its place to stop drifting would leave such a round open for as long as that pod
 // drifted, and the dead round's slot would hold the issue's own next round back behind the
-// project's open-round limit (dispatch://INFRA-3276, R5).
+// project's open-round limit.
 //
 // A claim whose launch the runtime refused for want of its pod's update round records no process,
 // and the pod its launch waits on stands in for one (supervise.Claim.AwaitsPod, podLocator): under
@@ -465,7 +465,7 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 // there (waitingClaims). Which such claims a gone pod names as having lost work is lostClaims'
 // question, and which ones a replacement's line names is unwaitedOnThePod's. Where no claim
 // records a process in the pod, the pod is replaced through it (podProcess), and its next try,
-// within a minute, comes up in the pod that replaced it (dispatch://INFRA-4425 R4). Which
+// within a minute, comes up in the pod that replaced it. Which
 // replacement of the pod comes first, whether it reads the workspace, and what it tells the issue
 // of such a claim are written once, in the doc of lostWaitingClaims.
 //
@@ -475,7 +475,7 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 // relaunch. So the runtime is asked, by the issue alone, which pod the issue's Sandbox holds now
 // (podlessRound): another pod than the round's, or none, is the round's pod gone, and the round
 // ends as a gone pod's round does. The round's own pod is replaced by issue where nothing holds it
-// (roundPodEnds, dispatch://INFRA-4109 R7), and otherwise, or with no answer, the round waits for
+// (roundPodEnds), and otherwise, or with no answer, the round waits for
 // a claim to record a pod again. A launch into that pod reads the same rule as it runs
 // (roundPodEndsAtLaunch), so a launch that comes before the sweep replaces the pod itself.
 //
@@ -605,7 +605,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		}
 	}
 	// The drift this tick read opens a round and decides nothing of a round already open: a
-	// round's terms are fixed at its open (dispatch://INFRA-2981 R9), so what an open round's
+	// round's terms are fixed at its open, so what an open round's
 	// notices and its replacement name is its own recorded reasons (roundReasons), and what its
 	// post carries is those and its own recorded repository (roundRepository). That holds
 	// where the drift has gone away too — an operator rolled the release back — and the round
@@ -656,17 +656,17 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 
 // completePodUpdate decides a round that is over. Before the round's bound that is every claim
 // the round asks (roundAsks, waitingClaims) having answered, no claim that a project's pause still
-// keeps and that the round does not ask (unansweredClaims, dispatch://INFRA-4109 R8), no claim of
+// keeps and that the round does not ask (unansweredClaims), no claim of
 // the group running a turn, and no claim with a process in the round's pod whose activity report
 // names background work that runs or that has sent no report since its last turn started
 // (backgroundClaims). Waiting for no claim to be working keeps the promise that no worker is
 // stopped mid-turn before the bound — a worker answers from inside a turn, and that turn ends a
 // moment later. Waiting for the reports keeps the same promise for the work a turn left running:
-// a subagent or a background job is no turn, and it ends with the pod (dispatch://INFRA-4203 R1).
+// a subagent or a background job is no turn, and it ends with the pod.
 // A claim the round passes over (roundClock.passesOver) holds nothing here, whatever it left in
-// the workspace (dispatch://INFRA-4109 R1). At the bound (roundBound) neither an answer, a turn
+// the workspace. At the bound (roundBound) neither an answer, a turn
 // nor a report holds the round any more, and the pod is replaced whatever the roles said and
-// whatever runs (dispatch://INFRA-2981 R2, as dispatch://INFRA-4203 R1 changes it). It reports
+// whatever runs (as changes it). It reports
 // whether it decided the round, and with it the pod replacement that decision leaves the sweep to
 // make.
 //
@@ -710,7 +710,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 // that pod (podProcess), has nothing to replace the pod through, and ends on nothing the claims
 // say: the runtime is asked about the pod itself (roundWithNoProcessInItsPod). A pod it answers
 // gone ends the round. A pod it answers there is replaced by issue where nothing holds it
-// (roundPodEnds, dispatch://INFRA-4109 R7), so no launch goes into a pod the round is about to
+// (roundPodEnds), so no launch goes into a pod the round is about to
 // replace. Once opened, a round ends by replacing its pod or because that pod is gone, and no
 // locator is no evidence either way. The pod is asked about before a suspension that holds is
 // weighed: a gone pod ends its round whatever the hold, and the hold keeps its place wherever the
@@ -730,7 +730,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 // work before its bound tells nobody: the bound ends that wait by itself.
 //
 // A pod a project's pause holds waits as a suspension that holds does, whatever the clock says,
-// and tells nobody (waitsForPause, decision 12 of dispatch://INFRA-3759): the pause is a person's
+// and tells nobody (waitsForPause): the pause is a person's
 // or the controller's act, and its resume and a role's ready end the hold. The round's bound
 // moves by the time the pod was held, counted on to the let-out of the last launch the pause held
 // for a role of the pod (clock, roundClock.roundBound), and the replacement left to the sweep
@@ -812,7 +812,7 @@ const (
 	waitsForTurn
 	// waitsForBackground is a claim with a process in the round's own pod whose activity report
 	// names background work that runs, or that has sent no report since its last turn started
-	// (backgroundClaims, dispatch://INFRA-4203 R1), read only before the round's bound. It is read
+	// (backgroundClaims), read only before the round's bound. It is read
 	// once no turn runs, so it is what holds a round whose roles have all answered and whose turns
 	// have all ended while a subagent or a background job of a role may still run in the pod.
 	waitsForBackground
@@ -867,8 +867,8 @@ type roundEnd struct {
 // that a project's pause still keeps whether or not it has a session), the roles whose turns run,
 // and the claims with a process in the round's pod whose report names background work that runs
 // or that have sent no report since their last turn started; past the bound nothing. It is the one
-// statement of that rule: dispatch://INFRA-2981 R2, as dispatch://INFRA-4203 R1 and
-// dispatch://INFRA-4109 R8 change it. The walk's reading (readReplacement) and the last word under
+// statement of that rule: a change R2, as a change R1 and
+// a change R8 change it. The walk's reading (readReplacement) and the last word under
 // the pod's launch turn (replacementDue) read it here. The line of a replacement the bound made
 // (bounded) reads the same three fields, unanswered, working and background, past the bound.
 func (e roundEnd) holding() (unanswered []supervise.Claim, working []string, background backgroundHold) {
@@ -937,7 +937,7 @@ func (c roundClock) held() bool {
 // held the pod since the opening (podHolds.since, at the clock's now): the time so far of a hold
 // that stands, and the span of each hold that ended, which for a hold that ended at the resume or
 // at a role's ready runs on to the latest let-out of a launch its pause held for a role of the pod
-// (heldUntil; decision 12 of dispatch://INFRA-3759). A hold that stands therefore moves the bound
+// (heldUntil). A hold that stands therefore moves the bound
 // on as long as it stands, and the roles get their whole grace once it has ended and the wake
 // pacing has let out every launch its pause held for them. It is nil where no claim of group
 // records the opening, which no round's end is read past.
@@ -957,16 +957,16 @@ func (c roundClock) pastBound(group []supervise.Claim, round string) bool {
 	return bound != nil && !c.now.Before(*bound)
 }
 
-// passesOver is whether round passes over a claim, read over the clock's holds
-// (dispatch://INFRA-4109 R1). It is the one statement of that rule: roundAsks leaves such a claim
+// passesOver is whether round passes over a claim, read over the clock's holds.
+// It is the one statement of that rule: roundAsks leaves such a claim
 // out of both of the round's sets, and notWaitedFor names it. It is every
 // claim supervise's Claim.PassedOverByRound names, a suspension by the daemon's own rule, by a
 // root's exit, by an idle release or by an unknown source, but the one exception: a claim that a
 // project's pause still keeps (podHolds.owes, which reads the round for the claim's answer).
 //
 // A pause's stop suspends each role it stops as released (supervise.SuspendedByReleased) and
-// keeps the pod for the work on its disk (decision 12 of dispatch://INFRA-3759). So such a claim
-// is the pause's, not R1's, as the architect of dispatch://INFRA-4109 decided on 2026-11-19. The
+// keeps the pod for the work on its disk. So such a claim
+// is the pause's, not R1's, as the architect decided on 2026-11-19. The
 // round asks it once its agent is ready, as it asks any claim that is not ready yet, and waits for
 // its answer before the bound. The hold has already moved that bound (roundBound). A hold that
 // stands holds the replacement whatever the answers (readReplacement's waitsForPause). How long
@@ -1010,14 +1010,14 @@ func (c roundClock) passesOver(of supervise.Claim, round string) bool {
 // a session), a turn that runs, and a claim whose report names background work that runs or that
 // has no report since its last turn hold the replacement only before the bound
 // (roundEnd.holding), which is what makes the bound the end of every round nobody answers (R2)
-// and of every round whose background work outlives it (dispatch://INFRA-4203 R1). No process in
+// and of every round whose background work outlives it. No process in
 // the round's pod and two pods at once are facts about the pod, not about any answer, so they
 // hold this replacement whatever the clock says: there is nothing in such a pod to replace it
 // through, or a replacement is already in flight. A pod with no process in it is replaced by
 // issue instead where nothing holds it (roundWithNoProcessInItsPod, roundPodEnds).
 //
-// A project's pause's hold of the pod comes next, and is read the same way (decision 12 of
-// dispatch://INFRA-3759): it holds a pod that is there whatever the clock says, and over a round
+// A project's pause's hold of the pod comes next, and is read the same way
+// it holds a pod that is there whatever the clock says, and over a round
 // no live claim records a process in the pod of it is read as no process in the round's pod, which
 // its caller weighs with the hold (roundWithNoProcessInItsPod), so it asks first whether the pod
 // is there at all.
@@ -1213,8 +1213,8 @@ type podReplacement struct {
 // claim's report named background work or was missing, when the last word let it through — is
 // logged on a second line of its own, `supervise pod update replaced at the bound`, naming the
 // claims that answered and those that did not, the turns that ran, and apart from them the roles
-// whose reports held the round (dispatch://INFRA-2981 R8, whose production check reads those
-// words; dispatch://INFRA-4203 R4). That line is written only where the last word ran and let the
+// whose reports held the round (whose production check reads those
+// words). That line is written only where the last word ran and let the
 // replacement through. A runtime that found no pod to replace and returned nil without asking the
 // last word replaced nothing, so the bound replaced nothing either, and such an end writes the
 // first line only where it ends the round as a replacement made (above). What either line names a
@@ -1771,7 +1771,7 @@ func failedReplacementReason(err error) stallReason {
 // A pod that is there with no claim recording a process in it, and that nothing holds
 // (roundPodEnds), is replaced by issue after the sweep's walk (replacementByIssue,
 // replaceIssuePodForRound), and that replacement ends the round: a launch into the pod before then
-// would have its first turn cut by it (dispatch://INFRA-4109 R7), so a launch that comes first
+// would have its first turn cut by it, so a launch that comes first
 // reads the same rule as it runs and replaces the pod itself (roundPodEndsAtLaunch). Where
 // something holds the pod (roundPodEnds), the round waits. A runtime that replaces no pod by issue
 // (runtime.IssuePodReplacer) leaves the round waiting too, and such a pod holds the round past its
@@ -1846,7 +1846,7 @@ func (s *supervision) waitForResume(ctx context.Context, issue string, live []su
 // Such a read decides nothing: nothing ends, nothing is replaced, and the next sweep reads the pod
 // again. A runtime that keeps failing that read therefore holds the round past its bound, and only
 // a person can find out why, so the controller is told of it once the bound has come
-// (tellLateRound, unreadPodReason; dispatch://INFRA-4109 R5).
+// (tellLateRound, unreadPodReason).
 //
 // held is the agents of the round a suspension that holds is over (the operator's or the
 // controller's), read in the same live group (heldClaims), and live is that group. One round is
@@ -1854,8 +1854,8 @@ func (s *supervision) waitForResume(ctx context.Context, issue string, live []su
 // and its holder instead (holdReason, tellUpdateStalled): only a resume can end it, and a notice
 // of the unread pod would hide it for as long as the round stays open. A
 // hold a project's pause has on the pod that stands is told to nobody, whatever the runtime reads
-// of the pod, as it is wherever it holds a round (waitsForPause, decision 12 of
-// dispatch://INFRA-3759).
+// of the pod, as it is wherever it holds a round
+// (waitsForPause).
 func (s *supervision) tellUnreadPod(ctx context.Context, issue string, live []supervise.Claim, round, pod, reasons string,
 	held []supervise.Claim, clock roundClock) {
 	if len(held) > 0 {
@@ -1905,7 +1905,7 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // It reads the project pause's holds of the pod again too (clockUnderTurn), as the launch hook
 // reads them under the same turn (roundPodEndsAtLaunch). Whether a hold stands on the pod is read
 // from those holds (roundClock.held). That read is the store's as it stands under the turn, so
-// it is the read that decision 12 of dispatch://INFRA-3759 asks for: a hold that a pause put on
+// it is the read that decision 12 asks for: a hold that a pause put on
 // the pod after the sweep's read refuses the replacement. The round's bound moves by the holds,
 // and the holds say which claims the pause still keeps (podHolds.owes): the round does not pass
 // over such a claim (roundClock.passesOver), and the replacement waits for it, with a session or
@@ -2000,7 +2000,7 @@ func (s *supervision) replacementByIssue(issue string, live []supervise.Claim, r
 // where something does, what that is, for the line or the refusal that names it. Where nothing
 // holds the pod, the round ends by the pod's replacement before any launch goes into it: a launch
 // into a pod the round is about to replace has its first turn cut by that replacement, and is
-// launched a second time (dispatch://INFRA-4109 R7, INFRA-4455's tester on 2026-11-19). It is the
+// launched a second time (on 2026-11-19). It is the
 // one statement of that rule. The walk reads it in both of its readings of such a round
 // (podlessRound, roundWithNoProcessInItsPod), the replacement reads it again before and under the
 // pod's launch turn (issuePodKept), and a launch into the pod reads it under that same turn, when
@@ -2011,18 +2011,17 @@ func (s *supervision) replacementByIssue(issue string, live []supervise.Claim, r
 //
 //   - A suspension that holds over an agent the round asks (heldClaims): the operator's or the
 //     controller's, whatever the round's bound. It is a decision a person or another agent made
-//     about that agent, which only a resume lifts (dispatch://INFRA-2981 R5).
+//     about that agent, which only a resume lifts.
 //   - A project's pause's hold that stands on the pod (roundClock.held), whatever the round's
-//     bound: the pause kept the pod for the work on its disk (decision 12 of
-//     dispatch://INFRA-3759).
+//     bound: the pause kept the pod for the work on its disk.
 //   - Before the round's bound, a claim of the group that a project's pause still keeps: the one
 //     exception (podHolds.owes). Every claim of the group is read, and not only the claims the
 //     round waits for (waitingClaims): the launch the pause owes can be a claim that the round
 //     does not ask. A launch that forgot its role's lost session records no session until its new
 //     agent registers (supervise's startFresh), and the round asks no claim with no session
 //     (roundAsks). The pause, not the claim, keeps the claim from a turn, and the pause kept the
-//     pod for the work on its disk (decision 12 of dispatch://INFRA-3759,
-//     roundClock.passesOver). This holds whether or not an ask of the round reached the claim. No
+//     pod for the work on its disk
+//     (roundClock.passesOver). This holds whether or not an ask of the round reached the claim. No
 //     round opens while a hold stands, so a round that opened after the hold ended never asked a
 //     role the pause stopped. A launch the wake pacing parked is launching, not suspended, and its
 //     machine is in no decision (supervise's waitOnMachine). Neither is the machine of a launch
@@ -2038,7 +2037,7 @@ func (s *supervision) replacementByIssue(issue string, live []supervise.Claim, r
 //     process went while it held the ask, so its unpushed work may be on the pod's disk. Any
 //     other claim the ask never reached holds nothing: nothing asked it to push. A claim the
 //     round passes over holds nothing either, even where the daemon suspended it after its ask
-//     reached it (roundClock.passesOver, dispatch://INFRA-4109 R1).
+//     reached it (roundClock.passesOver).
 //
 // Past the bound only the first two hold the pod: the bound ends every other wait of a round. The
 // bound has already moved by the time the pause held the pod (roundClock.roundBound).
@@ -2082,7 +2081,7 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 //
 // A claim whose machine is deciding (Machine.Deciding) keeps the pod for that read: the decision
 // can be a launch into the pod that has let the launch turn go and has not written its locator
-// yet, and a replacement then would cut its first turn (dispatch://INFRA-4109 R7). A claim that
+// yet, and a replacement then would cut its first turn. A claim that
 // records a process in the round's pod, or whose launch waits on that pod (podProcess), keeps it
 // too: the round is then an ordinary round, replaced through that claim once it is over. Last
 // comes what holds the pod of a round with no process in it (roundPodEnds).
@@ -2217,10 +2216,10 @@ func (s *supervision) issueReplacementDue(issue, round string, readAt time.Time,
 // roundPodEndsAtLaunch is the daemon's reading of the update round over a pod a launch would keep,
 // which the Sandbox runtime asks under that pod's launch turn (sandbox.Options.RoundPodEnds,
 // relaunch): whether the round open over podUID, the live pod of token's issue, is over by the
-// rule for a round with no role process in its pod (roundPodEnds, dispatch://INFRA-4109 R7). A yes
+// rule for a round with no role process in its pod (roundPodEnds). A yes
 // has the launch replace the pod as the round's own replacement and start its role in a new pod,
 // so the role is launched once. The round's bound is read when the launch runs, not when the claim
-// was resumed: INFRA-4455's tester was resumed before its round's bound, and the wake pacing
+// was resumed: the tester was resumed before its round's bound, and the wake pacing
 // launched it 29 minutes later, past the bound, into the pod the round then replaced 18 s into its
 // first turn.
 //
@@ -2272,8 +2271,8 @@ func (s *supervision) issueReplacementDue(issue, round string, readAt time.Time,
 // the pod: the launch that reads the round first would read the other, which waits for the launch
 // turn in its decision, as a member that holds the round's ask and has not answered it, and the
 // other would then find that launch kept or its process in the pod. Both would start in the
-// round's pod and be launched again once the round replaced it (row 8b of the plan's state table,
-// dispatch://INFRA-4109 R7). The launching claim is read in the same group, unmasked as its
+// round's pod and be launched again once the round replaced it
+// (row 8b of the plan's state table). The launching claim is read in the same group, unmasked as its
 // siblings are: its decision is this launch, which starts no turn, and an answer it gave before
 // its process went stands.
 //
@@ -2596,7 +2595,7 @@ func (s *supervision) machinesGroup(issue string) []supervise.Claim {
 // operator's notice are all built from, so no two of them can disagree about what a claim holds.
 // The round asks each claim roundAsks keeps, and replaces the pod once each of them has answered
 // (waitingClaims), no claim that a project's pause still keeps and that the round does not ask
-// holds it (unansweredClaims, dispatch://INFRA-4109 R8), no turn runs and no claim with a process
+// holds it (unansweredClaims), no turn runs and no claim with a process
 // in the round's pod reports background work that runs or has sent no report since its last turn
 // started (roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the
 // roles answered and whatever runs, a suspension that holds excepted.
@@ -2826,7 +2825,7 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 // nothing, and that is the ordinary end of a phase rather than a hold: the workers answered, the
 // daemon suspended each of them, and letGo took the last locator with the last process. A claim
 // the daemon suspended before it answered does not change that: the round does not wait for it
-// (roundAsks, dispatch://INFRA-4109 R1). A claim that a project's pause still keeps is the one
+// (roundAsks). A claim that a project's pause still keeps is the one
 // exception (podHolds.owes): a round past its bound with it unanswered is told, whether or not the
 // claim has a session (unansweredClaims). Nobody has to do anything about the ordinary end — the
 // replacement by issue ends it, or, where the runtime makes none, a role of the issue that runs in
@@ -3158,19 +3157,19 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 // on, and a round posted to nobody would be opened again at every sweep and carried at none, while
 // that claim is refused at every try. Any other claim with no session runs no agent now and is
 // posted nothing (sessionClaims says which claims those are). The round asks the claims roundAsks
-// keeps and no other, and its wait set is the same claims (waitingClaims,
-// dispatch://INFRA-4109 R2) less each claim whose launch waits on the round's own pod: such a
+// keeps and no other, and its wait set is the same claims
+// (waitingClaims) less each claim whose launch waits on the round's own pod: such a
 // claim runs no process that could answer, so the round waits on no answer of it (awaitsAnswer),
 // and it says it is ready only once it runs a process, so the round never asks it either
 // (askRound reads supervise.SaidReady). The replacement also waits for a claim that a project's
-// pause still keeps and that the round does not ask (unansweredClaims, dispatch://INFRA-4109 R8).
+// pause still keeps and that the round does not ask (unansweredClaims).
 // An agent a suspension that holds is over (the operator's or the controller's) holds the round
 // until a resume lifts the hold, whatever the round's bound, which is this issue's own rule
 // (readReplacement's waitsForResume), as long as the round's pod is there: a gone pod ends its
 // round whatever the hold (roundWithNoProcessInItsPod). The late-round notice is what tells the
 // controller of it, naming each holder (tellLateRound, tellPodlessRound, tellUpdateStalled). A
 // failed claim and a claim the daemon suspended run no turn on the pod and are asked nothing, so
-// the round does not wait for them (roundAsks, dispatch://INFRA-4109 R1). A claim that a
+// the round does not wait for them (roundAsks). A claim that a
 // project's pause still keeps is the one exception (podHolds.owes, roundClock.passesOver): the
 // round waits for it and asks it once its agent is ready. A worker whose plugin has no
 // ready_for_update op is asked like any other.
@@ -3311,20 +3310,19 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // askRound enqueues the round's ask for each claim the round asks that records this round and
 // has no ask of it that reached a session (unaskedClaims): one record.UpdateAsk row per claim,
 // each to the claim's own role on the issue, the architect's included, since every role whose
-// process runs in the pod loses it when the round replaces the pod (dispatch://INFRA-2981 R1).
+// process runs in the pod loses it when the round replaces the pod.
 //
 // The text is the round's own terms, as its claims recorded them: the reasons the round opened
 // with (roundReasons), never the drift this tick read, and the moment the round ends at the
 // latest, its recorded opening plus pod_update_grace_minutes (supervise.UpdateTask). So every
-// role of one round reads one text, and the record an operator reads names the same reasons
-// (dispatch://INFRA-2981 R9).
+// role of one round reads one text, and the record an operator reads names the same reasons.
 //
 // It marks nothing. A claim is asked once an ask reached a session, and the outbox's row is what
 // learns that: it publishes under the claim's own lock and marks the claim asked when the publish
 // reached a session (outbox's updateAsk, supervise's Machine.PublishUpdateAsk). An ask whose role
 // topic no live session held (notify.ErrNoHolder) marks nothing and is lost, not given, so the
-// next sweep that finds the claim ready asks it again (dispatch://INFRA-4109 R4,
-// dispatch://INFRA-4131 R4). The round waits for every claim it asks until its bound, and a claim
+// next sweep that finds the claim ready asks it again.
+// The round waits for every claim it asks until its bound, and a claim
 // marked over an ask it never read would hold the round, and every answered worker's next task,
 // to that bound for an answer nobody asked it for. A mark made here, at the enqueue, could be
 // neither taken back by the row it was made for nor kept from a row it was not made for: the row
@@ -4004,8 +4002,8 @@ func postedClaims(group []supervise.Claim, round string) []supervise.Claim {
 // A claim the round passes over waits for nothing either (roundAsks, roundClock.passesOver): any
 // claim the daemon suspended but the one exception, a claim that a project's pause still keeps
 // (podHolds.owes). It runs no process and no turn in the pod, and the round does not ask it. A
-// replacement held for its answer would be held to the bound for an answer that nobody asked for
-// (dispatch://INFRA-4109 R1). A claim the pause still keeps is not passed over: the pause, not the
+// replacement held for its answer would be held to the bound for an answer that nobody asked for.
+// A claim the pause still keeps is not passed over: the pause, not the
 // claim, kept it from a turn, and the work on the pod's disk is what the pause kept the pod for.
 // The round asks it and waits for it once it has a session. With no session it is in neither of
 // the round's sets, and the replacement waits for it all the same (unansweredClaims).
@@ -4034,14 +4032,14 @@ func waitingClaims(group []supervise.Claim, round string, clock roundClock) []su
 // process for an answer before the round's bound, in the group's order and each named once: each
 // claim the round waits for (awaitsAnswer), and each claim that a project's pause still keeps
 // (podHolds.owes), the ones the round does not ask included. It is the one statement of what the
-// round's end reads as unanswered (readRoundEnd, dispatch://INFRA-4109 R8). The walk's reading and
+// round's end reads as unanswered (readRoundEnd). The walk's reading and
 // the last word hold the replacement for these claims before the bound (roundEnd.holding), and the
 // line of a replacement the bound made names them. A claim of the pause that the round does not
 // ask does not stop the round's read of its workspace: it runs no process in the pod.
 //
 // The round asks no claim with no session (roundAsks). But a launch that forgot its role's lost
 // session records no session until its new agent registers (supervise's startFresh), and the pause
-// kept the pod for that role's work (decision 12 of dispatch://INFRA-3759). So such a claim holds
+// kept the pod for that role's work. So such a claim holds
 // the replacement while the pause still keeps it, as it holds the pod of a round with no process
 // in it (roundPodEnds). The round's two sets do not change (R2): the round neither asks the claim
 // nor counts it in waitingClaims.
@@ -4065,7 +4063,7 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 }
 
 // roundAsks is whether the round, read at the clock's now, asks c and waits for its answer. It is
-// the one predicate that both sets of the round read (dispatch://INFRA-4109 R2): the claims the
+// the one predicate that both sets of the round read: the claims the
 // sweep asks (unaskedClaims, askRound) and the claims the round waits for (waitingClaims),
 // with the holds (heldClaims) and the answers a bounded replacement names
 // (answeredClaims). So no claim is in the round's wait set and not asked. One claim the round asks
@@ -4073,7 +4071,7 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 // runs no process that could answer, and which says it is ready only once it runs one, so the
 // sweep never asks it either (awaitsAnswer). The replacement also waits for a claim that a
 // project's pause still keeps and that the round does not ask, which is in neither set
-// (unansweredClaims, dispatch://INFRA-4109 R8). Two predicates held BET-1182's pod until its bound
+// (unansweredClaims). Two predicates held the pod until its bound
 // on 2026-11-16: the replacement waited for every claim with a session that had not failed, and
 // the sweep asked only a claim whose agent was ready. So a claim the daemon had suspended was
 // waited for and never asked. The predicate takes the round's clock because one exception to R1
@@ -4085,7 +4083,7 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 // records another round or none: the round asks it at the tick after its post lands. A claim
 // under a suspension that holds (the operator's or the controller's) is in, and so is a claim
 // whose such suspension waits for its agent's turn to end: the round waits for a resume that
-// lifts it, whatever its bound (heldClaims, dispatch://INFRA-2981 R5). A claim that a project's
+// lifts it, whatever its bound (heldClaims). A claim that a project's
 // pause still keeps is in, by the one exception (podHolds.owes, roundClock.passesOver): the pause
 // kept the pod for the work on its disk, and the round waits for its answer before the bound the
 // hold moved.
@@ -4112,10 +4110,10 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 //   - A claim the round passes over (roundClock.passesOver): one the daemon suspended, by the
 //     daemon's own rule, by a root's exit, by an idle release, or by an unknown source
 //     (supervise's Claim.PassedOverByRound), but not the one exception, a claim that a project's
-//     pause still keeps (podHolds.owes). Such a claim runs no process and no turn in the pod
-//     (dispatch://INFRA-4109 R1). An ask would reach no session. A wake or a resume would
+//     pause still keeps (podHolds.owes). Such a claim runs no process and no turn in the pod.
+//     An ask would reach no session. A wake or a resume would
 //     override the reason the daemon stopped the claim: an idle-released pod is not woken to be
-//     asked, because it holds no turn to interrupt (dispatch://INFRA-2981). The outbox's row
+//     asked, because it holds no turn to interrupt. The outbox's row
 //     refuses the ask of such a claim too (supervise's Machine.PublishUpdateAsk), so a row queued
 //     before the suspension publishes nothing. It refuses the ask of a claim the pause keeps as
 //     well, since a publish to a role with no holder raises a role wake; the sweep asks that
@@ -4155,7 +4153,7 @@ func noticeClaims(group []supervise.Claim, round string) []supervise.Claim {
 
 // notWaitedFor is every claim of the group with a session that the round does not ask (roundAsks),
 // that has neither answered the round nor left it, and whose work may be on the round's pod's disk
-// (workOnRoundPod). It reads the one predicate of the round's two sets (dispatch://INFRA-4109 R2),
+// (workOnRoundPod). It reads the one predicate of the round's two sets,
 // so each claim it names is one the round neither asks nor waits for. Over a group a replacement
 // reads, which holds no retired claim (roundGroup), each is a failed claim or a claim the round
 // passes over at the clock's now (roundClock.passesOver). Neither runs a process in the pod, so
@@ -4305,9 +4303,8 @@ func unansweredMembers(group []supervise.Claim, round string) []supervise.Claim 
 //     the pod, and a role that was suspended already when the earlier pod went, whose work was in
 //     the shared workspace all the same. The store holds the record, so a daemon restart between
 //     the write of the mark and the end keeps it. An end over such a pod may name a role whose
-//     work the pod does not hold, which is the cost of reading the pod rather than each role
-//     (dispatch://INFRA-4425/comment/566feff4-2b27-41f2-89a9-b1a333d97ecd,
-//     dispatch://INFRA-4425/comment/65c8b607-a452-4d88-9bcd-624fd7ab8b27). A claim with no session
+//     work the pod does not hold, which is the cost of reading the pod rather than each role.
+//     A claim with no session
 //     and an empty set never had an agent anywhere, as one refused for the pod with no session, so
 //     no work of it can be on any disk, and it is not named. A project pause's stop keeps the pod,
 //     so a pause alone puts no role's work on a later pod's disk.
@@ -4439,7 +4436,7 @@ func workingClaims(group []supervise.Claim) []string {
 }
 
 // backgroundHold is the background hold over a round's pod replacement
-// (dispatch://INFRA-4203 R1) as backgroundClaims reads it: running is each role whose activity
+// as backgroundClaims reads it: running is each role whose activity
 // report names background work that runs, with the kinds that report names, and unreported is
 // each role that has sent no report since its last turn started, in the group's order. It holds
 // the replacement when it names a role; the zero value names none.
@@ -4453,7 +4450,7 @@ func (h backgroundHold) holds() bool {
 	return len(h.running) > 0 || len(h.unreported) > 0
 }
 
-// attributes is the hold as a log line names it (dispatch://INFRA-4203 R4): background, an
+// attributes is the hold as a log line names it: background, an
 // object from each role of running to the kinds its report names, and unreported, the roles with
 // no report since their last turn. Each of the two is written only when it names a role, so no
 // line that names the round carries an empty list.
@@ -4482,7 +4479,7 @@ func (h backgroundHold) refusal() string {
 	return strings.Join(named, "; ")
 }
 
-// backgroundClaims is the background hold as group reads it (dispatch://INFRA-4203 R1): every
+// backgroundClaims is the background hold as group reads it: every
 // claim that can still run work in the round's own pod whose activity report does not say that
 // nothing of its own runs. Such a claim is not gone (supervise.Claim.Gone): it is in no failed,
 // retired or suspended state, none of which runs a process. Its locator records a process in the

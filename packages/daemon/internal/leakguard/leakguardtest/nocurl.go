@@ -6,8 +6,7 @@ package leakguardtest
 // on as a guard with no curl does. A `legion` that runs the system's /usr/bin/curl sends the read's
 // token to api.github.com. That happens where the guard's REST read through a test's stand-in gh
 // fails on its connection, or where the guard's own bound stops it, which a loaded machine could
-// do before that bound took the test's deadline. GitHub's answer then decides the row
-// (INFRA-3904).
+// do before that bound took the test's deadline. GitHub's answer then decides the row.
 //
 // Two kinds of `legion` take it:
 //   - cmd/legion's test binary, in its own process and in each run of it as `legion`, takes it in

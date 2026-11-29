@@ -332,7 +332,7 @@ func TestRepositoryCorrectionFollowsTheBootListing(t *testing.T) {
 // (admission's readmit: a new generation, admitted, waiting for its slot), and the repository
 // reaches the record through the move's live event (the engine's dispatchIssue), which follows
 // Dispatch's resolution before admission re-admits in the same fact, or, where the boot's listing
-// is the first read of the move, through the follow after that boot. dispatch://INFRA-2865
+// is the first read of the move, through the follow after that boot. One change
 // measured the absence: a move to the backlog and a re-admission gave a new generation on the old repository,
 // because nothing re-resolved the repository, and the new run cloned the repository the issue had
 // left.
@@ -433,8 +433,8 @@ func TestRepositoryCorrectionWritesNothingForARepositoryGitHubHasNotAnsweredFor(
 }
 
 // The waiting change is applied by the first pass whose preparation finds both role Apps
-// installed on the repository, and the pair the record was carrying is cleared with it. Since
-// dispatch://INFRA-4401 no read of a repository mapping reads the repository again in between, so
+// installed on the repository, and the pair the record was carrying is cleared with it.
+// No read of a repository mapping reads the repository again in between, so
 // that pass is the issue's next event or the follow after the next boot: each holds here. Nothing
 // is said of the correction itself.
 func TestRepositoryCorrectionAppliesTheWaitingChangeAtTheNextEventOrTheNextBoot(t *testing.T) {

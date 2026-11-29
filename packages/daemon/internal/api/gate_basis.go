@@ -19,8 +19,8 @@ import (
 )
 
 // A register_gate call may name, beside the root's own document, a basis: the same step's document
-// of an ancestor on the root's Dispatch child_of chain, at a version, with the architect's reason
-// (dispatch://INFRA-3320, R1). The step then opens on the ancestor's approval, or waits, closed,
+// of an ancestor on the root's Dispatch child_of chain, at a version, with the architect's reason.
+// The step then opens on the ancestor's approval, or waits, closed,
 // on the ancestor's open approval request, and asks nobody for an approval of the root's own
 // document. Everything here reads Dispatch and the record, and decides; nothing here writes. A
 // refusal records nothing and names what Dispatch shows, so the architect can act on it.

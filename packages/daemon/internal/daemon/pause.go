@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The daemon's half of a project's pause (dispatch://INFRA-3759). The pause's records and its two
+// The daemon's half of a project's pause. The pause's records and its two
 // transactions are the store's (internal/store/pause.go, and the stop records' operations in
 // internal/store/pause_stops.go), its flag and its acts the pause service's (internal/pause), and
 // what a machine does while the project is paused the supervisor's (internal/supervise/pause.go).
@@ -155,8 +155,8 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
 // (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's own backstop)
 // with its start row (workflow.PauseWakeRow) — or, owed none as the worker of the issue's open
-// phase, its backstop, where it gets one by the rule a release's backstop reads (getsBackstop,
-// dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
+// phase, its backstop, where it gets one by the rule a release's backstop reads
+// (getsBackstop). That rule reads the run and the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
 // of the issue's run is not yet delivered serves that task's run and owes its phase. A worker that
@@ -172,7 +172,7 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // whatever the stop met (afterResume): the machine decided it while the resume's transaction was
 // in flight, with the flag still set, and this transaction waited on the pause's row until the
 // resume committed. The role was live when the resume ended the pause, so the resume's promise
-// (R4 of dispatch://INFRA-3759) is that it runs again. Such a stop is recorded owing its launch.
+// is that it runs again. Such a stop is recorded owing its launch.
 // A stop under a later open pause keeps the launch it was owed: that pause holds the role.
 //
 // A claim of an issue the daemon keeps no record of — an operator's own spawn, of the project's
@@ -359,8 +359,7 @@ func (p *projectPause) wakeLetOut(token claim.Token, issue string, role claim.Ro
 // wakeQueued is supervise.Deps.WakeQueued: a paced launch of the claim token has begun to wait in
 // the wake pacing's queue, and the stuck clock of its role's open resume stops until the wait ends
 // (store.Store.SetResumeQueued, wakeLetOut). A place in the queue has no moment until the pacer
-// lets it out, so there is no moment to set the clock to while it waits
-// (dispatch://INFRA-5682 R1).
+// lets it out, so there is no moment to set the clock to while it waits.
 func (p *projectPause) wakeQueued(token claim.Token, issue string, role claim.Role) {
 	p.writeResumeClock(token, issue, role, "stop the stuck clock of its resume", func(ctx context.Context) error {
 		return p.store.SetResumeQueued(ctx, p.token, issue, role)

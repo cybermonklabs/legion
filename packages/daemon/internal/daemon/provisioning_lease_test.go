@@ -26,7 +26,7 @@ import (
 // provisioningTokenRequest is one installation token request a provisioning mint made: the
 // installation it was addressed to, and the permissions its body named. Every mint of this
 // daemon names permissions, so they are never nil in a request a provisioning mint made; no
-// mint names a repository, the installation deciding what its token reaches (INFRA-2543).
+// mint names a repository, the installation deciding what its token reaches.
 type provisioningTokenRequest struct {
 	installation string
 	permissions  map[string]string
@@ -182,7 +182,7 @@ func provisioningRefusal(w http.ResponseWriter) {
 // implement App's installation token on the owner of the repository the pod clones, narrowed to
 // the read lease's set cut to what the installation is granted — here contents, pull requests,
 // Actions, metadata, checks and commit statuses — each at read: reads alone, which is all a
-// clone, a fetch and a repository cache need (INFRA-1254, INFRA-513).
+// clone, a fetch and a repository cache need.
 // Four installations, one per case, so no case's mints or cached leases reach another's:
 //
 //   - one granted writeSet, the implement App's write set less issues, security events and
@@ -194,7 +194,7 @@ func provisioningRefusal(w http.ResponseWriter) {
 //   - one that refuses the reading request: the refusal is returned as it came and nothing else
 //     is minted. It once fell back to the App's own write token for that owner, from when a
 //     request named the repository and a 422 could mean the installation did not reach it; no
-//     request names a repository now (INFRA-2543), so that write token would reach the owner's
+//     request names a repository now, so that write token would reach the owner's
 //     whole installation, and a refused reading lease fails the mint rather than hand it out;
 //   - one in GitHub's trouble (a 500): the error is returned as it came, with no second mint and
 //     nothing logged.

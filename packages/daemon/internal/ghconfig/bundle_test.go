@@ -106,7 +106,7 @@ func TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest(t *testing.T) {
 	}
 }
 
-// A root a run of before INFRA-2543 wrote still holds the `<owner>/<repo>` directories that run
+// A root a run of before a later change wrote still holds the `<owner>/<repo>` directories that run
 // cut a token per repository into, and no bundle holds one now: WriteBundle removes every one of
 // them, so none is left holding a stale token, while the owner's own hosts.yml and config.yml
 // stay where they are. A bundle that names such a directory is no bundle at all, and nothing of

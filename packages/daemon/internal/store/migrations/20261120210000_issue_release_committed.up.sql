@@ -1,6 +1,6 @@
 -- 20261120210000_issue_release_committed.up.sql — a release's mark records that its teardown was
 -- authorized to take the pod, so a release whose pod the runtime may have taken is never
--- cancelled (dispatch://INFRA-3589).
+-- cancelled.
 --
 -- committed is true once the runtime's own read of the release, under the pod's launch turn and
 -- just before the runtime takes the pod, answered that the release acts (the teardown's authorize,

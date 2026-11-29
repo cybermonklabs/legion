@@ -231,7 +231,7 @@ func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing
 
 // The ladder has just sent the owed task and Oh My Pi has accepted the prompt — acknowledged,
 // with the wait for its turn armed — when the compaction is taken. The compaction is a handoff,
-// which aborts no turn (dispatch://INFRA-5798 R1): the turn of a prompt Oh My Pi has admitted is
+// which aborts no turn: the turn of a prompt Oh My Pi has admitted is
 // the task's whatever the handoff does, so its start confirms the task. Its result settles the task, and
 // nothing sends it again: taken back and sent again, as the daemon did around Oh My Pi's
 // `compact`, which aborted that turn, the task would reach the agent twice.

@@ -39,7 +39,7 @@ import (
 // pod once.
 //
 // The listener's report of a message is also a mark on the claim it names, whatever that claim's
-// state (listenerWake, dispatch://INFRA-5682 R1): a wake of that claim that waits in the daemon's
+// state (listenerWake): a wake of that claim that waits in the daemon's
 // pacing, or the one this report raises, goes ahead of the wakes that carry no message, because
 // Envoy keeps a role's message an hour and then drops it.
 
@@ -86,7 +86,7 @@ type Pods interface {
 	// a wake another pass already took, which is already bringing the pod back. at is the time of
 	// the take, which the resume records as the wake's time (wakeReleased). pause is the project
 	// pause that holds the wake, 0 for none: a held wake records its pause and pairs with no
-	// release (decision 15 of dispatch://INFRA-3759).
+	// release.
 	TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, kind string, at time.Time, pause int64) (bool, error)
 	// PauseOfWake is which pause holds a wake of the claim token, issue's role, by the store's one
 	// rule of it (store's PodRecords.PauseOfWake), and which pause stopped the claim. mark is the
@@ -146,8 +146,8 @@ type Pods interface {
 // of an issue in reviewing is told the entry of its round too (WakeTask says why).
 //
 // The row is marked with the wake's kind, so the start finishes without acting once a park, a
-// close or a moved phase has taken the role over while the row waited (decision 10 of
-// dispatch://INFRA-3759), and with the pause that held the wake, 0 for none (decision 15), which
+// close or a moved phase has taken the role over while the row waited
+// and with the pause that held the wake, 0 for none (decision 15), which
 // the outbox's lines of the start name. The outbox holds every start of a paused project, marked
 // or not (record's outboxPauseFree). It carries the wake's detail beside its kind
 // (record.SuperviseRequest.WakeDetail): task is WakeTask of that kind and detail, so a cancel or a
@@ -159,8 +159,8 @@ func wakeRow(issue record.Issue, role claim.Role, kind, detail string, pause int
 }
 
 // PauseWakeRow is the start a project's pause owes a role it stopped with a launch owed: the row
-// the stop transaction writes beside its held wake (pods.WakePause, decision 6 of
-// dispatch://INFRA-3759), in wakeRow's shape, marked with the wake's kind and the pause, so it
+// the stop transaction writes beside its held wake
+// (pods.WakePause), in wakeRow's shape, marked with the wake's kind and the pause, so it
 // finishes without acting once a park, a close or a moved phase has taken the role over (decision
 // 10). The outbox holds it while a pause stands, as it holds every start of a paused project. It
 // carries no task and no detail: the task the role holds pending, if any, is what its launch
@@ -174,7 +174,7 @@ func PauseWakeRow(issue record.Issue, role claim.Role, pause int64) record.Super
 // than INFRA's 610-second bound on a stop (runtime/sandbox), so a release that ends records the
 // claim inside it. A release that has not ended by then has a fault of its own, and the wake is
 // dropped with one warning (listenerWakeInRelease). WakeHeldForRelease is R3's bound on the
-// release too (dispatch://INFRA-3589): a teardown whose record of the release cannot be written
+// release too: a teardown whose record of the release cannot be written
 // runs again until its first attempt at or past WakeHeldForRelease after the release's mark,
 // which finishes without that record and clears the mark in the transaction that settles the
 // wakes taken under it (internal/daemon's recordGivenUp and settleGivenUp).
@@ -218,7 +218,7 @@ const (
 	// it (WorkspaceAfterRelease).
 	StoppedByRelease WakeStop = iota
 	// StoppedByPause: a project's pause stopped the session and kept its pod, its workspace and
-	// its unpushed work as they were (decision 16 of dispatch://INFRA-3759).
+	// its unpushed work as they were.
 	StoppedByPause
 	// stoppedByCancelledRelease: an idle release stopped the session and was cancelled, so the pod
 	// never went away (TakenOverWakeTask). No wake is taken so: a wake's task names this stop only
@@ -255,7 +255,7 @@ var workspaceAfterReleaseFile string
 // that commits has its task and one that does not has neither.
 //
 // The first sentences name what stopped the session: an idle release, which took the pod, or a
-// project's pause, which kept it (stop, decision 16 of dispatch://INFRA-3759).
+// project's pause, which kept it (stop).
 //
 // The texts of the two message wakes hold whether or not Envoy stored the message. The wake
 // report does not say whether it did, so each text says what happens to a message Envoy stored
@@ -346,8 +346,8 @@ func CancelledWakeTask(kind, detail, task string) string {
 }
 
 // PausedWakeTask is the task of a wake that a cancel of an idle release keeps while the project
-// is paused (store.CancelIssueRelease, store.ReleaseCancelPause.WakeTask, decision 12 of
-// dispatch://INFRA-3759): kind and detail are the wake's, as its start records them, and task is
+// is paused
+// (store.CancelIssueRelease, store.ReleaseCancelPause.WakeTask): kind and detail are the wake's, as its start records them, and task is
 // the task its start carries, which WakeTask wrote for a session an idle release stopped
 // (StoppedByRelease). That release did not finish, so it took no pod. The cancel records the role
 // as stopped by the pause, and the pause's resume starts the role in the pod it was in. So the
@@ -423,8 +423,8 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 //
 // A live claim whose pod a release is still taking makes the report wait for the release to end
 // (listenerWakeInRelease). Any other claim of that name the report marks for the message it
-// carried, in this transaction and whatever the claim's state (markMessage, dispatch://INFRA-5682
-// R1), so a wake of the claim that already waits in the pacing moves to the message queue. A
+// carried, in this transaction and whatever the claim's state
+// (markMessage), so a wake of the claim that already waits in the pacing moves to the message queue. A
 // claim that is released is woken as well (listenerWakeReleased), and the start that wake queues
 // finds the claim marked. A role report that names a claim that is not released may still name the
 // architect of a tree root the tree's close took over, which the wake of a retro's finding brings
@@ -533,12 +533,12 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // settlement and stores it in this same transaction. So a settlement of another head wakes
 // nobody, whether an old head's or one of a head the record has not reached yet (its synchronize
 // has not arrived), and checks' drop line names it (logUnappliedSettlement); and a redelivery of a
-// settlement already applied wakes nobody either, since it applies nothing (dispatch://INFRA-4135
-// R4; dispatch://INFRA-945 R3 item 2 wakes on a settlement the daemon records for the head of the
+// settlement already applied wakes nobody either, since it applies nothing
+// (item 2 wakes on a settlement the daemon records for the head of the
 // issue's pull request). Nor does a settlement that applies and whose only change is runs of
 // checks it names skipped, each new to the head or a newer run of its name, beside newer runs of
-// checks that keep the word success (settledView.changesOnlySkippedRuns,
-// dispatch://INFRA-6293 R6): every review, each reply to a review thread among them, starts a
+// checks that keep the word success
+// (settledView.changesOnlySkippedRuns): every review, each reply to a review thread among them, starts a
 // Large PR lanes run whose jobs skip on all but a trusted approval of a large pull request, and
 // every title or body edit runs pr-title again, a newer run that stays success, beside the
 // skipped run of the Large PR label job; checks tells no role of such a settlement (tellChecks),
@@ -560,7 +560,7 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 //
 // Asking the apply step also keeps a settlement delivered late, or replayed from a message the
 // intake gave up on, however late, from waking anyone where the record will not take it for the
-// pull request's head now (dispatch://INFRA-1575 R1): one of a head the pull request has left, or
+// pull request's head now: one of a head the pull request has left, or
 // one of its head older than what the record already took. The apply step weighs it against the
 // fence the record would apply it to (classify.SettlementFor), which is the one the record
 // remembers for the head when its fence was reset, so it is stale exactly where it is with the
@@ -629,15 +629,14 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 // names it skipped too and the two texts agree. Where the settlement names no check failed or
 // cancelled the text then says the head had none, and never that it passed every check or every
 // check run: a skipped check ran nothing, and a woken role that read it as a pass would believe a
-// suite held back for the merge queue passed on a head where it never ran (dispatch://INFRA-4135
-// R1).
+// suite held back for the merge queue passed on a head where it never ran.
 //
 // Each skipped name is quoted as a Go string (strconv.Quote), as the CI message quotes every
 // check name: a check run's name is whoever wrote the workflow's text, and this task is read into
 // an agent's prompt, so the quotes bound it, and a quote or a newline inside it is escaped rather
 // than closing the one around it. The failed and cancelled names stay unquoted, as they were
 // before the daemon read the skipped group, so a settlement with no skipped run gives the task it
-// gave before, word for word (dispatch://INFRA-4135 R3), whatever other word GitHub gave each
+// gave before, word for word, whatever other word GitHub gave each
 // run: the word of a check that passed (success or neutral, which R1 counts as passed) adds
 // nothing to `passed every check`, and the CI message is where each check is named by its word.
 func settlementDetail(fact intake.PullRequestChecks) string {
@@ -694,7 +693,7 @@ func settlementDetail(fact intake.PullRequestChecks) string {
 // claim that owes it nothing — its completion recorded while the issue stays in the phase, a
 // merge forward holding it, its merging finished by a merged pull request, behind its entry or
 // still serving an earlier run (record.PhaseOwed) — is armed no backstop (internal/daemon's
-// armBackstops, dispatch://INFRA-2746 R1), since any work it gets later comes as a task or a
+// armBackstops), since any work it gets later comes as a task or a
 // message of the daemon's, which wakes the pod once it is sent. Two kinds of such claim are the
 // exception, each holding a task of the issue's run and phase that no turn has confirmed and that
 // nothing else sends again, a task of the phase or a task of news alone; internal/daemon's
@@ -704,7 +703,7 @@ func settlementDetail(fact intake.PullRequestChecks) string {
 //
 // The backstop of an issue the daemon records as waiting on another issue
 // (record.Issue.ReleasedForWaitAt) wakes its pod only WaitSilenceBound after the release armed
-// it (backstopWaits), in place of backstop_minutes (dispatch://INFRA-2746 R9). Inside that bound
+// it (backstopWaits), in place of backstop_minutes. Inside that bound
 // the fact leaves the row unfired and is not spent (intake.Result.Unspent), so the next wake tick
 // reads the same row again: past the bound it wakes the pod, and once the mark clears, at the
 // issue's next slot, it wakes the pod at the first tick after. The wake tick passes over such a
@@ -829,8 +828,8 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // time, because a report can wait up to WakeHeldForRelease before the take, and a stuck rule that
 // counted that wait would report a pod that is still being built.
 //
-// Which pause holds the wake is the store's one rule of it (Pods.PauseOfWake, decision 15 of
-// dispatch://INFRA-3759), read on this fact's own transaction. A wake of this file is taken for no
+// Which pause holds the wake is the store's one rule of it
+// (Pods.PauseOfWake), read on this fact's own transaction. A wake of this file is taken for no
 // outbox row, so it passes no row's mark. A held wake is recorded on the resume, which pairs with
 // no release, and on the start row, which the outbox holds while a pause stands: what kept the
 // role down was the pause, not a release. The pause that stopped the role is also what the task

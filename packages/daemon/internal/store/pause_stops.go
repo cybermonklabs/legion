@@ -181,8 +181,8 @@ type PauseStopRecord struct {
 	Backstop   *PodWakeBackstop
 }
 
-// RecordPauseStopTx writes the records of a pause's stop of one claim (decision 6 of
-// dispatch://INFRA-3759): the stop row (RecordPauseStoppedTx) and, on that stop's first record,
+// RecordPauseStopTx writes the records of a pause's stop of one claim
+// the stop row (RecordPauseStoppedTx) and, on that stop's first record,
 // the pod's hold where rec.HoldPod asks for one (OpenPausePodHoldTx) and rec.Backstop where the
 // stop owes no launch (ArmPodBackstopTx) — a role owed a launch comes back by that launch, whose
 // held wake cancels the role's backstop (PodRecords.TakePodWake). It answers whether this was
@@ -281,8 +281,7 @@ const podReleaseEnded = `coalesce(greatest(
 // ended `stopped`, where that stop ended after issue's pod last went away (podReleaseEnded: its
 // newest recorded release, or a release whose teardown gave up on its record, at the moment it
 // gave up), whichever pause made it, and 0 otherwise. It is the stop heldMessageOwed reads
-// (internal/daemon's outbox.heldMessageOwed, the one statement of the held role message's debt, R4
-// of dispatch://INFRA-3759): a role message a pause held is owed to a role a pause stopped until
+// (internal/daemon's outbox.heldMessageOwed, the one statement of the held role message's debt): a role message a pause held is owed to a role a pause stopped until
 // the role's session holds its topic, and a release recorded after the stop, or one whose teardown
 // gave up on its record after it, ends that debt.
 // A later stop of the claim that is still open, or that ended any other way, is passed over: a
@@ -308,8 +307,8 @@ func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, toke
 // issue's pod last went away (podReleaseEnded) and the claim's last ready (claims.last_ready), and
 // 0 otherwise. It is the statement of which pause a wake of the claim belongs to, and a wake of
 // the claim reads it twice over (PodRecords.PauseOfWake): the session the wake brings back is one
-// that pause stopped in a pod it kept, which the wake's task says (decision 16 of
-// dispatch://INFRA-3759, workflow.WakeTask), and a wake taken once that pause has ended can be that
+// that pause stopped in a pod it kept, which the wake's task says
+// (workflow.WakeTask), and a wake taken once that pause has ended can be that
 // pause's held wake, which pairs with no release (decision 15, PodRecords.TakePodWake). A release
 // recorded after that stop took the pod, and the release's words are the true ones. So did a
 // release whose teardown gave up on its record after that stop (SettleUnrecordedRelease): it
@@ -385,7 +384,7 @@ func ExpeditePauseStopRowsTx(ctx context.Context, tx pgx.Tx, project, issue stri
 // stop its claim held for a turn or a launch waits on the row's bounded retry (the outbox's
 // pauseStop) while the hold itself lives in the machine's memory, which a restart loses: the boot
 // of a paused project makes each of those rows due, so its stop is asked again as soon as the
-// outbox runs and the restarted machine holds it again (decision 4 of dispatch://INFRA-3759: a
+// outbox runs and the restarted machine holds it again (decision 4: a
 // restart holds the stop again).
 func (s *Store) ExpeditePauseStops(ctx context.Context, pause int64, at time.Time) (int64, error) {
 	var moved int64

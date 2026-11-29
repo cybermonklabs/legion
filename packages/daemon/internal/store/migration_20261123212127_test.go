@@ -12,7 +12,7 @@ import (
 const startFailureAfterReadyVersion = 20261123212127
 
 // 20261123212127 clears the start failure an earlier release kept on a claim whose agent came up
-// after it: every claim stored ready, working or idle loses it (dispatch://INFRA-5463). A claim
+// after it: every claim stored ready, working or idle loses it. A claim
 // stored in any other state keeps its start failure, since nothing in the row says its agent came
 // up after that start, and every claim keeps its death cause. The rows are written with SQL that
 // names the columns of the schema the migration finds, as the release before writes them.

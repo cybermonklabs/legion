@@ -4,7 +4,7 @@ package daemon
 // and has no ancestor that does, resolves to its project's default, so a change of that default
 // in Dispatch moves every recorded issue that inherits it at once.
 //
-// Since dispatch://INFRA-4401 the daemon hears no settings.repo_project.updated and reads no
+// The daemon hears no settings.repo_project.updated and reads no
 // repository mapping, and Dispatch sends no event of an issue whose resolution a default change
 // moved, so such an issue's record follows at the issue's own next event or at the next boot,
 // whose listing leaves each recorded issue's change to the follow after it (followListing): one

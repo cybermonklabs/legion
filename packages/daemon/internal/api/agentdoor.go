@@ -74,7 +74,7 @@ type ClaimRequest struct {
 //
 // startsTheAgent is whether the action's event starts the agent's session, the resume's alone:
 // its answer is given once the start is under way, never once it ended (agentEventAction,
-// startUnderWay, dispatch://INFRA-5649 R4), as the operator's resume is answered.
+// startUnderWay), as the operator's resume is answered.
 type agentAction struct {
 	name                 string
 	invalidRole          string

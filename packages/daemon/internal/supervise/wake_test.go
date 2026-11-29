@@ -400,7 +400,7 @@ func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testi
 	h.wantWakeLine(thirdToken, "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-// R2 of dispatch://INFRA-976/spec: a wake that waits blocks nothing and loses nothing, and its
+// R2: a wake that waits blocks nothing and loses nothing, and its
 // claim "still decides a suspend, a stop, a tree close". A roll or a restart puts hundreds of
 // claims in the queue, so a claim far down it waits tens of minutes, and an operator's drain of
 // such a claim must not wait with it: the claim records no process, so the suspension has no
@@ -470,7 +470,7 @@ func TestAnExemptResumeOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
 }
 
 // A message wake that the pacing lets out more than 45 minutes after its mark says so in the line
-// it writes, and writes that line as a warning (dispatch://INFRA-5682 R1): Envoy keeps a role's
+// it writes, and writes that line as a warning: Envoy keeps a role's
 // message for an hour, so a wake that late brings its role back close to the moment the message is
 // dropped, or after it. A message wake let out sooner writes the line as any paced wake does. Both
 // name the message queue and the one turn they waited behind the first claim's launch.
@@ -545,7 +545,7 @@ func TestAnOperatorsForgetSessionOfAWaitingClaimIsDecidedAndTheWakeKeepsItsTurn(
 // once, whatever state the gate found the claim in. A boot's relaunch of an unfinished launch and
 // every spawn park from queued, and the claim reads launching for the whole wait, so a person who
 // sees it stuck reaches for `legion claims retry`; answering "a queued claim is spawned, not
-// retried" left that claim waiting its turn behind a restart's whole queue (dispatch://INFRA-5482).
+// retried" left that claim waiting its turn behind a restart's whole queue.
 // The launch is the one the wake held, so it runs once: the place it held is given up and lets
 // nothing out, and the claim that joins behind it takes the turn that place would have taken,
 // where before the place-based pacing it waited behind the dropped wake's spent token.
@@ -1120,7 +1120,7 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	h.wantStarts(thirdToken, 1)
 }
 
-// Check c-nonblocking of dispatch://INFRA-976/spec, over a claim the gate parked above a process
+// Check c-nonblocking, over a claim the gate parked above a process
 // that still runs. Such a claim is handed no task while its launch waits, because that launch
 // lets the process go at its turn (launchNow): a worker started on a task moments before its
 // process is killed loses both the turn and the work, and the task it had begun is retired as
@@ -1176,7 +1176,7 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 
 	// The stale process left no report the daemon took (a stale plugin's report is refused), so
 	// its let-go at the launch's turn recorded its background work as unknown, and the task
-	// carries that sentence in front of it (dispatch://INFRA-3276 R3).
+	// carries that sentence in front of it.
 	ended := h.claim().EndedWork
 	if ended.Cause != endStalePlugin || !ended.Tells() {
 		t.Fatalf("the launch's turn recorded %+v, want an untold end of the stale plugin's process", ended)
@@ -1751,7 +1751,7 @@ func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 
 // firstAhead joins n places in pacer's first queue, none bound to a machine: the places the boot's
 // pass takes for the other recorded deaths it relaunches, which wait in the first queue ahead of
-// whatever joins it after them (WakeQueue, dispatch://INFRA-5682 R2).
+// whatever joins it after them (WakeQueue).
 func firstAhead(pacer *wakepace.Pacer, n int) {
 	for range n {
 		pacer.Join(wakepace.First)
@@ -2490,7 +2490,7 @@ func TestARefusedRetryOfAProcesslessClaimKeepsItsPluginMark(t *testing.T) {
 	}
 }
 
-// Check c-spread of dispatch://INFRA-976/spec names two wakes that never wait, and one of them is
+// Check c-spread names two wakes that never wait, and one of them is
 // the wake an operator asks for through the daemon's API. Its deliver route is one of those asks
 // (api.operator's deliver, which sends a task with no row id): a person is waiting on the task
 // they just gave a claim, as they are on the resume and the retry the same route sends. So an
@@ -2672,7 +2672,7 @@ func TestAnOperatorsDeliveryTheClaimRefusesRunsNoParkedRelaunch(t *testing.T) {
 // The same park, over a claim that owes the task a provider error took back. Nothing works that
 // task, the ladder's next step can be ten minutes away and a run of errors has no end of its
 // own, so a newer task does not wait behind it: the owed task is retired and the newer one takes
-// its place (replaceable, queue, dispatch://INFRA-956 R2). A task the claim takes this way is a
+// its place (replaceable, queue). A task the claim takes this way is a
 // task a person is waiting on, exactly as one it takes over no delivery at all, so the launch
 // parked above the process that task would reach runs where it arrives rather than at a paced
 // turn tens of minutes away in a wave (runParkedLaunchNow).

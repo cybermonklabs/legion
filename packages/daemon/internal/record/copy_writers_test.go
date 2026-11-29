@@ -23,8 +23,8 @@ type copyWriter struct {
 	file, function, method string
 }
 
-// Only a reading of Dispatch writes the copy of Dispatch's issues (dispatch://INFRA-3320/spec
-// R16), so only the code that writes a reading, and the boot that refills the copy from its
+// Only a reading of Dispatch writes the copy of Dispatch's issues
+// so only the code that writes a reading, and the boot that refills the copy from its
 // listing, names a method that writes it. The set below is every such use in the daemon's
 // non-test source, read from that source: the mirror's one write (blockers.Mirror.put), which an
 // event, a view, the release's read, the periodic turn's re-read and a listing all reach, and

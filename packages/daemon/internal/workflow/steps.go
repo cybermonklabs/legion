@@ -127,7 +127,7 @@ const (
 // or a report asked for — the tester's fail, a review's request for changes, a role's or the
 // architect's backward move — ends it failed and returns the work to the step the issue moves
 // into, which the record names. Every other move ends the step passed and returns nowhere. A head
-// that conflicts with its base moves no issue (dispatch://INFRA-4374), so it ends no step: the
+// that conflicts with its base moves no issue, so it ends no step: the
 // run goes on through the merge forward.
 func endOf(trigger TriggerKind) (result StepResult, returns bool) {
 	switch trigger {

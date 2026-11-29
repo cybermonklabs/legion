@@ -32,7 +32,7 @@ func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, is
 // resumes holds one, and writes it unmarked where that phase holds none (StartOrOwe, over
 // record.PhaseKeepsSlot).
 //
-// A start is one row since INFRA-1573, and that row carries the worker's task, so the mark now
+// A start is one row, and that row carries the worker's task, so the mark now
 // decides when the worker comes back. A started issue holds a slot while it stands in a phase
 // that keeps one (record.KeepsSlot), except while it waits on another issue (blockers.waitsOf),
 // and accepting, retro and merging keep none, so the resume of a worker in one of those phases
@@ -106,7 +106,7 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 }
 
 // The boot's resume by rule leaves a root's architect alone, at admitted as in accepting, though
-// phase.RoleFor answers the architect for both (dispatch://INFRA-2614, R2). The architect's claim
+// phase.RoleFor answers the architect for both. The architect's claim
 // is started with its tree by admission and sent the work of its entry by admission's sweep, so
 // the phase owners the boot reads (suspendedPhaseOwners) name no architect, and the boot writes
 // no start for one whatever source suspended its claim. The control is a phase worker of a

@@ -21,7 +21,7 @@ import (
 
 // The lines the rename pass logs. Each line of one issue or one read names the old name and the
 // new one it acts for; the table line counts every pair, and its `left` holds, by each pair's
-// `from`, the rows that still name it once the pass has run, the count dispatch://INFRA-4412 waits
+// `from`, the rows that still name it once the pass has run, the count a change waits
 // on to be zero before the pair can leave `repository_renames`. The line of a pair the pass leaves
 // names the pair as `legion.yaml` spells it and why GitHub does not show its transfer.
 const (
@@ -33,11 +33,11 @@ const (
 	renameUnreadLine  = "rename pass: the stored rows that name a rename's old name could not be read; the next boot or pod end reads them again"
 )
 
-// renamePass is this release's one-time rename pass (dispatch://INFRA-4401 A10): for each pair of
+// renamePass is this release's one-time rename pass: for each pair of
 // `repository_renames` whose transfer GitHub shows, it writes the pair's `to`, in GitHub's
 // spelling, over its `from` on every stored row of the project's issues that names the `from`
 // (record.RenameIssueRepository), so that once it has run no record names the old repository and
-// the pair can go. dispatch://INFRA-3532's own change removes it. It runs at boot over every issue
+// the pair can go. The own change removes it. It runs at boot over every issue
 // of the project (workflowRuntime.renameAtBoot) and at the end of an issue's pod over that issue
 // alone (workflowRuntime.podEndsOn), and is idempotent: a row it wrote names the `to`, which no
 // pair's `from` matches, so a second run writes nothing.
@@ -94,7 +94,7 @@ const renameKeptVolume = "the runtime keeps its volume for the issue's next pod"
 // on its own, because the Kubernetes runtime answers the Sandbox an idle release keeps under
 // keep_volume absent (sandbox.Runtime.IssueSandbox), and that Sandbox holds no pod. Under tmux,
 // which runs no pod, it keeps an issue while a workspace directory of the issue is under the old
-// name (workspaceKeep, INFRA-4401 P2).
+// name (workspaceKeep).
 func bootKeep(rt runtime.Runtime, stateDir string) renameKeep {
 	pods, ok := rt.(issuePods)
 	if !ok {
@@ -154,7 +154,7 @@ func podEndKeep(rt runtime.Runtime, stateDir string) renameKeep {
 }
 
 // workspaceKeep is the live-pod rule of a daemon whose runtime works each issue in a workspace
-// directory on its own host (INFRA-4401 P2): the directory is named by the repository's owner and
+// directory on its own host: the directory is named by the repository's owner and
 // name (workspace.Location), so an issue is kept while a workspace directory of it is under any of
 // the names asked, and a directory the daemon cannot read keeps it too. A later boot writes it once
 // the directory is gone (the linger's removal).

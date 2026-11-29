@@ -1,12 +1,12 @@
 package supervise
 
 // The wake unit: the pacing that holds back the wakes this package causes, so that a restart or a
-// plugin wave starts a project's claims at the rate its operator set rather than all at once
-// (dispatch://INFRA-976). One wake takes a place in one of the pacing's two queues at the gate
+// plugin wave starts a project's claims at the rate its operator set rather than all at once.
+// One wake takes a place in one of the pacing's two queues at the gate
 // (reserveWake, WakeQueue), waits on the machine until the pacing lets it out (waitOnMachine)
 // and runs then (wakeNow); a request a person is waiting on is let through unpaced (exemptWake).
 // A wake for a role with an Envoy message waiting, and the relaunch of a role whose own process
-// died, wait in the first queue, ahead of a restart's backlog (dispatch://INFRA-5682 R1, R2). A
+// died, wait in the first queue, ahead of a restart's backlog. A
 // request that reaches a claim a wake parked over no process takes that wake off the machine first,
 // its place kept, and gives it back if it launched nothing (dropWakeFor, reparkWake), an operator's
 // retry no row of the state the gate found decides runs that wake's launch there and then
@@ -36,8 +36,8 @@ import (
 // Two of the three start a role process and are held in the claim's own machine: the launch every
 // other decision of this package raises, and the relaunch the stale-plugin refresh lane raises,
 // which is a launch in every step it takes and is told apart so that a reader of the daemon's
-// state can tell the refresh of a fleet from the work that refresh is holding up
-// (dispatch://INFRA-2712 R4). That is why no decision about starting a process reads a kind: one
+// state can tell the refresh of a fleet from the work that refresh is holding up.
+// That is why no decision about starting a process reads a kind: one
 // that means "this wake starts a process" asks StartsProcess, which both answer. A kind is written
 // into the view a reader of every claim takes and into the lines the machine writes of a wake
 // (WakeWaiting, wakeRan), and the reads of it that decide something are the refresh lane's own:
@@ -70,7 +70,7 @@ const (
 	// starts a process answers the same of both (StartsProcess) — and it is a kind of its own
 	// for one reader: an operator reading `GET /legion/v1/state` through a plugin wave tells the
 	// lane's wakes from the launches that start a tree's work by it, which no reading of the
-	// wave of 2026-11-10 could do while the two were one kind (dispatch://INFRA-2712 R4).
+	// wave of 2026-11-10 could do while the two were one kind.
 	WakePluginRefresh WakeKind = "plugin-refresh"
 	// WakeCatchUp is the notice a start row writes to an architect already running in place of a
 	// launch, which waits on its own durable row rather than in a machine and is run by the
@@ -276,14 +276,14 @@ type wake struct {
 // At those same two returns the launch the credit of the refresh gate this machine may hold was
 // taken for runs here rather than in the pacing, so the end of the decision gives the credit back
 // unless that launch leaves itself still owed: a try parked at its issue pod's start gate or held
-// by the pause's gate, or a retry on TimerRelaunch (endRefreshLane, laneLaunchOwed,
-// dispatch://INFRA-2712 R1). A wake of this lane that parks, in the pacing or in the pause's gate
+// by the pause's gate, or a retry on TimerRelaunch
+// (endRefreshLane, laneLaunchOwed). A wake of this lane that parks, in the pacing or in the pause's gate
 // (pauseGate), keeps the credit on the machine for as long as it waits, and the end of the
 // decision that runs its turn gives it back unless that turn leaves the launch owed in the same
 // way (waitOnMachine, wakeNow, runWake).
 //
-// The project's pause is checked first, before the exempt return (decision 7 of
-// dispatch://INFRA-3759's plan): while the project is paused a launch of any claim but the
+// The project's pause is checked first, before the exempt return
+// while the project is paused a launch of any claim but the
 // controller's runs nothing, takes no place and arms no retry, and is held by the pause's gate
 // instead (pauseHolds, pauseGate), whoever raised it; a place its caller took for it is given up
 // as the decision ends (Machine.handle). The daemon is told of a paced launch's let-out when the
@@ -397,7 +397,7 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 //
 // Both ways out of a held suspension leave no launch of this refresh owed, so the end of this
 // decision gives the credit of the refresh gate this machine may hold back (endRefreshLane,
-// laneLaunchOwed, dispatch://INFRA-2712 R1): the wake that starts no process is spent where it
+// laneLaunchOwed): the wake that starts no process is spent where it
 // is read, and the suspension that ends the claim's process lets that process go with the wake
 // it was parked over (endHeld, suspendedFor, letGo). The wake is off the machine either way, and
 // neither arms a retry, which is what that end reads.
@@ -427,8 +427,8 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 //     delivery sent inside the wait, which sendPending holds back for as long as a launch waits
 //     over the process it would reach (launchWaits, delivery.go).
 //
-// A turn that comes while the project is paused launches nothing (decision 7 of
-// dispatch://INFRA-3759's plan): the wake is held by the pause's gate instead, and the claim is
+// A turn that comes while the project is paused launches nothing
+// the wake is held by the pause's gate instead, and the claim is
 // stopped for the pause (pauseGate). The gate is asked after the held suspension, because a held
 // suspension ends the claim here without a launch, for its own source — the pause's own hold
 // among them, whose stop then owes the role this launch (endHeld) — and a pause's hold whose pause
@@ -494,8 +494,8 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // its wake under it (reserveWake).
 //
 // Neither step gives the credit of the refresh gate back; the end of the decision does, unless a
-// launch of the lane is still owed then (endRefreshLane, laneLaunchOwed,
-// dispatch://INFRA-2712 R1). The wake is off the machine before either runs (wakeNow,
+// launch of the lane is still owed then
+// (endRefreshLane, laneLaunchOwed). The wake is off the machine before either runs (wakeNow,
 // runParkedLaunchNow), so a decision that ends at a take-back the store would not take, or at a
 // lifecycle refusal that arms no retry, owes the lane nothing and gives the credit back there; a
 // refusal that arms the retry above keeps it, since that retry is the launch the credit was
@@ -509,7 +509,7 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // The refresh lane's own wake reads its claim once more before either step, which is the only
 // order in which the claim still holds what those two steps would spend: a claim that is no
 // longer stale, or that has started a turn since, is relaunched by this wake not at all
-// (refreshOverturned, dispatch://INFRA-2712 R2). Such a claim keeps its turn and the task that
+// (refreshOverturned). Such a claim keeps its turn and the task that
 // turn is working, gives back at the end of this decision the credit the gate admitted it on,
 // and is left watched exactly as the lifecycle refusal below leaves one (watchAgain), its probe
 // left to the sweep's next observation. The wake is spent and the relaunch is owed again, which
@@ -578,7 +578,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 // kind: an operator reading the state through a wave would count the lane short by exactly the
 // claims whose refresh is in trouble, while the count of what the lane has left still names
 // them, and the two numbers would disagree in the one case the operator is reading them for
-// (dispatch://INFRA-2712 R4, api.State.ClaimsToRefresh).
+// (api.State.ClaimsToRefresh).
 //
 // It answers the three retries a stale-plugin relaunch can leave waiting. The first is the one a
 // refused turn arms, holding the intent the turn took off the wake it was parked with (runWake,
@@ -718,7 +718,7 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 // Nor does a launch that waits at its issue pod's gate (wake.park) drop for any request. It is no
 // turn of the pacing's: the launch has started, letting its process go and writing its claim
 // launching, and waits only for another role's session load, which an operator's start waits for
-// too (dispatch://INFRA-5297). So every request decides that claim as the launch under way it is,
+// too. So every request decides that claim as the launch under way it is,
 // and the launch keeps its place in the pod's order.
 func (m *Machine) dropWakeFor(ev Event) *wake {
 	if m.wake == nil || m.wake.park != nil || m.claim.Locator != nil || !dropsWaitingWake(ev) {
@@ -769,7 +769,7 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 // the task a provider error took back while the ladder's wait stands for it and nothing works it,
 // or the daemon's own delivery of a relaunch's record while no prompt of it waits on a result. A
 // newer task takes its place rather than waiting out a wait the next error only makes longer
-// (queue, dispatch://INFRA-956 R2), or behind a sentence it carries itself (Delivery.message).
+// (queue), or behind a sentence it carries itself (Delivery.message).
 // The claim takes an operator's task over such a one, so a person is waiting on a task this claim
 // will work, and the launch runs for it. The replacement is made here, before that launch, and
 // not left to the row (replaceOwedTask, the one path both places a task replaces an owed one
@@ -833,7 +833,7 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // wake already past the pacing (wake.ran), whose run is a fresh try. The claim reads launching for
 // the whole wait, so a person who sees it stuck reaches for `legion claims retry`; refusing that
 // retry as "a queued claim is spawned, not retried" left the claim behind a restart's whole queue,
-// an hour of it on 2026-11-23 (dispatch://INFRA-5482). The person is asking for the claim to run,
+// an hour of it on 2026-11-23. The person is asking for the claim to run,
 // and the launch the dropped wake holds is the one that runs it, so that launch runs here, unpaced,
 // exactly as its turn would have run it: the claim is put back launching, where the park wrote it
 // (waitOnMachine), and the wake goes through runWake, lifecycle recheck and all. ran is false, and
@@ -964,7 +964,7 @@ func operatorDelivery(ev Event) bool {
 // (deliverResuming).
 //
 // The same flag keeps the project controller's session older than its age at the launch it raises
-// (replaceAgedSession, dispatch://INFRA-2045 R3): the gate lets every launch of the controller
+// (replaceAgedSession): the gate lets every launch of the controller
 // through by identity, so for the controller this is the flag's one effect, and a daemon request
 // marked exempt here would turn R3 off for that request.
 func exemptWake(ev Event) bool {

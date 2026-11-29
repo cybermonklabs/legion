@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// mergeForwardMessage publishes one message of a merge forward (record.MergeForwardMessage,
-// dispatch://INFRA-4374 R1) to the Envoy topic of the role it names on the row's issue, and to
+// mergeForwardMessage publishes one message of a merge forward
+// (record.MergeForwardMessage) to the Envoy topic of the role it names on the row's issue, and to
 // nothing else: the ask that the implementer, or in merging the merger, merge the base forward and
 // push, the hold that tells the worker of the phase the issue stays in to stop writing the
 // workspace while it does, and, once the merge lands, the landed to that worker and the review to

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// R3 and R4 (dispatch://INFRA-3589): a wake report that comes during a release and is applied
+// R3 and R4: a wake report that comes during a release and is applied
 // again after the release records the claim as released can land before the release's teardown.
 // A teardown that read the wake's start as the pod being used again would cancel the release, so
 // the pod would never go away. Whatever the daemon does in that window, the role ends up in one

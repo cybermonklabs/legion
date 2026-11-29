@@ -93,7 +93,7 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	// out, and only one that never answers fails the row, by name, before the binary's own
 	// timeout. The window is also what makes these counts sound: a redelivery the counts would
 	// see needs the whole window to pass before the handling's acknowledgement reaches the
-	// server. The campaign of dispatch://INFRA-1113 measured that trip at 516.8 ms at its largest,
+	// server. The campaign measured that trip at 516.8 ms at its largest,
 	// under 16 busy loops on 2 CPUs, and the handler's own work and that trip together, about
 	// 717 ms, are far below this window. The progress keeper reports nothing here: it ticks at a
 	// third of the window (spec.AckWait/3 in consume.go), and each handling of this row

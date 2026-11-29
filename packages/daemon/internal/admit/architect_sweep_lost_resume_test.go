@@ -18,8 +18,8 @@ import (
 // that entry, the task that names the answer: which ask or which review, and where to read it
 // (workflow.Engine.ResumeAwaitedRoot). When that resume's start row is lost, the sweep sends the
 // entry again, and the work of the entry is the answer: an architect sent a task that does not
-// name it has lost the work it owes (dispatch://INFRA-2614, R4, and the architect's reading at
-// dispatch://INFRA-2614/comment/03dd9487-b44d-4508-bc0e-268fe951b17e). The sweep's start is the
+// name it has lost the work it owes.
+// The sweep's start is the
 // resume's own, built from the wait the row keeps, so it is read here as its send renders it
 // (startText).
 //
@@ -106,7 +106,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 // keeps such a root while that entry stands unsent (workflow.ArchitectAtWork), so the next pass
 // writes the architect's start at that entry, the resume's own start built from the wait the row
 // keeps, which its send renders into the resume's task: a lost row loses none of what the
-// person's answer owes the architect (dispatch://INFRA-2614, R4).
+// person's answer owes the architect.
 //
 // The control is the same pass a second time, while the start it wrote is still queued: a start
 // on its way is not written twice (workflow.ArchitectStartPending).

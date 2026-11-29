@@ -15,7 +15,7 @@ import (
 const sessionRunVersion = 20261125021636
 
 // 20261125021636 adds claims.session_run, the run of a claim's session since it last finished a
-// turn (supervise.Claim.SessionRun, dispatch://INFRA-2045 R1). A claim standing across the
+// turn (supervise.Claim.SessionRun). A claim standing across the
 // migration that records a session reads as one whose session has finished a turn and ended no
 // launch, so the controller's replacement rule can reach a session already alive at the upgrade;
 // one that records no session reads the empty run. A claim the release before it inserts afterwards,

@@ -422,7 +422,7 @@ func lineKeys(line []record.LineEntry) []string {
 // owed row (workflow.StartOrOwe), and not merely revive the claim: a worker brought back to an
 // issue admission can never offer a slot to does nothing, with no record saying anything is
 // wrong. Both doors are held to it, since the effect behind them is one. That start waits for the
-// slot, so the answer names the wait (dispatch://INFRA-5649 R1): an empty answer would say the
+// slot, so the answer names the wait: an empty answer would say the
 // start ran.
 func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing.T) {
 	for _, door := range freshSessionDoors() {
@@ -675,7 +675,7 @@ func TestAFreshSessionOfAWorkerHoldingOnlyARelaunchDeliveryRestartsItsPhase(t *t
 // (supervise.HoldsWork). So its fresh session restarts its issue's phase as for a worker holding
 // nothing, and the restart's task, which carries the entry its row names, then takes the untaken
 // news task's place and carries that news itself (supervise's Machine.supersedes;
-// dispatch://INFRA-175's census, item 10). Both doors are held to it, since the effect behind them
+// the census). Both doors are held to it, since the effect behind them
 // is one.
 func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T) {
 	for _, door := range freshSessionDoors() {
@@ -1032,7 +1032,7 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
 // A suspension above the caller can take the agent over after the fresh session's forget dropped
 // the session it recorded and before its resume: the resume is refused that hold. The forget has
 // changed the claim, so the refusal is answered as every refusal after the forget is
-// (dispatch://INFRA-5649 R2): 200, with the hold, who lifts it and the session left behind in
+// 200, with the hold, who lifts it and the session left behind in
 // phaseNotRestarted. Said as an error, or as "nothing of the claim changed", the caller would read
 // the agent as resumable on the session it can no longer reach.
 func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeftBehind(t *testing.T) {
@@ -1075,7 +1075,7 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeft
 }
 
 // The same hold, to a caller below the claim start entry: it is answered as before that entry,
-// the hold's own refusal, 409 with the session left behind (dispatch://INFRA-5649 R3).
+// the hold's own refusal, 409 with the session left behind.
 func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTheEntryAsBefore(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := controllerSuspendedImplementer(t, h)

@@ -16,7 +16,7 @@ import (
 // waitsOnItsChild walks LEGION-208, standing at admitted, through the plan of steps words to its
 // first step, then files LEGION-209 under it open, and moves it out of implementing as the
 // implementer's completion does: the move's start of the next step is held, so the root waits in
-// awaiting_children holding it (dispatch://INFRA-3320 R9). It answers the root as the store holds
+// awaiting_children holding it. It answers the root as the store holds
 // it then.
 func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...string) record.Issue {
 	t.Helper()
@@ -47,7 +47,7 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 }
 
 // A held start of testing, reviewing or accepting comes back as the first step of the issue's walk
-// after the implementer's (record.ReturnStep, dispatch://INFRA-3320 R12). The plan `implementer
+// after the implementer's (record.ReturnStep). The plan `implementer
 // reviewer` holds no testing step, so its held reviewing comes back as reviewing, the start it
 // held: the task stays at step 2, where it stood through the wait, the reviewer is started, and
 // nobody else, on the return's own task, which names the step it starts, the held start and its
@@ -93,7 +93,7 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 
 // The owner's stop_task of a parent waiting in awaiting_children is refused WAITING_ON_CHILDREN,
 // naming its open children and ending with the architect's levers over them, as its sign-off and
-// its move back are (waitingRefusal, dispatch://INFRA-3320 R11), and writes nothing: no hold is
+// its move back are (waitingRefusal), and writes nothing: no hold is
 // from awaiting_children (issues_held_from_check), so the stop's hold could not stand there. The
 // task keeps running at the place of the start the parent holds, and the outbox is as it was.
 func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
@@ -122,7 +122,7 @@ func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
 }
 
 // A restart of a stopped task at its first step is a phase start like any other
-// (dispatch://INFRA-3320 R9): a person's todo on a root held for its stopped task, with a Dispatch
+// a person's todo on a root held for its stopped task, with a Dispatch
 // child of the root open, moves the task to step 1 and the root to awaiting_children holding the
 // start of implementing, step 1's phase, with the task its worker would have been given, and
 // starts nobody. Dispatch is written the status of awaiting_children over the todo, and the

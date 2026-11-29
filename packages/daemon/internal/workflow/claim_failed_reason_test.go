@@ -3,7 +3,7 @@ package workflow
 // What a worker-died notice says of a failed claim on the two paths that said nothing at all: the
 // tree architect's, and the held phase's. Each now carries the sentence the supervisor wrote when
 // it gave up on the claim, and the pod end the claim's process was last observed to have died of,
-// which is the cause no role chose — an eviction for the node's disk above all (INFRA-2009) — or,
+// which is the cause no role chose — an eviction for the node's disk above all — or,
 // where there is none and the claim failed because its process died, the first line of the
 // runtime's account of that death.
 
@@ -269,7 +269,7 @@ func TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath(t *testing.T) {
 }
 
 // A claim keeps the runtime's account of its last death however long ago that death was: no
-// launch clears it (supervise's died), and since INFRA-2009 its first line holds the pod's own
+// launch clears it (supervise's died), and its first line holds the pod's own
 // reason and the kubelet's message. So a claim that was evicted, came back, and then failed for
 // something else still holds that eviction, and a reason that named it would put an end that did
 // not fail the claim beside the sentence of the one that did — and an eviction reads as the
@@ -636,7 +636,7 @@ func TestARoleThatWorksNoPhaseKeepsTheReasonItsPathBuilds(t *testing.T) {
 
 // The worker-died a production check's look sends when the checking role's claim fails is a
 // worker-died like the others, and its reason is bounded and kept to one line as theirs is (the
-// round-23 decision on R5, dispatch://INFRA-2009): it carries the supervisor's sentence, which in
+// round-23 decision on R5): it carries the supervisor's sentence, which in
 // a failure an earlier daemon wrote for a run of refused turns holds the provider message the
 // role's own plugin posts, of up to a mebibyte over any number of lines. The case fails the tester
 // of a closed child whose look is open, with a sentence of two lines and two thousand bytes. The

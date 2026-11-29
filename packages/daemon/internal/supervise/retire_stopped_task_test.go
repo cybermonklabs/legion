@@ -67,7 +67,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 }
 
 // The retirement of a stopped phase's task holds to the rules a busy answer, a late turn and a
-// relaunch's record keep (dispatch://INFRA-3276 R3 and R4), in each state those rules leave the
+// relaunch's record keep, in each state those rules leave the
 // task in. A task whose prompt is still leaving waits for the send (ErrTaskSending) and goes once
 // it has settled. A task whose prompt Oh My Pi acknowledged and has not started a turn on goes
 // with that prompt's wait for its turn, so the return's own start is sent at once rather than held

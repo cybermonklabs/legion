@@ -24,8 +24,8 @@ import (
 // merge it makes, so this read is what tells the merge from a removal once GitHub reports the
 // merge. A read made before GitHub reports it answers the pull request open, and the merger is
 // told of a removal that was the merge: step 5 of its role prompt reads that removal's `merged`
-// reason as no removal, and the issue closes on the merge's own event (plan D12 of
-// dispatch://INFRA-3274, which adds no second read for it).
+// reason as no removal, and the issue closes on the merge's own event
+// (which adds no second read for it).
 //
 // Each attempt first reads the issue, its tree's root and its pull request record, and finishes
 // the row without reading GitHub once the issue has left merging at the row's head (mergingAt,
@@ -50,8 +50,8 @@ import (
 // (applyMergeability, as every read of the pull request does, the base's rules read with it on a
 // conflicting answer), under an event id that names the row and the attempt: mergeability moves no
 // phase - a conflicting head is read a second time and merged forward in the phase the issue
-// stands in (workflow's mergeability, dispatch://INFRA-4374 R1, R2) - so recording it here moves
-// nothing a removal must not move (dispatch://INFRA-3274/spec R1). It applies no synchronize of
+// stands in (workflow's mergeability) - so recording it here moves
+// nothing a removal must not move. It applies no synchronize of
 // the head, which is the per-issue read's to apply (followHead).
 //
 // Every fact is applied under an event id that names the row, so a row run again after its finish

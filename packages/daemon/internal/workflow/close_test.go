@@ -268,7 +268,7 @@ func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 
 // The notice that tells the architect above a child that the child left the workflow keeps its
 // first sentence, "<KEY> is <status>", and names after it what the move leaves for that architect
-// to act on (dispatch://INFRA-3178/spec R4): the child's pull request while it is open, since the
+// to act on: the child's pull request while it is open, since the
 // daemon closes no pull request, and each recorded issue under the child that is not done, with
 // its status and in key order, since the move ends the child alone. A pull request that merged or
 // closed, an issue under the child that is done and an issue outside the child's subtree are not
@@ -351,7 +351,7 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 // merge is recorded, with its merge commit, and the architect is told pr-merged, as for the merge
 // of any issue that does not await it (merged), and nothing else is written: the child is not
 // closed again, no status is written to Dispatch, so the child is not reopened, no claim is
-// stopped or started, and no production check opens (dispatch://INFRA-3178/spec R4). The record
+// stopped or started, and no production check opens. The record
 // is the same whoever wrote the done, so a person's done stands in for the owner's here.
 func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	t.Parallel()

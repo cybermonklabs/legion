@@ -1,6 +1,6 @@
 package api
 
-// 20261125211005 wake-due-earliest-moment: INFRA-5682 (cybermonklabs/legion) -- a paced wake waits
+// 20261125211005 wake-due-earliest-moment: a change (cybermonklabs/legion) -- a paced wake waits
 // in one of two queues in front of the one token bucket: the first for a role with an Envoy message
 // waiting and for the relaunch of a role whose own process died, the second for every other paced
 // wake, which gets one turn in four while both queues hold wakes (wakepace.Pacer). A waiting wake

@@ -151,7 +151,7 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	}, []claim.Token{rightful, wrong}, `($1, 'session', $2, '')`, project, shared)
 	operator := func(target claim.Token, route string, body any) {
 		t.Helper()
-		// A resume is answered once its start is written launching (dispatch://INFRA-5649 R4).
+		// A resume is answered once its start is written launching.
 		want := http.StatusOK
 		if route == "resume" {
 			want = http.StatusAccepted

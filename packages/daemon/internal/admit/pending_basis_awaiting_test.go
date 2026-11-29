@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The ancestor LEGION-208's spec step waits on in these tests (dispatch://INFRA-3320, R1): its
+// The ancestor LEGION-208's spec step waits on in these tests: its
 // primary document at version 4, which one more requirement block made, and the person's open
 // approval request of that version. The daemon records the ancestor in no tree, so no resting-root
 // notice is queued for it, and nothing here reads one: these tests are about the root's own wait.
@@ -149,7 +149,7 @@ func waitingRootFor(t *testing.T, ownRequest bool) (*pgxpool.Pool, *Admission, s
 	return pool, admission, ""
 }
 
-// k11's awaiting-person runs (dispatch://INFRA-3320, R1), which the scratch Dispatch rig does not
+// k11's awaiting-person runs, which the scratch Dispatch rig does not
 // build, since no rig act puts a root in awaiting_person with its architect's ask of its own. A
 // root that waits on a person keeps that wait beside its step's wait on an ancestor's open approval
 // request: the pending registration declares no hand-back, the person's approval of the ancestor's

@@ -49,7 +49,7 @@ type CompactResponse struct {
 // reasonBound is how much of a compaction's reason the answer carries. The reason is words the
 // daemon did not write: Oh My Pi's for a handoff it refused, and through that a model's own
 // explanation of a refusal. It reaches the controller's tool result and so its next prompt, where
-// no text the daemon did not write belongs (dispatch://INFRA-956 R2, supervise's
+// no text the daemon did not write belongs (supervise's
 // classifyProviderError). The known refusals are one short sentence each ("Nothing to hand off
 // (already compacted)" is 39 bytes), and a transport failure's is of the same order, so 200 bytes
 // carries every reason the operation has and no model's essay.
@@ -460,8 +460,8 @@ func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token 
 // refuseDeadController is the compaction's refusal of the project's own controller stored
 // working over a process the read at the request found gone (refuseState). The keeper that
 // startsAgainName names for a stopped controller ends a controller stored working only once its
-// turn has been open longer than `controller_turn_bound_minutes` (the daemon's controllerKeeper,
-// dispatch://INFRA-2045 R2), and the fresh session refuses the controller in every state
+// turn has been open longer than `controller_turn_bound_minutes`
+// (the daemon's controllerKeeper), and the fresh session refuses the controller in every state
 // (freshSession's NOT_THE_CONTROLLER).
 // What starts it is the operator, in two commands. `legion claims suspend` takes the claim out
 // of working: the machine lands a suspension where it arrives on a claim whose process a read

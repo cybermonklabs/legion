@@ -1,7 +1,7 @@
 package daemon
 
 // A claim that records a session and no session file, in a pod whose launcher is older than the
-// lookup of a session by its id (dispatch://INFRA-4108 R3), end to end over the real supervision, a
+// lookup of a session by its id, end to end over the real supervision, a
 // real Postgres, the daemon's own spec builder and its own workflow, with the runtime faked. The
 // fake answers a resume of the session by its id alone runtime.ErrSessionLookupUnavailable, as the
 // Sandbox runtime answers for a launcher that has not said in its hello that it can make the
@@ -48,16 +48,16 @@ const (
 	olderLauncherIssue   = "LEGION-4108"
 	// olderLauncherSession and olderLauncherSessionFile are a real Oh My Pi session and the path
 	// its transcript is stored under, captured with `printf '%s\n' "$PI_SESSION_FILE"` in a Legion
-	// pod on 2026-11-19 (the plan of dispatch://INFRA-4108, "Output of another system that the
+	// pod on 2026-11-19 ("Output of another system that the
 	// code reads"). olderLauncherOther is a session the start's agent registers as in place of it,
 	// and olderLauncherFresh the session of the fresh agent a forget starts. Each file is named the
 	// way Oh My Pi names one, for its own session.
 	olderLauncherSession      = "01a1f5de-4835-7667-b005-e99e3e17edd3"
-	olderLauncherSessionFile  = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T22-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e17edd3.jsonl"
+	olderLauncherSessionFile  = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-alpha-4108--/2026-11-19T22-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e17edd3.jsonl"
 	olderLauncherOther        = "019a9f3e-2c41-7b5d-8e60-4f1a2b3c4d5e"
-	olderLauncherOtherFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-20T08-41-03-117Z_019a9f3e-2c41-7b5d-8e60-4f1a2b3c4d5e.jsonl"
+	olderLauncherOtherFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-alpha-4108--/2026-11-20T08-41-03-117Z_019a9f3e-2c41-7b5d-8e60-4f1a2b3c4d5e.jsonl"
 	olderLauncherFresh        = "019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f"
-	olderLauncherFreshFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-20T09-05-44-302Z_019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f.jsonl"
+	olderLauncherFreshFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-alpha-4108--/2026-11-20T09-05-44-302Z_019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f.jsonl"
 	olderLauncherNotFoundExit = `the role's process exited 1: Error: Session "` + olderLauncherSession + `" not found.`
 	// recreatedWords are the words of the sentence the daemon adds to the prompt of a start that
 	// has Oh My Pi resume the session by its id (specs.go, addressingFragment): that launcher reads

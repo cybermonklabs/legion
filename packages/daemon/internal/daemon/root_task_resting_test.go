@@ -14,7 +14,7 @@ import (
 )
 
 // A root architect's start task names the roots that rest on the root's approval apart from the
-// decisions it names (workflow.ArchitectStart.Resting, dispatch://INFRA-3320 R8), so a held task
+// decisions it names (workflow.ArchitectStart.Resting), so a held task
 // the send narrows of its decisions (the daemon's rootTask) still names those roots, as the record
 // shows them then: a task left naming no decision is sent naming them, beside the approval it kept
 // where it kept one and before the first act where the task is of an entry, and is retired only

@@ -630,7 +630,7 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	r.wantTold("after the reviewer's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// INFRA-3522's condition 3. A reviewer that has finished the turn of its phase task is in a turn
+// The condition 3. A reviewer that has finished the turn of its phase task is in a turn
 // of its own, an Envoy message's, when a person approves version 5, so the news task the reconcile
 // queues for it is composed while the gate stands open, and says opened; it holds no task, so the
 // task waits for that turn's end. A writer then saves version 6, which closes the gate again,

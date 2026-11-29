@@ -1001,7 +1001,7 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 
 // sweepOldMarkedCache is sweepCache's judgement of s, a cache an earlier release marked under
 // annotationCacheOldUnusedAt with the value old, held telling whether the cache set holds its
-// repository, repo. It is the pass that takes that annotation off, which INFRA-4401's A4 requires
+// repository, repo. It is the pass that takes that annotation off, which the A4 requires
 // of the first sweep that judges the cache: each of its writes is markUnused's patch, which
 // removes the annotation, or the cache's deletion. In the set, the cache loses both marks. Outside
 // it, the cache's first mark is the earlier of its marks that parse as a time, old and its
@@ -1011,7 +1011,7 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 // marks parses is marked with now and logged as a warning naming each value, so it is kept one
 // retention and not retired at once. Each outcome has one INFO line naming the cache, its
 // repository, the old annotation's value and what the pass did: cleared it in the set, marked the
-// cache at its first mark, retired it, or marked it with now. dispatch://INFRA-3532's pull request
+// cache at its first mark, retired it, or marked it with now. The pull request
 // deletes it, with the one `if` of sweepCache that calls it.
 func (r *Runtime) sweepOldMarkedCache(ctx context.Context, s *sandbox, repo ghrepo.Repository, held bool, old string) error {
 	if held {

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The cases of this file are dispatch://INFRA-4508's R4: a turn that ran no prompt of the
+// The cases of this file are the R4: a turn that ran no prompt of the
 // daemon's — the phase reminder's, which the plugin starts itself with pi.sendMessage — has no
 // prompt result, so the daemon judges it from its producer's report, which is marked unprompted
 // and carries the status the provider refused it with where the provider library gave one

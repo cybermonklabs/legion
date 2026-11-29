@@ -39,7 +39,7 @@ var newGuest = memoryguard.NewGuest
 const guestSessionDrain = roleNamespaceDrain + time.Second
 
 // controllerSessionDrain is the guest watch's SessionDrain in the controller's pod, whose launcher
-// runs it in a microVM (INFRA-4567); stopGrace is Run's StopGrace, which Run has defaulted. The
+// runs it in a microVM; stopGrace is Run's StopGrace, which Run has defaulted. The
 // controller's pod has no role-init: once the shim has exited, the launcher, PID 1, drains the
 // exited generation itself (cleanExitedGeneration, process.go): it sends SIGTERM over the
 // container's processes, waits up to stopGrace for them to go, and then sends SIGKILL to each one
@@ -71,9 +71,9 @@ const maxWaitingMemoryKills = 32
 // reports until ctx ends, and answers a channel closed once all of them have returned, so Run can
 // wait for it as it waits for the test database's ticker (serveTestPG). Both of the launcher's
 // forms run one, each with the classifier and the line writer of its form. An issue pod's
-// (INFRA-3557) knows each process's role by the role-init above it (podClassifier), and its lines
+// knows each process's role by the role-init above it (podClassifier), and its lines
 // are the launcher's own, behind no role's prefix (roleLog.linef), because it watches every role's
-// processes and the launcher's together. The controller pod's (INFRA-3531) has one role, which
+// processes and the launcher's together. The controller pod's has one role, which
 // owns every process of the container (controllerClassifier), and its lines are that role's own
 // (manager.logf): the container's log, where no line carries a prefix. Where the session database
 // names a writer audience, the controller's pod runs the roles-dir form instead, whose role-init
@@ -85,14 +85,14 @@ const maxWaitingMemoryKills = 32
 // other launcher logs one line, through its form's writer, and runs none: no manager then holds a
 // guard, so serve hands no settings on and no report is ever queued.
 //
-// Under gVisor the watch is the memory guard (INFRA-3557), which ends a process before the host
+// Under gVisor the watch is the memory guard, which ends a process before the host
 // kernel ends the whole sandbox. It runs at its form's defaults from the start, before any role
 // connects, so the pod is guarded while the daemon is away: an issue pod's at
 // memoryguard.Defaults, the controller pod's at memoryguard.ControllerDefaults, its wait of 1
-// second after a kill (INFRA-3531, R4), each what the daemon's configuration sends that kind of pod
+// second after a kill, each what the daemon's configuration sends that kind of pod
 // by default. Each role's acknowledgement then hands it the daemon's settings (serve). In a
-// microVM pod (Config.runsGuest, the pod as built), an issue pod's (INFRA-3729) or the
-// controller's (INFRA-4567), the pod's own kernel stops one process, so the guard is never built
+// microVM pod (Config.runsGuest, the pod as built), an issue pod's or the
+// controller's, the pod's own kernel stops one process, so the guard is never built
 // and no acknowledgement's settings reach one: the launcher logs one off line, through its form's
 // writer, and runs the guest watch (memoryguard.Guest), which steers that kernel to the processes
 // the guard would end, by its form's classifier, and reports each process it stopped through its
@@ -347,7 +347,7 @@ func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 	}
 }
 
-// controllerClassifier is the controller pod's memoryguard.Classifier (INFRA-3531): which
+// controllerClassifier is the controller pod's memoryguard.Classifier: which
 // processes the guard must spare, and whose role each process is. The controller's pod has no
 // role-init: the launcher is PID 1 of the controller's container, and its generation is the shim
 // itself, started in the container's own namespaces (manager.command). A process is known by its
@@ -376,7 +376,7 @@ func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 // children, as podClassifier marks a role's (the controller's pod has no role-init): the agent
 // and the shim's other children, which no place in the tree tells from it. Only the guest watch
 // reads the mark, which a microVM controller pod's launcher runs over this classifier
-// (serveMemoryGuard, INFRA-4567); the guard a gVisor controller pod's launcher runs ignores it.
+// (serveMemoryGuard); the guard a gVisor controller pod's launcher runs ignores it.
 //
 // It keeps nothing a scan changes: the shim's pid is read under the manager's lock and the
 // launcher's own children under the pid guard's lock, at each scan, so the guard's loop and its

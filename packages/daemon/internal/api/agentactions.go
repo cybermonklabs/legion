@@ -27,7 +27,7 @@ type AgentActionResponse struct {
 	// State is the claim's state after the request: retired after a stop; suspended after a
 	// suspension that landed, and still working or launching after one held for the agent's
 	// turn or its ready (the 202 answer); launching after a resume, answered 202 once its start
-	// is under way (dispatch://INFRA-5649 R4), or after a retry the claim's own machine ran; and
+	// is under way, or after a retry the claim's own machine ran; and
 	// still failed or retired after a retry of a phase worker, whose start the issue's phase
 	// queued and runs once that start comes (the 202 answer, retryStart).
 	State string `json:"state"`
@@ -68,7 +68,7 @@ const suspendedByOperator = "SUSPENDED_BY_OPERATOR"
 // a suspension refused after the forget had dropped that session, after which the claim's state
 // is suspended, by the holder, with no session to resume (freshSession). That last refusal is
 // served to a caller below claimStartContract alone: a caller at or above it is answered 200 with
-// the hold in phaseNotRestarted (refusedAfterTheForget, dispatch://INFRA-5649 R2). Each reads after
+// the hold in phaseNotRestarted (refusedAfterTheForget). Each reads after
 // "so <operation> by <caller>", or after "so it" in the daemon's sentence.
 const (
 	nothingChanged         = "is refused and nothing of the claim changed"
@@ -211,8 +211,8 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 // refusedWhilePaused), and nothing is posted then. A suspension the machine holds for the agent's
 // turn is no refusal and answers 202, as the operator's does. An event that starts the agent
 // (agentAction.startsTheAgent, the resume) is answered once its start is under way, 202 with the
-// claim launching, and 200 where it wrote no launch, as the operator's resume is (startedStatus,
-// dispatch://INFRA-5649 R4): run through Machine.Handle, it would hold the caller until the start
+// claim launching, and 200 where it wrote no launch, as the operator's resume is
+// (startedStatus): run through Machine.Handle, it would hold the caller until the start
 // ended.
 func (s *server) agentEventAction(w http.ResponseWriter, r *http.Request, op agentAction,
 	event func(http.ResponseWriter, *http.Request, claimTarget) (supervise.Event, bool)) {

@@ -18,7 +18,7 @@ import (
 
 // workIssue is the issue the workspace read's fixtures belong to: its branch on the remote is
 // legion/<workIssue>, which the pod's clone tracks.
-const workIssue = "INFRA-945"
+const workIssue = "ALPHA-945"
 
 // The read answers whether the issue workspace holds work that no branch or tag on origin holds,
 // read by the real shim with real jj in an issue pod's layout: a bare remote, the pod's colocated
@@ -147,7 +147,7 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 	p := daemon.accept(t)
 	p.open(t)
 
-	p.sendLine(t, `{"type":"workspace-work","id":7,"issue":"INFRA-945","timeoutMs":1000}`)
+	p.sendLine(t, `{"type":"workspace-work","id":7,"issue":"ALPHA-945","timeoutMs":1000}`)
 	shim.log.await(t, "refusing a malformed workspace-work frame", 1)
 	p.send(t, shimwire.WorkspaceWork{Issue: workIssue, TimeoutMs: 1000})
 	shim.log.await(t, "refusing a workspace-work frame", 1)

@@ -24,9 +24,9 @@ import (
 // 46 is the reading this change records: no claim holding a process recorded a contract below 46.
 // The 50 claims at contracts 36 to 43 are all suspended, so they call nothing.
 //
-// The gate has three parts. A plugin built before dispatch://INFRA-1048 reads an answer with a
+// The gate has three parts. A plugin built before a later change reads an answer with a
 // strict schema and refuses the whole body for one key it does not know, which the added-key
-// part serves down. dispatch://INFRA-1048 landed the reader that drops an unknown key instead,
+// part serves down. One change landed the reader that drops an unknown key instead,
 // and the first release carrying that reader declares 49, so once `lowestPluginContract` on the
 // state reports 49 or more, no live reader refuses a key it does not know. The added-key part
 // may then be dropped, with the record entries that serve it; until then each later contract
@@ -55,15 +55,14 @@ func SupportedContracts() []int { return registry().supported }
 // TestReleasedContractsGolden writes it as `released-contracts.json`.
 //
 // 193, 202, 205, 213, 219, 220, 228, 246, 250, 256 and 275 are constants rather than their
-// numbers, because the entries that added them name them (shapedAnswersContract, the shaped
-// answers' entry; repositoriesLiveContract, dispatch://INFRA-4401's; childRouteRemovedContract,
-// dispatch://INFRA-3178's; cachesSourceContract, dispatch://INFRA-4036's; OwnerPlanContract, the
-// owner's plan's; assignmentPlanContract, the experiment group's; intakeGiveUpsContract,
-// dispatch://INFRA-1575's 228; podHoldContract, the pod hold's 246; priorityContract, the waiting
+// numbers, because the entries that added them name them
+// (shapedAnswersContract, the shaped
+// answers' entry; repositoriesLiveContract; childRouteRemovedContract; cachesSourceContract; OwnerPlanContract, the
+// owner's plan's; assignmentPlanContract, the experiment group's; intakeGiveUpsContract; podHoldContract, the pod hold's 246; priorityContract, the waiting
 // line's priority's 250; causeTimesContract, the claim views' cause times, #5349's 256; and
 // dispatchCredentialContract, the Dispatch credential's, #4392's 275). The other entries above 193
-// are written as numbers: 199 is version.go's entry for INFRA-4605, 217 its entry for
-// dispatch://INFRA-3531 and dispatch://INFRA-4567, and 232 its entry for dispatch://INFRA-4508.
+// are written as numbers: 199 is version.go's entry, 217 its entry
+// and a change, and 232 its entry.
 var frozenContracts = []int{46, 48, 49, 51, 52, 53, 54, 55, 56, 57, 58, 59, 62, 64, 68, 73, 75, 85, 86, 87, 94, 98, 104, 111, 123, 132, 133, 137, 141, 144, 146, 151, 152, 160, 168, 178, 188, 189, shapedAnswersContract, 199, repositoriesLiveContract, childRouteRemovedContract, cachesSourceContract, 217, OwnerPlanContract, assignmentPlanContract, intakeGiveUpsContract, 232, podHoldContract, priorityContract, causeTimesContract, dispatchCredentialContract}
 
 // AnswerID names one answer a plugin parses. It is stable: every write of this package goes
@@ -168,9 +167,9 @@ var frozenAnswers = []Answer{
 	// Older than the floor: `GET /legion/v1/state` predates every numbered entry of version.go.
 	{ID: AnswerState, Routes: []string{"GET /legion/v1/state"}, Since: ServingFloor, TypedSettings: frozenTypedSettings},
 	// version.go's 193: the per-issue record route a role reads in place of the whole state.
-	// dispatch://INFRA-2694 added the route, so no contract below 193 records it.
+	// One change added the route, so no contract below 193 records it.
 	{ID: AnswerIssueRecord, Routes: []string{"GET /legion/v1/issues/{key}/record"}, Since: shapedAnswersContract},
-	// version.go's 193: the typed health body (`api.Health`), which dispatch://INFRA-2694 put in
+	// version.go's 193: the typed health body (`api.Health`), which a change put in
 	// place of the one untyped key the route answered, so the typed body has no record below 193
 	// either.
 	{ID: AnswerHealth, Routes: []string{"GET /healthz"}, Since: shapedAnswersContract},
@@ -272,8 +271,8 @@ type EnumeratedValue struct {
 // as a key it does not know: `packages/contracts/src/legion-api.ts` reads `answeredBy` as
 // `z.enum(LEGION_WAIT_ANSWERS)`, and a zod enum refuses a value it does not name whether or not
 // the field is optional, so a body carrying a ninth value is refused whole by a reader of the
-// eight — the same refusal an added key gets from a reader before dispatch://INFRA-1048. So
-// both halves of the shaping dispatch://INFRA-2694 put in place read the table: the serving-down takes from a caller's body each
+// eight — the same refusal an added key gets from a reader before a later change. So
+// both halves of the shaping a change put in place read the table: the serving-down takes from a caller's body each
 // value that caller's reader does not admit (shaping.go's valueStrips; fieldArrivals.heldBack
 // says which values and why), and the records carry the value domain of each field beside its
 // key paths, so a value added with no serving-down fails the gate as an added key does
@@ -304,7 +303,7 @@ type EnumeratedValue struct {
 // every `z.enum` diffed. The lists below that ever grew are `answeredBy`, which gained
 // `declined` at 68, `strandedClaims[].state`, which gained `retired` at 56,
 // `waitingLine.kind`, which gained `waiting_on_issue` at 132, `capabilities.*.source`, which
-// gained `caches` at dispatch://INFRA-4036's contract (cachesSourceContract), `holdReason`, which
+// gained `caches` at the contract (cachesSourceContract), `holdReason`, which
 // gained `task-stopped` and `children` at OwnerPlanContract, and `admission.held.*.reason`, which
 // gained `children_before_retro` and `task_stopped` there, so every other list is recorded whole
 // at its own field's arrival. An entry writes each value it adds to an older field in its own
@@ -546,7 +545,7 @@ var strandedStates = []EnumeratedValue{
 // list has lost one value since: `awaiting_merge`, which contract 86 took out of the workflow and
 // out of that enumeration (version.go's 86). It has gained one too, which the gate-basis entry
 // adds to the field in its own file (contract_20261125161152_gate-basis.go): `awaiting_children`,
-// a parent that an open Dispatch child of it holds (dispatch://INFRA-3320). The list is written
+// a parent that an open Dispatch child of it holds. The list is written
 // out value by value, sorted by value, as waitAnswers is.
 //
 // A removed value needs no serving-down, which is why no row below records `awaiting_merge` at
@@ -729,7 +728,7 @@ var mergeWaitStates = valuesFrom(mergeWaitContract,
 // designSteps is every step of a deployment's design gate, recorded at gatedStepsContract, the
 // contract `gatedSteps` arrived at, and gatedStepStatuses every place an issue can stand in one.
 // Four statuses arrived with `gatedSteps`, and the gate-basis entry adds two in its own file:
-// `open_on_basis` and `pending_on_basis`, a step on an ancestor's basis (dispatch://INFRA-3320).
+// `open_on_basis` and `pending_on_basis`, a step on an ancestor's basis.
 // So it is written out value by value, sorted by value, as waitAnswers is.
 var designSteps = valuesFrom(gatedStepsContract,
 	record.DesignStepDecisions, record.DesignStepCriteria, record.DesignStepSpec)

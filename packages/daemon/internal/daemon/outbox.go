@@ -204,7 +204,7 @@ type outbox struct {
 	// outbox a test builds by hand, which holds nothing.
 	hold func(record.OutboxRow) bool
 	// refreshPause reads the project's open pause into the daemon's flag
-	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
+	// (internal/pause's Service.Refresh) at each sweep, so a
 	// pause made or ended through another daemon of a rolling restart holds this daemon's launches
 	// within one sweep. nil — a daemon with no pause service, a test's runner — reads nothing.
 	refreshPause func(context.Context) error
@@ -1215,7 +1215,7 @@ const statusWriteReads = 3
 
 // writeStatus writes payload's status on the sequence of the read this row has just made
 // (dispatch.Client.SetStatusAt), so a change Dispatch recorded after that read is refused rather
-// than written over (dispatch://INFRA-714/spec R4). The sequence is the read's, never the one the
+// than written over. The sequence is the read's, never the one the
 // phase decision saw: every event moves it, the daemon's own posts included, so a row carrying
 // that older number would be refused almost every time.
 //
@@ -1231,7 +1231,7 @@ const statusWriteReads = 3
 // two of the daemon's own rows exist precisely because a change was not a person's: a session's
 // own close or park, which the re-assert undoes, would be taken for a person ending the tree,
 // lingering it and freeing its slot. A change Dispatch recorded reaches the engine through its
-// own event, with its actor (dispatch://INFRA-714/spec R4); this read decides one thing, whether
+// own event, with its actor; this read decides one thing, whether
 // to write.
 //
 // rule is the row's kind's rule, which its caller resolved once for the row (ruleFor) before
@@ -1427,7 +1427,7 @@ func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.Outbo
 // write it undoes (payload.ObservedSeq) changed the issue's status, other than the daemon's own
 // (intake.StatusChange.DaemonActor). A later status change is a move this row must not write
 // over: the owning architect's move of a child, which the workflow takes as a person's
-// (dispatch://INFRA-3178 R3), a person's, or the session's own next status, which a set-back of
+// a person's, or the session's own next status, which a set-back of
 // its own answers. Only Dispatch's log can say that such a change came, because the row runs
 // within milliseconds of the write it undoes, before the consumer can apply a later event. A
 // comment, a message or a write of the status the issue already shows changes no status, so the
@@ -1954,7 +1954,7 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 // writes no second version. A read or an upload Dispatch refuses the same way on every run
 // (dispatch.PermanentRefusal) is logged and answered, and the message is posted all the same with
 // a sentence that says so: the message is the issue's one word on what it carries, and a document
-// it could not hold must not cost it that (dispatch://INFRA-2704). Any other failure fails the
+// it could not hold must not cost it that. Any other failure fails the
 // run, and the row runs again. So does an upload Dispatch filed under a slug other than the
 // name, since the link names the document by that name.
 func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, artifact record.MessageArtifact) (*dispatch.Error, error) {
@@ -2011,7 +2011,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // (noticeAnswered, notice_exceptions.go), which a role-lane exception of an earlier listener
 // reaches by the same route (rehold). A listener of this release never answers that a session
 // did not confirm a delivery (`receipt_timeout`): no session confirms a forward any more, and
-// every forward its stream did not store is `delivery_failed` (dispatch://INFRA-771), so that
+// every forward its stream did not store is `delivery_failed`, so that
 // answer reaches the policy only from a listener of the deployed, older build, until that
 // rollout finishes.
 // The runner executes a row it leased from memory, so a row deleted under its lease since (a
@@ -2070,7 +2070,7 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 //
 // The pace the line names is the one the daemon holds its machines to (supervise.WakePace, set in
 // openSupervision), the rate and the burst alone. The queue is the pacer's second, which every
-// catch-up waits in (catchUpPacing, dispatch://INFRA-5682 R2), and the turns are the ones its
+// catch-up waits in (catchUpPacing), and the turns are the ones its
 // let-out recorded on the notice (record.Notice.PacedTurns), which a re-held copy keeps. A
 // catch-up carries no message, so the line never says it came late for one. A test that builds
 // the runner by hand over a supervisor with no pace reads the pacing off, which is that line's
@@ -2104,7 +2104,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // row's own issue (readNoticeTree, workflow.TreeCatchUp: a root's whole tree, a child's own issue
 // and every issue under it), and its record half (record.CatchUpTree) is replaced whole with what
 // that read states, as the notice's Reason is, so a gate registered or an issue added while the
-// row waited reaches the architect with the catch-up (dispatch://INFRA-2819). The Reason keeps in
+// row waited reaches the architect with the catch-up. The Reason keeps in
 // front of it the sentence of what the architect's last process ended that the row was queued
 // with (record.CatchUp.Relaunch), which stays the row's. Decided is written again in that read
 // from the decisions the row claimed, each asked of the gates as they stand then
@@ -2259,7 +2259,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // time (notify.ErrNotDelivered) is retried on the row's backoff as any failed publish is. So is a
 // holder the listener calls only unresponsive (notify.ErrHolderUnresponsive): its session is past
 // the listener's live window but still holds the role, so the message is kept for it rather than
-// dropped as a message to a role nobody holds (dispatch://INFRA-392).
+// dropped as a message to a role nobody holds.
 //
 // A role whose claim is released ends the row before the publish, with no wake (record.RoleMessage
 // says why). The claim is read from its machine's View, as wakeForDelivery reads it. One window is
@@ -2268,8 +2268,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // daemon holds, publishes as before.
 //
 // A row a project's pause held (record.OutboxRow.HeldByPause) is ended neither for its released
-// claim nor for its role having no live holder while it is owed to its role (R4 of
-// dispatch://INFRA-3759): a pause, not a release, took the session the message was for
+// claim nor for its role having no live holder while it is owed to its role
+// a pause, not a release, took the session the message was for
 // (store.StoppedByAPause), and without the pause the role would have had it. The row waits for the
 // role to come back, and is published to the role's session once it is back. Its publish is what
 // brings the role back: the listener answers that the role has no live holder
@@ -2353,8 +2353,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
-// heldMessageOwed is the held role message's debt, and the one statement of it (R4 of
-// dispatch://INFRA-3759, roleMessage): the pause of the stop under which role message row is owed
+// heldMessageOwed is the held role message's debt, and the one statement of it
+// (roleMessage): the pause of the stop under which role message row is owed
 // to the role of claim view, and 0 where it is not owed. A row a pause held
 // (record.OutboxRow.HeldByPause) for a role a pause stopped, the claim's newest stop that ended
 // `stopped` (store.StoppedByAPause), whichever pause made that stop and whichever held the row,
@@ -2554,8 +2554,8 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // It wakes nothing, where mergeQueueRemoval, mergeHoldsChanged and mergeForwardMessage call
 // wakeForDelivery first, and phaseEnded and hookPrompt its body, deliveryWake, through
 // publishKeptToRole. The round does not ask a claim the daemon suspended (its own rule, a root's
-// exit, an idle release, or an unknown source), and does not wait for it (dispatch://INFRA-4109
-// R1, the sweep's roundAsks). A claim a project's pause stopped is the one exception while the
+// exit, an idle release, or an unknown source), and does not wait for it
+// (the sweep's roundAsks). A claim a project's pause stopped is the one exception while the
 // pause still keeps it (the sweep's podHolds.owes, roundClock.passesOver): the pause suspends it
 // as released, and the round waits for it and the sweep asks it once its agent is ready.
 // A row the sweep queued before any such suspension still runs, so the machine refuses the ask of
@@ -2591,8 +2591,8 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // nothing marked: the ask is lost, not given, and the sweep's next reading of the round asks the
 // claim again (askRound). The round waits for every claim it asks until its bound, and a claim
 // the ask never reached has nothing to answer: a fresh session that has not claimed its topic yet
-// is the ordinary case, and a mark that counted such an ask as given held BET-1291's and BET-690's
-// rounds for hours on 2026-11-17 (dispatch://INFRA-4109 R4). Every other failure of the publish
+// is the ordinary case, and a mark that counted such an ask as given held the and the
+// rounds for hours on 2026-11-17. Every other failure of the publish
 // keeps the ordinary retry, as hookPrompt's does: a holder that did not confirm in time, one that
 // does not advertise the delivery mode, and a forward the listener's own NATS grant denies can
 // each go through on a later attempt. A mark the store did not take keeps the row too, and the
@@ -2761,7 +2761,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // next attempt through. Each wait is logged by settle as a wait, never as an Error at every
 // attempt; controllerHolds says which of them turn into a warning.
 //
-// The topic the daemon published controller notices to before dispatch://INFRA-1585,
+// The topic the daemon published controller notices to before a later change,
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
 // other projects at earlier releases; this daemon publishes nothing there.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
@@ -3146,7 +3146,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
 	// row names — and its look (checkLookHolds) where a phase start is fenced on the generation and
-	// the phase. So are the two starts of the retro Legion runs after a close (INFRA-5602): the
+	// the phase. So are the two starts of the retro Legion runs after a close: the
 	// start of the retro's agent (RetroRun), its task's or the wake of the agent the idle release
 	// released, is fenced on the run's open retro and its agent (retroHolds), and the wake of a tree
 	// root's architect for a finding that retro publishes (RetroWake) on the tree's open retros
@@ -3227,7 +3227,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
 		// moved phase took over while the row waited — the pause holds a wake's row for as long as
 		// it stands — is that path's to start again, not the wake's: the row finishes here, above
-		// StartedBy, so it records no start against the claim (decision 10 of dispatch://INFRA-3759).
+		// StartedBy, so it records no start against the claim.
 		// A wake of the retro after a close (retroStart: its agent's, or the tree root's architect
 		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
 		// linger suspended that claim, and the retro's open record, which fenced the row above, is
@@ -3448,7 +3448,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
-		// launch, so that launch waits in the pacing's message queue (dispatch://INFRA-5682 R1).
+		// launch, so that launch waits in the pacing's message queue.
 		// The listener's report that raised the wake marked the claim in its own transaction
 		// (workflow's listenerWake), and that mark stands unless the role has taken a turn since,
 		// so the write here keeps it; it marks a row a daemon before this release queued. The
@@ -3851,7 +3851,7 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 // run, because nothing queues the start again: a re-admission brings back a member's own architect
 // only where it holds a claim (admit's startMidPhaseMembers), and the child's later phase starts
 // revive only a claim that failed (workflow's reviveArchitect). The child's notices would go to the
-// architect above it (record.OwningArchitect) to its close, which R2 of dispatch://INFRA-3915 keeps
+// architect above it (record.OwningArchitect) to its close, which R2 keeps
 // only for a child started before that change (plan D9), and this child's first phase start did
 // queue the start.
 //
@@ -4238,7 +4238,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 }
 
 // podDeleted ends the hold a project's pause has on issue's pod once a row has deleted that pod
-// (decision 13 of dispatch://INFRA-3759): the issue's suspension (suspendIssue) and a release's
+// the issue's suspension (suspendIssue) and a release's
 // teardown (releaseIssue). The tree's cleanup ends the holds of its pods in its own transaction
 // (store.CleanupReservedTree). The end takes the issue's lock (store.EndPausePodHoldTx), as every
 // writer of a pod hold does. A failed end fails the row, whose retry deletes nothing more, since
@@ -4496,7 +4496,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		}
 	}
 	// The pod is gone, whichever act took it: the hold a project's pause had on it holds nothing
-	// now (decision 13 of dispatch://INFRA-3759).
+	// now.
 	gone := "a release's teardown deleted the pod"
 	if !records {
 		gone = "a release's teardown found the pod already gone"
@@ -4565,7 +4565,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 //
 // A cancel while the project is paused queues no resume: the store records each role the release
 // had stopped as stopped by the pause, holds the pod, and arms the open phase's worker's backstop
-// as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop is the
+// as the stop transaction arms one. The backstop is the
 // idle release's own (outbox.backstop), the open phase's worker is the workflow's rule
 // (workflow.OpenPhaseRole), and whether that worker gets a backstop is the rule a release's
 // backstop reads (outbox.getsBackstop, getsBackstop, its one statement): a worker that owes its
@@ -4800,7 +4800,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 // version that approval is of (seedGateBasis). The root's own document is read first: a newer
 // version of it closes the step and ends its basis, and a step that no longer stands on a basis
 // reads no ancestor. Neither read moves a step that stands open on an ancestor's approval except
-// as the root's own document moves it (dispatch://INFRA-3320, R3): the read of the registered
+// as the root's own document moves it: the read of the registered
 // version returns at it, and a person's changes request on the ancestor's version, made after the
 // approval, is passed on with the step left open.
 func (r *outbox) seedGate(ctx context.Context, row record.OutboxRow, payload record.GateSeed) error {
@@ -5027,7 +5027,7 @@ func basisReadFound(read intake.BasisRead) string {
 
 // seedReparent reads, for the row's issue, a root that ran as a tree of its own and that a person
 // made a child of a live tree (record.ReparentSeed), whether R1's path is open on its new parent
-// (dispatch://INFRA-3320, R1 and R2; reparentBasisVersion), and applies what it read as a fact
+// (reparentBasisVersion), and applies what it read as a fact
 // (intake.ReparentRead), whose workflow handler posts the message on the root and tells the
 // architect of the parent's tree. The read decides only the words: a parent R1's path is closed
 // on gets today's words. The fact's id is the row's, so a run of the same row again is a
@@ -5132,7 +5132,7 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 //     entry its role's phases row names, has not ended, and that no suspension that holds (the
 //     operator's or the controller's) is over. A root's architect is read so too,
 //     since it holds a phases row that states the work it is owed, as a phase worker does
-//     (dispatch://INFRA-2614): an architect behind its row's entry is owed that entry's start,
+//     an architect behind its row's entry is owed that entry's start,
 //     which carries its summary. It never creates a claim, revives one or resumes an agent such a
 //     suspension holds, and one it may not reach finishes it, since the start that brings that
 //     agent back carries the news. The generation, the phase, the workflow and the linger have
@@ -5177,7 +5177,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 
 // mergerWaitsForTheDesignGate is the one role fence a start carries: the merger merges nothing
 // while its tree's design gate is closed, because a new version of the spec is with its reviewer
-// and what may merge is what that review decides (dispatch://INFRA-714/spec R5). It answers a
+// and what may merge is what that review decides. It answers a
 // wait error for a merger start the gate holds, which leaves the start on the row's backoff as a
 // check start waits on its look (checkLookHolds), and nil for every other role and an open gate.
 // The gate opening releases the row's next try, and tells every phase worker of the tree and the

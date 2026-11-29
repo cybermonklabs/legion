@@ -6,7 +6,7 @@ import (
 )
 
 // The rules of a step that an ancestor's approval opens, or that waits on an ancestor's open
-// approval request (dispatch://INFRA-3320, R1 to R3), written once here, where both the store's
+// approval request, written once here, where both the store's
 // reader and internal/classify reach them. Each transition takes the gate as the caller holds it
 // and returns the gate after the move, as classify.ApplyDesignGateEvent does, and none writes
 // through a pointer of the gate it is given, so a caller that compares the two reads what moved.

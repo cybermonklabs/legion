@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// thisBranchsMigrations are the versions this branch adds (dispatch://INFRA-714), which main has
+// thisBranchsMigrations are the versions this branch adds, which main has
 // not recorded; main carries every other version of the embedded set and nothing of its own beyond
 // mainsNewestMigration. Store.apply asks each migration whether its own version is recorded, so an
 // upgrade of a database main migrated applies exactly these, in version order, over main's rows —
@@ -77,7 +77,7 @@ var thisBranchsMigrationsAtOrBelowMainsNewest = []int{
 }
 
 // mainsNewestMigration is the newest version main carried at the forward merge of 2026-11-12
-// that brought it into dispatch://INFRA-714's branch: the claim's failure cause. Every embedded
+// that brought it into the branch: the claim's failure cause. Every embedded
 // version above it is this branch's (thisBranchsMigrations).
 const mainsNewestMigration = 20261111212544
 
@@ -214,8 +214,8 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // other embedded version, the step record's three, 20261119003157, 20261120042902 and
 // 20261120055717 among them, is one main's run applied. One rewrites claims_suspended_by_check,
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
-// rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
-// state events (20261126163320) and, last, dispatch://INFRA-5602's run retros (20261126164240),
+// rewrites outbox_kind_check over the rows main's daemon left, and so do the
+// state events (20261126163320) and, last, the run retros (20261126164240),
 // neither of which main has recorded either. The upgrade applies all five whatever main's newest
 // version is: Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
@@ -412,15 +412,15 @@ func TestADatabaseTodaysMainMigratedTakesTheClaimSessionsMigrationBelowItsNewest
 
 // mainsAppliedSequence is main's newest migration at each of this branch's merges of main from
 // 77eac01e35d0 to 4a8d82bfd090: the applied sequence of the copy of Dispatch's issues.
-// dispatch://INFRA-3320's gate basis (20261114064234) and phase awaiting_children (20261114232555)
+// The gate basis (20261114064234) and phase awaiting_children (20261114232555)
 // stand below it, and its kind list with the two basis seeds (20261122154643), this branch's
 // newest, above it.
 const mainsAppliedSequence = 20261121170714
 
-// Main and legion/INFRA-4728 each held migrations the other did not, so the daemon of this head
+// Main and a change each held migrations the other did not, so the daemon of this head
 // meets databases whose newest version does not tell what they hold. Each case below is the
 // database one commit's daemon left, `main at <sha>` a commit of main and `this branch at <sha>` a
-// commit of legion/INFRA-4728: its newest is the newest version
+// commit: its newest is the newest version
 // `git ls-tree <sha> -- packages/daemon/internal/store/migrations/` holds, and it lacks every
 // version embedded here that the tree does not hold, those numbered below its newest (its lacks)
 // and above its newest every later one.

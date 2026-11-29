@@ -40,7 +40,7 @@ func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
 // ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event
 // consumer delivers it. Dispatch shows the write at the issue's next sequence, and the write's
 // event, whose actor is owner's session, is applied through handlers, the daemon's own chain. The
-// daemon takes that write as it takes a person's move (dispatch://INFRA-3178/spec R1), so key
+// daemon takes that write as it takes a person's move, so key
 // leaves the workflow at the write's sequence and nothing sets it back.
 func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder, owner liveClaim, key string) {
 	t.Helper()

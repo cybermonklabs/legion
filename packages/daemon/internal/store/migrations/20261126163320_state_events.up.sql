@@ -1,7 +1,7 @@
 -- 20261126163320_state_events.up.sql — the daemon's state events: the three outbox kinds that
 -- carry them (state_change, state_admission, state_boot), the counter that gives each row its
 -- sequence and its time when its transaction commits, and the admission block the daemon last
--- wrote (dispatch://INFRA-3931).
+-- wrote.
 --
 -- The daemon writes a state event as an outbox row in the transaction of the write it reports:
 -- a state_change when a write moves an issue's phase, tree, slot, waitingOn or claim, a

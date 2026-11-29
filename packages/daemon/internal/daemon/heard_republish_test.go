@@ -43,7 +43,7 @@ func hearsNothing(context.Context, []ghrepo.Repository) error { return nil }
 // and a durable consumer that is missing has it read the pool the transaction would be on, so a
 // publication that waited on it inside the transaction it reads the records in asked that pool for
 // a second connection while holding one, and every connection of the pool sat idle in a
-// transaction of that shape once the stream answered slowly (INFRA-3169). A stand-in holds each
+// transaction of that shape once the stream answered slowly. A stand-in holds each
 // stream call; at each one no connection of the rig's own database is idle in a transaction, and a
 // fact's transaction, which takes the fact serializer, still commits within a deadline of its own.
 // Control: with the call moved into the records' read-only transaction, the first check finds that

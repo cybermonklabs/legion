@@ -87,8 +87,7 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 // A root waiting on a person has started no phase either — it reaches awaiting_person only from
 // admitted — so the answer "close this" ends its tree the same way: the reason posted, done
 // written over the status the record kept, and the tree lingering. Before, close_root refused it
-// as a tree past its first phase, and the only way out was a person's own status write
-// (dispatch://INFRA-545).
+// as a tree past its first phase, and the only way out was a person's own status write.
 func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

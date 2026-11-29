@@ -1,5 +1,5 @@
 -- 20261127193428_claim_left.up.sql — the record of why a claim release left an issue's Dispatch
--- claim (dispatch://INFRA-3144).
+-- claim.
 --
 -- issues.claim_left is record.Issue.ClaimLeft: the entry of the newest claim release row
 -- (record.ClaimRelease, which the outbox's releaseClaim runs) that judged the issue's Dispatch

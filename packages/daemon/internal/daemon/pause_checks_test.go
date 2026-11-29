@@ -1,6 +1,6 @@
 package daemon
 
-// The daemon's checks of a project pause, k1 to k4 of dispatch://INFRA-3759's Verification
+// The daemon's checks of a project pause, k1 to k4 of the Verification
 // document, each over the whole daemon of pause_rig_test.go. Each test does what its check's run
 // says, asserts what the check names, and logs the counts the check records in a line of its own
 // (`k1: …`), failing when a count it reads is 0.

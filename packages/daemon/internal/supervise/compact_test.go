@@ -313,7 +313,7 @@ func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
 // closes a turn the claim's times still show open (compactStart), and a write that fails leaves
 // the claim exactly as it found it, in memory and in the store. A claim left with the end dated
 // and no compaction running would read as in no turn, and the controller keeper would never end
-// the turn that is still open (dispatch://INFRA-2045 R2).
+// the turn that is still open.
 func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)

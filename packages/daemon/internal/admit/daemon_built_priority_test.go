@@ -83,7 +83,7 @@ func TestAHeldSummaryTakesANewerEventsPriorityAndKeepsItsOwnAgainstAnOlderOne(t 
 
 // The two daemon-built paths of admission keep the resolved priority, with its source, for an issue
 // whose own priority is null, and a newer event's resolved priority replaces the held summary's,
-// a present null included (C1 of dispatch://INFRA-5636).
+// a present null included.
 func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 	inherited := record.Resolved{Priority: record.P0, From: "OTHER-7", Known: true}
 	t.Run("a consumed hand-over", func(t *testing.T) {

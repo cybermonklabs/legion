@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The matrix of the P0 start over the priority Dispatch resolves (C1 to C4 of
-// dispatch://INFRA-5636, the admission rows of its Verification's c-priority, c-p0-start and
+// The matrix of the P0 start over the priority Dispatch resolves
+// (the admission rows of its Verification's c-priority, c-p0-start and
 // c-bound that the rows of p0_start_test.go, p0_resolved_test.go and p0_bound_test.go leave
 // open). An issue is P0 for admission when Dispatch resolves it to P0, by its own priority
 // (explicit) or from an issue above it (inherited), and every start, return, count, limit, order,
@@ -810,8 +810,8 @@ func TestAnInheritedStartAndRefusalAreLogged(t *testing.T) {
 	})
 }
 
-// A holder that Dispatch raises to P0 by an update of its resolved priority alone (J3 of
-// dispatch://INFRA-5793: an issue above it moved) leaves the cap's count at the pass of that
+// A holder that Dispatch raises to P0 by an update of its resolved priority alone (J3
+// an issue above it moved) leaves the cap's count at the pass of that
 // update, which gives the slot it leaves to the line below P0, and keeps its own slot.
 func TestAHolderRaisedToP0ByAResolvedUpdateLeavesTheCapsCount(t *testing.T) {
 	pool := migratedPool(t)
@@ -958,7 +958,7 @@ func TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsS
 }
 
 // An update of a member's resolved priority alone — each `changed` the decoder reads as one
-// (intake's resolvedOnly) — is no work of the member's own (C1 of dispatch://INFRA-5636): a held
+// (intake's resolvedOnly) — is no work of the member's own: a held
 // child of a tree already told to the controller as stopped keeps its movement mark, the tree its
 // quiet time and the root its stall mark, and the next pass tells no second stall. A title edit,
 // an own-priority edit and an update whose `changed` is missing, empty or names a field beside the

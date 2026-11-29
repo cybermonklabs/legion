@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3144's check c-live-proof: the daemon releases the
+// The live proof's driver for the check c-live-proof: the daemon releases the
 // Dispatch claim of a session it has left behind, a move out of the workflow releases the claim of
 // its tree's session, and a release that leaves a claim on purpose says why in the issue's record.
 // scripts/e2e/left-session-claims.sh builds this driver with `-tags e2e` and owns the nats-server it

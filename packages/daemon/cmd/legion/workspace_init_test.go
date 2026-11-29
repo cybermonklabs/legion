@@ -796,8 +796,8 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 // named credential helper, no gh shim and no tmux pane's `legion` launcher on the volume (a pod's
 // PATH names the image's gh and legion, and its credential is the gh files its role Secret
 // projects), the fill's log line, one log line naming the workspace, and no sessions directory: no
-// container of the pod mounts one, every session being a row in the database the deployment names
-// (INFRA-80). The permanent guard on the pod path: a recording `codegraph` stub is first on PATH
+// container of the pod mounts one, every session being a row in the database the deployment names.
+// The permanent guard on the pod path: a recording `codegraph` stub is first on PATH
 // throughout, and this container must never call it (#1647) — only a synchronous warm-up regressing
 // back onto the init container's launch path would. The provisioning runs as a process of its own
 // (start), as an init container does, so the stub is first on that process's PATH, where the
@@ -880,7 +880,7 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 // under workspace.CheckoutTimeout rather than the runner's slow-command budget (workspace.Provision,
 // Request.CheckoutBound; workspace.CommandTimeout names which commands carry a bound of their
 // own): a pod whose checkout outlasts that budget provisions all the same, rather than exiting 1
-// on a killed checkout and spending one of the claim's launches (INFRA-1265). The case reads the
+// on a killed checkout and spending one of the claim's launches. The case reads the
 // bound each command of the provisioning was given (issueVolume.proc's runner): the checkout's is
 // CheckoutTimeout, and every other command's is the runner's budget or, for a step of the shared
 // clone's own clone, what remains of the shared clone's bound (workspace.CloneBound, read through

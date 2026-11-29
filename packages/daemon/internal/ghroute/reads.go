@@ -18,7 +18,7 @@ import (
 // new check's gh_guard, is_read, READ_ALL, READ_TWO, collect and api_read, and every definition
 // they reach (graphql_endpoint, API_VALUE_OPTS and FIELD_ARGS among them), against the old tag's;
 // port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new
-// sha256 into ghroutetest.PinnedCheckPortSHA256; run INFRA-3562's xcheck4069 harness against it
+// sha256 into ghroutetest.PinnedCheckPortSHA256; run the xcheck4069 harness against it
 // with 0 mismatching rows; then write its tag here and the sha256 of its public_leak_check.py,
 // `git show <tag>:leak-check/public_leak_check.py | sha256sum` in the shared check's own
 // repository.
@@ -139,7 +139,7 @@ const (
 // apiReadOptions are the options a `gh api` read may be given (readGrammar), none of which makes
 // gh send anything but a GET of its endpoint: --jq/-q, --template/-t, --cache, -X/--method and
 // -H/--header, each taking a value, and --paginate and --slurp. A method is admitted only as
-// exactly GET, and a header only where it names no method override (apiReadValue). INFRA-3562's
+// exactly GET, and a header only where it names no method override (apiReadValue). The
 // spec v20 admits -X/--method GET and -H/--header only where the pinned check reads every
 // spelling of them as a read too, and the generated spellings of
 // TestGhReadsOnlyWhatTheSharedCheckReadsAsARead hold that, against ghroutetest.PinnedCheckReads.
@@ -202,7 +202,7 @@ func readOptions(values, switches string) map[string]bool {
 //
 // So this admits a read by a grammar of the words as typed, which gh's parse and the check's
 // read alike, and never by refusing the shapes the two were found to read otherwise
-// (INFRA-3562's spec v20): argv begins with the leaf's canonical path, with no cobra alias
+// argv begins with the leaf's canonical path, with no cobra alias
 // (`pr ls`) and no option before the command (`-R o/r pr view`, which the check also reads as a
 // read, and this does not, to keep one rule); the leaf is on readLeaves or is `gh api`; and the
 // words after the path are in that leaf's grammar (readGrammar). Every other call writes, and is
@@ -227,7 +227,7 @@ func writesNothing(argv, path []string) bool {
 var graphQLReadOptions = readOptions("-f --raw-field -F --field -H --header -q --jq -t --template", "--paginate --slurp")
 
 // graphQLQueryRead says whether argv, a call as typed, is a query of GitHub's GraphQL API that
-// writes nothing, which R4 of dispatch://INFRA-3399 lets run with GH_CONFIG_DIR's directory where
+// writes nothing, which R4 lets run with GH_CONFIG_DIR's directory where
 // it names only owners the bundle holds no directory for, as it lets a call writesNothing admits
 // (selectors.dir). It is no rule of the guard's: writesNothing admits no `gh api graphql`, so a
 // caller's guard reads such a call whole (Target.WritesNothing).

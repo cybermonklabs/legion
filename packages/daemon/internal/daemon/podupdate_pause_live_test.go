@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// dispatch://INFRA-4109, the tester's round at fc21b037: a round over a pod with a process in it
+// The tester's round at fc21b037: a round over a pod with a process in it
 // keeps the pod for the launch that a project's pause still owes, whether or not that launch
 // still records its role's session. The pause stopped the implementer, suspended released, and
 // its resume ended the hold of the pod a minute before the round opened (recordPause), so the
@@ -26,7 +26,7 @@ import (
 //
 // The tester answers, and the sweeps run. In both cases the pause owes the implementer a launch
 // and no process of the implementer runs in the pod, so the pod is the pause's to keep for the
-// implementer's work (decision 12 of dispatch://INFRA-3759). The round asks no claim with no
+// implementer's work. The round asks no claim with no
 // session (roundAsks), so a keep read only through the round's sets keeps nothing for the second
 // case, and the replacement through the tester's process deletes the pod that the pause keeps.
 // That replacement reads the workspace first (R7 of #5285), and a read that finds

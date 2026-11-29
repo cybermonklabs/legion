@@ -8,7 +8,7 @@ import (
 )
 
 // A kept approval is a person's recorded decision, and the one predicate decides whether it is still
-// that person's word (dispatch://INFRA-3136/spec R2). A later changes request clears the gate's
+// that person's word. A later changes request clears the gate's
 // approval (classify.ApplyDesignGateEvent), so the person's word is now that request: the start task
 // and the catch-up, which both render through KeptDecisionsTask, must not tell the architect the
 // document is approved at the kept version. Asked of a gate that holds that approval, the sentence

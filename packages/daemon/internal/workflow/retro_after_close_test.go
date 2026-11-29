@@ -30,7 +30,7 @@ import (
 // hand (retroRig.at).
 var retroOpened = time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 
-// retroRig is a tree whose closes the tests of the retro after a close drive (INFRA-5602): the
+// retroRig is a tree whose closes the tests of the retro after a close drive: the
 // pool, the engine on a clock the test moves, the Dispatch sequence the next event of the tree
 // takes, and apply, which applies a fact as the daemon does and fails the test on an error. The
 // tree is the root LEGION-208 and the issues a test seeds under it; each one's run starts through
@@ -591,7 +591,7 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 	}
 }
 
-// Every way an issue reaches done today, each a row of the inventory of INFRA-5602's plan (R1 and
+// Every way an issue reaches done today, each a row of the inventory of the plan (R1 and
 // R3 are over the class of closes): a close of a run that started — by the issue's own first phase
 // or by the first phase of an issue beneath it — whose retro never started owes that run its retro,
 // and the close starts it after the fact, as a production check's look starts after a merge. The
@@ -1335,8 +1335,8 @@ func TestARootClosedInItsRetroKeepsItsTurn(t *testing.T) {
 	}
 }
 
-// s10: an open retro after a close holds no other issue (P8, as the architect ruled in
-// dispatch://INFRA-5602/comment/cb340baf-4cb2-4c11-8ae2-801e623daa5e). The root is closed while a
+// s10: an open retro after a close holds no other issue (as the architect ruled).
+// The root is closed while a
 // child that never started waits at admitted, and the root's run had no retro, so its close opens
 // the root's own. The linger's end applies at its deadline with that retro open: it hands the
 // waiting child over at once and writes every close row of the tree but the root's, whose retro
@@ -1980,7 +1980,7 @@ func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []st
 }
 
 // One path for every end of the last retro after a close of a tree (review round 4 of #5630, as
-// dispatch://INFRA-5602/comment/a8d1d1de-5630-4793-b2f3-4b1a6d781bb6 narrows it): the report, the
+// narrows it): the report, the
 // bound, a child's todo and the root's own todo each stop what the tree kept for its retros as the
 // tree's own state says, the tree read from the ended run_retros row whatever has become of the
 // retro's issue (finishRetroAfterClose). The tree is LEGION-208 and its child LEGION-209, closed

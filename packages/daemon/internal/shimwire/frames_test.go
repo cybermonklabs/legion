@@ -957,7 +957,7 @@ func TestMemoryGuardKillValidateRefusesWhatTheDaemonCannotApply(t *testing.T) {
 }
 
 // An ack with no volumeTrim member is the one ack that hands the launcher no settings: a daemon
-// built before INFRA-2009 writes such a line, and so does a deployment that turned the trimmer
+// built before a later change writes such a line, and so does a deployment that turned the trimmer
 // off, with or without a memoryGuard member beside it. This case decodes the empty object, the
 // plainest such line. Settings whose numbers are all zero are not that line — they are
 // settings, which the launcher refuses value by value, and a launcher that read them as an

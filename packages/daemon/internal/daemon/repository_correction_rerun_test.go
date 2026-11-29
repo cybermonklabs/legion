@@ -58,7 +58,7 @@ func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
 //
 // The child leaves the workflow by a backlog written in Dispatch, delivered as the event consumer
 // delivers a move with no session (intake.DispatchIssue): the owning architect's own backlog is
-// taken as that move is (workflow's owningArchitectsMove, dispatch://INFRA-3178). The rerun is the
+// taken as that move is (workflow's owningArchitectsMove). The rerun is the
 // route's own status write applied as the route applies it (childStatusWrite:
 // intake.ObservedIssue of the issue Dispatch answered, with intake.OwnStatusWrite of it as
 // Delivered). Each goes through the rig's engine then admission, the handler pair the api applies

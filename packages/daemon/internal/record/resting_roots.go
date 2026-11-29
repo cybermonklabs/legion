@@ -10,7 +10,7 @@ import (
 )
 
 // RestingRoot is a root whose design-gate step rests on an ancestor's approval in its generation
-// (dispatch://INFRA-3320 R8) and that is still in the workflow, as the ancestor's sign-off and
+// and that is still in the workflow, as the ancestor's sign-off and
 // close refusals, the hold of its retro, its start task at its admission, its architect's catch-up
 // and the held word of a parent held before its retro name it (workflow's acceptanceHeld,
 // HeldReasonOf): its key, the phase it stands in, and its steps that rest on the ancestor.

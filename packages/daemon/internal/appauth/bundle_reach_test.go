@@ -13,7 +13,7 @@ import (
 // A bundle holds a lease minted on every owner the role's App is installed on, whatever a
 // configured pair moved away from one of them. The pair moves one repository, not the account,
 // so the owner's repositories are reached by that owner's own installation token — a token
-// reaches every repository its installation holds (INFRA-2543) — and the repository the pair
+// reaches every repository its installation holds — and the repository the pair
 // moved is reached by the token of the owner GitHub holds it under.
 //
 // The case: the project serves cybermonklabs/legion, sjawhar/oh-my-pi and sjawhar/tools, the pair

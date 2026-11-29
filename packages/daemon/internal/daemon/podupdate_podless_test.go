@@ -1,7 +1,7 @@
 package daemon
 
-// A round with no role process in its pod (dispatch://INFRA-4109 R7). On INFRA's daemon on
-// 2026-11-19, INFRA-4455's round stood over a pod no agent ran in from 18:08:41Z. The sweep logged
+// A round with no role process in its pod. On INFRA's daemon on
+// 2026-11-19, the round stood over a pod no agent ran in from 18:08:41Z. The sweep logged
 // every minute that the round waited for a claim to run again, and held it past its bound. The
 // wake pacing then launched the tester into that pod at 18:37:48Z, and the round, past its bound,
 // replaced the pod 18 s into the tester's first turn, which cost a second paced launch.
@@ -281,8 +281,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	// A member a project's pause stopped, suspended released, which the round never asked. The
 	// pause's hold of the pod ended a minute before the round opened, at the resume or at a role's
 	// ready (pauseKeepsThePod). No process runs in the pod and no ask reached the member. But the
-	// pause still keeps the pod for the work on its disk (decision 12 of dispatch://INFRA-3759,
-	// podHolds.owes), so the sweep asks for no replacement by issue. That holds before the member's
+	// pause still keeps the pod for the work on its disk
+	// (podHolds.owes), so the sweep asks for no replacement by issue. That holds before the member's
 	// held start runs, while the member is still suspended released. It holds after that start
 	// too, while the wake pacing parks the launch until ten minutes into the round: the member is
 	// then launching with no process, and its machine is in no decision (parkPauseHeldLaunch). At
@@ -328,7 +328,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 // runtime (fake's HoldResume): the sweep then replaces nothing, and says why. Once the launch
 // runs, it reads the round itself (roundPodEndsAtLaunch): nothing holds the pod, so the launch
 // replaces it as the round's own replacement and comes up in the pod in its place
-// (dispatch://INFRA-4109 R7), the sweep ends the round as that replacement, and still nothing
+// the sweep ends the round as that replacement, and still nothing
 // replaces the pod by issue.
 func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 	t.Parallel()
@@ -379,8 +379,8 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 }
 
 // releasedUnasked is a member the daemon released before the round's ask reached it, as
-// INFRA-4455's tester was from 18:08:41Z: suspended by an idle release, and never asked. The round
-// passes over it while it is suspended (dispatch://INFRA-4109 R1).
+// the tester was from 18:08:41Z: suspended by an idle release, and never asked. The round
+// passes over it while it is suspended.
 func releasedUnasked(role claim.Role) podUpdateRole {
 	member := podlessMember(role, supervise.StateSuspended, supervise.SuspendedByReleased, false)
 	member.unasked = true
@@ -559,7 +559,7 @@ func (r *podUpdateRig) awaitResumeReady(role claim.Role) {
 }
 
 // lookStart is the resume a production check look's start row makes of role, a claim the daemon
-// suspended (outbox's start, supervise.RequestRuleResume), as INFRA-4455's look resumed its tester.
+// suspended (outbox's start, supervise.RequestRuleResume), as the look resumed its tester.
 func (r *podUpdateRig) lookStart(role claim.Role) supervise.RequestRuleResume {
 	return supervise.RequestRuleResume{Claim: r.tokens[role],
 		Reason: fmt.Sprintf("start row 1 of %s (production check look 1)", podUpdateIssue)}
@@ -641,7 +641,7 @@ func (r *podUpdateRig) launchAtOnce(first, second claim.Role) {
 
 // A claim launched under a round with no process in its pod, which the round's ask never reached
 // and where no member holds an ask it has not answered, is launched once, into a pod no round
-// covers (dispatch://INFRA-4109 R7). On 2026-11-19 INFRA's daemon resumed INFRA-4455's tester for a
+// covers. On 2026-11-19 INFRA's daemon resumed the tester for a
 // production check look, the wake pacing ran its launch past the round's bound into the round's
 // pod, and the round replaced that pod 18 s into the tester's first turn, so the tester was
 // launched a second time. The round is read when the launch runs: where nothing holds the pod, the
@@ -674,7 +674,7 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 		heldAsk = podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
 	)
 	// launchTurn is a minute past the round's bound, and pastTheBound is the wake pacing of a wave
-	// that gives the launch its turn then, as INFRA-4455's tester waited 1745 s for its turn.
+	// that gives the launch its turn then, as the tester waited 1745 s for its turn.
 	launchTurn := podUpdateBound.Add(time.Minute)
 	pastTheBound := pacedUntil(launchTurn)
 	for _, tc := range []struct {
@@ -898,13 +898,13 @@ func (r *podUpdateRig) launchedAgain(role claim.Role) {
 }
 
 // The pod of a round with no process in it is kept, and a launch goes into it, where the round
-// keeps it for a reason dispatch://INFRA-4109 R7 names. Before the bound, a member the round waits
+// keeps it for a reason a change R7 names. Before the bound, a member the round waits
 // for holds the round's ask and has not answered it: its process went while it held the ask, so
 // its unpushed work may be on the disk. Before the bound too, a project's pause keeps the pod for a
 // member it stopped, after the pause's hold has ended, while the wake pacing parks that member's
 // held launch until its let-out. At any time, an operator's suspension holds the round
-// (dispatch://INFRA-2981 R5), and a project's pause holds the pod (dispatch://INFRA-3759's
-// decision 12). This guards against a launch that always replaces the pod first, which would
+// and a project's pause holds the pod.
+// This guards against a launch that always replaces the pod first, which would
 // delete that work; at the base, where every launch keeps a live issue pod, it may pass.
 //
 // Each case is a row of the state table of the plan. The launching member holds the ask itself:
@@ -1130,7 +1130,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 	// waits keep the pod for it. At the let-out the wake pacing runs the launch, and the round never
 	// asked the implementer. The implementer is in the group the launch reads, launching with no
 	// process, and the pause still owes its role a launch, so the pause still keeps it
-	// (podHolds.owes, decision 12 of dispatch://INFRA-3759): what holds the pod of a round with no
+	// (podHolds.owes): what holds the pod of a round with no
 	// process in it holds the pod for its own launch (roundPodEnds), and the hook's reason names the
 	// launch the pause owes. So the launch goes into the round's own pod and replaces nothing, and
 	// the round then waits for the implementer's answer.

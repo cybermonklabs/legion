@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3320's check k14 (R9 to R12): a parent starts no
+// The live proof's driver for the check k14 (R9 to R12): a parent starts no
 // phase while a Dispatch child of it is open. A root implementing in its slot, whose architect
 // releases a child under it, stands in awaiting_children at the next admission pass, holding no
 // slot; its implementer, in the middle of the phase, is told on its own role topic that the phase
@@ -404,7 +404,7 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 // child under the root, which goes back to the start it held, implementing, takes a slot and is
 // out of admission.blocked; its implementer, idle on its own connection, is started with the task
 // it held, which now names the child that merged during the wait with its pull request, and which
-// asks for no merge of the default branch (dispatch://INFRA-3320 R12).
+// asks for no merge of the default branch.
 func (r *parentWaitsLive) rootComesBack() {
 	t := r.t
 	childPullRequest := func(want record.PullRequestState) func(api.State) bool {

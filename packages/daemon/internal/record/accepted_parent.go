@@ -81,8 +81,7 @@ func byKey(members []Issue) map[string]Issue {
 // closed tree's linger hands every member that is in the workflow and never started to Legion
 // as a root of its own (workflow's unfinishedHandOvers), whatever held it there, so the work a
 // person asked for is handed over once that linger ends. This is the one recorded departure from
-// the spec of dispatch://INFRA-980, decided by that tree's architect
-// (dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104).
+// the spec, decided by that tree's architect.
 func OpenBeneath(issue Issue, members []Issue) []string {
 	records := byKey(members)
 	open := []string{}

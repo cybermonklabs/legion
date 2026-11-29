@@ -312,8 +312,7 @@ func TestAMergeabilityGitHubNeverComputesIsToldOnItsSecondRead(t *testing.T) {
 // A climb whose first read GitHub refuses - 403 once the REST budget is spent - hands the head to
 // its base's reads when no base holds the issue yet, so the head is read again although no event
 // is coming: the base's read answers clean, and the round ends. Before, such a climb answered
-// nothing and the head stood unread until its next event (dispatch://INFRA-4192 review
-// 6049029052).
+// nothing and the head stood unread until its next event.
 func TestAClimbWhoseFirstReadFailsHandsTheHeadToItsBase(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })

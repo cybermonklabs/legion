@@ -18,7 +18,7 @@ import (
 
 // An ancestor the daemon records in no live tree when a root comes to rest on its approval gets
 // no resting-root notice, so its architect's start at its admission is how it learns of that root
-// (dispatch://INFRA-3320, R8): the start's task names each root that rests on its approval and is
+// the start's task names each root that rests on its approval and is
 // still in the workflow, apart from the decisions kept for it, which it names none of here, and
 // before the first act of the shape the record gives the ancestor (workflow.ArchitectStartTask). A
 // resting root that has left the workflow is not named. The ancestor may be one the daemon never

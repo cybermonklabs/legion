@@ -122,7 +122,7 @@ func (r *podUpdateRig) wantForgottenLaunch() {
 	}
 }
 
-// dispatch://INFRA-4109 spec v19 R8: a claim that a project's pause still keeps holds the round
+// A claim that a project's pause still keeps holds the round
 // whether or not it records a session, and the round names it where the round ends without its
 // answer. Each case starts from forgottenOwedLaunch: the implementer is launching with no session
 // and no process, the pause still owes it a launch, and the tester answered and runs in the pod.
@@ -181,7 +181,7 @@ func TestALiveRoundNamesTheLaunchAPauseOwesThatForgotItsSession(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-4109 review round 6 (spec R1 and R8): past the bound, a round that passed over
+// One change review round 6 (spec R1 and R8): past the bound, a round that passed over
 // a claim reads the issue's workspace beside a launch that a project's pause still owes and that
 // has not come up. The members are those of forgottenOwedLaunch and a reviewer that the daemon
 // suspended before it answered: the implementer is launching with no session and no process, the

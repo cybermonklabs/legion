@@ -40,8 +40,8 @@
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go).
 // Each pane is a real `omp --mode rpc` under the real `legion worker-shim`, started by
-// localruntime_live_test.go, since a Legion pod on a worker image from before
-// dispatch://INFRA-3257 carries no tmux, with this checkout's `@sjawhar/pi-envoy` and
+// localruntime_live_test.go, since a Legion pod on a worker image from before a later change
+// carries no tmux, with this checkout's `@sjawhar/pi-envoy` and
 // `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own. What stands in is the model
 // endpoint and nothing else: each pane talks to one HTTP stand-in of the driver's own
 // (newPaneStandin, claim_compaction_live_test.go), which answers every turn with one short

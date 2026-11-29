@@ -81,7 +81,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	}
 }
 
-// A move whose start an open Dispatch child holds (dispatch://INFRA-3320 R9) ends the step it
+// A move whose start an open Dispatch child holds ends the step it
 // leaves as the move it holds would: the tester's pass passed, a request for changes failed. The
 // parent's wait in awaiting_children follows the step, and it runs no step of its own. With the
 // move's end named after the guard instead of before it, every one of these steps ends stopped.

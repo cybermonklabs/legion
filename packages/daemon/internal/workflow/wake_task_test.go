@@ -32,7 +32,7 @@ func TestWakeTaskNamesItsWake(t *testing.T) {
 	}
 }
 
-// Decision 16 of dispatch://INFRA-3759: a wake of a session a project's pause stopped says so.
+// Decision 16: a wake of a session a project's pause stopped says so.
 // The project was paused, its pause stopped the session, and the pod, the workspace and the
 // unpushed work are as the session left them; the pod was never released. The lines about the
 // message that woke it stay.
@@ -61,8 +61,8 @@ func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
 	}
 }
 
-// A woken role's wake text is true (dispatch://INFRA-3589), against decision 12 of
-// dispatch://INFRA-3759: a cancel of an idle release made while the project is paused keeps a wake
+// A woken role's wake text is true, against decision 12
+// a cancel of an idle release made while the project is paused keeps a wake
 // that the release let run, and the release took no pod. The kept start's task becomes the task
 // WakeTask writes for a session the pause stopped: the same wake and detail under the pause's
 // words, with the sentences the queue appended after it, such as a reviewer's review round. A task
@@ -92,7 +92,7 @@ func TestAPausedWakeTaskIsTheTaskOfAWakeOfARoleThePauseStopped(t *testing.T) {
 	}
 }
 
-// A woken role's wake text is true (dispatch://INFRA-3589, R4): a wake of a role that a project's
+// A woken role's wake text is true: a wake of a role that a project's
 // pause stopped, taken while a release that recorded the role still stood, is told the pause's
 // words, and the release's record then takes the pod. The record retells that wake's start as
 // the task WakeTask writes for a session the release stopped: the same wake and detail under the
@@ -130,7 +130,7 @@ func TestAReleasedWakeTaskIsTheInverseOfAPausedWakeTask(t *testing.T) {
 	}
 }
 
-// A woken role's wake text is true (dispatch://INFRA-3589, R4): a cancel of an idle release keeps
+// A woken role's wake text is true: a cancel of an idle release keeps
 // the wake's start of a role whose claim a close, a linger or an operator took over, and the role
 // reads that start's task when the operator resumes it. The release took no pod. So the task
 // becomes the same wake and detail under a cancelled release's words: its preamble says that the
@@ -179,7 +179,7 @@ func TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease(t *testing.T) {
 	}
 }
 
-// R3 of dispatch://INFRA-3589: a wake that comes during a release is applied again, never dropped
+// R3: a wake that comes during a release is applied again, never dropped
 // in silence. A CI settlement and a backstop reach the woken role only through the wake's task,
 // so a cancel that drops such a wake hands its task to the role's resume. A wake of a role that a
 // project's pause stopped, taken while the release stood, is told the pause's words, which say
@@ -222,7 +222,7 @@ func TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop(t *testin
 	}
 }
 
-// R4 of dispatch://INFRA-3589, the woken role's wake text is true: every retell renders WakeTask
+// R4, the woken role's wake text is true: every retell renders WakeTask
 // again from the wake's kind and detail (retellWakeTask) and cuts no words out of the sentence.
 // A detail is whatever the wake names, a role token, a session, a head's settlement, and here it
 // holds the very words a retell of a message wake changes, ") while your pod was gone. ". A retell
@@ -254,8 +254,8 @@ func TestARetellRendersTheWakeAgainFromItsKindAndDetail(t *testing.T) {
 	}
 }
 
-// A role message wake tells the woken role what Envoy kept for it (dispatch://INFRA-2846/spec
-// R7): a message kept for the role reaches the woken session for one hour after the keep, as an
+// A role message wake tells the woken role what Envoy kept for it
+// a message kept for the role reaches the woken session for one hour after the keep, as an
 // Envoy card that shows kept_at, possibly before the wake's task; when that hour ends before a
 // session takes it, Envoy drops it and tells its sender; and a message sent with keep: false is
 // not kept, so its sender must send it again. Each clause is matched on its own, so a sentence

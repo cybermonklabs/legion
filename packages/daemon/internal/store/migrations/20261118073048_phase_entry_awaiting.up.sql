@@ -1,5 +1,5 @@
 -- 20261118073048_phase_entry_awaiting.up.sql -- the entry a resume raises keeps the wait it
--- answers, not the text that wait was rendered into (dispatch://INFRA-3136/spec R2).
+-- answers, not the text that wait was rendered into.
 --
 -- phases.entry_awaiting is record.PhaseRow.EntryAwaiting: the wait a person answered, as JSON of
 -- record.Awaiting (the shape pending_task_deliveries.resume holds), on the root architect's entry

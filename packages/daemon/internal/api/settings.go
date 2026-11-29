@@ -107,7 +107,7 @@ type Settings struct {
 	// StalledTreeNoticeHours is `stalled_tree_notice_hours`, a decimal number of hours as the two
 	// hour keys above are: how long a tree this daemon runs may be quiet before the daemon tells the
 	// project's controller once for that tree; which quiet trees are told is admit's
-	// tellStalledTrees (dispatch://INFRA-2560 R5). No value turns that notice off, since the
+	// tellStalledTrees. No value turns that notice off, since the
 	// loader refuses zero for every key in hours; a deployment that wants fewer notices raises the
 	// number.
 	StalledTreeNoticeHours float64 `json:"stalled_tree_notice_hours"`
@@ -136,7 +136,7 @@ type Settings struct {
 	// ControllerSessionMaxAgeHours `controller_session_max_age_hours`, decimals as the file takes
 	// them and 0 the rule off: how long a turn of the daemon's own controller may stay open before
 	// its keeper ends the launch, and how old its session may grow before a relaunch the daemon
-	// makes of it starts a fresh one (dispatch://INFRA-2045 R2 and R3). No reader types either
+	// makes of it starts a fresh one. No reader types either
 	// (answers.go's typedSettings), so neither takes a contract number.
 	ControllerTurnBoundMinutes   float64              `json:"controller_turn_bound_minutes"`
 	ControllerSessionMaxAgeHours float64              `json:"controller_session_max_age_hours"`

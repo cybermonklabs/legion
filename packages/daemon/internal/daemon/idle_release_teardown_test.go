@@ -87,7 +87,7 @@ func (t clearRefusedOnce) ClearIssueRelease(ctx context.Context, project, issue 
 }
 
 // A release's teardown is one-way once the runtime has taken the pod (the reviewer's second
-// read-ahead of dispatch://INFRA-3589, D1). The teardown's record names the release's mark before
+// read-ahead). The teardown's record names the release's mark before
 // any step that can fail. Here the teardown's last step fails, so its row runs again. That
 // attempt finishes the release whatever happened meanwhile: it asks the runtime nothing, cancels
 // nothing, and records no second release. An attempt that read the mark again would cancel a
@@ -297,7 +297,7 @@ func refusePodReleaseRecordOnce(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// R3's bound on a release (dispatch://INFRA-3589).
+// R3's bound on a release.
 // A record of the release that cannot be written is the teardown's error: the mark stands and the
 // row runs again, because the record tells the wakes taken under the mark the release they end.
 // A release that cannot finish must not run for ever, so the retries end at
@@ -513,7 +513,7 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 	}
 }
 
-// R3 of dispatch://INFRA-3589, through the daemon's teardown and the workflow's backstop. A
+// R3, through the daemon's teardown and the workflow's backstop. A
 // project's pause stops the implementer after the release's workspace check and before the
 // release's stop of it: the pause's stop ends `stopped`, and the operator resumes the project. The
 // release's stop then suspends the implementer as `released` and records it on the mark. Every
@@ -595,13 +595,13 @@ func TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords(t *tes
 	}
 }
 
-// R3 of dispatch://INFRA-3589, through the daemon's teardown and the workflow's wake of a
+// R3, through the daemon's teardown and the workflow's wake of a
 // listener's report. An earlier release took the pod and left the architect `released`, and a
 // wake of the architect came after it: its resume stands open, and the pod it waits for never came
 // back. The implementer has failed since, so no claim can use the pod, and the second release rule
 // takes it (workflow.UnownedPodRelease). That release suspends no role, so it closes no resume
-// (store.ReleaseIdleIssue); its launcher reads the disk first and finds it clean (R6 of
-// dispatch://INFRA-3271), and its teardown runs after. Every record of the release fails
+// (store.ReleaseIdleIssue); its launcher reads the disk first and finds it clean
+// and its teardown runs after. Every record of the release fails
 // (refusePodReleaseRecords), an attempt a minute before the bound among them, and the attempt at
 // the bound gives up on the record (outbox.settleGivenUp): no pod release is recorded, and the
 // give-up is. Then a message is published to the architect's role topic, and the listener's report

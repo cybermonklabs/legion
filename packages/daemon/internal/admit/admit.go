@@ -112,7 +112,7 @@ type Admission struct {
 	openCapabilities func() []string
 
 	// unclassifiedLogged is the generation at which the tick last logged each issue whose held
-	// row read unclassified (logUnclassified, C2 of dispatch://INFRA-3107). It is this daemon
+	// row read unclassified (logUnclassified). It is this daemon
 	// run's own memory and nothing durable, written and read inside the fact lock alone, so it
 	// takes none of the mutex above. A re-admission raises the generation and clears the phase,
 	// which is a state of that issue the log has not reported, so it is logged again; the
@@ -842,7 +842,7 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 // Legion waits on another issue for, one it has still to start or one it started that gave its
 // slot back (`blocked`, blockers.Blocked), every issue the daemon's own record holds in the
 // workflow that stands in neither the active set nor the waiting line, with the one word for why
-// (`held`, C3 of dispatch://INFRA-3107), and every issue whose phase worker nothing will prompt
+// (`held`), and every issue whose phase worker nothing will prompt
 // (`silent`, silentWorkers).
 //
 // The two are two assemblies of one judgement of the line, the admission block's own `held` and
@@ -1057,7 +1057,7 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 // within the minute: a child's architect that does not hold its role is passed over for the one
 // above it, but the notice can end at a tree root's architect claim that has failed or is gone,
 // where it reaches nobody. The controller is the role that holds `fresh_session` and reads the
-// whole project (this root's architect ruled it on 2026-11-12, dispatch://INFRA-3163). The tick
+// whole project (this root's architect ruled it on 2026-11-12). The tick
 // carries the list. The state route gains no field for it; the state's settings gain the two
 // bounds, `worker_silence_minutes` and `worker_background_hours`, as two keys of a loose object,
 // so no daemon API contract number is taken for either.
@@ -1485,7 +1485,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// it waits on another issue (releaseSlotsForWaits). Its priorities are Dispatch's alone, though,
 	// and the listing can be the one read that carries them: the first boot after Dispatch resolves
 	// priorities lists a member's inherited P0 at the member's own sequence, with no event of the
-	// member's (C1 of dispatch://INFRA-5636). So the echo writes the own and the resolved priority it
+	// member's. So the echo writes the own and the resolved priority it
 	// shows, and nothing else of the record.
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
@@ -1844,7 +1844,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// first time its tree runs: at the promotion that opens it, or at the pass that finds it
 	// running first, its design gate opened before the root's promotion from the waiting line
 	// (returnMembersOfRunningTrees). The mark is what makes either of them bring the members back
-	// once in the generation (record.Issue.MembersOwed, dispatch://INFRA-5471).
+	// once in the generation (record.Issue.MembersOwed).
 	if err := a.store.OweMembers(ctx, tx, stored.Key); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
@@ -1996,7 +1996,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 
 // carriedGate is gate, a step of the old root's gate, as the carry writes it onto key, the orphan
 // that becomes a root of its own, or nil where the carry brings no row for that step
-// (dispatch://INFRA-3320, R2 and R8):
 //
 //   - A step an ancestor's approval opened (record.DesignGate.OnBasis) arrives with its basis, the
 //     person's approval it keeps apart, and the ancestor it rests on, so key reads the step as open
@@ -2100,7 +2099,7 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 // criteria is read after the spec, as every other rule of the gate reads it.
 //
 // The approval read is the person's own (record.DesignGate.ApprovedByPerson), never the version
-// an ancestor's approval opened the step at (dispatch://INFRA-3320, R2 and R3): a step that stands
+// an ancestor's approval opened the step at: a step that stands
 // open on a basis at its latest version keeps the person's approval of an earlier version apart,
 // and that is the approval kept, so the re-admission neither loses it nor names the basis as a
 // person's approval.
@@ -2249,7 +2248,7 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 }
 
 // childrenWaits is the admission pass's reading of the started parents' wait on their open
-// Dispatch children (record.LineFacts.StartedParentWaits, dispatch://INFRA-3320 R9 and R12), and
+// Dispatch children (record.LineFacts.StartedParentWaits), and
 // of each parent held before its retro (record.HoldForChildren, R8), and answers whether it wrote
 // anything, which tells the pass to take its shared reads again. It makes three moves and one
 // write, each through the engine, and no other:
@@ -2499,7 +2498,7 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // record.Store.LiveIssues, one record.Store.Slots, one bulk tree-lifecycle read, one design-gate
 // read, one read of the starts the project owes its workers (the three of record.ReadLineFacts)
 // and one read of the Dispatch mirror rows of everything it judges (blockers.Judged,
-// blockers.Load). The release, the waiting line, the INFRA-129 safety net, the promotion and the
+// blockers.Load). The release, the waiting line, the safety net, the promotion and the
 // two repair passes all judge from those, so no path reads per slot, per tree or per issue under
 // the one fact lock every fact takes (intake.ApplyFact). A read is made again only where this
 // pass has itself written something that would make it stale (reread).
@@ -2509,7 +2508,7 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // whose worker has lost its task, and at every tree a step that left gates.design released
 // (record.Waiting's LineFirstPhase).
 func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool) (int, []string, error) {
-	// A paused project promotes nothing (decision 11 of dispatch://INFRA-3759): no slot, no owed
+	// A paused project promotes nothing: no slot, no owed
 	// entry, no stalled-tree notice and no children-first notice. The tick's wake of the
 	// controller is the caller's and still runs, and the resume applies one pass of its own. The
 	// read that answers whether the project is paused also gives the floor of the pass's stall
@@ -2635,7 +2634,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// being a queued root — will see no promotion, and so no return of its members from one. They
 	// come back here instead, after the releases, so that a root the releases took out of the
 	// workflow is not read as running, and before the line is promoted, so that a member's owed
-	// start stands in this pass's own line (returnMembersOfRunningTrees, dispatch://INFRA-5471).
+	// start stands in this pass's own line (returnMembersOfRunningTrees).
 	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys)
 	if err != nil {
 		return 0, released, err
@@ -2823,7 +2822,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				held.Add(issue)
 				a.logSlot(ctx, "taken", issue.Key, held.Total())
 				// A P0 start is the one start the cap does not count, so it says so with what the
-				// cap and the bound count (C4 of dispatch://INFRA-5636): the P0 holders, this one
+				// cap and the bound count: the P0 holders, this one
 				// among them, the other holders and the cap.
 				if issue.StartsNow() {
 					a.logOnCommit(ctx, "admission starts a P0 issue outside the cap", "issue", issue.Key,
@@ -2945,7 +2944,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// which of its shapes a root gets, and why a root it serves no task is started
 				// with what its tree is owed and the roots that rest on it alone, or with nothing.
 				// Every shape names each root that rests on this root's approval and is still in
-				// the workflow, apart from what its tree is owed (dispatch://INFRA-3320, R8),
+				// the workflow, apart from what its tree is owed,
 				// which is how an ancestor the daemon recorded in no live tree when such a root
 				// registered learns of that root.
 				//
@@ -2998,7 +2997,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// (record.Waiting, LineFirstPhase), because the line reads the gate's whole step list on
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
-	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
+	// the head it read and no gate refuses a completion.
 	return admitted, released, nil
 }
 
@@ -3054,7 +3053,7 @@ func slotFor(entry record.LineEntry) bool {
 // in force (p0BoundAt, nil for none): an entry that takes no slot (slotFor) starts whatever the cap
 // says; a P0 entry that takes one (record.Issue.StartsNow: Dispatch's resolved P0, or own P0 with
 // an older Dispatch release) starts outside the cap, while fewer P0 issues than the bound hold a
-// slot, or always where no bound is set (R10 of dispatch://INFRA-3199); and any other entry that
+// slot, or always where no bound is set; and any other entry that
 // takes one starts only while the holders below P0 leave a row of the cap free. A cap that admits
 // nothing lets nothing start, since the promotion does not run under it. It answers the cap's half
 // alone: what an entry waits on is the other half (blockers.LineWaitsOn), which each reader asks
@@ -3185,7 +3184,7 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 }
 
 // waitsForChildren says whether an issue's own first phase is held because a Dispatch child of
-// its own is still open — the children-first rule of dispatch://INFRA-980. It is the named seam
+// its own is still open — the children-first rule. It is the named seam
 // the safety net below asks, so that the rule arrives in one place rather than as a condition
 // spread through this file, and waits is the pass's own judgement of it
 // (record.LineFacts.ChildWaits, filled by blockers.JudgeLine from record.ChildWaitsOf): never a
@@ -3197,7 +3196,7 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 }
 
 // unslotted says whether issue is a root of this project left in the workflow (workflow's
-// InWorkflow) with no way to run, the state dispatch://INFRA-129 reported: not lingering, at a
+// InWorkflow) with no way to run, the state a change reported: not lingering, at a
 // status only a running tree has (in_progress, testing, needs_review, retro) rather than todo,
 // where a root waits in the line (record.Waiting), and in none of the states that explain a root
 // holding no slot.
@@ -3474,7 +3473,7 @@ func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 // re-admission left mid-phase (startMidPhaseMembers) and those reopened at done
 // (reenterStrandedChildren), and clears root's mark (record.Issue.MembersOwed) in the same
 // transaction. Bringing the members back and clearing the mark together is what makes the return
-// once in the generation (dispatch://INFRA-5471), so both callers come through here: the promotion
+// once in the generation, so both callers come through here: the promotion
 // of a queued root, which brings back the members of every tree it opens whatever its mark, and
 // the pass that finds a re-admitted tree running before any promotion
 // (returnMembersOfRunningTrees). Only a root that carries the mark is written, so a fresh root's
@@ -3641,7 +3640,7 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // everyClaim).
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
-// (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
+// holds a mid-phase member's start at the root's promotion or at the pass
 // that finds the tree running first, and judges each member before any role of it comes back. The
 // return holds the phase worker's start where it makes that start (workflow's
 // StartPromotedWorker), and judges every other member through workflow's StopPromotedWorker, which
@@ -3708,7 +3707,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return nil
 		}
 		// A member waiting in awaiting_children has no role at work and none is woken for it
-		// (dispatch://INFRA-3320 R11): its next start is the one it holds, which the admission
+		// its next start is the one it holds, which the admission
 		// pass gives it back once no open child is left (childrenWaits, workflow's
 		// ReturnFromChildren), and every role of it waits for that start. So a promotion brings
 		// none of its roles back, its phase worker or any other, and queues its branch alone, as
@@ -3895,7 +3894,7 @@ const (
 // answers no for a stall alone then: a gate that answered yes would apply a fact a minute for as
 // long as no controller runs, each one a processed event that nothing prunes.
 //
-// A paused project owes nothing here (decision 11 of dispatch://INFRA-3759): the pass promotes
+// A paused project owes nothing here: the pass promotes
 // nothing while the pause stands (promoteHolds), so a fact the gate let through would do nothing,
 // one a minute for as long as the pause lasts. The resume applies a pass of its own, and the sweep
 // after it asks again.
@@ -3977,7 +3976,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // The root's own architect is the second role, and record.AtWork is not its reading: that rule
 // answers false for a root at admitted once its design gate has opened, where the architect is
 // still the only role at work on the root itself, and a relaunched architect of exactly such a
-// root is the measured defect (dispatch://INFRA-2614). The architect of every root of the domain
+// root is the measured defect. The architect of every root of the domain
 // is weighed here, slotted, in accepting, retro or merging, or released for a wait, and the reach that decides
 // which of them is owed anything is read once its claim is behind (architectReached,
 // workflow.ArchitectAtWork): a root at admitted whatever its gate, a root a hand-over carried in
@@ -4057,7 +4056,7 @@ type slotReading struct {
 // A root released for a wait (record.Issue.ReleasedForWaitAt, releaseSlotsForWaits) holds no row
 // and goes on working, and its architect alone is held: a root at admitted whose design gate has
 // opened gives its row back while an open child goes first, and its architect is still the role
-// at work there (dispatch://INFRA-2614 R5), so the repair and the stall reading weigh it as they
+// at work there, so the repair and the stall reading weigh it as they
 // did while it held the row. Its phase worker is not held: the repair's reach over phase workers
 // is the issues holding a row, so a waiting issue's lost worker starts again with the row's return
 // and never before it (TestReturningASlotStopsNothing). The mark stands only while the root needs
@@ -4207,7 +4206,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		// here would hand the operator back, a second later, the worker they stopped. The ways
 		// back are the workflow's own starts — the held phase's retry, the tree's re-admission —
 		// and this skip touches none of them; no operator command starts a retired phase worker
-		// at this head, and INFRA-956 is where one is added. What it costs: the issue keeps its
+		// at this head, and a change is where one is added. What it costs: the issue keeps its
 		// admission slot with no worker in it until one of those starts or a person moves the
 		// issue, and a claim reading retired from an earlier run is passed over for as long as
 		// it reads so.
@@ -4287,8 +4286,8 @@ func (a *Admission) architectReached(ctx context.Context, tx pgx.Tx, root record
 // architect's row names (entry) is one the resume of a person's answer raised and its claim (run)
 // has not been given, since its phase role owns the rest of its work. Both callers hand over the
 // entry and the run the pass read for the whole selection (slotReading), so the first arm reaches
-// the same roots the send does, which is R7's "the root is one the rule of R5 reaches"
-// (dispatch://INFRA-2614). The pure reading is asked first, so the reach's read of the hand-over
+// the same roots the send does, which is R7's "the root is one the rule of R5 reaches".
+// The pure reading is asked first, so the reach's read of the hand-over
 // row is made only for a root that hears.
 func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.Issue, entry record.PhaseEntry,
 	run record.RoleRun,
@@ -4423,7 +4422,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 // — so what the sweep adds is that convergence and those wakes, run when no fact of the project
 // arrives to run them.
 func (a *Admission) convergeEntries(ctx context.Context, tx pgx.Tx) error {
-	// A paused project sends no role its entry's work (decision 11 of dispatch://INFRA-3759), as
+	// A paused project sends no role its entry's work, as
 	// its promotion sends none (promoteHolds). The read that says so gives the stall arms their
 	// floor, so the sweep reads the pause once.
 	floor, paused, err := a.readStallFloor(ctx, tx)

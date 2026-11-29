@@ -90,7 +90,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	ctx := context.Background()
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
-	foreign := supervise.Claim{Token: "legion-legion-infra-5-implementer", Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
+	foreign := supervise.Claim{Token: "legion-legion-alpha-5-implementer", Project: "legion", Tree: "ALPHA-5", Issue: "ALPHA-5",
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}
 	if err := st.PutClaim(ctx, foreign); err != nil {
 		t.Fatal(err)
@@ -102,15 +102,15 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		t.Fatalf("pause with a live claim of another project's issue: %v", err)
 	}
 	if want := []claim.Token{foreign.Token, "legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}; !slices.Equal(stopsAsked(asked), want) {
-		t.Fatalf("the pause asked %v, want %v: the claim of INFRA-5 is the daemon's to stop", stopsAsked(asked), want)
+		t.Fatalf("the pause asked %v, want %v: the claim of ALPHA-5 is the daemon's to stop", stopsAsked(asked), want)
 	}
 	var project string
 	if err := st.Pool().QueryRow(ctx, `select project from project_pause_stops where pause_id = $1 and claim = $2 and ended_at is null`,
 		pause.ID, string(foreign.Token)).Scan(&project); err != nil || project != "LEGION" {
 		t.Fatalf("the open stop of %s names project %q, %v; want the pause's own, LEGION", foreign.Token, project, err)
 	}
-	if got := pauseCount(t, st, `select count(*) from outbox where issue = 'INFRA-5'`); got != 0 {
-		t.Fatalf("outbox rows keyed by INFRA-5 = %d, want none: no daemon's outbox runs them", got)
+	if got := pauseCount(t, st, `select count(*) from outbox where issue = 'ALPHA-5'`); got != 0 {
+		t.Fatalf("outbox rows keyed by ALPHA-5 = %d, want none: no daemon's outbox runs them", got)
 	}
 	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
 	if err := st.Pool().QueryRow(ctx, `select id, issue, payload from outbox where `+pauseStopRows+` and issue = 'LEGION'`).
@@ -122,7 +122,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		t.Fatalf("decode the stop row of %s: %v", foreign.Token, err)
 	}
 	if request := payload.(record.SuperviseRequest); request.Issue != foreign.Issue || request.Role != foreign.Role || request.Pause != pause.ID {
-		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
+		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of ALPHA-5's implementer", request, pause.ID)
 	}
 
 	// The claim's turn held the stop, whose row waits; the stop transaction makes it due by the
@@ -137,7 +137,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		return err
 	})
 	if !slices.Equal(keys, []string{"LEGION"}) {
-		t.Fatalf("the expedite of INFRA-5's implementer moved the rows keyed %v, want LEGION's alone", keys)
+		t.Fatalf("the expedite of ALPHA-5's implementer moved the rows keyed %v, want LEGION's alone", keys)
 	}
 	if got := pauseCount(t, st, `select count(*) from outbox where id = $1 and next_at = $2`, row.ID, pausedAt.Add(time.Minute)); got != 1 {
 		t.Fatalf("the stop row of %s is not due at the expedite's moment", foreign.Token)
@@ -157,13 +157,13 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	astray := func(p Pause, stop PauseStopClaim) (PauseRow, error) {
 		row, err := pauseStopRow(p, stop)
 		if stop.Issue == foreign.Issue {
-			row.Issue = "INFRA"
+			row.Issue = "ALPHA"
 		}
 		return row, err
 	}
 	if _, _, err := st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
-		Reason: "again", At: pausedAt.Add(2 * time.Hour), StopRow: astray}); err == nil || !strings.Contains(err.Error(), `keyed by "INFRA"`) {
-		t.Fatalf("a pause whose stop row of INFRA-5 is keyed by INFRA = %v, want it refused", err)
+		Reason: "again", At: pausedAt.Add(2 * time.Hour), StopRow: astray}); err == nil || !strings.Contains(err.Error(), `keyed by "ALPHA"`) {
+		t.Fatalf("a pause whose stop row of ALPHA-5 is keyed by ALPHA = %v, want it refused", err)
 	}
 	if got := pauseCount(t, st, `select count(*) from project_pauses where ended_at is null`); got != 0 {
 		t.Fatalf("open pauses after the refused pause = %d, want none", got)

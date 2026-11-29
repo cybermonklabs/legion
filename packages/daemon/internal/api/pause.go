@@ -45,8 +45,8 @@ type OperatorPauseRequest struct {
 	Reason string `json:"reason"`
 }
 
-// PauseActorView is who paused the project or ended its pause (decision 19 of
-// dispatch://INFRA-3759): `kind` is `controller`, with the session the controller acted from, or
+// PauseActorView is who paused the project or ended its pause
+// `kind` is `controller`, with the session the controller acted from, or
 // `operator`, with no session.
 type PauseActorView struct {
 	Kind    string `json:"kind"`

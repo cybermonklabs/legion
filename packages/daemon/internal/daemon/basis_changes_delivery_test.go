@@ -24,8 +24,8 @@ import (
 
 // A person's changes request on the version of an ancestor's document that a step of a root
 // stands open on is told to the root's architect and, keyed by the ancestor, to the ancestor's
-// architect (workflow's tellBasisChanges, dispatch://INFRA-3320 R3), and the ancestor's copy is
-// told only while it is still the person's word (dispatch://INFRA-3136/spec R2). That copy names
+// architect (workflow's tellBasisChanges), and the ancestor's copy is
+// told only while it is still the person's word. That copy names
 // the ancestor's own document and carries Dispatch's mark of the review and the document reviewed,
 // so the workflow asks it of the ancestor's gates before it queues it, and the delivery asks again
 // of the gates as they stand when it runs (readNoticeTree's stillOwed). The root's copy names the

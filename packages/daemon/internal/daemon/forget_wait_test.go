@@ -22,8 +22,8 @@ import (
 // The daemon's own retries of a claim in a new session meet the hold's refusal of that new session
 // (supervise's mayForget, review rounds 18 and 19 of #4220), and they log it by its cause. The
 // controller keeper asks for that new session when its retry's resume of the recorded session is
-// refused because another claim recorded that session first (claim.SessionHeldRefusal, R5 of
-// dispatch://INFRA-4508), which is how each keeper row here reaches the hold. While the Envoy
+// refused because another claim recorded that session first
+// (claim.SessionHeldRefusal), which is how each keeper row here reaches the hold. While the Envoy
 // listener names the recorded session, which another claim's live process runs under, as the
 // claim's role holder, the retry waits until that process stops, which in the case the refusal
 // exists for is an operator's suspend of that claim: the controller keeper writes it once per
@@ -229,8 +229,8 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	})
 }
 
-// The controller keeper asks for a new session in one case alone (controllerKeeper.keep, R5 of
-// dispatch://INFRA-4508): its retry's resume of the recorded session is refused because one of the
+// The controller keeper asks for a new session in one case alone
+// (controllerKeeper.keep): its retry's resume of the recorded session is refused because one of the
 // session's names is held for another claim or for none (supervise.IsSessionHeldElsewhere). A
 // retry whose resume is not refused resumes the recorded session, and one refused for another
 // cause — here a session file no hold can cover (claim.SessionNameUnheldRefusal), a 409 of the

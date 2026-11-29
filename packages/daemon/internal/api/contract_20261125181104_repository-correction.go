@@ -1,6 +1,6 @@
 package api
 
-// 20261125181104 repository-correction: INFRA-3136 -- an issue's repository follows the one Dispatch resolves it to, and
+// 20261125181104 repository-correction: an issue's repository follows the one Dispatch resolves it to, and
 // `GET /legion/v1/state` says so: an issue takes four keys, `repoBefore` and `repoCorrectedAt`,
 // the repository the issue left and the moment the daemon applied the correction, and
 // `repoChangePending` and `repoChangeReason`, a repository Dispatch has named that the daemon has
@@ -29,7 +29,7 @@ package api
 // daemon's own notices of the issue take (`record.OwnerWalk.Architect`): named for a phase worker
 // whose issue the workflow records, owed or not, and absent for an architect, the controller, a
 // failed claim and an unrecorded issue. The end-of-turn reminder renders that answer in both
-// harnesses and keeps no model of the phase of its own (dispatch://INFRA-2746), and its architect
+// harnesses and keeps no model of the phase of its own, and its architect
 // notice and the stall watch's notice go to the architect it names. A plugin below this entry
 // calls no such route, and nothing else of the claim wire changes;
 // `packages/contracts/src/legion-api.ts` mirrors the two bodies as `LegionOwedRequest` and
@@ -77,8 +77,8 @@ package api
 // #5813 moved the pin to while this change was open, after #5183's, #5473's, #5577's, #5702's,
 // #5769's and #5776's pins.
 // It carries all of v18.18.6-sami.20261118-035823, the first fork release whose `prompt` refusal
-// and `prompt_result` carry `code: "session_busy"` when the agent is busy (dispatch://INFRA-3538;
-// shimwire.CodeSessionBusy names the refusals that code covers). The daemon reads that code and
+// and `prompt_result` carry `code: "session_busy"` when the agent is busy
+// (shimwire.CodeSessionBusy names the refusals that code covers). The daemon reads that code and
 // no words. A pod of the release before this one, whichever release of main precedes this entry,
 // runs the same Oh My Pi and sends the code already. A pod still on an image before
 // v18.18.6-sami.20261118-035823, until its update round, sends its busy refusal with no code, and

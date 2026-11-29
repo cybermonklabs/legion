@@ -299,7 +299,7 @@ esac
 // release, and the index the build left reads `indexing`. The record the warm-up wrote before the
 // build, `.codegraph/legion-warm.build`, still says `running`, and the next shim's warm-up,
 // once it holds the lease, reads that as a build that died unseen and builds nothing: before, it
-// repaired the index with `codegraph index` at once, the loop that took INFRA-3080's pod down at
+// repaired the index with `codegraph index` at once, the loop that took the pod down at
 // every role start on 2026-11-24.
 //
 // The first shim runs as a process of its own (TestMain's rig) so it can be killed outright, and

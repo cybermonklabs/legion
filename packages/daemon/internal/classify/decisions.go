@@ -124,11 +124,11 @@ func inWindow(named record.Named, start string, since time.Time) bool {
 // The alternative was to record the head GitHub answered for beside the answer and read a verdict
 // of another head as unread; this is the same rule with no second field to keep true, and a kept
 // verdict of another head is exactly what moved an approval of a new head on the old head's
-// `clean` (dispatch://INFRA-714 R2). It costs at most one read: the arrival opens a head run
+// `clean`. It costs at most one read: the arrival opens a head run
 // whose anchor keeps the verdict (record.Judgement), and the arrival is itself a fact that asks
 // GitHub for the new head's state (workflow's askMergeState). The move and the chain's pushes
 // join the moves made (madeMoves), and the pushes they spend go (unspentPushes). Nothing here
-// judges the settlement: a CI result moves no issue (dispatch://INFRA-714/spec R1), so a head
+// judges the settlement: a CI result moves no issue, so a head
 // arrives counting nothing.
 func advance(pr record.PullRequest, arrival Arrival, headSHA string, names []record.Named) (record.PullRequest, bool, []record.Named) {
 	read := arrivalPushes(pr, arrival, headSHA, names)
@@ -1398,8 +1398,8 @@ const NullMergeableTellAfter = 30 * time.Minute
 // the same moment (a token without the workflows permission reads `blocked` for every pull request
 // that changes .github/workflows/), a check suite of another pull request on the same commit can
 // hold a required check `expected` that passed on this one, and the daemon reads no ruleset, so it
-// cannot tell such a hold from a required check or review that holds the head
-// (dispatch://INFRA-4192/comment/1c89885e-5e89-42f7-8122-9cdc697d0ccd). A round that waited for
+// cannot tell such a hold from a required check or review that holds the head.
+// A round that waited for
 // `clean` on such a head would wait for good. The merger's merge is the call GitHub answers about
 // the merge itself, accepted or refused with its reason, and the merger answers that refusal (step
 // 6 of prompts/roles/merger.md). The holds the daemon can read - a check of the head running, a
@@ -1477,7 +1477,7 @@ func SameCount(a, b *int) bool {
 
 // FirstConflictReadWaits says whether a first read that found the pull request's current head
 // conflicting with its base waits for the second read that confirms or releases it
-// (record.PullRequest.ConflictRead, dispatch://INFRA-4374 R2). While it does, GitHub's answer for
+// (record.PullRequest.ConflictRead). While it does, GitHub's answer for
 // the head is no conflict the daemon holds, and an approval of the head waits for that second
 // read (workflow's reviewRound).
 func FirstConflictReadWaits(pr record.PullRequest) bool {
@@ -1505,7 +1505,7 @@ const (
 // MergeForwardStands says whether a merge forward is asked, and stands, where issue stands, on
 // line, the phases its task walks (the workflow's Walk.Line: one for each step, then retro and
 // merging; phase.Order for an issue with no plan rows): implementing, where the work already is,
-// or any phase after implementing on that line (dispatch://INFRA-4374 R1). On the default steps
+// or any phase after implementing on that line. On the default steps
 // that is testing, reviewing, accepting, retro and merging. Where the task places a planner step
 // after the implementer, its planning is one too, since it works on a branch whose pull request is
 // open. The issue keeps that phase while the role asked (record.MergeForwardAsker) merges. An
@@ -1538,7 +1538,7 @@ func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 // enough:
 //
 //   - The fact moves the head, and a merge forward stands where the issue stands
-//     (MergeForwardStands, dispatch://INFRA-4374 R0): implementing, or a phase after it on the
+//     (MergeForwardStands): implementing, or a phase after it on the
 //     task's line. GitHub runs no checks on a head that conflicts with its base, so without a read
 //     a conflicting push stands with no CI and nobody is told; the read that finds the head
 //     CONFLICTING is the first of the two reads that confirm a conflict (R2).
@@ -1549,8 +1549,8 @@ func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 //     (MergeComesNext: retro, or accepting where no step of the task follows the acceptance) it
 //     is recorded for the move into merging (cybermonklabs/legion#4979). Elsewhere, without a
 //     read, the record would keep the state the read before the push left: a record read
-//     `blocked` while GitHub answered DIRTY, because no read followed the base push (INFRA-4315,
-//     dispatch://INFRA-4374/spec#b-r4). A base push reads nothing for an issue in implementing or
+//     `blocked` while GitHub answered DIRTY, because no read followed the base push.
+//     A base push reads nothing for an issue in implementing or
 //     before it: there the head the implementer pushes next is read, by the reason above.
 //
 // Every other fact asks nothing here, and so does a head move or a base push of an issue outside
@@ -1570,7 +1570,7 @@ func MergeStateReadOwed(issue record.Issue, line []phase.Phase, fact MergeStateF
 	return false
 }
 
-// ConflictNeedsMerge is R0's decision on a confirmed conflict (dispatch://INFRA-4374 R0): why the
+// ConflictNeedsMerge is R0's decision on a confirmed conflict: why the
 // head that conflicts with its base must be merged forward now, or "" when nothing needs that yet,
 // and the conflict is recorded and nothing else is done. line is the phases the issue's task walks
 // (the workflow's Walk.Line: one for each step, then retro and merging). The reasons are read in
@@ -1662,7 +1662,7 @@ func MergeComesNext(issue record.Issue, line []phase.Phase) bool {
 //
 // A skipped run is green as a succeeded one is, since GitHub's branch protection takes a skipped
 // required check as passing: so ConflictNeedsMerge answers for a skipped run exactly as for a
-// succeeded one (dispatch://INFRA-4135 R2), and a required check whose run skipped does not by
+// succeeded one, and a required check whose run skipped does not by
 // itself make the daemon merge the base forward at once (record.ConflictCheckNotGreen).
 func GreenContexts(pr record.PullRequest) []string {
 	var green []string
@@ -1729,7 +1729,7 @@ const (
 //
 // A step that stands open on an ancestor's approval, or waits on an ancestor's request
 // (record.DesignGate.Basis), changes as a step a person approved at the version registered
-// changes (R3 of dispatch://INFRA-3320): a newer version of the issue's own document, and a
+// changes: a newer version of the issue's own document, and a
 // review of it at the version registered or a later one, end the basis (record.CloseBasis,
 // record.EndPendingBasis) before the event applies as it does to any step. So a newer version
 // closes the step and falls back to the person's own approval the basis kept, never to the

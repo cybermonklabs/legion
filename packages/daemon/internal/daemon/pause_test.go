@@ -29,7 +29,7 @@ import (
 // owing a launch is launched by the resume itself, once, through the wake pacing
 // (projectPause.Resumed). No start row can carry its launch, since the outbox's start reads the
 // issue's record, and no wake reaches an issue with no record, so without the resume's own launch
-// the claim would stay suspended until an operator resumed it (R4 of dispatch://INFRA-3759: a
+// the claim would stay suspended until an operator resumed it (R4: a
 // resume launches each session that the pause held something for, once). The spawn's task, which
 // its agent never took, is delivered at the launch's ready.
 func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing.T) {
@@ -108,8 +108,8 @@ func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing
 // so the resume launches it only for the work the pause held for it, as it launches every such
 // spawn (resumeOwedSpawns), and only through the wake pacing: one the pause met launching with its
 // task untaken is stopped owing a launch and launched once after the resume, and one the pause
-// found ready with nothing held is stopped owing nothing and stays stopped (R4 of
-// dispatch://INFRA-3759: each other stopped session stays stopped until its next wake).
+// found ready with nothing held is stopped owing nothing and stays stopped (R4
+// each other stopped session stays stopped until its next wake).
 //
 // The same holds where the database the daemon shares with another project's daemon holds that
 // daemon's record of the issue (the issues table holds every project's issues, under its
@@ -248,7 +248,7 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 }
 
 // An update round's bound counts the pause's hold of its pod on to the let-out of the last launch
-// the pause held for a role of the pod (decision 12 of dispatch://INFRA-3759, and the let-out of
+// the pause held for a role of the pod (the let-out of
 // decision 14): a role whose launch waits its turn in the wake pacing can answer no round, so a
 // round that counted from the hold's end would replace the pod, and delete its disk with that
 // role's unpushed work, before the role could take a turn. Pod P holds an idle worker and an
@@ -262,7 +262,7 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 // already due when the pause began, as well as the second's. P's row is held back, under a lease
 // of the test's, until every other worker has reserved its turn, so the pacing lets P's worker
 // out last, 84 turns of 7.5 seconds after the resume. The others' wakes carry a role's message, so
-// they wait in the pacing's first queue (dispatch://INFRA-5682 R1), and so does P's held wake. A
+// they wait in the pacing's first queue, and so does P's held wake. A
 // hook's prompt carries none, and its launch would wait in the second queue and be let out at
 // that queue's first turn, three turns in: so in those two cases the listener reports a message
 // for P's worker once its launch waits, which moves it to the back of the first queue, behind
@@ -415,7 +415,7 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 	}
 }
 
-// A wake a pause held is marked with its pause (decision 15 of dispatch://INFRA-3759), and so is
+// A wake a pause held is marked with its pause, and so is
 // the wake of a delivery the pause held. A notice for an architect the pause stopped waits as its
 // outbox row, and wakes the architect only when it runs after the resume (wakeForDelivery). The
 // pause holds the row whatever its due time, and the resume marks it with the pause

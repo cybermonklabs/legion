@@ -25,15 +25,15 @@ const strandedReportTimeout = 5 * time.Second
 // (store.UnfinishedPodResumesTx, read up to now so the ten-minute bound stays workflow's alone,
 // of each pod's newest release that suspended a role alone and the wakes a pause held, and the
 // rows a stuck pass has already marked included, since those are exactly the pods a wake never
-// brought back), each measured from its stuck clock and none of a project paused now (decision
-// 14 of dispatch://INFRA-3759). It is read only when the project holds a released claim, so a
+// brought back), each measured from its stuck clock and none of a project paused now.
+// It is read only when the project holds a released claim, so a
 // deployment that releases no pod makes no query for one.
 //
 // It reads through tx, the transaction its caller is already in, which is also the snapshot the
 // claims it is judged against were read in: both callers wanted the wakes and the claims from
 // one moment, and neither can ask the pool for a connection of its own while holding one, since
 // a pool whose every connection is held by a transaction waiting for a second one never serves
-// either (INFRA-3169).
+// either.
 //
 // It is the resumes table's cheap read: PodReleaseRecords, the other read of that table, carries
 // every release and hold of the project with it, so the state route — which judges this rule on

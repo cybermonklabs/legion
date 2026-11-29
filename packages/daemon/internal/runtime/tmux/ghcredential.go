@@ -69,7 +69,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // each build opens with a live read of every page of its App's installations under a fresh JWT
 // (appauth.GitHubCredential), so the panes of one issue running as one App cost the tick one
 // read rather than one apiece. The memo is the walk's and is dropped at its end, so every tick
-// reads GitHub for what its bundles hold (INFRA-2543 R2).
+// reads GitHub for what its bundles hold.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	if r.gitHubCredential == nil {
 		return

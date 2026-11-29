@@ -11,8 +11,8 @@ import (
 
 // A kept approval (the start's and the catch-up's, workflow.KeptDecisionsTask) and a news item
 // (each send's, itemStands) both name a person's approval of a version of a document, and one
-// predicate decides whether that approval is still the person's word (workflow.SupersedingApproval,
-// dispatch://INFRA-3136/spec R2). Driven through the same gate states, the two agree on every
+// predicate decides whether that approval is still the person's word
+// (workflow.SupersedingApproval). Driven through the same gate states, the two agree on every
 // state of the person's word: a changes request that cleared the approval, a later approved
 // version, and a move of the step to another document each end it; the same version approved
 // again under a new mark, and a new version that closed the gate, which keeps the approval below

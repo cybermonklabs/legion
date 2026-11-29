@@ -76,7 +76,7 @@ func gateOfDocument(gates map[record.DesignStep]record.DesignGate, document stri
 // is neither told nor recorded as told (unplaceable): its sequenced event, still to come, decides
 // whether it answers the wait or reaches the architect.
 //
-// A registration on a basis (fact.Basis, dispatch://INFRA-3320 R1 to R3) rests the step on an
+// A registration on a basis (fact.Basis) rests the step on an
 // ancestor's approval rather than on a person's approval of the root's own document, which
 // register_gate found absent at this version, with no changes request as the newest review: what
 // that read shows of the root's own document opens and closes nothing here. register_gate read the
@@ -759,7 +759,7 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 // another issue, so no other gate names it as its own.
 //
 // The steps of other roots that name the document as their basis, an ancestor's approval
-// (dispatch://INFRA-3320), take the event first, apart from everything below (basisArtifact):
+// take the event first, apart from everything below (basisArtifact):
 // the ancestor may be in a live tree, on the backlog, re-admitted by this very approval, or
 // recorded nowhere, and a step of a root waiting on that ancestor's request opens or ends on it
 // whichever it is.
@@ -1088,7 +1088,7 @@ func copyTakes(gate record.DesignGate, fact intake.DispatchArtifact) bool {
 // changes request that cannot be placed against that wait (unplaceable) is neither told nor
 // recorded as told.
 //
-// A step on an ancestor's approval (dispatch://INFRA-3320, R1 to R3) takes these events as a step
+// A step on an ancestor's approval takes these events as a step
 // a person approved at the version registered takes them (classify.ApplyDesignGateEvent): a newer
 // version closes a step a basis opened, telling the tree as any close does; a person's changes
 // request closes it and is told as design-changes-requested; and a person's approval of the
@@ -1223,12 +1223,12 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // (record.RoleMessage), the way the daemon reaches a role holder with something to read rather
 // than work to do (tellChecks). A new version of an approved spec closes the gate under workers
 // already running on the old one, and until now it told none of them: they went on building to a
-// design the person was being asked about again (dispatch://INFRA-714/spec R5). The opening is
+// design the person was being asked about again. The opening is
 // told the same way, so a worker that was told to expect a change hears that it landed.
 //
 // onBasis is every gated step that stands open on an ancestor's approval when the gate opens
 // (basisStepsOf), none for a close. No person approved the root's version of such a step
-// (dispatch://INFRA-3320, R2), so the opening then says which approval each such step stands on,
+// so the opening then says which approval each such step stands on,
 // and never that a person approved it: gateOpenedMessage writes the opening either way.
 //
 // No phase is moved and no turn is interrupted: the gate holds the merger's start while it is
@@ -1300,7 +1300,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	}
 	// The step and its own document, never "spec version": under more than one gated step the
 	// version this event carries is that step's document's, and a message naming the spec would
-	// send a reader to the wrong one (INFRA-1272).
+	// send a reader to the wrong one.
 	if !open {
 		body := gateClosedSentence(root.Tree, step, document, version)
 		for _, to := range addressed {
@@ -1473,7 +1473,7 @@ type openingWay struct {
 // member), a child's architect holding a member in accepting among them
 // (settleChildArchitectOpenings), or the tree's root architect (audience architect, issue the tree
 // root). So a merger's opening is decided here too: one delivery of the opening per holder, decided
-// in one function, which is condition 1 of dispatch://INFRA-3522's R1 (spec v6).
+// in one function, which is condition 1 of the R1 (spec v6).
 //
 // A holder owed news (owed, record.OwedNews over the record the opening leaves: a member's holder
 // row, or the root architect's own row) is told the opening by the task that carries that news,
@@ -1539,8 +1539,7 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // facts (the outbox's seedGate). A registration alone can take the standing gate either way — it
 // writes a row at a new version, which closes it, or carries the approval its read found, which
 // opens it — and before this helper only the artifact path told anyone, so a merger could be left
-// merging under a document nobody had approved, or waiting for an opening it was never told of
-// (dispatch://INFRA-714/spec R5).
+// merging under a document nobody had approved, or waiting for an opening it was never told of.
 //
 // Two writes of a gate row stay outside it, each because its tree has nobody to tell: the record
 // of a person's approval on a parked root (recordHandover), whose roles are suspended and whose

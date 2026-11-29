@@ -250,7 +250,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 
 // Where the root's gate stands is said of every step the tree is gated on, each by what opened it.
 // A step open on an ancestor's approval names that approval, and that no person approved the
-// root's version, never that a person approved it (dispatch://INFRA-3320, R2). A Verification
+// root's version, never that a person approved it. A Verification
 // document the architect registered under a deployment that gates the spec alone gates the tree
 // too (record.TreeSteps), so its clause stands beside the spec's.
 func TestTheArchitectTaskSaysEachStepTheTreeIsGatedOnByWhatOpenedIt(t *testing.T) {
@@ -690,7 +690,7 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 // came with it, and no phase, so it does not say whether the root still stands in the phase that
 // came with it: the task names the phase it stands in now and the run the hand-over carried it
 // into, which holds of a root still in its carried phase and of one that has moved on in that
-// same run (dispatch://INFRA-2614 R3, R5). The gate clause is the row's own
+// same run. The gate clause is the row's own
 // (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
 // its linger comes with none, and a task that said a gate came with it would be false of it.
 func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *testing.T) {
@@ -819,7 +819,7 @@ const restingOnTheRoot = "These roots rest on the approval of LEGION-208 and are
 	"Each root's own architect, or a person, moves it."
 
 // The roots that rest on the root's approval are named in every shape, apart from what a person
-// decided (dispatch://INFRA-3320, R8): after the decided text and before the shape's own words, so
+// decided: after the decided text and before the shape's own words, so
 // each shape still carries its own label alone and still ends on its own closing sentence. A root
 // past admitted under its own power, which the derivation gives no first act, is given them too,
 // and the narrowing of a held task writes them again, whether the task is of an entry or of none

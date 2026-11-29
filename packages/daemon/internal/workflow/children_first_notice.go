@@ -46,7 +46,7 @@ func childCycleSentences(open []record.OpenChild) string {
 // re-admitted tree, whose architect writes its spec anew, and a sub-parent handed over to a tree
 // of its own are told anew. It names no move of a child under another issue of the tree: an open
 // child holds every phase start of an issue whose phases started, so such a move would make that
-// issue wait too (dispatch://INFRA-3320 R11).
+// issue wait too.
 func ChildrenFirstNotice(wait record.ChildWait) record.Notice {
 	reason := fmt.Sprintf("%[1]s starts no phase of its own while Dispatch shows an open child under it: %[2]s. "+
 		"Each one must be released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent; %[1]s starts its own first phase when the last of them has. "+

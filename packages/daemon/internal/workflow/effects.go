@@ -49,7 +49,7 @@ func finishedBy(issue record.Issue, pr *record.PullRequest) bool {
 }
 
 // RoleFor is phase.RoleFor, which is where the role that works a phase is decided
-// (dispatch://INFRA-2800 moved it there, because the state projection reads it and
+// (moved it there, because the state projection reads it and
 // internal/workflow's own tests import internal/projection). This forwarder is kept under the
 // name this package carried it under for one reader that no build of this module reaches:
 // packages/pi-legion/scripts/skill-scenarios/daemon-pane.go, which `go run -overlay` builds as a
@@ -58,7 +58,7 @@ func finishedBy(issue record.Issue, pr *record.PullRequest) bool {
 // name both carry, and this forwards to the one definition rather than restating the table —
 // a second table is what would drift.
 //
-// It goes once no checkout a comparison run can name predates dispatch://INFRA-2800: then
+// It goes once no checkout a comparison run can name predates a later change: then
 // daemon-pane.go calls phase.RoleFor against every checkout it is built inside, and this module
 // holds one exported name for the rule again rather than two a new caller could pick between.
 // Until then this name has callers of its own inside this module, seven of them: readyWorkerTask
@@ -104,9 +104,9 @@ func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time)
 // place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker) and in place of
 // `backstop_minutes` by the idle backstop (podBackstopDue, internal/daemon's fireDueBackstops).
 //
-// It is 24 hours because that is the longest wait dispatch://INFRA-2040 lets a worker declare,
+// It is 24 hours because that is the longest wait a change lets a worker declare,
 // so a quiet by the worker's own word and a quiet by the daemon's record both leave a worker
-// unseen for at most one day (dispatch://INFRA-2746 R9). It is a bound and not a full quiet: the
+// unseen for at most one day. It is a bound and not a full quiet: the
 // mark does not say the worker has nothing to do, so a worker that stopped with work undone is
 // still named to its architect within a day.
 const WaitSilenceBound = 24 * time.Hour
@@ -477,8 +477,7 @@ const testerVerdictLabel = "Tester's verdict"
 // start starts what a move of issue into the phase it now stands in starts, from being the phase
 // the move left. Its two callers are the transition and the return out of awaiting_children
 // (ReturnFromChildren), so a move into a phase starts the same things whichever makes it: a held
-// accepting whose pull request merged during the wait goes back on today's path into accepting
-// (dispatch://INFRA-3320 R12).
+// accepting whose pull request merged during the wait goes back on today's path into accepting.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
@@ -550,7 +549,7 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, issue record.
 
 // reviveArchitect queues the start of the architect of issue, a child, when the store records its
 // claim failed and holds no start of it queued that the outbox will act on: a failed sub-architect
-// starts again at its child's next phase start (dispatch://INFRA-3915 R2), and until then its
+// starts again at its child's next phase start, and until then its
 // child's notices go to the architect above it (record.OwningArchitect). The outbox's start
 // retries a failed claim with fresh budgets (supervise.RequestRetry), in the session it recorded,
 // or a new one once supervise's Machine.forgetSession has dropped it. This start asks for no new
@@ -742,7 +741,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, issue record.Issu
 // that fact marked the issue moved where it wrote them (enter's two callers, start and
 // StartPromotedWorker, both come through started as news of the issue) — so the movement is the
 // fact that created the entry and not each delivery of it. R3 counts the daemon's own
-// re-assertions as no movement (dispatch://INFRA-2560), and these must be among them: the minute
+// re-assertions as no movement, and these must be among them: the minute
 // sweep alone would otherwise reset a stuck tree's quiet time sixty times an hour, and the
 // measure would never reach the bound on the stop it most needs to see. It is set here, once,
 // rather than by each door, so no door can send an owed entry as news.
@@ -1083,7 +1082,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 	// rule, the cutover's one-time repair (cutoverMergerRepair) and the silence repair), and the
 	// phase's resume task the boot's resume, the cutover's repair and the silence repair send a
 	// claim level with its entry. A movement is a fact new to the record, and the
-	// daemon's own re-assertions are none (dispatch://INFRA-2560, R3): nothing outside the daemon
+	// daemon's own re-assertions are none: nothing outside the daemon
 	// happened, and the work is not new to the record. The fact that made it so is the one that
 	// raised the entry, and that fact marked the issue where it raised it: a transition's phase
 	// write (Engine.transition) and its start, which comes through here as news, and a
@@ -1299,7 +1298,7 @@ const (
 // because `Handoff commit:` and the verdict are that version's. It also names the command that
 // reads the phase's newest version, because a writer may record a correction after the daemon
 // accepted its record, and a reader given only the pinned command would never read it
-// (dispatch://INFRA-2980); where a commit is named too, the line says that head stands whatever a
+// where a commit is named too, the line says that head stands whatever a
 // later version names. A commit is named, as `Handoff commit:`, whenever the completion reported
 // one: the head the planner's, the implementer's, the tester's or the reviewer's record names, and
 // the commit retro and the merger stand on.
@@ -1318,7 +1317,7 @@ const (
 // the record holds.
 //
 // The retro of an issue whose pull request merged before its retro sends its findings as the
-// retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
+// retro after a close does (findingsClause): its work is on the base
 // already, so a requirement it finds unmet goes to the tree's root architect rather than back to
 // a step. A record key that makes no claim token, which only a test writes, names no architect.
 //
@@ -1408,7 +1407,7 @@ func continueEnding(key string) string {
 }
 
 // viewSentence is the one sentence each task of a phase worker of issue carries when its spec is
-// a view on an ancestor's requirements (record.Issue.ViewOf, dispatch://INFRA-3320, R4), and ""
+// a view on an ancestor's requirements (record.Issue.ViewOf), and ""
 // for any other issue: the issue's requirements are the parts of the ancestor's requirements that
 // the Delivers: line of the issue's spec names. It says what Dispatch's Coverage line for the issue
 // reads, and why that is no gap. A view holds no requirement block (api's viewOf refuses one,
@@ -1495,8 +1494,8 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return resumeText(issue, at), nil
 }
 
-// baseMergeRun is the tester's rule for every round of a parent (dispatch://INFRA-3320 R12 and
-// R14): the head is tested merged with the tip of the pull request's base branch once that tip
+// baseMergeRun is the tester's rule for every round of a parent
+// the head is tested merged with the tip of the pull request's base branch once that tip
 // carries each needed child's merge, in a checkout of the tester's own that it never pushes, and
 // each result is recorded at the head with the base commit it ran on, which the architect accepts
 // the parent on.

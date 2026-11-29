@@ -359,7 +359,7 @@ func TestAStopOwedToAClaimRunningAgainRecordsTheStopAlone(t *testing.T) {
 // A stop made while its pause stands holds the pod whatever the pod's other roles do: the tester
 // still runs here, and an update round past its bound or an idle rule would otherwise take the pod
 // with the stopped implementer's unpushed work on its disk. A stop that ends after the resume holds
-// the pod only where no role of it is live then (decision 6 of dispatch://INFRA-3759): the
+// the pod only where no role of it is live then: the
 // implementer's stop, with the tester live, holds nothing, and the tester's, the pod's last live
 // role, holds it.
 func TestAStopHoldsThePodWhileItsPauseStandsAndAfterTheResumeOnlyWithNoRoleLive(t *testing.T) {
@@ -433,7 +433,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	sup, rt := r.supervisor()
 	sup.deps.PauseStopped = r.pauses.stopped
 	r.pauses.supervisor = sup
-	const other = "INFRA-5"
+	const other = "ALPHA-5"
 	foreign := launchedClaim(t, sup, other, other, claim.RoleImplementer)
 	machine, _ := sup.Machine(foreign)
 	held := r.pauseLegion()
@@ -704,7 +704,7 @@ func TestALateStopOfAPauseIsHeldByTheNextPauseAndLoggedByItsResume(t *testing.T)
 // even where it met none and holds no task: the machine decided the suspension while the resume's
 // transaction was in flight, with the flag still set, and its stop transaction then waited on the
 // pause's row and committed after the resume. The role was live when the resume ended the pause,
-// so the resume's promise is that it runs again (R4 of dispatch://INFRA-3759). An idle architect,
+// so the resume's promise is that it runs again. An idle architect,
 // which is not its issue's open phase's worker and so is armed no backstop, is the sharpest case:
 // its stop is recorded owing a launch, it takes a held wake of the pause, and its start row is
 // queued and logged as a released held row, which the outbox runs at once through the pacing.
@@ -1033,7 +1033,7 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-2746 R1 at a project's pause (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing):
+// One change at a project's pause (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing):
 // both writers of the backstop a pause's stop of an open phase's worker arms read the rule a
 // release's backstop reads (getsBackstop, record.PhaseOwed). The stop transaction
 // (projectPause.stopTx), and a cancel of the pod's release made while the project is paused,

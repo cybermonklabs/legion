@@ -45,7 +45,7 @@ var codegraphStopGrace = 2 * time.Second
 // shim, whose own SIGTERM ends this warm-up's context only after a few of its goroutines have run.
 // Read before that, the stop's SIGTERM would be recorded as a build that died, and every later
 // warm-up on that disk would leave the partial index unrepaired, where R2 repairs an orderly stop
-// at the next launch (INFRA-5717). The shim's SIGTERM comes in the same kill as the build's, so
+// at the next launch. The shim's SIGTERM comes in the same kill as the build's, so
 // its context ends well inside codegraphStopGrace; this is that grace. A cap's kill and the
 // timeout are the warm-up's own ends and wait for nothing.
 var codegraphStopSettle = codegraphStopGrace
@@ -200,7 +200,7 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 // that lease the record of its last build (warmBuild): a build that died, rather than exiting 0 or
 // being stopped by its own warm-up, holds every later warm-up of that workspace on that disk,
 // since the same build would die the same way and a build that kills its pod runs again at every
-// role's launch (INFRA-5717); a non-zero exit holds only on the second in a row (warmExitsHeld).
+// role's launch; a non-zero exit holds only on the second in a row (warmExitsHeld).
 // Each such build is bounded by codegraphMemoryCap (runCodegraph), well under the pod's limit, and
 // runs CodeGraph's parse pool at codegraphParseWorkers.
 // Every codegraph invocation gets a minimal, explicit environment (codegraphEnvironment) — PATH,
@@ -212,7 +212,7 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 // CODEGRAPH_TELEMETRY above stored config above default-on), so an automatic, non-opt-in warm-up
 // never phones home. start starts each codegraph it runs (WarmCodegraphIndex).
 //
-// podGuard is what an issue pod's warm-up adds around its build (INFRA-5717): R1's memory cap with
+// podGuard is what an issue pod's warm-up adds around its build: R1's memory cap with
 // its parse-worker count and the build in a process group of its own (runCodegraph), and R2's
 // record of the last build, with the wait for a stop that reached the build first. The shim's
 // warm-up runs with it (WarmCodegraphIndex), the daemon's warm-up of a tmux host's workspace
@@ -613,7 +613,7 @@ const (
 // whether the record of the last warm-up build of this workspace holds (warmBuild.holds: that
 // build died, under the image's CodeGraph and this cap, in this workspace) — wins over every
 // build, an `init` as much as either repair: the same build on the same disk dies the same way,
-// and at every role's launch (INFRA-5717 R2).
+// and at every role's launch.
 func nextCodegraphStep(dirExists, lockLive, held bool, statusExitCode int, statusStdout string) codegraphStep {
 	if statusExitCode == 0 && json.Valid([]byte(statusStdout)) {
 		initialized, current := codegraphStatus(statusStdout)
@@ -767,7 +767,7 @@ type codegraphResult struct {
 // own checkpoint interval during an `index` over an existing index and a `sync`, where CodeGraph
 // would turn it off and fold the write-ahead log through a background valve: on CodeGraph 1.6.4, a
 // `sync` of 500 changed files of cybermonklabs/legion grew the log to 1,190 MiB without it and to
-// 165 MiB with it (INFRA-5717 R3). It holds nothing back, so a host's warm-up carries it too.
+// 165 MiB with it. It holds nothing back, so a host's warm-up carries it too.
 // An `init` of a fresh index is another matter: it runs with no log (journal_mode MEMORY) until its
 // resolve phase, and there, with at least CodeGraph 1.6.4's minRefsForPool unresolved references
 // (150,000 by default), it switches to the log with its checkpoints deferred whatever the variable
@@ -886,7 +886,7 @@ func stopCodegraphGroup(pid int) error {
 //
 // The watch is this warm-up's own, not the launcher's: the guard ends one process near the pod's
 // limit, where a role's agent may be the process that grew most, and this ends one build well
-// below it (INFRA-5717 R1).
+// below it.
 func watchCodegraphMemory(poll clock.Timer, pid int) (stopped func() uint64) {
 	stop := make(chan struct{})
 	peak := make(chan uint64, 1)

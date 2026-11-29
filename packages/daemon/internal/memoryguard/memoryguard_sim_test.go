@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// The seeded simulation of the latepool probe under check c-choice (INFRA-3531 R1 of spec version
-// 43, the architect's addition of 2026-11-20, and INFRA-3368's architect's decision of 2026-11-20,
-// dispatch://INFRA-3531/comment/b3d48079-f88b-4b86-838b-dd06ccb53837). It drives the guard with
+// The seeded simulation of the latepool probe under check c-choice
+// (the architect's addition of 2026-11-20, and architect's decision of 2026-11-20). It drives the guard with
 // the fake clock and the fake pod, and puts each grower's steps at random instants, so that a step
 // lands between two readings, between a reading and the guard's read of the grower at it, inside a
 // read, and between a kill and the guard's next read. Over a fixed list of seeds it checks the
@@ -31,14 +30,14 @@ import (
 //   - orphan: no sleeping fork whose parent the guard has ended is ended by rule=grew-since-kill. It
 //     still runs its parent's program and holds what it held, and a process read as a fork stays
 //     one, its parent gone or not, until its executable or arguments differ from what that read
-//     found (INFRA-3368's architect's answer of 2026-11-20T09:24Z on its decision of 08:13Z);
+//     found (the architect's answer of 2026-11-20T09:24Z on its decision of 08:13Z);
 //   - urgent: at a reading at or above the urgent share where the decision holds a process the
 //     guard may end that is not new to the stay, the guard ends each process it may end that started
 //     during the stay and holds memory of its own, and each that grew since the stay's first kill by
 //     more than growthNoise, also where no other reason to act holds in the wait after a kill; and
 //     by the urgent rule it ends neither a sleeping fork that ranks at nothing nor the parent, flat
-//     since before the stay's first kill (INFRA-3531 R1 of spec version 45; INFRA-3368's
-//     architect's ruling of 2026-11-20T13:55Z on `4g-r15latepool-r206` at 00405eb3, and decisions
+//     since before the stay's first kill
+//     (the architect's ruling of 2026-11-20T13:55Z on `4g-r15latepool-r206` at 00405eb3, and decisions
 //     of 14:00Z and 14:06Z: a process started during the stay is one the stay's first table did not
 //     list). Its cases are started, since, fork and parent (checkUrgent).
 //
@@ -50,8 +49,8 @@ import (
 // last read of it by the end of the kill's reading found still running another program. Rule
 // largest, at a kill of a process that never grew, counts from 0 a process the guard never read
 // before the stay's first kill whose first read after that kill was not a fork's read, where no
-// other case explains the kill: the order's third tier counts it so (INFRA-3531 R1 of spec version
-// 43; INFRA-3368's architect's decision of 2026-11-20T08:13Z, item 2); rule go-on keeps that first
+// other case explains the kill: the order's third tier counts it so
+// (the architect's decision of 2026-11-20T08:13Z); rule go-on keeps that first
 // read, as the decision does, and leaves the process out. Each failure names its seed, the rule,
 // the kill it is about and its case:
 //
@@ -116,7 +115,7 @@ import (
 //
 // Those are the first simSeeds seeds, which run as they did before the burst seeds. The
 // simBurstSeeds seeds after them are burst seeds (planBurst), r206's shape, by draws of their own
-// (INFRA-3368's architect's ruling of 2026-11-20T13:55Z: "a simulation case of a burst of growers
+// (the architect's ruling of 2026-11-20T13:55Z: "a simulation case of a burst of growers
 // that start together inside the band and step together after an urgent reading"): the parent
 // fills its block over the band's first readings, its three sleeping forks start during the stay,
 // and the six growers start together, in the band or after its last reading, and step 64 MiB
@@ -372,8 +371,8 @@ func (s *simRun) schedule() {
 	slices.SortStableFunc(s.events, func(x, y simEvent) int { return cmp.Compare(x.at, y.at) })
 }
 
-// planLate makes the run's late growers (INFRA-3368's architect's decision of 2026-11-20T08:13Z,
-// item 2, on `8g-latepool-r2` at 28732f65, where five of six growers were first read after the
+// planLate makes the run's late growers
+// (the architect's decision of 2026-11-20T08:13Z, on `8g-latepool-r2` at 28732f65, where five of six growers were first read after the
 // stay's first kill), by a stream of draws of the seed's own, so that a seed without them runs as
 // it did: in half the seeds, the last two to five of the six by their forks do not fork in the band
 // but start at the later of the stay's first kill and the last fork in the band, or 1 to 150 ms
@@ -428,7 +427,7 @@ func (s *simRun) startLate(at time.Duration) {
 	s.apply(s.vt, false)
 }
 
-// planRise makes the run's protected rise (INFRA-3368's architect's answer of 2026-11-20T09:24Z:
+// planRise makes the run's protected rise (the architect's answer of 2026-11-20T09:24Z:
 // a process read as a fork stays one, its parent gone or not, until its executable or arguments
 // differ from what that read found), by a stream of draws of the seed's own, so that it draws
 // nothing from the run's other draws: in a quarter of the seeds, the agent, which the guard may not
@@ -446,8 +445,8 @@ func (s *simRun) planRise(seed uint64) {
 	s.late = append(s.late, simEvent{at: at, pid: 100, kind: simRise, by: below + (1+rng.Uint64N(30))*mib})
 }
 
-// planBurst makes a burst seed's run, the shape of `4g-r15latepool-r206` at 00405eb3 (INFRA-3368's
-// architect's ruling of 2026-11-20T13:55Z: "a simulation case of a burst of growers that start
+// planBurst makes a burst seed's run, the shape of `4g-r15latepool-r206` at 00405eb3
+// (the architect's ruling of 2026-11-20T13:55Z: "a simulation case of a burst of growers that start
 // together inside the band and step together after an urgent reading"), by a stream of draws of
 // the seed's own. At the guard's first reading, in the band, the parent holds 60 MiB or more less
 // than its block, and it fills the block in three equal steps 30 to 400 ms into the run, as r206's
@@ -758,8 +757,8 @@ func (s *simRun) aliveAt(pid int, at time.Duration) bool {
 // is set, a process never read before the kill whose first read after it ran its own program has 0
 // (case d): an exec lands at the end of the reading it falls in, so none of its reads at that
 // reading is a fork's read, its parent read there before or after it, and the order's third tier
-// counts it from 0 from the stay's first kill (firstReadSince; INFRA-3368's architect's decision of
-// 2026-11-20T08:13Z, item 2).
+// counts it from 0 from the stay's first kill (firstReadSince; the architect's decision of
+// 2026-11-20T08:13Z).
 func (s *simRun) asOfKill(pid, k int, fromNothing bool) (size uint64, cause string, ok bool) {
 	first := s.killsAt(k)[0].at
 	var last, latest, after *simRead
@@ -918,7 +917,7 @@ func (s *simRun) check() []simFailure {
 }
 
 // checkUrgent judges reading i, at or above the urgent share and one the guard decides at, by R1's
-// urgent clause of spec version 45 (INFRA-3368's architect's ruling of 2026-11-20T13:55Z on r206
+// urgent clause of spec version 45 (the architect's ruling of 2026-11-20T13:55Z on r206
 // and decisions of 14:00Z and 14:06Z), in the stay whose first reading is stay and whose first kill
 // was at reading stayFirst, -1 before it; held is whether the guard decides at i on the band's held
 // reads. Where the decision holds a process the guard may end that is not new to the stay, the

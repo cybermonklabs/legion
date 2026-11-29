@@ -1,8 +1,8 @@
 package supervise
 
 // The stops of a role whose start waits at its issue pod's gate, the cuts of a start the gate
-// granted before its machine ran it, and the stop at the park of the process a launch let go
-// (dispatch://INFRA-5297). Each function below is the body of a subtest of
+// granted before its machine ran it, and the stop at the park of the process a launch let go.
+// Each function below is the body of a subtest of
 // TestAPodStartsItsRolesOneLoadAtATime (podstart_test.go), which runs it under the subtest's name:
 // no stop of a claim waiting at the gate waits for the load it waits for, nor does a read of that
 // claim; every cut of a start names its end, in the line of the launch cut short and in the start
@@ -292,7 +292,7 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 		// the daemon's and that the provider refused with a status that cannot clear, at the
 		// generation the claim stands at: the claim fails at once (unpromptedTurnEnded, fail),
 		// which lets its process go (letGo), and the start it was to make is that process's end.
-		// A run of refused reports fails no claim (dispatch://INFRA-4508), so one such report is
+		// A run of refused reports fails no claim, so one such report is
 		// the turn-outcome path to a failure.
 		{name: "a failure of its claim", state: StateFailed, ended: "process end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestTurnOutcome{Claim: r.token, Generation: r.m.View().Claim.Generation, Sequence: 1,
@@ -481,7 +481,7 @@ func pauseStopPosted(r *podRole) bool {
 // pause and was granted while the pause stands, its pause's own stop row not having reached the
 // claim yet, as a stop row behind other rows has not: the grant starts no process, the pod's start
 // is free, and the pause's gate has posted the claim's stop for its next decision (podStartDue,
-// pauseGate; decision 7 of dispatch://INFRA-3759), which the harness's clock fires when it moves.
+// pauseGate), which the harness's clock fires when it moves.
 func grantedDuringAPause(t *testing.T) (h *harness, second *podRole, flag *pauseFlag, stops *stopTransaction) {
 	t.Helper()
 	h, first, second, flag, stops := pausedPodWithAWaitingStart(t, nil)

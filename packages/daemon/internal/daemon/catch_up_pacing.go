@@ -41,7 +41,7 @@ func writeAgainUntilMade(ctx context.Context, wait time.Duration, write func(con
 }
 
 // catchUpPacing is the place in the daemon's wake pacing of each catch-up the workflow engine
-// wrote held (workflow.Config.HoldCatchUp, dispatch://INFRA-5682 R1). The catch-up a start writes
+// wrote held (workflow.Config.HoldCatchUp). The catch-up a start writes
 // in place of a launch is a wake of its architect, which reads its whole context when the
 // catch-up arrives, so it waits its turn with the launches, in the pacer's second queue
 // (wakepace.Second). Its row stands in the outbox with no due moment (record.CatchUpHeldAt) until

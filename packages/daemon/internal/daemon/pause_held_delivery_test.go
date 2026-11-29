@@ -18,8 +18,8 @@ import (
 )
 
 // A merge forward's message the pause held for a role released before the pause wakes that role
-// after the resume with the pause's held wake, which pairs with no release (decision 15 of
-// dispatch://INFRA-3759, store.Store.TakePodWake). The pause did not stop the role, since it was
+// after the resume with the pause's held wake, which pairs with no release
+// (store.Store.TakePodWake). The pause did not stop the role, since it was
 // already released, so no stop says the wake is the pause's (store.StoppingPauseTx answers 0) and
 // the project is no longer paused when the row runs: the row's mark (record.OutboxRow.HeldByPause),
 // which deliverHeld passes to wakeForDelivery, is the one thing that does. Without it the wake

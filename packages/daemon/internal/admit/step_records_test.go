@@ -163,7 +163,7 @@ var awaitingFirstRead = fixedNow.Add(-2 * time.Minute)
 
 // conflictReadOfAwaiting gives the member in merging its open pull request #5 onto main with a
 // first read that found head-5 conflicting at awaitingFirstRead, the state a second read of that
-// head applies on (dispatch://INFRA-4374 R2). Its arguments are a row's arrange's.
+// head applies on. Its arguments are a row's arrange's.
 func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {

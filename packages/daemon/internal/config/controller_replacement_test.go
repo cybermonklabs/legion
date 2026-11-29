@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// The config half of dispatch://INFRA-2045 R2: `controller_turn_bound_minutes` is the bound a turn
+// The config half: `controller_turn_bound_minutes` is the bound a turn
 // of the daemon's own controller may stay open for before its keeper ends the launch. A file that
 // sets no key, or sets it with no value, reads 90 minutes; 0 turns the rule off; a decimal is read
 // as written; anything else is refused, each refusal saying that 0 is the rule off. The keeper's
@@ -50,7 +50,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 	}
 }
 
-// The config half of dispatch://INFRA-2045 R3: `controller_session_max_age_hours` is the age past
+// The config half: `controller_session_max_age_hours` is the age past
 // which a relaunch the daemon makes of its controller starts a fresh session. A file that sets no
 // key, or sets it with no value, reads 72 hours; 0 turns the rule off; a decimal is read as
 // written; anything else is refused, each refusal saying that 0 is the rule off. The replacement

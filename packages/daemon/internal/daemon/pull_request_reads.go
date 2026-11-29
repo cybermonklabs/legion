@@ -123,7 +123,7 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // rules for its required status checks (readBaseRules), with github, the implement App's client
 // of the repository the read of the pull request was made with (readPullRequest, or the query of
 // a base's batch, queryChunk), and the fact carries them (intake.PullRequestMergeability.Rules): a
-// conflict the workflow confirms is decided on them (dispatch://INFRA-4374 R0, workflow's
+// conflict the workflow confirms is decided on them (workflow's
 // mergeability). Any other answer reads no rules, and its fact carries none. The rules are read
 // before the fact is applied, so no transaction waits on GitHub.
 //

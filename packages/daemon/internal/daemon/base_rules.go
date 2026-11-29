@@ -61,7 +61,7 @@ type githubBranch struct {
 // (record.BaseRules), with github, the implement App's client of pr's repository that the read of
 // the pull request built (readPullRequest). applyMergeability calls it for a read GitHub answered
 // `mergeable: false`, and the answer rides on that read's fact (intake.PullRequestMergeability.Rules),
-// which R0 decides a confirmed conflict on (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge).
+// which R0 decides a confirmed conflict on (classify.ConflictNeedsMerge).
 // These are the two reads the reviewer's prompt makes of the same rules (prompts/go/reviewer.md):
 //
 //   - GET /rules/branches/{base}, every page (githubrest.GetPages): each `required_status_checks`
@@ -69,8 +69,7 @@ type githubBranch struct {
 //     of them sets `strict_required_status_checks_policy`.
 //   - GET /branches/{base}: where classic protection is enabled and its required status checks are
 //     not enforced `off`, its `contexts` and each `checks[].context` are required too. That answer
-//     carries no `strict`, so a classic rule is read as not strict (departure 5 of the plan of
-//     dispatch://INFRA-4374).
+//     carries no `strict`, so a classic rule is read as not strict.
 //
 // base is path-escaped with its slashes kept (ghbranch.RefPath), so a branch whose name holds a
 // `#`, a `?` or a `%` reads that branch and no other. Required holds each context once, sorted.

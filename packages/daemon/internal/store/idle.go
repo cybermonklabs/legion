@@ -988,8 +988,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// pause (which says why): project_pauses and the pod holds carry its Dispatch key, which
 	// project, the token (claim.ProjectToken), lowercases for every key project_pauses admits.
 	// The view is read under treelifecycle.Serialize, which the pause's own transaction takes
-	// too, so a release is marked either before a pause or not at all (ReleaseIdleIssue,
-	// decision 12 of dispatch://INFRA-3759).
+	// too, so a release is marked either before a pause or not at all
+	// (ReleaseIdleIssue).
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null),
 		exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null)`,

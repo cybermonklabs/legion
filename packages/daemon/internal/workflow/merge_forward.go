@@ -17,7 +17,7 @@ import (
 )
 
 // mergeForward is the daemon's act on a confirmed conflict that R0 found a reason to act on, why
-// (dispatch://INFRA-4374 R0, R1; classify.ConflictNeedsMerge): the issue keeps the phase it stands
+// (classify.ConflictNeedsMerge): the issue keeps the phase it stands
 // in (record.StandsAt), no phase entry starts and no supervise row is written, so an issue past
 // its review takes no admission slot for the merge, and the role the phase asks
 // (record.MergeForwardAsker) is asked, on its own role topic, to merge the base forward onto the
@@ -228,7 +228,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 
 // heldWorker is the worker of the phase issue stands at that the merge owed at the head pr stands
 // at keeps waiting, and whether there is one: that worker where record.MergeForwardHolds holds it,
-// the one statement of the rule (dispatch://INFRA-2746 R1), which the owed route (api's owedBy)
+// the one statement of the rule, which the owed route (api's owedBy)
 // and the idle view (record.FillIdleClaims) read too. So the implementer's ask of implementing
 // holds nobody, and neither does the merger's ask, each owed only in its role's own phase. A
 // worker that starts there while the merge is owed is held (holdStartedWorker), and one that works
@@ -313,8 +313,8 @@ func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // mergerAskedAtEntryLine is the line askMergerAtEntry logs where the move into merging tells the
-// merger's launch the merge forward it owes. The production check of that send (c-production-ask
-// of dispatch://INFRA-5792) reads the line whole, so it must not change.
+// merger's launch the merge forward it owes. The production check of that send (c-production-ask)
+// reads the line whole, so it must not change.
 const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked again at the move into merging"
 
 // askMergerAtEntry sends the record's ask again to the merger's current launch at a move into
@@ -346,7 +346,7 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // launch 0, as the executor reads them (the daemon's claimEnded), so nothing is sent and the ready
 // of the next launch asks; a released claim reads as its launch, and the row wakes it.
 //
-// The exception is R1's (dispatch://INFRA-5792): a delivery whose listener answer names no holder
+// The exception is R1's: a delivery whose listener answer names no holder
 // credits no launch the listener stored it for, so the record can name a launch earlier than one a
 // row reached, and a later send tells that launch a second time. It happens in two cases. Where the
 // launch read is behind a relaunch in flight, the delivery is credited to the launch the row was
@@ -614,7 +614,7 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 	return &before, nil
 }
 
-// mergeForwardLanded records that a merge forward landed (dispatch://INFRA-4374 R1): pr's head,
+// mergeForwardLanded records that a merge forward landed: pr's head,
 // just moved by a synchronize (pullRequestSynchronized), is the first head off the one the merge
 // forward was asked of. It runs in whatever phase issue stands in, and once for each ask: the
 // record keeps the new head as the one the merge left (record.MergeForward.Landed), which is a
@@ -780,7 +780,7 @@ func mergeForwardReviewOwed(pr record.PullRequest) bool {
 	return asked != nil && asked.ReviewAsked && asked.Landed == pr.HeadSHA
 }
 
-// mergedForwardRefusal is the completion fence of a merge forward (dispatch://INFRA-4374 R1): a
+// mergedForwardRefusal is the completion fence of a merge forward: a
 // completion of planning, testing, reviewing or retro whose commit is the head a merge forward was
 // asked of, once that merge landed and the pull request stands at another head, reports work on
 // code the issue no longer stands on, and is refused with HANDOFF_HEAD_MERGED_FORWARD (handoff),

@@ -7,7 +7,7 @@
 -- only when the relaunch budget runs out is the workflow told, in a worker-died notice. Until now
 -- that notice carried a kind, a role and a phase and nothing of the cause, because the only place
 -- the cause was written was the observation's Detail, which ends with a tail of the role's own log
--- and is prose for an operator (INFRA-2009).
+-- and is prose for an operator.
 --
 -- The column holds that reason and message alone, bounded where it is built
 -- (runtime.PodEndRunes), never the detail: the detail is kept whole beside it, in

@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
-// Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
+// Legion pod on a worker image from before a later change carries no tmux and may not have
 // one added for a test (a tool the worker image lacks is an image change,
 // skill://legion-worker/references/tools.md), and LINUX's worker-lean image, which copies the
 // worker image's /usr/local/bin and not its /usr/bin, carries none either. So

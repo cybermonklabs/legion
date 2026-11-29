@@ -16,7 +16,7 @@ import (
 // lingering, and its tree's design gate stands open. Those are the only issues whose first phase
 // the children-first rule can hold, so they are the only parents whose Dispatch children this
 // judgement reads (readChildWaits). A parent whose phases started is read by StartedParents, since
-// an open child holds every later phase start of it too (dispatch://INFRA-3320 R9). The keys come
+// an open child holds every later phase start of it too. The keys come
 // out sorted, so one pass reads the same set in the same order whatever order the records arrived
 // in.
 //
@@ -51,7 +51,7 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 }
 
 // StartedParents is every issue of issues whose phases have started and whose next phase start an
-// open Dispatch child of it holds (dispatch://INFRA-3320 R9): it is in the workflow (InWorkflow)
+// open Dispatch child of it holds: it is in the workflow (InWorkflow)
 // and stands in a phase whose start an open child holds (OpenChildHolds) or is held from one
 // (StandsAt), owes its worker a start (owed, LineFacts.Owed), or already waits in
 // awaiting_children. Those are the only started parents whose Dispatch children are read
@@ -81,7 +81,7 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 }
 
 // OpenChildHolds says whether p is a phase whose start an open Dispatch child of the issue holds
-// once its phases have started (dispatch://INFRA-3320 R9): planning through accepting. The
+// once its phases have started: planning through accepting. The
 // issue's first phase is not among the starts it reaches — that start is the admission line's
 // (ChildrenFirstCandidates, workflow's StartFirstPhase) — nor retro and merging, which start once
 // the daemon has accepted the issue (AcceptedPhase), after its children. The workflow's guard on

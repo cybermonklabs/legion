@@ -79,7 +79,7 @@ func detectorAttributes(t *testing.T, value string) map[string]string {
 // of the boot gate's.
 func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.T) {
 	const (
-		issue      = "INFRA-312"
+		issue      = "ALPHA-312"
 		issuePair  = SpendIssueAttribute + "=" + issue
 		launchOnly = issuePair + ",legion.role=implementer"
 	)
@@ -192,9 +192,9 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 		},
 		{
 			"an issue and a role that need escaping", "",
-			SpawnSpec{Issue: "INFRA-312,x=y", Role: claim.Role("role one")},
-			"legion.issue=INFRA-312%2Cx%3Dy,legion.role=role%20one",
-			map[string]string{"legion.issue": "INFRA-312,x=y", "legion.role": "role one"},
+			SpawnSpec{Issue: "ALPHA-312,x=y", Role: claim.Role("role one")},
+			"legion.issue=ALPHA-312%2Cx%3Dy,legion.role=role%20one",
+			map[string]string{"legion.issue": "ALPHA-312,x=y", "legion.role": "role one"},
 		},
 		{
 			"a launch in an arm of each of two experiments, in the order the spec names them", live,
@@ -227,7 +227,7 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 // Nothing the daemon writes is refused by the names it writes itself, and the three keys are the
 // ones the refusal keeps an operator out of.
 func TestSpendAttributeKeysAreTheOnesTheComposerWrites(t *testing.T) {
-	composed := SpendResourceAttributes("", SpawnSpec{Issue: "INFRA-312", Role: claim.RoleTester,
+	composed := SpendResourceAttributes("", SpawnSpec{Issue: "ALPHA-312", Role: claim.RoleTester,
 		Variants: []Variant{{Experiment: "memory", Name: "memory"}}})
 	for _, key := range []string{SpendIssueAttribute, SpendRoleAttribute, SpendArmsAttribute} {
 		if !strings.Contains(composed, key+"=") {
@@ -245,11 +245,11 @@ func TestSpendAttributeKeysAreTheOnesTheComposerWrites(t *testing.T) {
 // An issue key and a role, which are unreserved throughout, are encoded without allocating.
 func TestSpendEncodeDoesNotAllocateWhatNeedsNoEscape(t *testing.T) {
 	var sink string
-	if n := testing.AllocsPerRun(100, func() { sink = spendEncode("INFRA-312") }); n != 0 {
-		t.Errorf("spendEncode(INFRA-312) allocates %v times, want none", n)
+	if n := testing.AllocsPerRun(100, func() { sink = spendEncode("ALPHA-312") }); n != 0 {
+		t.Errorf("spendEncode(ALPHA-312) allocates %v times, want none", n)
 	}
-	if sink != "INFRA-312" {
-		t.Errorf("spendEncode(INFRA-312) = %q, want it back as it stands", sink)
+	if sink != "ALPHA-312" {
+		t.Errorf("spendEncode(ALPHA-312) = %q, want it back as it stands", sink)
 	}
 }
 

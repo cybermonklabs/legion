@@ -173,12 +173,12 @@ func readBody(response *http.Response, what string, limit int64) ([]byte, error)
 
 // Tokens mints a GitHub installation token for an App on one owner account. Every token reaches
 // its owner's whole installation at the permissions asked for, and names no repository at all:
-// the owner alone keys its lease, its command run and its refusal memory (INFRA-2543).
+// the owner alone keys its lease, its command run and its refusal memory.
 type Tokens interface {
 	// Token is the write token for owner: the App role's installation token on that account,
 	// holding the write permissions the App's roles use (writePermissions). It reaches every
 	// repository the account's installation holds, which the account chooses when it installs
-	// the App and the daemon narrows no further (INFRA-2543). An owner with no name is refused
+	// the App and the daemon narrows no further. An owner with no name is refused
 	// before anything is minted, since there is no account to mint on.
 	Token(ctx context.Context, role AppRole, owner string) (Lease, error)
 	// ReadToken is the App's installation token for owner narrowed to reading: readPermissions,
@@ -380,7 +380,7 @@ func (m *Manager) register(token, installation string) {
 // the App role's write permissions (writePermissions). Concurrent requests for the same App and
 // owner share that one exchange. The lease reaches every repository that installation holds:
 // the account chooses those when it installs the App, and the daemon asks for no narrowing of
-// them (INFRA-2543). An owner with no name is no account to mint on: it is refused, and nothing
+// them. An owner with no name is no account to mint on: it is refused, and nothing
 // is minted.
 func (m *Manager) Token(ctx context.Context, role AppRole, owner string) (Lease, error) {
 	return m.lease(ctx, mintRequest{role: role, owner: owner, permissions: writePermissions[role]})
@@ -758,7 +758,7 @@ var ErrNotInstalled = errors.New("github_app_not_installed")
 // OwnerInstallations reads the owner accounts an App is installed on. It is what decides the
 // directories of a role's gh bundle (credential.go's GitHubCredential and ControllerCredential):
 // the installation is the whole of a role's reach, since every token this package mints reaches
-// every repository its installation holds and names no repository at all (INFRA-2543), so the
+// every repository its installation holds and names no repository at all, so the
 // accounts the App is installed on are the owners a bundle can hold a directory for. It is an
 // interface of its own, as Tokens is, so that a test fake answers one of the two and a Source
 // is put together from the pair.

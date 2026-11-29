@@ -369,7 +369,7 @@ func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
 }
 
 // The example's memory_guard block, uncommented with either pod kind's act_percent at 91, one
-// above the 90 both kinds take (INFRA-3531 R4 of spec version 43), is refused by the same check:
+// above the 90 both kinds take, is refused by the same check:
 // exit 1 and one line naming that kind's whole key and both ends of its range, which is what an
 // operator who edits the shipped block past that range reads. It checks the loader's refusal, not
 // the range the block's own comment states. The block stays commented in the file itself: its

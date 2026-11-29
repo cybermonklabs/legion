@@ -254,8 +254,8 @@ type StalePlugin struct {
 // and the relaunch that death raised lived in that daemon's memory alone, a wake the pacing
 // parked, so a restart lost it. The boot raises it once for every such claim, beside the
 // unfinished launches it relaunches (internal/daemon's launchUnfinished), so that relaunch enters
-// the restart's own wave rather than waiting for the runtime to report the death again
-// (dispatch://INFRA-5472). That report needs the pod's launcher to reconnect when the pod lives
+// the restart's own wave rather than waiting for the runtime to report the death again.
+// That report needs the pod's launcher to reconnect when the pod lives
 // on — a roles container that restarted — which is a probe interval after boot, by which time the
 // boot's wave holds the pacing and a relaunch raised then goes in behind all of it. Generation is
 // the claim's generation as the boot read it, so a claim a launch has moved on since is decided
@@ -263,7 +263,7 @@ type StalePlugin struct {
 //
 // Place is the place the boot took for that relaunch in the wake pacing, as RequestSpawn.Place is
 // for an unfinished launch: the boot places both in one pass, a recorded death in the pacing's
-// first queue (WakeQueue, dispatch://INFRA-5682 R2) and each queue's places in the order their
+// first queue (WakeQueue) and each queue's places in the order their
 // claims' work was owed. nil is a replay the gate joins a place for itself. A place the replay
 // does not take up is given up as its decision ends (Machine.handle).
 type RecordedDeath struct {
@@ -274,7 +274,7 @@ type RecordedDeath struct {
 
 // StallBackstop is the daemon's stall backstop reaching this claim: the orphan sweep found it in
 // a turn whose recorded last step (StepRecord) is older than its role's backstop bound, and the
-// daemon ends that turn itself (internal/daemon's backstopStalledTurns, INFRA-1274's R5). The
+// daemon ends that turn itself (internal/daemon's backstopStalledTurns). The
 // sweep posts it at every tick that finds the claim still stalled, so a stop the runtime refuses
 // is tried again without a timer of its own, exactly as StalePlugin is re-posted.
 //
@@ -296,8 +296,8 @@ type StallBackstop struct {
 }
 
 // TurnPastBound is the controller keeper's word that the project controller's turn has been open
-// longer than its bound (`controller_turn_bound_minutes`, internal/daemon's controllerKeeper,
-// dispatch://INFRA-2045 R2): the daemon ends that launch as its stall backstop ends a stalled turn
+// longer than its bound
+// (`controller_turn_bound_minutes`, internal/daemon's controllerKeeper): the daemon ends that launch as its stall backstop ends a stalled turn
 // (replaceProcess), whether or not steps still arrive in the turn, since a turn that kept making
 // steps for hours and never ended is what the stall backstop, which measures silence, cannot see.
 // The keeper posts it at every look that finds the turn still open past the bound, so a stop the
@@ -358,7 +358,7 @@ type PodUpdateOpen struct {
 // each commit and each file the role did not push, the pod's test database and its caches. A
 // named service is in no activity report, so it holds nothing and goes with the pod.
 //
-// So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
+// So the text gives five steps, in this order: push, let each subagent
 // and each background job the role started finish or stop it and push what it made, put a scratch
 // file needed as evidence on Dispatch, answer, and end the turn. The push comes first, so a job
 // that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
@@ -513,7 +513,7 @@ type RequestSpawn struct {
 	// for every caller but one: the boot's relaunch of the launches the previous daemon left
 	// waiting (internal/daemon's launchUnfinished), which places every launch in its queue in the
 	// order its claim's work was owed before it posts them all at once, so the queue a restart
-	// rebuilds keeps the order the previous daemon was draining (dispatch://INFRA-5482).
+	// rebuilds keeps the order the previous daemon was draining.
 	//
 	// The rule the gate holds a carried place to (revive, launchAfter, reserveWake, placeFor),
 	// stated here alone: the gate takes the place up, and a place that still waits is the launch's
@@ -565,8 +565,8 @@ type RequestReady struct {
 // Every other suspension leaves it false and is held as above: the outbox retries its rows until
 // the claim answers nil, and `legion claims suspend` waits the hold out.
 //
-// Pause is the project pause this suspension stops the claim for (store.Pause.ID, decision 4 of
-// dispatch://INFRA-3759's plan), 0 for a suspension of no pause. It is set by the daemon's
+// Pause is the project pause this suspension stops the claim for
+// (store.Pause.ID), 0 for a suspension of no pause. It is set by the daemon's
 // `pause_stop` row and by the gate's own stop of a launch it held (pauseStopDue), only with By
 // SuspendedByReleased — any other source with a pause, or a negative id, is refused
 // (suspendRequest). A suspension that carries one ends in the pause's stop transaction rather than
@@ -599,7 +599,7 @@ type RequestResume struct {
 }
 
 // ResumePause is the daemon's word, posted to every machine of its project once a resume of the
-// project has committed (decision 22 of dispatch://INFRA-3759's plan), that pause Pause is over.
+// project has committed, that pause Pause is over.
 // The daemon clears its flag (Deps.Paused) before it posts this, so the decision drops a
 // suspension the machine holds for that pause before its row runs, as every decision drops the
 // hold of a pause that has ended (dropEndedPauseHold): a role in a turn runs on and a launch held
@@ -631,7 +631,7 @@ type RequestRuleResume struct {
 
 // MessageMarked is the daemon's word that a wake for a waiting Envoy message reached this claim:
 // the listener's report of a message for the claim's role or session, or a start row whose wake
-// carried one (dispatch://INFRA-5682 R1). At is the mark the store holds once the daemon has
+// carried one. At is the mark the store holds once the daemon has
 // written it there, which is the earliest that stands. The claim's mark becomes At where none
 // stands (Claim.MessageMarkAt, markMessage), and a wake of the claim waiting in the pacing's
 // second queue moves to the first, so a role whose message Envoy keeps an hour is not woken
@@ -731,7 +731,7 @@ type RequestRetry struct {
 // It reaches a retired claim as well as a failed one. `legion claims stop` retires a claim, and
 // while the operator's retry refused that state an operator who stopped a worker could start it
 // again only by editing the claims store with the daemon stopped; that is the recovery
-// dispatch://INFRA-956 R3 asked to be made of `legion` commands alone. The claim's tree lifecycle
+// a change R3 asked to be made of `legion` commands alone. The claim's tree lifecycle
 // still decides whether the relaunch runs at all: a tree whose cleanup is reserved refuses the
 // launch (revive, Store.AdmitClaim), as it refuses the workflow's own retry of a retired claim.
 type RequestAskedRetry struct {
@@ -845,8 +845,8 @@ type RequestDeliver struct {
 	// since the next launch's ready sends it again; and it is no operator's delivery to the pacing
 	// (operatorDelivery). Without it an operator's suspension of the controller at or after its
 	// ready would be undone by the message, which reads as an operator's delivery and resumes the
-	// claim whoever suspended it, keeping a session older than its age (replaceAgedSession,
-	// dispatch://INFRA-2045 R3): a suspension that lands between the ready and the message, and one
+	// claim whoever suspended it, keeping a session older than its age
+	// (replaceAgedSession): a suspension that lands between the ready and the message, and one
 	// an operator made while the controller was launching, held until that ready and ended there
 	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
 	ResumesNothing bool
@@ -1275,8 +1275,8 @@ func fillTable(t *builder) {
 	// A turn the daemon never saw begin ends here: a claim registered while the agent's own turn
 	// was already running is ready rather than working, and the end is the only stream event of
 	// that turn it will ever get. The task it holds unread is sent now, which is what left three
-	// workers idle holding a task for 35 to 75 minutes (dispatch://INFRA-1691, INFRA-1545,
-	// INFRA-722, A9) — a send reached only through a turn the daemon watched begin waits on an
+	// workers idle holding a task for 35 to 75 minutes
+	//  — a send reached only through a turn the daemon watched begin waits on an
 	// event that has already happened.
 	t.row(onTurnEnd, "a turn the daemon never saw begin ended: send the task it holds", blindTurnEnded,
 		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
@@ -1398,8 +1398,8 @@ func fillTable(t *builder) {
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.ignore(onStallBackstop, noProcess, gone...)
 
-	// The controller keeper's end of a controller turn open past its bound (dispatch://INFRA-2045
-	// R2), from the one state a turn runs in, to the same destinations as the stall backstop's:
+	// The controller keeper's end of a controller turn open past its bound
+	// from the one state a turn runs in, to the same destinations as the stall backstop's:
 	// the machine re-reads the turn before it acts (turnPastBound), and a held suspension ends in
 	// a suspension rather than a relaunch (replaceProcess, endHeld).
 	t.row(onTurnPastBound, "the turn stayed open past its bound: end the launch, keep the task owed, and bring the session back", turnPastBound,
@@ -1513,7 +1513,7 @@ func fillTable(t *builder) {
 
 	// A retired claim is retried here as the workflow's own retry retries one: `legion claims stop`
 	// retires a claim, and while this row refused that state the only way to start a stopped worker
-	// again was an edit of the claims store with the daemon stopped (dispatch://INFRA-956 R3).
+	// again was an edit of the claims store with the daemon stopped.
 	t.row(onAskedRetry, "the retry the operator or the controller asks of an architect or a phase worker, failed or stopped, and of the daemon's controller held for a cyber-policy refusal: fresh budgets, and the same session relaunched unless the retry asked for a new one, the claim is held for a cyber-policy refusal or no store holds it", askedRetry,
 		[]ClaimState{StateLaunching, StateFailed}, StateFailed, StateRetired)
 	t.ignore(onAskedRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
@@ -1885,7 +1885,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // working copy. Every `ok: false` the shim gives the adoption counts, its own command timeout
 // included — a jj wedged on a stale lock reports as exactly that — and the refusal's text is never
 // read to classify it, only carried into the log, where the shim's words already name the stale
-// lock's path and its age (INFRA-1480: unbounded re-sends of a refused adoption held two planning
+// lock's path and its age (unbounded re-sends of a refused adoption held two planning
 // tasks 31 and 33 hours, logged at warning level and charged nothing). With the shipped budgets
 // (prompt_failure_limit 3, prompt_retire_limit 2) the sixth consecutive charge fails the claim,
 // which workflow.Stranded and `legion state` report.
@@ -2171,8 +2171,8 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 // memory recall included — so the claim is in a turn this daemon has not seen begin, and
 // sendPending's first guard holds the task for that turn's end rather than sending it again at
 // every trigger. Left ready, the claim was sent the task again at every sweep, hello and fenced
-// acknowledgement, and answered busy each time, about every 2.5 seconds for the length of the turn
-// (dispatch://INFRA-3276 R4). A claim already working is in the turn the stream showed it, and
+// acknowledgement, and answered busy each time, about every 2.5 seconds for the length of the turn.
+// A claim already working is in the turn the stream showed it, and
 // nothing is recorded.
 //
 // An answer that comes while another prompt of the task is still outstanding (Machine.outstanding)
@@ -2260,7 +2260,7 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // the Claude Code bridge takes one prompt at a time too (internal/claudebridge's busyWords and
 // promptRun). Without it, a start after the five-second wait confirmed nothing: the worker's
 // completion in that turn was refused as the earlier task's, and the task was sent again as
-// the turn ended (dispatch://INFRA-3276).
+// the turn ended.
 // A start taken this way that was in fact another input's turn is corrected by the prompt's own
 // result when it comes back not invoked: the task goes back to waiting and that turn's end sends
 // it (promptResulted).
@@ -2395,7 +2395,7 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 // (turnEnded), and an operator reads an end with no start as a turn the daemon never saw begin.
 // beginTurn's durable write stores that date, so a daemon restarted while this turn runs reads it
 // from the store, and the controller keeper ends it past its bound rather than reading it as no
-// turn (dispatch://INFRA-2045 R2). Under this daemon's own compaction a start that is the task's —
+// turn. Under this daemon's own compaction a start that is the task's —
 // a prompt of it still outstanding, a send of it in flight (turnAnswers) — confirms the task, as
 // a start of a ready claim does: the worker calls the daemon inside that turn, and the entry it
 // serves is the confirmed task's (Claim.ServingEntry), so a confirmation that waited for the
@@ -2544,7 +2544,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	// A finished turn is the session working: its run of ended launches starts again, and it is
-	// a session that has finished a turn (SessionRun, dispatch://INFRA-2045 R1).
+	// a session that has finished a turn (SessionRun).
 	m.claim.SessionRun = SessionRun{TurnFinished: true}
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
@@ -2602,7 +2602,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // relaunch is held for unless it is in an update round; a claim in an update round is served on
 // its old contract (StaleRefusesCalls), so a task can reach its stale process.
 //
-// The held relaunch is the refresh gate's second asker (RefreshGate, dispatch://INFRA-2712 R1):
+// The held relaunch is the refresh gate's second asker (RefreshGate):
 // the claim took no credit while its turn ran (holdStaleRelaunch), so the relaunch run here
 // reaches refreshPlugin with none and asks the gate at that guard, which is where every
 // uncredited relaunch of this lane asks and which states why the ask lives there rather than
@@ -2687,7 +2687,7 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // site's to say and not the policy's — for that turn's end to send again. Charged, this was the
 // third path's own loop: a relaunch resumes the session, the resume starts a turn, the task that
 // follows meets it, three such answers retire the claim, and the retirement launches again, at a
-// full session resume a cycle (dispatch://INFRA-3103). A ready or idle claim is recorded working
+// full session resume a cycle. A ready or idle claim is recorded working
 // for that turn (recordBusyTurn), so the task waits for its end — its agent_end, or the sweep's
 // answer that the agent is in no prompt (askTurnOver) — rather than going into it again at the
 // next sweep. While an earlier prompt of the task is still outstanding, the turn it is in is that
@@ -2705,8 +2705,8 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // checked that the result names the pending delivery or an outstanding prompt of its task.
 //
 // A turn that ended in a provider error does not retire its task (providerErrored): the work is
-// still owed, and the daemon owes the worker another prompt of it rather than an idle claim
-// (dispatch://INFRA-956 R2). A turn that ended with no error is the one that clears the claim's
+// still owed, and the daemon owes the worker another prompt of it rather than an idle claim.
+// A turn that ended with no error is the one that clears the claim's
 // run of provider-error turns.
 //
 // A turn already ended is over for its delivery here, so this is where what was held for that
@@ -2977,7 +2977,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		}
 		m.log.Warn("supervise: the agent "+never+"; retired its process", args...)
 		// A launch retired at its deadline that the policy charges a launch failure is an end of
-		// the session's launch (SessionRun, dispatch://INFRA-2045 R1); an end it charges nothing
+		// the session's launch (SessionRun); an end it charges nothing
 		// (endOutcome) is not, as a death the policy charges nothing is not (died).
 		if Charges(o) {
 			m.sessionEnded("its agent " + never)
@@ -3128,7 +3128,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastReady = m.deps.Clock.Now()
 	// The controller's fresh session says ready: one line names it beside the session it
 	// replaced, once for each replacement, at the first ready of the session that replaced it
-	// (AbandonedSession.ReadyNamed, dispatch://INFRA-2045 R4). The mark is written with this
+	// (AbandonedSession.ReadyNamed). The mark is written with this
 	// ready's own write (finishReady). A replacement already told — one a release before this one
 	// recorded, which wrote no mark — is no fresh session's, and names none.
 	if a := &m.claim.Abandoned; m.claim.Role == claim.RoleController && a.Tells() && !a.ReadyNamed {
@@ -3138,7 +3138,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	// The pending cause and the last start failure go with the launch failures they name: the
 	// episode they measure ended when this agent came up (Claim.PendingCause,
 	// Claim.LastStartFailure). A start failure kept past it would read, on a claim launching
-	// again later, as the reason it is not running now (dispatch://INFRA-5463).
+	// again later, as the reason it is not running now.
 	// The start failure's time goes with it (Claim.LastStartFailureAt).
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
@@ -3268,7 +3268,7 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 // other retry, whoever makes it, resumes the recorded session with fresh budgets, whatever the
 // claim's run of refused turns: a run that reached launch_failure_limit is the claim's own count
 // of refusals, mostly ones that can clear, such as a team limit's 429 that refuses every session
-// alike, and no sign that its session is bad (dispatch://INFRA-4508's R5).
+// alike, and no sign that its session is bad.
 //
 // The failure record goes with the counts it names, and both go once the claim is admitted. A
 // reader is served that record built from the counts the claim holds now (api.FailureViewOf),
@@ -3415,7 +3415,7 @@ func treeClose(m *Machine, ctx context.Context, _ Event) error { return m.end(ct
 // The claim keeps the session it recorded, both halves of it. A done issue is reopened — a person
 // moves it back, a production check fails — and its roles are started again on the same issue,
 // where a session forgotten here would start each as a fresh agent that has read none of the work
-// it is continuing (dispatch://INFRA-714 A10). The session id is what the Sandbox volume reaping
+// it is continuing. The session id is what the Sandbox volume reaping
 // reads as its evidence, and the resume path is the only handle either runtime resumes by, so
 // dropping the path would be dropping the resume whatever the id said.
 //
@@ -3423,7 +3423,7 @@ func treeClose(m *Machine, ctx context.Context, _ Event) error { return m.end(ct
 // costs one resume when the session is gone: the runtime answers runtime.ErrSessionFileMissing,
 // the same try forgets the session and spawns a fresh agent, the claim is charged nothing, and
 // the loss is reported to the issue, its architect and the controller, with the fresh agent told
-// in its own prompt (Machine.start, startFresh, Deps.SessionLost; dispatch://INFRA-714 R8).
+// in its own prompt (Machine.start, startFresh, Deps.SessionLost).
 // Clearing the path here instead would reach that same fresh agent silently, which is the one
 // outcome R8 forbids. Nothing of the workspace is recovered either way: a later start of the
 // issue runs on a pod and a disk of its own, resuming the agent's session on it.
@@ -3667,7 +3667,7 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // signal it got, the head that signal reported, and the notice it wrote. The repository the post
 // carries is recorded beside the reasons (Claim.UpdateRepository). The same round again changes
 // nothing, its reasons and its repository included: the round's terms are fixed when it opens
-// (dispatch://INFRA-2981 R9), so the ask the sweep publishes and the record an operator reads name
+// so the ask the sweep publishes and the record an operator reads name
 // the same reasons for one round id, however the drift the sweep reads moves while the round runs.
 //
 // The machine asks the role nothing. The sweep enqueues the round's ask to the role's own Envoy
@@ -3676,12 +3676,12 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // an ask that reached none marks nothing, so a later sweep asks again. A suspended claim is not
 // revived for the ask, and its machine records the round all the same. A suspension by the daemon
 // itself (Claim.PassedOverByRound) takes the claim out of the round's ask and out of its wait: the
-// sweep asks it nothing and the round does not wait for its answer (internal/daemon's roundAsks,
-// dispatch://INFRA-4109 R1). The one exception is a claim a project's pause stopped, while the
+// sweep asks it nothing and the round does not wait for its answer
+// (internal/daemon's roundAsks). The one exception is a claim a project's pause stopped, while the
 // daemon's podHolds.owes in internal/daemon holds (internal/daemon's roundClock.passesOver). A
 // suspension that holds (the operator's or the controller's, Claim.RuleHolds) keeps its agent in
 // both: if no ask has reached it, the sweep asks it once its agent is ready again, and the round
-// stays open whatever its bound until a resume lifts that suspension (dispatch://INFRA-2981 R5).
+// stays open whatever its bound until a resume lifts that suspension.
 //
 // A round replaces another the moment the daemon opens it, whatever the claim's worker is doing.
 // The answer the worker gives carries the round its own ask named (PodUpdateSignalled), so an

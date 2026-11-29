@@ -118,7 +118,7 @@ func heldForARestingRoot(t *testing.T) (*pgxpool.Pool, *Engine) {
 }
 
 // A parent whose plan has no acceptance step passes its last step while a root of another tree
-// rests on its approval (dispatch://INFRA-3320 R8): P (LEGION-100) walks `implementer reviewer`,
+// rests on its approval: P (LEGION-100) walks `implementer reviewer`,
 // and R (LEGION-208), a view root of its own tree, has its spec step waiting on P's open approval
 // request. The checks of the issues under an ancestor prove its requirements together, so P is
 // accepted only after R, which no sign-off reads on such a plan. So the reviewer's pass holds P
@@ -161,7 +161,7 @@ func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 
 // A parent held before its retro by a root that rests on its approval, and by nothing else, is
 // released once that root's step stops waiting on its approval request while the root stays in
-// the workflow (dispatch://INFRA-3320 R8): here a session closes P's request ask-100 with no
+// the workflow: here a session closes P's request ask-100 with no
 // approval, which queues R's pending-basis seed, and the seed's read of Dispatch, which shows the
 // request closed, ends R's wait (tellPendingEnded) and leaves R's step resting on nothing. That
 // fact writes no issue of P's tree, so its settle reads P's tree only because the end names P to
@@ -198,7 +198,7 @@ func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
 }
 
 // A parent whose plan has no acceptance step passes its last step while a Dispatch child of it
-// that its architect filed and never released is open (dispatch://INFRA-3320 R8, record.ChildOpen):
+// that its architect filed and never released is open (record.ChildOpen):
 // the child has no record, so nothing beneath the parent is in the workflow, and only the mirror of
 // Dispatch shows it. A parent is accepted after its children, so the reviewer's pass holds it
 // before its retro, accepted by nothing, its architect told once which child holds it, and a retry

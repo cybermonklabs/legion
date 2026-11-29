@@ -17,7 +17,7 @@ import (
 )
 
 // A confirmed conflict is merged forward in the phase the issue stands in, with no phase moved and
-// no start written (dispatch://INFRA-4374 R1), so it changes nothing of what the cap counts: an
+// no start written, so it changes nothing of what the cap counts: an
 // issue in accepting, retro or merging, which keep no slot, takes no slot for the merge, and an
 // issue in testing keeps the slot it already held (record.KeepsSlot). The conflict is read through
 // the workflow engine as the daemon reads it, two CONFLICTING reads of the head a minute apart

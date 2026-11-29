@@ -177,7 +177,7 @@ func (reviewAppInstalledNowhere) InstalledOwners(_ context.Context, role appauth
 // launches it on an empty gh bundle (runtime.ErrNoGitHubOwner), and its launch's addressing says
 // so, from the owners the boot's proof of the review App's key read (proveAppKeys,
 // plan.appOwners: under tmux the App's own, under Kubernetes the controller pod's), so it never
-// acts as nobody without a word (dispatch://INFRA-4401 A3, check a-go, item 12). Controls: with
+// acts as nobody without a word. Controls: with
 // the sentence taken out of the controller's addressing (controllerSpawnSpec's addressing without
 // RepositoriesSentence), or with its owners replaced by a non-empty list (RepositoriesSentence
 // given acme), the launch is not told.

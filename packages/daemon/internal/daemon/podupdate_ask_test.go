@@ -203,8 +203,8 @@ func (w *wakeCountingTrees) taken() int {
 	return w.takes
 }
 
-// The ask wakes nothing and publishes nothing to a role whose pod an idle release took
-// (dispatch://INFRA-2981 R1, dispatch://INFRA-4109 R1). The machine refuses the ask of a claim the
+// The ask wakes nothing and publishes nothing to a role whose pod an idle release took.
+// The machine refuses the ask of a claim the
 // daemon suspended (supervise's Claim.PassedOverByRound), a released claim included, so it ends
 // the row at UpdateAskSuspended before any publish, and the row finishes with one Info line of its
 // own. No publish reaches the listener, which raises a role wake for every publish to a role with

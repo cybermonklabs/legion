@@ -13,7 +13,7 @@ import (
 // so no directory named for one owner hands out a token minted on another owner's
 // installation — which is what a `gh` command spelling that name would be refused for. A
 // directory is an owner and never a repository: a lease reaches every repository its
-// installation holds, so there is nothing narrower for a name to stand for (INFRA-2543).
+// installation holds, so there is nothing narrower for a name to stand for.
 //
 // The one name that means another owner's installation is an owner a resolving rename moved a
 // repository away from while the App is installed on no account of that name: it means the

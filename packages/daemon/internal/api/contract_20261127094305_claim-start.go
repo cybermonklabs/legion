@@ -1,6 +1,6 @@
 package api
 
-// 20261127094305 claim-start: dispatch://INFRA-5649 -- the operator's and the controller's claim routes answer what the
+// 20261127094305 claim-start: the operator's and the controller's claim routes answer what the
 // start they ask for did. First, a fresh session (`POST
 // /legion/v1/claims/fresh-session`, and `POST /legion/v1/operator/claims/{token}/retry` with
 // `freshSession`) or a plain retry of a failed or retired phase worker whose phase's start the
@@ -39,8 +39,8 @@ package api
 //
 // claimStartContract is the daemon contract at which the operator's and the controller's claim
 // routes name a start that waits for its issue's admission slot, answer a start refused after a
-// fresh session's forget with 200, and answer a retry or a resume once its start is under way
-// (dispatch://INFRA-5649). It added one key path, the agent actions' `phaseNotRestarted`, which a
+// fresh session's forget with 200, and answer a retry or a resume once its start is under way.
+// It added one key path, the agent actions' `phaseNotRestarted`, which a
 // caller below it is served without (shapeAnswer). It changed what two answers mean, and a caller
 // below it is served each as before (answersAsBefore): no `phaseNotRestarted` for a start that
 // waits for a slot (waitNamed), and the refusal itself, as the error it was, for a start refused

@@ -2,13 +2,13 @@ package supervise
 
 // The stale-plugin refresh gate's bound: no more than K = wakeRate plugin-refresh wakes wait in
 // the daemon's wake pacing at once, across every road that puts such a wake into the pacing
-// (RefreshGate, WakePluginRefresh, dispatch://INFRA-4110). A machine admitted to the lane keeps
+// (RefreshGate, WakePluginRefresh). A machine admitted to the lane keeps
 // its credit for as long as a launch of the lane is owed on it — through a retry after a failed
 // write, an unanswered session hold or a refused lifecycle check, through a project pause's gate,
 // and through a wait at its issue pod's start gate — and gives it back as soon as that launch
 // ends or is dropped.
 //
-// The four paths of dispatch://INFRA-4110/spec, Problem, are named here by their number. Path 1
+// The four paths, Problem, are named here by their number. Path 1
 // is a launch whose StateLaunching write the store did not take (writeTry), then its retry on
 // TimerRelaunch. Path 2 is a start whose session hold the store did not answer
 // (errHoldUnanswered), then its retry. Path 3 is the retry a refused lifecycle check arms
@@ -428,7 +428,7 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		// Sweep after the opening failure (where main at 8868205a18f3 returns u's credit).
 		r.sweep()
 
-		// Path 3 (row A5 of dispatch://INFRA-4110/artifact/plan-md): when the first retry's timer
+		// Path 3 (row A5): when the first retry's timer
 		// fires, u's store cannot answer CheckLaunch, so launchAfter refuses it and
 		// relaunchRefused arms a second retry.
 		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
@@ -545,7 +545,7 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 
 // A wake parked without a credit can hide behind a credit whose turn is running, so a sweep's
 // correction under-counts the lane and the admissions right after the turn ends lift the waiting
-// plugin-refresh wakes above K = wakeRate (dispatch://INFRA-4110/spec, Problem). Three claims
+// plugin-refresh wakes above K = wakeRate (Problem). Three claims
 // R1..R3 take path 1 and re-enter the pacing behind a fourth admitted claim T; while T's turn is
 // held inside Resume, the views show only R1..R3 (3 wakes) and no wake of T, and gate.Correct(3)
 // runs. When T's turn ends, admitting until nil and posting to stale idle claims must never leave
@@ -635,7 +635,7 @@ func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
 
 // A retry of a processless claim (paths 1, 2, 3, and path 2 after a pod grant) enters the pacing
 // at its probe-interval timer, and a let-out of path 4 enters the pacing at ResumePause, even
-// while the refresh gate is full (dispatch://INFRA-4110/spec#b-r2). Neither waits for a free
+// while the refresh gate is full. Neither waits for a free
 // credit or a later sweep.
 //
 // This test passes on main at 8868205a18f3 as well as after the change, and fails for the
@@ -885,7 +885,7 @@ func (s *pauseOnLaunchWriteStore) PutClaim(ctx context.Context, c Claim) error {
 }
 
 // Every road by which a WakePluginRefresh wake enters the daemon's wake pacing (rows A1 to A14
-// of dispatch://INFRA-4110/artifact/plan-md, the inventory for dispatch://INFRA-4110/spec#b-r1)
+// the inventory for)
 // holds a live credit in the refresh gate while that wake waits. Each row drives its exact road
 // on one stale claim, verifies the setup at every step, and reads everyWaitingRefreshHoldsACredit
 // once the road's wake parks in the pacing. A06 also reads the machine's own credit
@@ -1375,8 +1375,8 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 	})
 }
 
-// Every path that ends or drops an owed launch of the stale-plugin lane (rows G1 to G9 of
-// dispatch://INFRA-4110/artifact/plan-md) gives its held refresh credit back at the end of that
+// Every path that ends or drops an owed launch of the stale-plugin lane (rows G1 to G9)
+// gives its held refresh credit back at the end of that
 // decision, leaving freeCredits(gate) == wakeRate with zero creditTakenBackMessage records, so
 // no path leans on the correction's backstop.
 //

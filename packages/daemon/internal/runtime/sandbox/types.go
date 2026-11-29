@@ -476,7 +476,7 @@ type Options struct {
 	// RoundPodEnds is the daemon's reading of the update round over a pod a launch would keep
 	// (runtime.RoundPodEnds): whether the round open over podUID, the live pod of token's issue
 	// that the launch replaces for no other reason, has ended by the daemon's rule for a round with
-	// no process in its pod (dispatch://INFRA-4109 R7). relaunch asks it under the pod's launch
+	// no process in its pod. relaunch asks it under the pod's launch
 	// turn, only of a live pod a round covers (roundCovers) and only where the launch would keep
 	// that pod. A yes is the round's own replacement of the pod, made by the launch: the Sandbox is
 	// suspended under the round's mark (displacing, roundReplacement), and the role starts
@@ -549,7 +549,7 @@ type DispatchCredential struct {
 
 // DispatchTokens is what the runtime counts of the Dispatch tokens its launches hand out
 // (Runtime.DispatchTokens): the two counts a deployment under dispatch_token_broker reads before
-// it removes dispatch_token_transition_file (dispatch://INFRA-4425 R4).
+// it removes dispatch_token_transition_file.
 //
 // TransitionLaunches is how many launches since this runtime was built sent a start that carried
 // the transition token (DispatchCredential.Transition), and LastTransitionLaunch when the latest

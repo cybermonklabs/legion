@@ -25,7 +25,7 @@ import (
 // enough for the record to move: a later version can close the gate the news says opened, a later
 // approval or a changes request can leave an item naming a version that is no longer the person's
 // word, and another delivery's confirmation can tell it first. A task composed from the record
-// then and sent as it was would be the copy dispatch://INFRA-3136 forbids, so the text is rendered
+// then and sent as it was would be the copy a change forbids, so the text is rendered
 // here again, from the record as one read transaction finds it, by the one render
 // (workflow.RenderNews):
 //

@@ -170,8 +170,8 @@ func (issuePod) claimToken(project, issue string, role claim.Role) (claim.Token,
 
 // prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves
 // the workspace's place on the issue's disk (WorkspaceDir). It runs at every launch and
-// expects nothing of that disk. The pod's own disk is created with the pod and deleted with it
-// (INFRA-80). A kept volume (keptVolume) outlives the pod, so a new pod of the issue finds on it
+// expects nothing of that disk. The pod's own disk is created with the pod and deleted with it.
+// A kept volume (keptVolume) outlives the pod, so a new pod of the issue finds on it
 // what the pods before it left. Only a new or replacement pod provisions its workspace
 // (provision, which relaunch runs only when it replaces the pod), and a role launched into the
 // live pod finds the workspace the roles before it left. docs/kubernetes.md, "The disk dies with
@@ -217,7 +217,7 @@ func (issuePod) labels(project string, l launch) map[string]string {
 // disk is one of two shapes, and keptVolume decides which (launch.keepsVolume).
 //
 // A launch that keeps no volume has no claim template: the issue's Sandbox owns no volume, so
-// nothing of the issue's disk outlives a pod (INFRA-80). The disk itself is the pod's own, a
+// nothing of the issue's disk outlives a pod. The disk itself is the pod's own, a
 // generic ephemeral volume: the kubelet creates its claim when the pod starts and deletes it when
 // the pod goes, so a suspended, relaunched or swept issue leaves no volume behind and every pod
 // starts on a workspace its init containers provision afresh. Its claim template carries no

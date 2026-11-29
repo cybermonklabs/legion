@@ -30,7 +30,7 @@ import (
 // on: the issue event logs of internal/intake's testdata/dispatch-resolved and the HTTP bodies of
 // internal/dispatch's testdata/resolved, each directory's README saying which file is a capture of
 // an older Dispatch and which is a capture of a Dispatch stack that serves the shape
-// dispatch://INFRA-5793/spec#b-j-inherit and #b-j-events give. Their issues are of the project
+// a spec and #b-j-events give. Their issues are of the project
 // ACME, so these tests record under it.
 
 // shapeProject is the Dispatch project the fixtures' issues are of.

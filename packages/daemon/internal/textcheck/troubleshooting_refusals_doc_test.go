@@ -3,7 +3,7 @@ package textcheck
 // cmd/legion/troubleshooting_refusals_test.go reads no text outside its own package and has
 // no row: troubleshooting_refusals_extract.txt, the copy of the troubleshooting page's refusal
 // table it reads its rows from, stands in its own directory, and this row is what holds that
-// copy to the page, in the text-check job (dispatch://INFRA-1413).
+// copy to the page, in the text-check job.
 //ci:reads docs/site/src/content/docs/legion/troubleshooting.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable
 //ci:reads packages/daemon/cmd/legion/troubleshooting_refusals_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../../cmd/legion/troubleshooting_refusals_extract.txt for TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable, the committed copy it holds the page's refusal table to (quotedBody)
 
@@ -24,7 +24,7 @@ import (
 // documentation-only edit would then start the whole daemon Go lane. The product half reads
 // cmd/legion/troubleshooting_refusals_extract.txt, a copy of the heading and its table committed
 // beside it; this half holds that copy to the page. Neither half alone is the guarantee: together
-// they are the one the single test used to give. (INFRA-1413.)
+// they are the one the single test used to give.
 //
 // What it proves: the page has the copy's heading as a line of its own, and the section under it,
 // to the next `## ` heading, holds the copy's table as one passage of whole lines and no table

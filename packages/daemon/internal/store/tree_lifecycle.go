@@ -170,7 +170,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // own Sandbox is the orphan sweep's once that linger ends, IssueSandboxHome).
 //
 // Nor does a fresh reservation start while a retro Legion runs after the close of an issue of the
-// tree is open (run_retros: opened, not ended; INFRA-5602's P8). The linger's end applies at its
+// tree is open (run_retros: opened, not ended). The linger's end applies at its
 // deadline with such a retro open and closes every other claim of the tree, whose tree_close
 // retires its claim through the outbox's ordinary fences, but the retro keeps its agent and its
 // pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that agent
@@ -295,7 +295,7 @@ type TreeReleaser interface {
 // after a failed release runs it again: releasing what is already gone succeeds.
 //
 // The release deletes every pod of the tree, so the transaction that confirms it also ends the
-// pause's hold of each of them (endTreePausePodHoldsTx, decision 13 of dispatch://INFRA-3759): a
+// pause's hold of each of them (endTreePausePodHoldsTx): a
 // hold of a deleted pod would hold nothing, and a project release would name a pod that is gone.
 // The confirmation goes first, since it takes treelifecycle.Serialize, which every writer of a
 // pod hold takes before the issue's lock (LockIssueForPause).

@@ -170,7 +170,7 @@ func legionIn(t *testing.T, dir string, env map[string]string, stdin string, arg
 // wrapper first on PATH, so the git gh runs asks `legion gh auth git-credential`, which answers by
 // the path's owner as `legion git-credential` does; with useHttpPath on for github.com, and gh's
 // update check and prompts off. A read naming only an owner the bundle holds no directory for
-// runs with GH_CONFIG_DIR's directory (R4 of dispatch://INFRA-3399); a write naming one is
+// runs with GH_CONFIG_DIR's directory; a write naming one is
 // refused, exit 2, naming the owner, and so are one it cannot read, a gh alias, and any command
 // when PATH's first gh is the real gh; the real gh never runs. In a clone of an owner's
 // repository, a command naming none runs as that repository's. Each of the three variables it needs is
@@ -238,7 +238,7 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 	}
 
 	// A read naming only an owner the bundle holds no directory for runs with GH_CONFIG_DIR's
-	// directory, as a command naming no owner does (R4 of dispatch://INFRA-3399). It runs under
+	// directory, as a command naming no owner does. It runs under
 	// the stand-in the tests count as the shared check the read rule was proven against
 	// (testProvenCheckEnv), which the guard runs alone for a call that writes nothing; the whole
 	// guard would first read the repository's visibility, which `legion gh` refuses for an owner
@@ -1147,7 +1147,7 @@ func TestGhVisibilityReadLetsThroughOnlyTheExactReads(t *testing.T) {
 // alone, so its directory comes from the repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names,
 // which ghVisibilityRead has matched to the read's exact argv.
 //
-// A bundle holds one directory per owner and none per repository since INFRA-2543, so what tells
+// A bundle holds one directory per owner and none per repository, so what tells
 // the two halves apart is a configured rename rather than a repository directory: with the pair
 // sjawhar/legion -> cybermonklabs/legion and the App installed on both owners, both reads of
 // sjawhar/legion take cybermonklabs', the owner whose installation holds the repository GitHub

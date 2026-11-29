@@ -75,13 +75,13 @@ func recordedHead(t *testing.T, pool *pgxpool.Pool) string {
 }
 
 // A backward move made while the daemon's record holds this head as conflicting with its base
-// costs review_round_cap nothing, for none of the ways it is made (dispatch://INFRA-1442). The
+// costs review_round_cap nothing, for none of the ways it is made. The
 // cap bounds a loop of rejected work; a head that stopped merging into its base is the daemon's
 // own news, answered by one forward merge, and a tree reached the cap on three rounds of which
-// two were conflicts and none was a rejection (dispatch://INFRA-1265).
+// two were conflicts and none was a rejection.
 //
 // The conflict is a confirmed one, two CONFLICTING reads of the head a minute apart
-// (marksConflicting), and it moves no issue (dispatch://INFRA-4374 R1): every move at the
+// (marksConflicting), and it moves no issue: every move at the
 // conflicting head is a role's. Three are made here, one for each way this release makes one: a
 // worker's own backward move (TriggerBackward, request_backward_move), here the architect's from
 // accepting, a tester's fail at that same head, and the review App's request for changes at it.

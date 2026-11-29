@@ -16,8 +16,8 @@ import (
 
 // A person's changes request on a tree nobody in it hears is kept for the root's next start or
 // catch-up and relayed to the controller (record.RelayParkedDecision), and the two must get one
-// answer to whether the request is still the person's word (dispatch://INFRA-3136/spec R2: one
-// rule, asked by every sender). The request is on version 1 of the spec, at Dispatch's mark 12.
+// answer to whether the request is still the person's word
+// (asked by every sender). The request is on version 1 of the spec, at Dispatch's mark 12.
 // The gate then learns, by a registration, that the person approved version 2 at Dispatch's mark
 // 10: an approval of a later version than the one the request reviewed, which the one rule reads
 // as the person's word in the request's place (classify.ReviewSuperseded: approved > version),

@@ -2,8 +2,7 @@ package workflow
 
 // What an issue's architect is told when the volume its pod's roles share fills under them, and
 // what holds that telling back: the bounds of volumeNearFull, each driven through the store the
-// daemon counts them in, because a daemon that restarts mid-episode must not start the count over
-// (INFRA-2009).
+// daemon counts them in, because a daemon that restarts mid-episode must not start the count over.
 
 import (
 	"bytes"

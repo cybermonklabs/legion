@@ -20,7 +20,7 @@ import (
 // A new version of an approved spec closes the tree's design gate under the workers already
 // running on it, and its approval opens it again. The close sends one message naming the version
 // to every worker holding a phase in the tree and to the root architect, so nobody goes on
-// building to a design the person is being asked about again (dispatch://INFRA-714/spec R5). The
+// building to a design the person is being asked about again. The
 // opening reaches each of them once as well: here each took version 3 and is owed version 4, so
 // each is told the opening by the task that carries that news, which leads with it. None is sent
 // the opened message beside that task: each told row records the opening as owed, and the approval
@@ -255,8 +255,8 @@ func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 // gates, not of the one row the event names. The merger merges on it, and the merger's own start
 // is held while any required step is closed (the outbox's designGateClosed over
 // classify.StandingGate), so an "opened" message sent while another document is still under
-// review would merge a head whose design nobody has approved (dispatch://INFRA-714/spec R5,
-// under the steps INFRA-1272 gates). The opening is told at the spec's own approval and at no
+// review would merge a head whose design nobody has approved
+// (under the steps gates). The opening is told at the spec's own approval and at no
 // earlier event: the merger and the architect each took the versions before the two new ones, so
 // each is owed their news, and each is told the opening by the task that carries it, its told row
 // recording the opening as owed once the spec's approval opens the gate, and not before.
@@ -299,7 +299,7 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 // (classify.StandingGate, the outbox's designGateClosed). A step the deployment gates that
 // nothing has registered names no document, so the hold passes it over; a message decided over a
 // predicate that let such a step hold the work would say nothing at all while the hold moved,
-// which is what a step list that grew left behind (dispatch://INFRA-714/spec R5).
+// which is what a step list that grew left behind.
 func TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

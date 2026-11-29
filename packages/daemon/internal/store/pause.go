@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The records of a project's pause (dispatch://INFRA-3759, decision 2 of its plan): each pause
+// The records of a project's pause: each pause
 // (project_pauses), each role a pause asks to stop (project_pause_stops) and each pod a pause
 // keeps (project_pause_pod_holds), as migrations/20261115194357_project_pause.up.sql defines
 // them. A pause's project is the project's Dispatch key ("LEGION"), the spelling the outbox reads
@@ -129,7 +129,7 @@ type PauseRequest struct {
 	Notice func(pause Pause) (PauseRow, error)
 }
 
-// Pause is the pause's one transaction (decision 3 of dispatch://INFRA-3759). It takes the
+// Pause is the pause's one transaction. It takes the
 // daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
 // *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
@@ -217,7 +217,7 @@ func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseSt
 // builder the pause's own transaction takes, PauseRequest.StopRow) per claim, as the pause's
 // transaction writes them. It is the daemon's catch-up once a pause has committed: the claims
 // its machines hold live that the transaction did not name, such as a launch that passed the gate
-// before the flag was set (decision 3 of dispatch://INFRA-3759). It answers the claims it asked
+// before the flag was set. It answers the claims it asked
 // to stop; see askPauseStopsTx for the claims it passes over.
 func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseStopClaim, at time.Time,
 	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
@@ -238,8 +238,8 @@ func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseSt
 
 // AskLivePauseStops is AskPauseStops over every live claim of the pause's project as the claims
 // table holds it in the same transaction (liveClaimsOf: not suspended, failed or retired, the
-// controller's excepted): the boot's pass while the project is paused (decision 18 and R5 of
-// dispatch://INFRA-3759), run once the supervisor has restored every claim, so a role a restart
+// controller's excepted): the boot's pass while the project is paused
+// run once the supervisor has restored every claim, so a role a restart
 // finds live is stopped for the pause whatever the daemon that stopped knew of it.
 func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time,
 	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
@@ -333,7 +333,7 @@ type Resumed struct {
 	Clocks int64
 }
 
-// Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
+// Resume is the resume's one transaction. It takes no
 // treelifecycle.Serialize (decision 13). It locks the project's open pause row for update, which
 // waits for every stop transaction that holds that row for share (LockPauseTx), and refuses with
 // a *NotPausedError when no pause is open. It marks each outbox row the pause holds with the pause
@@ -495,7 +495,7 @@ func LockOpenPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, boo
 
 // LockOpenPauseByTokenTx is the open pause of the project whose token is token
 // (readOpenPauseByToken) with its row locked for share, and whether one is open. A wake reads it
-// to mark a wake the pause holds (decision 15 of dispatch://INFRA-3759, PodRecords.PauseOfWake),
+// to mark a wake the pause holds (PodRecords.PauseOfWake),
 // and a cancel of an idle release reads it to record the roles it would resume as stopped by the
 // pause (decision 12, CancelIssueRelease). The resume's end of that pause then waits for the
 // caller to commit, and sets the stuck clock of a held wake it wrote (SetProjectResumeClocksTx).

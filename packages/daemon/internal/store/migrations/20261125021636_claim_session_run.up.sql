@@ -1,5 +1,5 @@
 -- 20261125021636_claim_session_run.up.sql — the run of a claim's session since it last finished a
--- turn (dispatch://INFRA-2045 R1).
+-- turn.
 --
 -- claims.session_run is supervise.Claim.SessionRun, as JSON: how many launches of the claim's
 -- recorded session ended in a way the machine charges since that session last finished a turn

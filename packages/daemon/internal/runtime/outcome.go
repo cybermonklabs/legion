@@ -56,7 +56,7 @@ const (
 	// read from the result's AgentInvoked and its error object (supervise's providerErrored), and a
 	// turn that ran no prompt of the daemon's, read from its producer's turn-outcome report, which
 	// is that turn's one record (supervise's unpromptedTurnEnded). Both are one kind of end, which
-	// the claim counts in one run of its own (dispatch://INFRA-4508).
+	// the claim counts in one run of its own.
 	OutcomeProviderError Outcome = "provider_error"
 	// OutcomeProcessDied is the claim's process found gone while it was live (supervise's died).
 	OutcomeProcessDied Outcome = "process_died"

@@ -340,7 +340,7 @@ func namedIgnore(current phase.Phase, trigger TriggerKind) string {
 }
 
 // awaitingChildrenIgnores is why each trigger leaves a parent in awaiting_children where it stands
-// (dispatch://INFRA-3320 R9 to R12): the parent goes back to the start it held only at the
+// the parent goes back to the start it held only at the
 // admission pass that finds no open child under it, so the table has no row out of the phase, and
 // a fact that would move a phase is recorded where it lands and starts nothing.
 var awaitingChildrenIgnores = map[TriggerKind]string{

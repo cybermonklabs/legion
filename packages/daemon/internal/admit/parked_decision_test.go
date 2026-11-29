@@ -657,7 +657,7 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 // keptVersions is the start task's sentence for the person's approval of version approved of
 // LEGION-ROOT's primary document, which has moved on to version latest
 // (workflow.KeptDecisionsTask): it names that approval, asks for a request of the latest version
-// and names R1's path beside it (dispatch://INFRA-3320, R2).
+// and names R1's path beside it.
 func keptVersions(approved, latest int) string {
 	return fmt.Sprintf("A person approved version %d of the primary document, and the primary document is now at version %d. "+
 		"Request approval of version %d, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. "+
@@ -666,7 +666,7 @@ func keptVersions(approved, latest int) string {
 }
 
 // The approval a re-admission keeps is the person's own (record.DesignGate.ApprovedByPerson), never
-// the version an ancestor's approval opened the step at (dispatch://INFRA-3320, R2 and R3). A step
+// the version an ancestor's approval opened the step at. A step
 // that stands open on a basis at version 4 holds the person's approval of version 2 apart, and the
 // new generation's start task names that approval, asks for a request of version 4 and names R1's
 // path beside it, ahead of the first act of the shape the record gives the root

@@ -43,7 +43,7 @@ const (
 	// failureSweepEvery is how often the sweep (failureSweep) reads each consumer's ack floor.
 	// It gives up an open failure at its second pass below the floor, so a message the consumer
 	// moved past is given up within two of these and one floor read (consumerLagBound), under the
-	// 5 minutes R1 of dispatch://INFRA-1575 allows; a pass costs one CONSUMER.INFO and one indexed
+	// 5 minutes R1 allows; a pass costs one CONSUMER.INFO and one indexed
 	// read per consumer.
 	failureSweepEvery = time.Minute
 	// stopGiveUpBound bounds the give-up a daemon stop makes of a message the stream would delete

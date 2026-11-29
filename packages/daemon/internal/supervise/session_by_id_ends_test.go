@@ -1,7 +1,7 @@
 package supervise
 
 // The ends of a claim that records a session and no file that are charged nothing, and the log
-// lines the production check of dispatch://INFRA-4108 reads (the plan's "Log lines the production
+// lines the production check reads (the plan's "Log lines the production
 // check reads"). At the deploy, a claim caught in the loop runs a fresh agent an earlier release
 // spawned, which registers as another session on that release's plugin contract: the refusal
 // stands, and its end is charged nothing (the roll edge, spec R1 and the architect's answer D2).

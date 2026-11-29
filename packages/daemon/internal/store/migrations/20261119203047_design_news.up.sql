@@ -1,7 +1,7 @@
 -- 20261119203047_design_news.up.sql — what each holder of a tree's work took of its approved
 -- design, the change sets between two approved versions, the questions of a document's review
 -- history that could not be read, the news a delivery carries, and the outbox kind that reconciles
--- them (dispatch://INFRA-175).
+-- them.
 --
 -- Until this migration nothing recorded what anyone was told of an approved version. The opening
 -- message was composed when the gate flipped and delivered later to whoever held the role then,
@@ -445,7 +445,7 @@ where coalesce(case when i.phase = 'held' then i.held_from end, i.phase) not in 
 --
 -- A root holding an approved version takes one too while an issue of its tree is in the workflow,
 -- though none has started work yet: its gate opened, since a deployment that gates spec alone,
--- which every deployment this release upgrades does (dispatch://INFRA-175), holds an approval only
+-- which every deployment this release upgrades does, holds an approval only
 -- of a document that opened the gate. Its architect took those versions at that opening
 -- (workflow's putGateTold), and with no row record.OwedNews would owe it each of them as a version
 -- it does not know, which the sweep (the daemon's queueOwedDesignNews) would send as news.

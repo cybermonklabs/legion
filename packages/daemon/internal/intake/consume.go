@@ -143,7 +143,7 @@ type ConsumerSpec struct {
 	// run.
 	//
 	// This comment is where the delivery mechanism is written whole, in the four parts
-	// measured for dispatch://INFRA-1113. Every other site in this package that states the
+	// measured. Every other site in this package that states the
 	// mechanism points here and states none of its own: each keeps its own window, its own
 	// measurement and its own point, and nothing more. Two sites are the exception, because
 	// they are where the mechanism was measured: the file comment of ackprogress_test.go and
@@ -810,7 +810,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 
 // issueNames counts, for one durable consumer, the issue events it read named in the old form and
 // the ones whose name carries a key in neither form (subjectforms.IssueEventKey), while both forms
-// are read (dispatch://INFRA-3862). A name in neither form is a fault: each is given up as a
+// are read. A name in neither form is a fault: each is given up as a
 // message that does not decode, its give-up line at ERROR carrying the running count. An old-form
 // name is not: Dispatch publishes every issue event in the old
 // form until its producers move, and every daemon hears every project's, so the first is logged at
@@ -841,8 +841,7 @@ func (n *issueNames) legacyRead(now time.Time) (uint64, bool) {
 // remembers having logged (RecentKeys): the consumer's for the decoder's refusals, by event id,
 // and for a settlement of a pull request the daemon does not record, by identity, and the
 // workflow engine's for the settlements it does not apply. One settlement delivered many times
-// writes one line, and a settlement forgotten past this bound, or after a restart, one more
-// (dispatch://INFRA-4135 R6).
+// writes one line, and a settlement forgotten past this bound, or after a restart, one more.
 const DroppedSettlementsKept = 4096
 
 // NoRecordedPullRequestLine is the line that names a checks settlement dropped because no pull
@@ -1023,7 +1022,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		logMessage(spec.Logger, slog.LevelWarn, "unreadable field taken as absent", message, "event_id", decoded.EventID, "field", field)
 	}
 	// A checks settlement the decoder refused decodes to no fact and is acknowledged below as every
-	// such message is, so this line is all that is left of it (dispatch://INFRA-4135 R6): the
+	// such message is, so this line is all that is left of it: the
 	// field refused, and the head, generation and snapshot its payload gives, by which the
 	// listener's line that published the settlement is found. It is written once for each event
 	// id, so the same settlement delivered again writes no second line.
@@ -1207,7 +1206,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		// Each checks settlement of a pull request the daemon does not record is named once at
 		// INFO (NoRecordedPullRequestLine), whatever the reason the record is missing — a pull
 		// request no Legion issue runs, or one whose opened event never reached the daemon — so a
-		// reader can tell such a drop from a lost settlement (dispatch://INFRA-4135 R6). The
+		// reader can tell such a drop from a lost settlement. The
 		// DEBUG line above is written for each review and checks settlement of such a pull request.
 		if checks, ok := decoded.Fact.(PullRequestChecks); ok {
 			if identity := checks.Identity(); dropped.unrecorded.Add(identity) {

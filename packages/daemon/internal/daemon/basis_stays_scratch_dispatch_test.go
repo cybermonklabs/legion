@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The proofs of dispatch://INFRA-3320's checks k3 and k11 on the person-handover rig
+// The proofs of the checks k3 and k11 on the person-handover rig
 // (person_handover_scratch_dispatch_test.go), beside k1 and k2 (basis_gate_scratch_dispatch_test.go):
 // a step that an ancestor's approval opened stays on the root's own document whatever is done to
 // the ancestor's (k3, R3), and a step registered on an ancestor's open approval request waits on
@@ -493,7 +493,7 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 	return run
 }
 
-// k3 (dispatch://INFRA-3320, R3 and R2). A step that rests on an ancestor's approval behaves as an
+// A step that rests on an ancestor's approval behaves as an
 // approved step of the root's own document, and nothing done to the ancestor's document moves it.
 // Each run opens R's step on P's approval as k1 does, reads R's step in the state and in the
 // daemon's row, R's phase, R's whole catch-up, the catch-ups and the other notices queued for R's
@@ -830,7 +830,7 @@ func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.
 }
 
 // versionNewsPluginContract is the contract the approved-version-news driver's claims register
-// with, this daemon's own. Since dispatch://INFRA-1569 the registry gives it
+// with, this daemon's own. The registry gives it
 // (api.DaemonAPIVersion()), where an older base declares it as a constant, so it is a seam of
 // that driver too (recordTaskAt says why it lives here).
 func versionNewsPluginContract() int { return api.DaemonAPIVersion() }
@@ -969,7 +969,7 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 			r.setStatus(run.member.Key, "todo")
 			// The member is an open Dispatch child of the root, whose own phases have started, so
 			// the admission pass moves the root to awaiting_children, where it holds no slot, for
-			// as long as the member is open (dispatch://INFRA-3320 R9, R11).
+			// as long as the member is open.
 			settled(t, r.d, "start the first phase of "+run.member.Key+", a member of "+run.root.Key+"'s tree, and move "+run.root.Key+" to awaiting_children", func(s api.State) bool {
 				return s.Issues[run.member.Key].Phase == phase.Planning && s.Issues[run.member.Key].Tree == run.root.Key &&
 					s.Issues[run.root.Key].Phase == phase.AwaitingChildren
@@ -1035,7 +1035,7 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, told boo
 		t.Fatalf("the spec row of %s = %+v, want it closed, pending on %s", run.root.Key, gate, ask)
 	}
 	// A root in awaiting_children holds no slot while it waits on its open children
-	// (dispatch://INFRA-3320 R11); every other phase here keeps the slot it was started with.
+	// every other phase here keeps the slot it was started with.
 	issue := state.Issues[run.root.Key]
 	slotted := issue.Slot != nil && slices.Contains(state.Admission.Active, run.root.Key)
 	if issue.Phase != standing || slotted != (standing != phase.AwaitingChildren) {
@@ -1185,7 +1185,7 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, reason string, told b
 		run.parent.Key, run.root.Key, told)
 }
 
-// k11 (dispatch://INFRA-3320, R1, R2, R3 and R4). A root can wait on its ancestor's new version as
+// A root can wait on its ancestor's new version as
 // the daemon's own state, and the person's approval of that version alone opens its step. Each run
 // starts from P approved at v3, v4 of P's primary document adding the requirement block p4, the
 // person's approval request of v4 open, and R, a root that ran, under P with its one check serving

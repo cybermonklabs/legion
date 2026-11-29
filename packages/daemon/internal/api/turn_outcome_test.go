@@ -25,7 +25,7 @@ func (h *harness) turnOutcome(req claim.TurnOutcomeRequest) (*httptest.ResponseR
 // A session that holds its registration's secret reports each turn it ends on the claim's own
 // route, and the answer says what the daemon derived: the run of refused turns the reports now
 // end with, counted up to the launch failure limit. A run of refusals fails no claim, however long
-// it is (dispatch://INFRA-4508), so the answer's `failed` is false at the limit and past it, and
+// it is, so the answer's `failed` is false at the limit and past it, and
 // the claim keeps the provider's words for the newest refusal.
 func TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim(t *testing.T) {
 	h := newHarness(t)

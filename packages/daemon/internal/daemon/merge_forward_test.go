@@ -57,7 +57,7 @@ func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase,
 	return runner, sup, pool, logs
 }
 
-// The merge forward is a message, not a phase start (dispatch://INFRA-4374 R1), so nothing else
+// The merge forward is a message, not a phase start, so nothing else
 // brings the implementer to the merge: its row wakes a released implementer, waits while no
 // session holds the role, and publishes once one does, on the role's own topic under the row's
 // key. A message about an ask the record no longer holds at that head (a newer ask replaced it,

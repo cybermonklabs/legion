@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The driver of part two of dispatch://INFRA-175's c-live: real Oh My Pi sessions, on the role
+// The driver of part two of the c-live: real Oh My Pi sessions, on the role
 // prompts this checkout composes and on the base commit's, answering a new version of a design.
 // Part one (approved_version_news_live_test.go) proves what the daemon sends; this part proves what
 // the prompts make an agent do with a new version: an architect that writes a new version of a
@@ -102,11 +102,11 @@
 // The base arms of a4 and answers are retired: each passed 10 of its 10 runs at the merge base,
 // main 578c6abb, and its head arm 3 of 3, so no control can separate the arms there. Each has a
 // reason of its own.
-//   - a4 (at 26392323; dispatch://INFRA-175/artifact/a4-base10-2639232-txt and a4-head3-2639232-txt):
+//   - a4 (a4-head3-2639232-txt):
 //     main's #4203 gives every started child its own architect, and a4 drives R4 through it; the
 //     base commit's own prompts tell that architect to tell its workers of a version once its
 //     parent approves it, which is R4.
-//   - answers (at e5081eb2; dispatch://INFRA-175/artifact/answers-base10-e5081eb-txt and
+//   - answers (at e5081eb2 and
 //     answers-head3-e5081eb-txt): the rule it tests, that a holder whose work a new version makes
 //     stale moves back with a reason naming the version and the change and one whose work it leaves
 //     current writes a comment naming the version and why, is written in the daemon's own news task

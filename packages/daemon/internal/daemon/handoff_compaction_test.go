@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rows of this file are dispatch://INFRA-5798's: a compaction Legion asks for is a `handoff`
+// The rows of this file are a change's: a compaction Legion asks for is a `handoff`
 // request to Oh My Pi, never a `compact` one, through `legion claims compact` (the operator's
 // route, which that command posts) and through the controller's `compact`. Each row boots the
 // whole daemon and puts a peer of its own on the worker stream in place of the claim's shim and
@@ -354,7 +354,7 @@ const handoffQuiet = time.Second
 
 // Each door shortens the claim's session with a handoff carrying the compaction's instructions
 // and writes no `compact`: the claim keeps its session, the answer says it was shortened, and the
-// task it owes goes to it once, after the handoff (dispatch://INFRA-5798 R1).
+// task it owes goes to it once, after the handoff.
 func TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce(t *testing.T) {
 	t.Parallel()
 	for _, door := range handoffDoors() {
@@ -420,7 +420,7 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 }
 
 // The answer of a compaction says whether the session was shortened and, when it was not, why
-// (dispatch://INFRA-5798 R2): Oh My Pi's own words for a handoff it refused, and the daemon's for
+// Oh My Pi's own words for a handoff it refused, and the daemon's for
 // a handoff it answered with success and no handoff (`data: null`), which committed nothing. A
 // success that carries the handoff's result object is a session shortened, with a saved path or
 // without one: the pinned Oh My Pi saves the document to a file only for a handoff it starts

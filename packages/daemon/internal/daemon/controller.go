@@ -47,7 +47,7 @@ const (
 // is one claim, on the controller role with no issue, which its machine supervises as any claim's:
 // a death relaunches the same session, within the launch failure budget, the launch after the
 // session's second end in a row with no finished turn between starts a fresh session (supervise's
-// SessionRun, dispatch://INFRA-2045 R1), and a daemon-driven relaunch of a session older than
+// SessionRun), and a daemon-driven relaunch of a session older than
 // `controller_session_max_age_hours` starts a fresh one too (supervise's replaceAgedSession, R3).
 // What the machine leaves to its caller is the keeper's: the claim is created when the store holds
 // none, launched while queued, resumed when suspended, and, when its budget ran out (failed) or its
@@ -184,9 +184,9 @@ func (k *controllerKeeper) keep() error {
 		return nil
 	}
 	err := m.Handle(ctx, request)
-	// A retry resumes the recorded session (R5 of dispatch://INFRA-4508): the run of refused turns
+	// A retry resumes the recorded session: the run of refused turns
 	// no longer starts a new one, and the machine starts one only after the session's launches keep
-	// ending (supervise's SessionRun, dispatch://INFRA-2045 R1) or when the session is older than
+	// ending (supervise's SessionRun) or when the session is older than
 	// its age (supervise's replaceAgedSession, R3: the keeper's retry is no operator's, so it is not
 	// exempt from that rule). The keeper asks for a new session in a retry in one case alone: the
 	// resume is refused because one of the recorded session's names is held for another

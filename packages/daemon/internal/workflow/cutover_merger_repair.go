@@ -15,7 +15,7 @@ import (
 )
 
 // cutoverMergerTold is the Dispatch message the cutover's repair posts on each issue whose merger
-// it owed a start (cutoverMergerRepair): the message dispatch://INFRA-3274/spec R2 asks for, which
+// it owed a start (cutoverMergerRepair): the message a spec R2 asks for, which
 // says in plain words that the cutover left the merger stopped and owed the merger its merging
 // task. It says the daemon queued that task, not that it gave it: the start takes the slot mark
 // the slot rule gives `merging` (StartOrOwe), which is none, since merging is past the issue's
@@ -30,11 +30,11 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 	"The merger starts when the design gate of its tree allows it."
 
 // cutoverMergerRepair is the boot's one-time repair of the mergers the `awaiting_merge` cutover
-// left stopped (intake.CutoverMergerRepair, dispatch://INFRA-3274/spec R2). A build with that
+// left stopped (intake.CutoverMergerRepair). A build with that
 // phase moved an issue there when its merger completed merging with a READY head, since the
 // daemon merged then, and no role worked the phase, so the idle release stopped the merger's pod
-// while the issue waited and armed no backstop for it, where a later build before
-// dispatch://INFRA-2746 R1 armed one at every release of a role that works its phase. Migration
+// while the issue waited and armed no backstop for it, where a later build before a later change
+// armed one at every release of a role that works its phase. Migration
 // 20261029120700 moved each such issue back to merging, where the merger now merges, and wrote
 // no task. Nothing else would start that merger again: the boot's resume by rule (booted) passes
 // over a released claim; admission's slot repair and the entry sweep (admit's owedEntryRoles)
@@ -68,7 +68,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 //   - the merger's phase row holds a READY head (HandoffCommit): the old build moved the issue
 //     to awaiting_merge on that completion.
 //   - no backstop of the merger is open (Pods.OpenPodBackstop): the old build armed none in
-//     awaiting_merge, since no role worked it there, and a build before dispatch://INFRA-2746 R1
+//     awaiting_merge, since no role worked it there, and a build before a later change
 //     armed one, which wakes the merger, at every release of a role that works its phase. A
 //     release made by such a build is all this check now tells apart: under R1 a release arms no
 //     backstop for a merger whose completion stands, which the READY head above is, so the

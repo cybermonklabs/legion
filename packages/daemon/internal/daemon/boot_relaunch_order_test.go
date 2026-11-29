@@ -142,7 +142,7 @@ func (r *bootRig) wantNextTurn(k int) {
 // has waited longest is let out first, and each after it in the order its work was owed, whatever
 // order the store hands the claims back in. Reserved in whatever order the boot's relaunches
 // happened to reach the gate, a claim that had waited most of an hour went back to a random place
-// in a queue of hundreds at each restart, twice on 2026-11-23 (dispatch://INFRA-5482).
+// in a queue of hundreds at each restart, twice on 2026-11-23.
 func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.T) {
 	t.Parallel()
 	const n = 6
@@ -163,7 +163,7 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 
 // A restart relaunches the deaths the previous daemon recorded ahead of the launches it left
 // unfinished, whatever their claims' work was owed: the relaunch of a role whose own process died
-// waits in the pacing's first queue (supervise.WakeQueue, dispatch://INFRA-5682 R2), and the
+// waits in the pacing's first queue (supervise.WakeQueue), and the
 // boot's pass places the first queue before the second, so the death takes the first turn the
 // pass hands out and the unfinished launches follow in the order their work was owed. Before R2
 // the boot placed both in one owed order, and a death owed after an unfinished launch waited

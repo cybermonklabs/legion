@@ -132,7 +132,7 @@ func registerEntry(entry contractEntry) {
 // build's own contract, SupportedContracts and every table an entry adds to, each table its
 // frozen rows and then the entries' rows in number order.
 //
-// The invariant this replaces a test's assertion with (R4 of dispatch://INFRA-1569): a new
+// The invariant this replaces a test's assertion with: a new
 // entry's number is L plus its rank in the build's order, so no source line holds it and no test
 // can pin it. A test may compare one entry's number with another's, or bound it by
 // DaemonAPIVersion(). No test requires an entry, or the number of entries, to be the newest.

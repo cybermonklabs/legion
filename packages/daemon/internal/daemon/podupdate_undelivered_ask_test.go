@@ -1,7 +1,7 @@
 package daemon
 
-// An update round's ask counts once it reached a session (dispatch://INFRA-4109 R4,
-// dispatch://INFRA-4131 R4, verification's c-undelivered-ask-asked-again). The sweep enqueues the
+// An update round's ask counts once it reached a session
+// (verification's c-undelivered-ask-asked-again). The sweep enqueues the
 // ask and marks nothing; the outbox's row publishes it under the claim's own lock and marks the
 // claim asked only when the publish reached a session (updateAsk, supervise's
 // Machine.PublishUpdateAsk). So an ask that finds no live holder on the role's topic
@@ -137,7 +137,7 @@ func (r *podUpdateRig) askedOf(role claim.Role) int {
 // every sweep of the round. The implementer is asked twice, and no more once its second ask was
 // delivered.
 //
-// The negative control is the rule of main before this change, BET-1291's planner and BET-690's
+// The negative control is the rule of main before this change, the planner and the
 // reviewer on 2026-11-17: the sweep marked the claim asked when it enqueued the ask, the row that
 // found no holder finished, and no sweep asked again, so the round waited for its bound.
 func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound(t *testing.T) {

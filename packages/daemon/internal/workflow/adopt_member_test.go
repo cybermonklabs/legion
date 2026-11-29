@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A closed tree's member that a release adopts (AdoptMember, C4 of dispatch://INFRA-3107) has its
+// A closed tree's member that a release adopts (AdoptMember) has its
 // generation cleared, and its design gates with it, so what those gates show a person approved
 // past is judged before the clear (Engine.ClearGeneration), as on every route that clears one. A
 // changes request the gate's later approval answered is deleted with the gates still standing:

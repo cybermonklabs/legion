@@ -101,7 +101,7 @@ import (
 //
 // Two were measured against the deleter before this change rather than against a cover of its
 // own: the container's /tmp, and the launcher's working directory reached through
-// /proc/self/cwd, each in one trial of one (INFRA-2009, review 9, on 2026-11-12). The second is
+// /proc/self/cwd, each in one trial of one (on 2026-11-12). The second is
 // what the chdir in containDeletions ends, and the same swap with that chdir taken out deleted
 // the bait under the launcher's working directory in four trials of four, on the same day and
 // kernel (TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover).

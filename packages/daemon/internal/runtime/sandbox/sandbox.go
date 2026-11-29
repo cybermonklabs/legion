@@ -268,7 +268,7 @@ type Runtime struct {
 	// takes the release's record off again (forgetTaken). The API answers a write before the watch
 	// carries it to the store, so for a moment the store holds the Sandbox as it was; IssueSandbox
 	// reads this to answer such a Sandbox absent in that gap, so the release of a pod no claim owns
-	// does not release the same pod a second time (INFRA-3149). It names an object by uid, so a
+	// does not release the same pod a second time. It names an object by uid, so a
 	// Sandbox made again under the same name answers present. Every read and write under mu.
 	taken map[string]sandboxTaken
 	// occupiedCaches are the cache names RepositoryCache found held by another repository's cache and

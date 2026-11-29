@@ -191,7 +191,7 @@ func noticeReasons(t *testing.T, pool *store.Pool, kind string) []string {
 // GitHub sends no event when it computes a pull request's mergeability, so a head that starts
 // conflicting with its base - someone merged another pull request into it - is learned only from
 // the daemon's own read of /pulls/{number}. The read applies what it found, and the issue keeps
-// its phase whatever that is (dispatch://INFRA-4374 R1). The first read that finds the head
+// its phase whatever that is. The first read that finds the head
 // conflicting records itself, queues the read that confirms it a minute later
 // (record.ConflictConfirm) and acts on nothing (R2). A read that finds `mergeable` still null -
 // GitHub has not computed it yet - or true records only that. The read must apply the fact and

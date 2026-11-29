@@ -54,10 +54,10 @@ var pauseQueue = []pauseQueued{
 		payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-311", Role: claim.RoleImplementer, Generation: 1, Reason: "parked"}},
 	{name: "a pause's stop", issue: "LEGION-312",
 		payload: SuperviseRequest{Op: "pause_stop", Tree: "LEGION-312", Role: claim.RoleTester, Generation: 1, Pause: 1}},
-	{name: "another project's notice", issue: "INFRA-5",
-		payload: Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "INFRA-6 is done"}},
-	{name: "another project's start", issue: "INFRA-6",
-		payload: SuperviseRequest{Op: "start", Tree: "INFRA-6", Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}},
+	{name: "another project's notice", issue: "ALPHA-5",
+		payload: Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "ALPHA-6 is done"}},
+	{name: "another project's start", issue: "ALPHA-6",
+		payload: SuperviseRequest{Op: "start", Tree: "ALPHA-6", Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}},
 }
 
 // While LEGION is paused, no row of a kind its pause holds is listed by DueRows or claimed by
@@ -125,13 +125,13 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 		t.Fatalf("the pause asked to stop %+v, want nothing: the project has no claim", asked)
 	}
 
-	legionFree := idsWhere(func(q pauseQueued) bool { return !q.held && q.issue != "INFRA-5" && q.issue != "INFRA-6" })
+	legionFree := idsWhere(func(q pauseQueued) bool { return !q.held && q.issue != "ALPHA-5" && q.issue != "ALPHA-6" })
 	if got := due("LEGION"); !reflect.DeepEqual(got, legionFree) {
 		t.Fatalf("DueRows of LEGION while it is paused = %v, want the rows the pause does not hold %v", got, legionFree)
 	}
-	infra := idsWhere(func(q pauseQueued) bool { return q.issue == "INFRA-5" || q.issue == "INFRA-6" })
-	if got := due("INFRA"); !reflect.DeepEqual(got, infra) {
-		t.Fatalf("DueRows of INFRA while LEGION is paused = %v, want every row of it %v", got, infra)
+	infra := idsWhere(func(q pauseQueued) bool { return q.issue == "ALPHA-5" || q.issue == "ALPHA-6" })
+	if got := due("ALPHA"); !reflect.DeepEqual(got, infra) {
+		t.Fatalf("DueRows of ALPHA while LEGION is paused = %v, want every row of it %v", got, infra)
 	}
 
 	var heldRows []PauseHeldRow
@@ -163,10 +163,10 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 		t.Fatalf("PauseHeldRows lists %d rows, want the %d the pause holds", len(heldRows), len(want))
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		other, err := records.PauseHeldRows(ctx, tx, "INFRA", now)
+		other, err := records.PauseHeldRows(ctx, tx, "ALPHA", now)
 		must(t, err)
 		if len(other) != 0 {
-			t.Fatalf("PauseHeldRows of INFRA = %+v, want none: INFRA is not paused", other)
+			t.Fatalf("PauseHeldRows of ALPHA = %+v, want none: ALPHA is not paused", other)
 		}
 	})
 

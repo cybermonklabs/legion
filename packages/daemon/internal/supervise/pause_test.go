@@ -1,7 +1,7 @@
 package supervise
 
-// The project's pause as a machine meets it (dispatch://INFRA-3759, the plan's decisions 5 to 8,
-// 14 and 22): the flag the daemon reads from its pause service, the stop transaction it writes a
+// The project's pause as a machine meets it
+// the flag the daemon reads from its pause service, the stop transaction it writes a
 // pause's stop through, and the resume's event, each as a double on the package's own harness.
 
 import (
@@ -268,8 +268,8 @@ func TestAPauseHoldOverAWorkingClaimSurvivesAStartAndStopsItAtTheTurnsEnd(t *tes
 // the prompt takes the task back for another prompt (providerErrored), and the stop that follows
 // keeps it and owes the role a launch for it, while the ladder that would send it again sends
 // nothing. Stopped at the turn's end, the claim retired the task as a finished turn's, and the
-// refusal arriving behind it was fenced out: the role lost the task the provider refused (check k1
-// of dispatch://INFRA-3759, role D).
+// refusal arriving behind it was fenced out: the role lost the task the provider refused
+// (role D).
 func TestAPauseHoldWaitsForTheTurnsResultAndKeepsATaskAProviderRefused(t *testing.T) {
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateReady)
@@ -408,8 +408,8 @@ func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
 // decided where it arrives (holdSuspendUntilReady): the process the claim still records is
 // stopped, the claim is suspended through the stop transaction with the parked launch owed, and
 // the wake's turn, when it comes, launches nothing. Held until a ready instead, the stop landed
-// only at that turn, which a wave puts tens of minutes out (decision 4 of dispatch://INFRA-3759: a
-// parked wake with no process is stopped at once; check k1, role E).
+// only at that turn, which a wave puts tens of minutes out (decision 4: a
+// parked wake with no process is stopped at once, role E).
 func TestAPauseStopsAClaimWhoseRelaunchWaitsOverItsDeadProcessAtOnce(t *testing.T) {
 	h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 	h.must(RequestSpawn{Claim: h.token})
@@ -1050,7 +1050,7 @@ func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
 // suspended (suspendedAgain) and a claim the operator's held suspension holds each answer
 // ErrPauseEnded and are left as they stood: no process is stopped, no stop transaction is made,
 // and no hold of the ended pause is taken. Stopped instead, a role that holds nothing a wake would
-// bring back stays stopped after the resume until its next wake (R4 of dispatch://INFRA-3759).
+// bring back stays stopped after the resume until its next wake.
 func TestAPauseStopWhosePauseHasEndedStopsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -50,7 +50,7 @@ type IssueClose struct {
 // look's start in the same transaction, so that start stands above them, and a suspension that
 // acted there would delete the Sandbox and the pod immediately before the look resumed its role in
 // them; a retro's start resumes or launches its agent in the same pod, and the retro's own end
-// queues the next suspension (INFRA-5602).
+// queues the next suspension.
 //
 // A left pod's close that fences on a turn start (IssueClose.TurnStart) finishes without acting
 // too where a claim of the issue started a turn after it (claims.last_turn_start, compared on the

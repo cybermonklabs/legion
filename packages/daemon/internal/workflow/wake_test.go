@@ -240,7 +240,7 @@ func TestASecondSettlementOfTheSameHeadWakesThePodNoSecondTime(t *testing.T) {
 	}
 }
 
-// R2 and the late-apply rule of dispatch://INFRA-1575: a settlement wakes a released worker only
+// R2 and the late-apply rule: a settlement wakes a released worker only
 // when it is one the record applies for the pull request's head now. A settlement of a head the
 // pull request has left, or one of the head that is older than the settlement the record holds
 // (classify.SettlementStale), wakes nobody, however late it arrives: a webhook delivered late, or a
@@ -628,7 +628,7 @@ func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
 	return fired
 }
 
-// R9 of dispatch://INFRA-2746, the backstop handler's half. A due backstop of a released role of
+// R9, the backstop handler's half. A due backstop of a released role of
 // an issue the daemon records as waiting on another issue (record.Issue.ReleasedForWaitAt) wakes
 // nothing while it was armed less than WaitSilenceBound ago: the fact leaves the row unfired and
 // is not spent, so the next wake tick reads the row again. Armed more than a day ago, it wakes
@@ -791,7 +791,7 @@ func seedWakePause(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	return id
 }
 
-// Decision 15 of dispatch://INFRA-3759: a wake taken while the project is paused is held by the
+// Decision 15: a wake taken while the project is paused is held by the
 // pause. Its resume records the pause and pairs with release 0, though the issue has a release
 // recorded, and its start row names the wake's kind and the pause. A wake taken once the pause has
 // ended is an ordinary wake again.
@@ -839,7 +839,7 @@ func TestAWakeTakenWhileThePausedProjectHoldsItRecordsThePauseAndNoRelease(t *te
 	}
 }
 
-// Decision 16 of dispatch://INFRA-3759, through the engine: the task of a wake says the pause
+// Decision 16, through the engine: the task of a wake says the pause
 // stopped the session when the role's newest stop is a pause's stop that ended as `stopped` after
 // both the issue's newest pod release and the role's last ready, and says the release did once a
 // release is recorded after that stop. The same read decides whose wake it is (decision 15): a

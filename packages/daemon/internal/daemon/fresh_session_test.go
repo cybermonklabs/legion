@@ -157,7 +157,7 @@ const refusal400 = "400 invalid_request_error: messages: unexpected role"
 // refused by the claim's producer, and then answers the task's prompt with a provider error that
 // cannot clear: an HTTP 400, a client error that is none of 401, 403, 408 and 429, which fails the
 // claim (supervise's classifyProviderError). The reports fail nothing, however many there are
-// (dispatch://INFRA-4508): they are the claim's run of refused turns, which the daemon answers each
+// they are the claim's run of refused turns, which the daemon answers each
 // report with and which decides nothing.
 func (r *freshSessionRig) refuseTurns(turns int) {
 	r.t.Helper()
@@ -296,7 +296,7 @@ func TestARefusal400HoldsTheIssueForItsArchitect(t *testing.T) {
 // A turn that ran no prompt of the daemon's — the phase reminder's, which the plugin starts itself
 // with pi.sendMessage — has no prompt result, so the daemon judges it from its producer's report,
 // marked unprompted and carrying the status the provider refused it with (supervise's
-// turnOutcome, dispatch://INFRA-4508's R4). Refused with a 400, it fails the claim at once with
+// turnOutcome). Refused with a 400, it fails the claim at once with
 // cause provider_error, and the workflow holds the issue for its architect, as a refused prompt's
 // 400 does in the test above. The claim first finishes its task's turn with no error, so it is
 // idle and owes nothing, which is where a worker is when its reminder fires.
@@ -334,7 +334,7 @@ func TestAPluginTurnRefused400HoldsTheIssueForItsArchitect(t *testing.T) {
 
 // A claim whose provider refused the recorded session's last launch_failure_limit turns in a row
 // keeps that session at its retry, whoever retries it, unless the retry asks for a new one
-// (supervise's freshSession, dispatch://INFRA-4508's R5). The run of refusals fails no claim: this
+// (supervise's freshSession). The run of refusals fails no claim: this
 // one fails because the prompt those turns ran ended in a provider error that cannot clear, and
 // its issue is held, so the tree's architect can retry it. That one retry resumes the recorded
 // session with fresh budgets and gives it the task the claim owes; if the provider refuses it

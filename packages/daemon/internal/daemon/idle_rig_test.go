@@ -82,7 +82,7 @@ const idleRigStopGrace = 60 * time.Second
 // 30 s of the wall clock per such row.
 const idleRigOutboxSweep = time.Second
 
-// idleWakeRig is the acceptance rig of INFRA-945's A3: the Go daemon on a real Postgres, a real
+// idleWakeRig is the acceptance rig: the Go daemon on a real Postgres, a real
 // nats-server, a real Envoy listener and the Sandbox runtime over a fake Kubernetes API whose
 // controller stand-in starts a real `legion launcher` for every pod it reports Ready, each
 // launcher running a scripted stand-in for Oh My Pi that registers, claims its role and records
@@ -213,7 +213,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.AdmissionCap = len(issues) + 4
 	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
 	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
-	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
+	// zero linger, the test configuration's, would make it: the close of the s16, s21 and
 	// s27 each wait on what the close leaves before the linger ends.
 	cfg.Linger = idleRigLinger
 	cfg.WorkerStopTimeout = idleRigStopGrace
@@ -398,7 +398,7 @@ func (r *idleWakeRig) address() string {
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim, and records
 // where each launcher writes its generations so the role process can be handed its boot token.
 // Every issue of the rig has its implementer's claim; the root architect has a claim only where a
-// subtest starts it (the wakes of a closed tree's root architect, INFRA-5602's s16 and s21, whose
+// subtest starts it (the wakes of a closed tree's root architect, whose
 // woken process must get the message sent to its role topic), so its launcher is started too.
 // The seeded issues hold no architect claim, so no other subtest's pod runs a second launcher.
 func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {

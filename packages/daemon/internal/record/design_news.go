@@ -336,7 +336,7 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //     phase.RoleFor names a role for: not awaiting_person, done, held or awaiting_children, which a
 //     restart or the return from the children moves back into its phase, and not admitted, which
 //     phase.RoleFor names the tree's architect for
-//     (dispatch://INFRA-2614) and which comes before any working phase of the member, so its first
+//     and which comes before any working phase of the member, so its first
 //     phase's holder takes its baseline at that phase's start (workflow's Engine.enter);
 //   - its pull request has not merged, in whatever phase it stands: merging is the usual case,
 //     but a pull request can merge while its issue still stands in reviewing, and merged work

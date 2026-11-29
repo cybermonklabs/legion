@@ -475,7 +475,7 @@ var stallLimitVariables = []string{
 }
 
 // refusalCooldownVariables are the two numbers a Legion role's model fallback runs on
-// (INFRA-956 R1), in name order: the longest the session stays on the weaker model after a
+// in name order: the longest the session stays on the weaker model after a
 // provider's content filter refused a turn, and how long the first such wait is. They ride the
 // same seam as the stall limits, which SpawnSpec merges after the fork, and reach a worker's
 // launch from workerSpawnSpec, which is why they are a list of their own: these are no stall
@@ -593,7 +593,7 @@ func (s specs) rolePromptPaths(c supervise.Claim) ([]string, error) {
 // AddressingFragment is addressingFragment for a claim whose owner is its tree's architect, a pane
 // on its tree's root: it names the tree's architect, spelled from project and c.Tree. It is
 // exported for the rigs under packages/pi-legion/scripts, which tell a worker what a pane is told.
-// Its last parameter became the owners the role's App reaches with INFRA-2543, where it was a view
+// Its last parameter became the owners the role's App reaches with a change, where it was a view
 // of the project's repositories before, so a label checked out before that change does not build
 // against a rig that passes owners. It names no correction of the issue's repository: a
 // correction is read from the record, and it reaches only a launch the daemon builds
@@ -624,7 +624,7 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 // Oh My Pi resume the session by its id itself, through a pod launcher older than the lookup
 // (c.AgentResumeGeneration equal to c.Generation, which only that launch's copy has), is told that
 // its workspace may have been recreated: that launcher reads no row of the session, so its word
-// that the workspace was not recreated was not checked (dispatch://INFRA-4108 R3). The guidance is
+// that the workspace was not recreated was not checked. The guidance is
 // that of the plugin's own notice of a recreated workspace
 // (packages/pi-shared/src/workspace-recreated.ts). Each sentence that names a session quotes its id
 // as a Go string (%q), as the workflow's message of a forgotten session does: the id is what an
@@ -653,7 +653,7 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		notify.RoleTopicPrefix, c.Token, owner, notify.RoleTopicPrefix, architect, notify.RoleTopicPrefix, claim.ControllerToken(project))
 	// The agent a launch after a forget starts is a fresh session on a claim that had one: nothing in
 	// it says an earlier session existed, so it would read an empty transcript as a fresh start and
-	// redo work that is already pushed (dispatch://INFRA-714 R8). A session the launcher could not
+	// redo work that is already pushed. A session the launcher could not
 	// look up was not deleted, and a store may hold it still, so its words say neither that it was
 	// lost nor that no store holds it.
 	const readFirst = "Read your issue and the committed handoffs in your workspace before you continue. " +
@@ -744,7 +744,7 @@ type launchRepository struct {
 // full stop and starts in lower case, to follow a worker's `; `: "your role's GitHub App is
 // installed on the owners a, b, and its token reaches every repository of those owners." owners
 // are the owner accounts of the role's own App, lowercased and sorted (specs.appOwners), and not
-// the owners of any list of the project's repositories: since INFRA-2543 a role's reach is its
+// the owners of any list of the project's repositories: a role's reach is its
 // App's installations and no repository list bounds any of it, so naming such a list's owners
 // told an agent its reach was smaller than it is wherever the App reaches an owner the list held
 // nothing of — the case cmd/legion's own gh tests pin, where a repository of such an owner is
@@ -761,7 +761,7 @@ type launchRepository struct {
 // plainly, with the GitHub owner the role has, none: a clause that named nothing would read as one
 // the daemon failed to fill, and a controller whose review App is installed on no account is
 // launched on an empty gh bundle (runtime.ErrNoGitHubOwner), so this clause is what tells it that
-// its gh acts as nobody (dispatch://INFRA-4401 A3).
+// its gh acts as nobody.
 func RepositoriesClause(owners []string) string {
 	if len(owners) == 0 {
 		return "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
@@ -814,8 +814,8 @@ func DesignGateFragment(steps []record.DesignStep) string {
 // the architect prompts read (prompts/roles/architect-root.md, prompts/roles/architect.md and
 // prompts/go/architect-common.md): where it names a role, the architect writes one `after_merge`
 // check for that check in each Verification document it writes, while the issue is open, since a
-// closed issue takes no new document; where it reads `off`, it writes none (dispatch://INFRA-175
-// R7). A root architect is told it after the design gate steps, and a sub-architect, which is
+// closed issue takes no new document; where it reads `off`, it writes none.
+// A root architect is told it after the design gate steps, and a sub-architect, which is
 // told no steps, after its addressing. The controller writes no Verification document and is
 // told nothing of it.
 func ProductionCheckFragment(check claim.Role) string {

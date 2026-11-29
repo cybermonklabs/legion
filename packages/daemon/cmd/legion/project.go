@@ -17,9 +17,9 @@ import (
 // newProjectCommand is the operator's hand on the daemon's project as a whole, one command per
 // operator project route (internal/api/pause.go and internal/api/p0_bound.go). pause stops every
 // role of the project but the controller and holds every launch, task and admission until resume
-// lets the held work out through the wake pacing (dispatch://INFRA-3759); set-p0-bound and
+// lets the held work out through the wake pacing; set-p0-bound and
 // clear-p0-bound change how many P0 issues may hold a slot outside the admission cap while the
-// daemon runs (dispatch://INFRA-5636). The daemon acts on its own project, so none names one.
+// daemon runs. The daemon acts on its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, or change its P0 bound"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
@@ -183,7 +183,7 @@ func boundCount(bound *int) string {
 	return strconv.Itoa(*bound)
 }
 
-// p0AdmissionLine is `legion state`'s line for the P0 issues (C4 and C3 of dispatch://INFRA-5636):
+// p0AdmissionLine is `legion state`'s line for the P0 issues:
 // how many P0 issues hold a slot, outside the cap, beside the slots in use and the cap, and the P0
 // bound in force, legion.yaml's and who set the live one and when. The daemon writes
 // `admission.p0Holders` and `admission.p0Bound` together, and serves a caller below the P0 start's

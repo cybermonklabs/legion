@@ -85,7 +85,7 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 // Every architect, the root's and a sub-architect's, is told the project's `production_check`
 // last in its addressing: `Production check: tester.` where the project gives the check to the
 // tester, and `Production check: off.` where it opens none, from which it decides whether it
-// writes an `after_merge` check for the production check (dispatch://INFRA-175 R7). No phase
+// writes an `after_merge` check for the production check. No phase
 // worker is told it: none of them writes a Verification document.
 func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 	t.Parallel()
@@ -188,7 +188,7 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 // A worker's addressing ends naming its issue's repository and default branch, then the reach
 // its role's own GitHub App gives it: the owner accounts that App is installed on, and that its
 // token reaches every repository of those owners. It names no repository list, since the
-// installation decides where the project may work (INFRA-2543 R6), and the owners are the App's
+// installation decides where the project may work, and the owners are the App's
 // own and not the owners of the repositories the project's records name, which the daemon
 // answers per role (plan.appOwners). A daemon that runs no workflow resolves no
 // repository for its claims: the whole sentence is left off, not just the issue's own
@@ -248,7 +248,7 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 
 	// The owners named are the role's own App's: an implementer's and a reviewer's addressing
 	// differ where their Apps' installations do, which is what the clause promises and what the
-	// owners of the repositories the project's records name could not say (INFRA-2543 R6).
+	// owners of the repositories the project's records name could not say.
 	s.appOwners = func(role claim.Role) []string { return []string{string(appauth.AppRoleFor(role)) + "-owner"} }
 	if got, want := launch(), own+"your role's GitHub App is installed on the owner implement-owner, and its token reaches every repository of that owner."; !strings.HasSuffix(got, want) {
 		t.Fatalf("the implementer's addressing = %q, want it to end with %q", got, want)
@@ -497,7 +497,7 @@ func TestTheControllersLaunchNamesTheProjectsWatchedWorkflows(t *testing.T) {
 // steps, as a sentence of its own, so `legion controller start`'s operator and the
 // daemon-launched controller both read how far the project's token reaches; a worker's
 // addressing carries the same clause after a `; `. Neither names a repository: the App
-// installation decides where the project works (INFRA-2543 R6), and the owners are the
+// installation decides where the project works, and the owners are the
 // controller's own App's, the review App's, which the daemon answers for the controller role
 // (plan.appOwners).
 func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {

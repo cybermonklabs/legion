@@ -8,7 +8,7 @@ import (
 
 // A parent's held start comes back, once no open child is left and its pull request has not
 // merged, as the first step of its walk after the implementer's that stands at or before the held
-// start (dispatch://INFRA-3320 R12, the correction of dispatch://INFRA-3320/artifact/open-items-md
+// start (the correction
 // item 28): testing on today's line, whatever was held past implementing; the reviewer on a walk
 // with no tester step; and the held start itself where the walk holds no step between the
 // implementer's and it, holds no implementer's step, or puts the held start before the

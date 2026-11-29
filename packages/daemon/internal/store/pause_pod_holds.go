@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The holds a project's pause puts on its issues' pods (project_pause_pod_holds, decisions 12 and
-// 13 of dispatch://INFRA-3759, as migrations/20261115194357_project_pause.up.sql defines them):
+// The holds a project's pause puts on its issues' pods
+// (project_pause_pod_holds, as migrations/20261115194357_project_pause.up.sql defines them):
 // the issue's lock every writer of a hold takes first, the open and the ends of a hold, and its
 // reads. A hold keeps the pod of a role the pause stopped, with that role's unpushed work, from an
 // update round past its bound and from the idle rule. A hold's project is the pause's Dispatch
@@ -24,8 +24,8 @@ import (
 // every key project_pauses admits (^[A-Z][A-Z0-9]*$).
 
 // LockIssueForPause takes the transaction-scoped advisory lock every writer of issue's pod hold
-// takes first, after treelifecycle.Serialize where that writer takes it at all (decisions 6 and 13
-// of dispatch://INFRA-3759): two stops of one pod's roles, a resume's end of the pod's hold and
+// takes first, after treelifecycle.Serialize where that writer takes it at all
+// two stops of one pod's roles, a resume's end of the pod's hold and
 // a role's ready then run one after another, and the later reads what the earlier wrote. The
 // lock is released when tx ends.
 //
@@ -206,7 +206,7 @@ func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PauseP
 // pause let out a launch of the pod after since, or whose pause still owes a role of the pod a
 // launch, by issue and then by when it began, each with its latest let-out (PausePodHold.LetOut)
 // and each role its pause still owes a launch (PausePodHold.Owed), read in the one statement:
-// what one sweep of the update rounds reads (decision 12 of dispatch://INFRA-3759). A round waits
+// what one sweep of the update rounds reads. A round waits
 // over a pod a hold stands on, and its bound moves by the time a hold kept its pod after the round
 // opened, which runs on to the let-out of the last launch its pause held for a role of the pod,
 // so since is the opening of the oldest round the sweep reads.
@@ -214,7 +214,7 @@ func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PauseP
 // now is the sweep's own reading of the clock, and it is the let-out of a launch that still waits
 // in the wake pacing's queue: a place in the queue has no moment until the pacer lets it out, so
 // the open resume of such a launch has its clock stopped (pod_resumes.queued), and the hold counts
-// on to now while it waits (dispatch://INFRA-5682 R1).
+// on to now while it waits.
 //
 // A launch the pause still owes a role is a resume of that pause for the issue and that role that
 // no first turn stamped, nothing closed (OpenPodResume), and whose pod no ready stamped
@@ -281,7 +281,7 @@ func scanPausePodHolds(rows pgx.Rows) ([]PausePodHold, error) {
 // EndLivePausePodHold ends, at at for the reason end, the hold that stands on issue's pod where a
 // role of the pod is live, in a transaction of its own, and answers whether it ended one: the
 // resume's end of the holds of pods with a live role (PausePodHoldResumed) and the end at a role's
-// ready (PausePodHoldReady, decision 13 of dispatch://INFRA-3759). A live role is a claim that is
+// ready (PausePodHoldReady). A live role is a claim that is
 // not suspended, failed or retired (supervise.GoneStates) and is not queued or launching with no
 // process recorded (no locator): a claim nothing has launched yet, or a launch that waits its turn
 // in the wake pacing or that the gate holds, runs nothing. The resume ends the holds after its
@@ -326,7 +326,7 @@ func notStartedStates() []string {
 
 // endTreePausePodHoldsTx ends, at at, the hold that stands on the pod of each issue of tree: the
 // tree's cleanup has deleted every Sandbox of the tree (CleanupReservedTree), so a hold of one of
-// its pods holds nothing (PausePodHoldDeleted, decision 13 of dispatch://INFRA-3759). An issue of
+// its pods holds nothing (PausePodHoldDeleted). An issue of
 // the tree is one the issues table files under it under the hold's project, or one a claim of
 // project's names under it: a claim of the operator's spawn has no issue record, of this project's
 // issue or of another's, and a record another project's daemon keeps of the same key on a shared

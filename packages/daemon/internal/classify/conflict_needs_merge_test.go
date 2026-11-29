@@ -9,7 +9,7 @@ import (
 )
 
 // A confirmed conflict is acted on only when the issue's next step needs a head that merges, and
-// the first of R0's reasons that holds is the one the act records (dispatch://INFRA-4374 R0): the
+// the first of R0's reasons that holds is the one the act records: the
 // merge is next in merging, rules the daemon could not read tell it nothing, a base that requires
 // a current head holds this one whatever its checks say, and a check the base requires that has
 // not passed on the head never will while GitHub runs no checks on it. Where the merge comes next

@@ -1,6 +1,6 @@
 -- 20261114064234_design_gate_basis.up.sql -- a root's design-gate step can open on an ancestor's
 -- approval, or wait on an ancestor's open approval request, and the root records which approval
--- opened it (dispatch://INFRA-3320 R1 to R3, R8); and an issue records the ancestor its spec is
+-- opened it; and an issue records the ancestor its spec is
 -- a view on (R4).
 --
 -- The basis (record.GateBasis), all null on a step no basis opened or waits on:

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// dispatch://INFRA-2746 R1 at the release of a pod, at a pause's stop and at a release a pause
+// One change at the release of a pod, at a pause's stop and at a release a pause
 // cancels (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its sixth control): a
 // released claim of the open phase's role that has confirmed no task of the issue's run, and
 // holds the first task of that run and phase unconfirmed, its send failed before any turn, still

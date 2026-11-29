@@ -18,7 +18,7 @@ import (
 // launcher writes into the generation's private directory, and so no DISPATCH_TOKEN_FILE in its
 // role's environment, which is told DISPATCH_TOKEN_BROKER=1 instead. A launch that keeps a pod
 // built before that identity carries the transition token as a launch carried the bearer before,
-// or, with none named, waits for the pod's update round (dispatch://INFRA-4425 R3, R4).
+// or, with none named, waits for the pod's update round.
 
 // testTransitionToken is the shared Dispatch token dispatch_token_transition_file holds.
 const testTransitionToken = "shared-transition-token-3a9f"
@@ -229,7 +229,7 @@ func TestAKeptPodWithNoTransitionFileWaitsForItsRound(t *testing.T) {
 // The round replaces the pod through the locator the refusal named, as it replaces a pod through
 // the locator of a process there, and the claim's next launch builds the pod in its place, which
 // carries the exchange identity: that launch carries no Dispatch token at all, and tells its role
-// DISPATCH_TOKEN_BROKER=1 (dispatch://INFRA-4425 R4).
+// DISPATCH_TOKEN_BROKER=1.
 func TestTheRoundReplacesThePodItsRefusalNamesAndTheNextLaunchTradesTheIdentity(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(dispatchBearer))

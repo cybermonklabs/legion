@@ -62,7 +62,7 @@ func TestTheLauncherResolverAcceptsOnlyTheBoundRoleOfTheCurrentPod(t *testing.T)
 
 // An accepted issue-pod launcher is handed what its cache trimmer runs by, the deployment's own
 // settings (Options.VolumeTrim), and a deployment that configured none hands none: the absence its
-// launcher reads as "run no trimmer" (INFRA-2009).
+// launcher reads as "run no trimmer".
 func TestAnAcceptedIssueLaunchersResolverHandsItTheDeploymentsTrimmerSettings(t *testing.T) {
 	t.Parallel()
 	for label, configured := range map[string]*shimwire.LauncherVolumeTrim{

@@ -171,7 +171,7 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	}
 }
 
-// R2 (f) of dispatch://INFRA-1585: the controller's role topic follows the deployment's controller
+// R2 (f): the controller's role topic follows the deployment's controller
 // mode (heldTopic, review round 15 of #4220). Under `controller: operator` the role is the
 // operator's own controller's, so a launched controller claim an earlier boot retired
 // (stopLaunchedController), whose session another claim holds, holds no controller notice back:

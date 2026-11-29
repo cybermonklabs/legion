@@ -1,5 +1,4 @@
--- 20261125181828_p0_bound.up.sql — the P0 start and the P0 bound set while the daemon runs
--- (dispatch://INFRA-5636).
+-- 20261125181828_p0_bound.up.sql — the P0 start and the P0 bound set while the daemon runs.
 --
 -- A P0 issue starts outside the admission cap, and the P0 bound limits how many P0 issues may hold
 -- a slot at once. legion.yaml's admission_p0_bound gives the bound the daemon boots with, none when
@@ -18,9 +17,9 @@
 -- restart, and a change made before a restart holds after it. The index serves that read.
 --
 -- The three columns of issues hold the priority Dispatch resolves each issue to, the one admission
--- reads (record.Resolved, J1 of dispatch://INFRA-5793). resolved_known says Dispatch sent
+-- reads (record.Resolved). resolved_known says Dispatch sent
 -- `resolved_priority` at all; false on every row this migration finds, and on every row a Dispatch
--- release before INFRA-5793 wrote, which admission then reads by the issue's own priority alone.
+-- release before a later change wrote, which admission then reads by the issue's own priority alone.
 -- resolved_priority is Dispatch's level, 0 for P0 to 3 for P3, null for none, as the priority
 -- column holds the issue's own, and null wherever resolved_known is false. priority_from is
 -- `priority_from`, the key of the issue the resolved priority comes from, empty where it is the

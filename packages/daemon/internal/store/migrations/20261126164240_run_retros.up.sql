@@ -1,6 +1,6 @@
 -- 20261126164240_run_retros.up.sql — the record of each run's retro, from which Legion decides
 -- whether an issue that closes owes the retro it runs after the close, and the mark a claim and
--- its delivery carry of the retro after a close their worker took (INFRA-5602).
+-- its delivery carry of the retro after a close their worker took.
 --
 -- run_retros is record.RunRetro: one row for each issue and run (the issue's generation).
 -- started_at is when the run started, at its own first phase or at the first phase of an issue

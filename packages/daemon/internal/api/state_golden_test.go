@@ -351,10 +351,10 @@ func TestHealthGolden(t *testing.T) {
 }
 
 // Every plugin parses the state with the schema of the contract it was built at, and a
-// Kubernetes deployment relaunches no stale session (INFRA-945 spec R10), so a session on the
+// Kubernetes deployment relaunches no stale session, so a session on the
 // contract before this one reads this daemon's state for as long as its pod lives: a key added
-// to a session-facing body refuses the whole of it at every plugin whose answer side predates
-// INFRA-1048, and is dropped at every plugin after it, which loses the field rather than the
+// to a session-facing body refuses the whole of it at every plugin whose answer side predates a later change
+// and is dropped at every plugin after it, which loses the field rather than the
 // state. `suspendedBy` is the key this change was tempted to add, and it belongs to the
 // operator claim routes and to four of the six agent actions alone
 // (AgentActionResponse), which no plugin below the contract that added them calls; the guard
@@ -435,7 +435,7 @@ func pauseRouteAnswer(t *testing.T, svc PauseService, target string, body any, w
 	decodeInto(t, recorder, into)
 }
 
-// Every answer and refusal of the pause routes has a fixture (dispatch://INFRA-3759), written
+// Every answer and refusal of the pause routes has a fixture, written
 // from what the route itself writes: the pause it began; the pause a resume ended, with how many
 // held rows it let out; a blank reason; a daemon whose configuration cannot hold a pause, naming
 // the setting; a daemon with no workflow, which names no setting; a second pause, naming the pause
@@ -529,7 +529,7 @@ func TestRegisterResponseGolden(t *testing.T) {
 
 // The ready request is what the plugin posts once its session can be prompted, and again carrying
 // the capability report the session measured at an idle tick of the 5 s interval it already runs
-// (LEGION-663, INFRA-927): the one request body of the claim routes the contract pins, since the
+// (LEGION-663): the one request body of the claim routes the contract pins, since the
 // report is the one with a shape of its own.
 func TestReadyRequestGolden(t *testing.T) {
 	golden(t, "ready.json", claim.ReadyRequest{
@@ -579,7 +579,7 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 //     the row that fills both optional stamps, and a wake of a pod with no release row recorded
 //     for it (`release` is 0) that went ten minutes with no turn, so it is `stuck` and its
 //     `firstTurnAt` is left out until something observes it; and a wake a project pause held
-//     (decision 15 of dispatch://INFRA-3759), which pairs with no release and names its pause in
+//     which pairs with no release and names its pause in
 //     `pause`, the key every other resume leaves out;
 //   - the holds are a background-work streak over eleven passes with the kinds its session
 //     reported in `detail`, and a teardown's overtaken hold, which reads a hold and not the view
@@ -860,7 +860,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
 	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired)})
 	// The controller's retry of a failed tester whose phase's start waits for its issue's slot
-	// (dispatch://INFRA-5649 R1): the claim stays failed, and the sentence names the wait.
+	// the claim stays failed, and the sentence names the wait.
 	golden(t, "agent-retry.json", AgentActionResponse{
 		State:             string(supervise.StateFailed),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",

@@ -993,7 +993,7 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 // records name acme/widgets alone and the review App is installed on example-org too, so the
 // controller's gh holds both directories and its prompt names both. A prompt built from those
 // repositories told the controller it reached acme alone. It names no repository, since the App
-// installation and not any list of repositories decides where the project may work (INFRA-2543).
+// installation and not any list of repositories decides where the project may work.
 func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	tokens := newControllerCredentialTokens("ghs_first")
@@ -2291,7 +2291,7 @@ func TestControllerStartWithNoGitHubAppRemovesAStaleHostsFile(t *testing.T) {
 // controller's gh to act as, and each line says why: a daemon with no GitHub App
 // (GITHUB_TOKEN_SOURCE_UNAVAILABLE) has none, and a daemon whose review App is installed on no
 // account (GITHUB_OWNER_UNCONFIGURED) has the App and no GitHub owner, so the first line would be
-// false of it (dispatch://INFRA-4401 A3). Each start still empties the gh directory and launches.
+// false of it. Each start still empties the gh directory and launches.
 // Control: with the first line printed for both codes, the review App's case fails.
 func TestControllerStartSaysWhyTheControllersGhActsAsNobodyForEachCode(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).

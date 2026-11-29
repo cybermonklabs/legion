@@ -18,7 +18,7 @@ import (
 )
 
 // What a registration on an ancestor's approval does beyond a person's approval of the root's own
-// document (dispatch://INFRA-3320, R1, R2 and R8): the record of the basis on the root's issue, the
+// document: the record of the basis on the root's issue, the
 // design-approved notice that names it, the pending wait's seed, and the resting-root notice to the
 // ancestor's architect. gateRegistered writes the row; this file says what the row tells.
 
@@ -346,7 +346,7 @@ func (e *Engine) queueRestingRoot(ctx context.Context, tx pgx.Tx, root record.Is
 
 // queueRestingEnded tells the architect of basis's ancestor that the pending-basis seed's read of
 // Dispatch ended root's step's wait on the ancestor's request (pendingBasisRead), as
-// queueRestingRoot tells it, and in one case more (dispatch://INFRA-3320, open-items item 43):
+// queueRestingRoot tells it, and in one case more (open-items item 43):
 // the daemon records the ancestor as the root of its own tree, and that tree lingers after its
 // close (record.TreeLingers, asked of the tree the ancestor is the root of, since a linger
 // deadline is a root's alone). An ancestor root set done closes its tree, so the seed its close
@@ -770,7 +770,7 @@ type basisVerdict struct {
 
 // judgeBasisRead is the one verdict on read, the pending-basis seed's read of Dispatch
 // (pendingBasisRead), for gate, a step that waits, closed, on the ancestor's request for a
-// person's approval of the basis version (dispatch://INFRA-3320, R1). Dispatch's state now decides
+// person's approval of the basis version. Dispatch's state now decides
 // it, and never the event that queued the seed. accepted is what the daemon's own store shows of
 // the ancestor's acceptance, read only where the verdict asks it.
 //
@@ -1044,7 +1044,7 @@ func (e *Engine) tellPendingEnded(ctx context.Context, tx pgx.Tx, key string, st
 // and asks it of its own document (SupersedingApproval) wherever it is asked: here, of the
 // ancestor's copy, and of either copy at its delivery and at a clear of its generation
 // (record.ChangesRequest). The copy keyed by the ancestor names the ancestor's own document, so it
-// is a person's decision that the ancestor's gates can answer (dispatch://INFRA-3136/spec R2): it
+// is a person's decision that the ancestor's gates can answer: it
 // is asked first, as tellOpened asks, of the ancestor's gates under the steps the deployment gates
 // (NoticeSuperseded), and one the person's approval already followed, as where a seed's read or a
 // late event carries the review after the person approved a later version of the ancestor's

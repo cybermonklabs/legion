@@ -254,7 +254,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 // merge forward, the record holds none, the architect takes no checks-red notice and the
 // implementer's role topic takes nothing. The implementer takes its retro task, and before it
 // completes it the stand-in names session ses_merger as the holder of the merger's role, though
-// the merger has no claim yet: R2's case (dispatch://INFRA-5792), a session holding a role at the
+// the merger has no claim yet: R2's case, a session holding a role at the
 // listener before the role's claim has a launch. The implementer completes retro at the accepted
 // head, rating the plan, which moves the issue to merging. That move asks the merger, whose merge
 // it is: the daemon logs the merge forward asked in merging for the merge being next

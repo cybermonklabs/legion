@@ -1,6 +1,6 @@
 -- 0052_dispatch_issues.up.sql -- the daemon's mirror of what Dispatch says about every issue of
 -- its project: the status it stands at, the keys it waits on, and the sequence of the newest
--- reading of Dispatch the row took (INFRA-225). Each value also keeps the sequence of the reading
+-- reading of Dispatch the row took. Each value also keeps the sequence of the reading
 -- that wrote it, since 20261120055717_dispatch_issue_value_sequences.
 --
 -- Admission decides whether to admit a root, and the workflow whether to start a child's first

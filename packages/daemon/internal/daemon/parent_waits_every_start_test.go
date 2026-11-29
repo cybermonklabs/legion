@@ -18,7 +18,7 @@ var droppedForward = record.DroppedMergeForward{Head: "c0de", Base: "main", Role
 
 // droppedForwardBody is the body of the role message the implementer of LEGION-208 is sent when a
 // move into awaiting_children that stops no phase of its own drops droppedForward
-// (dispatch://INFRA-3320 R10): the merge forward named, the begun and not-begun rule, when a merge
+// the merge forward named, the begun and not-begun rule, when a merge
 // forward is its to make again, and when the issue's next task comes. internal/admit's
 // TestParentWaitsHoldsEveryPhaseStart asserts the same words (pwDroppedBody).
 const droppedForwardBody = "LEGION-208: the issue moved into awaiting_children, where it waits on its open Dispatch children." +
@@ -65,8 +65,8 @@ func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *super
 }
 
 // The daemon's side of a parent's move into awaiting_children that drops a merge forward before
-// it landed (dispatch://INFRA-3320 R10, and its check
-// dispatch://INFRA-3320/artifact/verification-md#b-k12, whose command runs this test beside
+// it landed
+// (whose command runs this test beside
 // internal/admit's of the same name): the outbox executor delivers the rows that move writes.
 // The implementer's role message is a role message as the outbox delivers every one
 // (outbox.roleMessage): to a released implementer it ends with no publish and no wake, as

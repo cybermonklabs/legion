@@ -74,7 +74,7 @@ type DeliveryWake struct {
 	// reads nothing itself (internal/daemon's logRefusedByOpenResume).
 	//
 	// OpenResumePause is the project pause that held that resume (pod_resumes.pause_id): the
-	// resume is then that pause's held wake (decision 15 of dispatch://INFRA-3759). It is 0 for a
+	// resume is then that pause's held wake. It is 0 for a
 	// resume that no pause held.
 	//
 	// WakeStartQueued is that a wake's own start of the role is queued (wakeStartRow): the start
@@ -175,7 +175,7 @@ type DeliveryWake struct {
 // row no pause held. PodRecords.PauseOfWake reads which pause holds the wake from the token and
 // the mark. A project's pause holds a row, whatever its due time, and the row runs, and wakes its
 // role, only after the resume: its wake is a held wake of that pause, marked with it and paired
-// with no release (PodRecords.TakePodWake, decision 15 of dispatch://INFRA-3759), as the wakes the
+// with no release (PodRecords.TakePodWake), as the wakes the
 // workflow takes while the project is paused are, and so is the wake of a row written after the
 // resume for a role that pause stopped. So the update round over the role's pod counts that
 // pause's hold on to the role's let-out (PausePodHoldsSince), and the release records leave the
@@ -408,7 +408,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // pause is the pause that holds the wake (PauseOfWake decides it for every wake but the stop's
 // owed launch, which names its own pause), and 0 is a wake no pause holds. A held wake records its
 // pause on the resume (pod_resumes.pause_id) and pairs with release 0 rather than the issue's
-// latest release (decision 15 of dispatch://INFRA-3759): the pause, not a release, is what kept
+// latest release: the pause, not a release, is what kept
 // the role down, so the release measurements leave its wait out.
 func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, kind string, at time.Time, pause int64) (bool, error) {
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
@@ -429,8 +429,8 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 	return true, CancelPodBackstops(ctx, tx, p.project, issue, role)
 }
 
-// PauseOfWake is the one rule of which pause holds a wake of claim token, issue's role (decision
-// 15 of dispatch://INFRA-3759), and every wake but the stop's owed launch reads it: the outbox's
+// PauseOfWake is the one rule of which pause holds a wake of claim token, issue's role
+// and every wake but the stop's owed launch reads it: the outbox's
 // delivery wake (Store.TakeDeliveryWake) and the workflow's wakes (its wakeReleased). The stop
 // transaction's owed launch (pods.WakePause) names its own pause. held is the first of these that
 // names a pause, and 0 where none does:

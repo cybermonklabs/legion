@@ -1027,8 +1027,8 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			// awaitNewPod) is bounded by BootTimeout, which the rig and testOptions both set to
 			// two seconds: the row's reading has to finish inside that or the wait it must end
 			// gives up first. Bounded by the test's own deadline instead, as suspendDelay below
-			// already is, those waits end on their events and only a hang reaches the bound
-			// (INFRA-985). Both runtimes get it: the replacement runs on the second one, which
+			// already is, those waits end on their events and only a hang reaches the bound.
+			// Both runtimes get it: the replacement runs on the second one, which
 			// builds its own Options.
 			longBoot := func(o *Options) { o.BootTimeout = time.Minute }
 			g := newRig(t, nil, withOptions(longBoot))
@@ -1075,7 +1075,7 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			// next write of the deletion timestamp, because the fake tracker's Update adds an
 			// object it does not find rather than refusing. The pod came back microseconds after
 			// the row deleted it, awaitPodGone's own read of the API then found it, and the
-			// replacement waited the whole minute out (INFRA-985).
+			// replacement waited the whole minute out.
 			g.suspendDelay.Store(0)
 			g.eventually("the pod the replacement is waiting out to end", func() bool {
 				return g.pod(sandboxName) == nil
@@ -1255,7 +1255,7 @@ func TestReplacePodIsANoOpWithoutThePodTheLocatorRecords(t *testing.T) {
 }
 
 // ReplaceIssuePod is ReplacePod for an update round whose claims record no process in its pod
-// (dispatch://INFRA-4109 R7): the daemon names the pod by the issue and the round's own pod uid,
+// the daemon names the pod by the issue and the round's own pod uid,
 // since no locator is left to name it by. Where there is no pod of that round to end — no Sandbox
 // of the issue, a Sandbox whose pod is not the round's, a Sandbox already suspended — it answers
 // nil, asks nothing and writes nothing. Where there is, it asks the caller's last word under the

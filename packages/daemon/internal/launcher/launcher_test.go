@@ -1655,7 +1655,7 @@ func TestAWriterAudienceIsRefusedWithoutItsAccountInAnotherFormOrInTheSingleRole
 
 // The child of a generation with a session database finds its socket already bound: the proxy is
 // up, and has proven one connection to the instance, before anything the agent runs can ask Oh My
-// Pi for its session (INFRA-271).
+// Pi for its session.
 func TestAChildFindsItsGenerationsSessionSocketAlreadyBound(t *testing.T) {
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}

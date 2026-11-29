@@ -8,7 +8,7 @@ import (
 )
 
 // The gate of the read of GitHub's merge state asks for each of two reasons, and for nothing else
-// (dispatch://INFRA-4374 R0, R4): a fact that moves the head of an issue in implementing or a phase
+// a fact that moves the head of an issue in implementing or a phase
 // after it on its task's line, and a push to the base of an issue in a phase after implementing on
 // that line. On the default steps (phase.Order) that is implementing through merging, and testing
 // through merging. A head move before implementing, a base push in implementing or before it, and a

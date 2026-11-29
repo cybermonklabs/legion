@@ -14,7 +14,7 @@ import (
 
 // The events of an ancestor's document, request and issue can reach a step that waits on the
 // ancestor's approval request late: main's #4590 replays a record the intake gave up on through
-// the handling a live delivery takes, after later events applied (dispatch://INFRA-4728). Such an
+// the handling a live delivery takes, after later events applied. Such an
 // event opens and ends nothing itself: it queues the step's pending-basis seed, and only the
 // seed's read of Dispatch as it stands now (intake.PendingBasisRead) opens or ends the wait. Each
 // case here applies, after the pending registration, an event a later act undid, which queues one
@@ -62,7 +62,7 @@ func ended(t *testing.T, pool *pgxpool.Pool, act string) {
 	}
 }
 
-// The tester's three late events (dispatch://INFRA-4728's probe) and the fourth, each applied
+// The tester's three late events (the probe) and the fourth, each applied
 // after the pending registration, then the read of Dispatch the seed it queues makes. Before the
 // registration, the person asked for changes on version 4 at sequence 3, and the architect then
 // asked for approval of version 4 again, as ask-100: so Dispatch shows ask-100 open, with that

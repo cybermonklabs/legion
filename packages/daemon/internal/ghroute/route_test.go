@@ -310,7 +310,7 @@ func ghReferenceUsages(t *testing.T) []ghReferenceUsage {
 // sends nothing. GH_REPO names the owner only when nothing explicit does, and only for a leaf that
 // reads it. A read naming only owners the bundle holds no directory for and no repository a
 // configured rename moves, read in a working directory whose remotes name no github.com
-// repository for it, runs with GH_CONFIG_DIR's directory (R4 of dispatch://INFRA-3399); every
+// repository for it, runs with GH_CONFIG_DIR's directory; every
 // other call naming such an owner is routed and refused as with no R4. The rows that read no git
 // remote are ghroutetest.FailsClosedCalls, read under savedGhHelp, and
 // ghroutetest.HBeforeTheCommandCalls, a -h before the command's name, read under gh 2.98.0's help
@@ -357,7 +357,7 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 	}
 	acmeClone := Remote{name: "origin", url: "https://github.com/Acme/widgets.git"}
 	sjawharClone := Remote{name: "origin", url: "https://github.com/sjawhar/legion"}
-	// The marked fork checkout of dispatch://INFRA-3399: acme's fork, whose upstream is sjawhar's
+	// The marked fork checkout: acme's fork, whose upstream is sjawhar's
 	// and whose origin carries gh's default marker, followed by more lines.
 	forkUpstream := Remote{name: "upstream", url: "git@github.com:sjawhar/legion.git"}
 	withToken := func(remote string) string { return strings.Replace(remote, "://", "://"+remoteToken+"@", 1) }
@@ -423,7 +423,7 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		{argv: []string{"pr", "list", "-R", "ssh://git:" + madeUpGhToken + "@github.com/acme/widgets"}, env: pane, remotes: remotes(sjawharClone), err: "a -R value holds a user name or a password"},
 		{argv: []string{"pr", "list", "-R", "https://git@github.com/acme/widgets"}, env: pane, remotes: remotes(sjawharClone), err: "a -R value holds a user name or a password"},
 		{argv: []string{"pr", "view", "--help"}, env: pane, remotes: remotes(sjawharClone)},
-		// R1 of dispatch://INFRA-3399, in the marked fork checkout unless a row says otherwise: its
+		// R1, in the marked fork checkout unless a row says otherwise: its
 		// conditions as unit rows, among them the remote lists real git cannot print (a push line
 		// alone, two origin fetch lines) and the marker lines it writes in no config file (a dotted
 		// key with no remote, a key with no dot). The leaf must honour the marker: a group gh builds
@@ -528,7 +528,7 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		}
 	}
 
-	// R4 of dispatch://INFRA-3399, against a bundle written as the daemon writes one and routed by
+	// R4, against a bundle written as the daemon writes one and routed by
 	// DirFor (ghroutetest.WriteRoutedBundle says what it holds), in acme's pane over that bundle
 	// (ghroutetest.RoutedPane). A call that writes nothing, whose every item is an owner with no
 	// directory and whose working directory's remotes name no github.com repository for it, runs
@@ -651,7 +651,7 @@ func TestGhTargetOfNamesTheOneRepositoryEverySelectorNames(t *testing.T) {
 
 // A read naming an owner the bundle holds no gh directory for, through any selector the selector
 // reader (fromCommand, fromOwnRepository) counts, runs with the directory a call naming no owner
-// runs with, GH_CONFIG_DIR's (R4 of dispatch://INFRA-3399): octocat's repository or account, read
+// runs with, GH_CONFIG_DIR's: octocat's repository or account, read
 // through each, runs with acme's directory, the pane's, and is not refused, and the same read
 // naming sjawhar, whom the bundle serves, runs with sjawhar's directory as selectors.dir routes a
 // served owner. R4 is a rule over a class, so the class is read from the code and from gh's own

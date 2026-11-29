@@ -382,7 +382,7 @@ func TestReplacingAnEndedPodNamesNothing(t *testing.T) {
 // the pod's own and never the daemon's, so it is not Displaced. The negative control is the
 // replacement suspending the Sandbox as before, recording nothing: the tester's check then reads
 // `not_recorded_process` with no pod end and no eviction in its detail, which is what
-// INFRA-2009's review measured at b7085e21.
+// the review measured at b7085e21.
 func TestARoleCheckedAfterASiblingReplacedItsEvictedPodReadsTheEviction(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

@@ -91,7 +91,7 @@ func TestAnOhMyPiRoleStartsUnderTheIdItsDaemonChose(t *testing.T) {
 	}
 }
 
-// A claim that records its session and no file (dispatch://INFRA-4108) is resumed by that id in a
+// A claim that records its session and no file is resumed by that id in a
 // pod that trades as in any other: the agent command carries entry 189's one `--resume=<id>` and
 // no `--session-id`, through a launcher that looks the id up (resumeSession) and through one that
 // has the agent's own command resolve it (ResumeByAgent) alike, and the session the runtime

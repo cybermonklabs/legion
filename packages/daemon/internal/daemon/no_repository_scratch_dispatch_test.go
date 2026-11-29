@@ -22,7 +22,7 @@ import (
 // A daemon boots and serves for a project that has no repository of its own — no default and no
 // row in Dispatch's repo-projects table — since it reads that table for nothing: an issue's
 // repository is Dispatch's resolution of the issue, and the repositories it prepares are the ones
-// its records name, of which a new project has none (dispatch://INFRA-4401 check a-go, item 1).
+// its records name, of which a new project has none.
 // The first case runs the real Dispatch (startScratchDispatchWithNATS, the harness of
 // blockers_scratch_dispatch_test.go); the second a stand-in Dispatch that answers 404 to every
 // request under /api/v1/settings/repo-projects and counts them (repoProjectsBoard), and that
@@ -31,7 +31,7 @@ import (
 // Dispatch's repo-projects table put back, the first case refuses its boot for a project that
 // table names no repository for, and the second counts the boot's request and fails on its 404.
 // The route and the event are named here only to prove that the daemon asks the one nothing and
-// hears nothing of the other; dispatch://INFRA-3532's own change deletes this test, with the
+// hears nothing of the other; the own change deletes this test, with the
 // rename pass.
 func TestADaemonBootsAndServesForAProjectWithNoRepository(t *testing.T) {
 	t.Parallel()
@@ -106,7 +106,7 @@ func servesWithNoRepository(t *testing.T, d *daemon) {
 
 // repoProjectEnvelope is Dispatch's settings.repo_project.updated event for project, a row of its
 // repo-projects table naming acme/widgets, as Envoy carries it on the project's subject: the
-// event the daemon hears nothing of, which dispatch://INFRA-3532's own change deletes with this
+// event the daemon hears nothing of, which the own change deletes with this
 // test and the rename pass.
 func repoProjectEnvelope(t *testing.T, project string) []byte {
 	t.Helper()

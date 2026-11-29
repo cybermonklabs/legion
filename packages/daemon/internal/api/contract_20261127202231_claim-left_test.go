@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The test rows of the claim-left entry (contract_20261127202231_claim-left.go,
-// dispatch://INFRA-3144). The entry adds no route and no answer, only each issue's `claimLeft`,
+// The test rows of the claim-left entry
+// (contract_20261127202231_claim-left.go). The entry adds no route and no answer, only each issue's `claimLeft`,
 // which the populated state golden does not carry: state.json is internal/daemon's composition of
 // its seed, whose issues no claim release judged. So the entry adds one state body that carries
 // the key with every word of its `reason` (states), which the records of the state and of the

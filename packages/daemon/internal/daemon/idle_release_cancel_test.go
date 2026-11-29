@@ -106,7 +106,7 @@ func (r *idleRig) wakePairs(t *testing.T, role claim.Role) []wakePair {
 	return pairs
 }
 
-// R4 of dispatch://INFRA-3589, the woken role's wake text is true. A cancel tells the wake's start
+// R4, the woken role's wake text is true. A cancel tells the wake's start
 // of each role its release stopped and no cancel resumes in the words of a release that did not
 // finish, and leaves the start of a role the release did not stop as it was.
 //
@@ -325,13 +325,13 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 	}
 }
 
-// The same wake and cancel while the project is paused (decision 12 of dispatch://INFRA-3759): the
+// The same wake and cancel while the project is paused: the
 // CI settlement woke the implementer as a held wake of the pause, after the release recorded its
 // claim, and then the issue's run moved on, so the teardown cancels the release. The cancel keeps
 // that wake as the launch the pause owes the role, and the release took no pod. So the kept start's
 // task is the task of a wake of a role the pause stopped (workflow.PausedWakeTask, which the
 // outbox's cancel hands the store): the settlement's text under the pause's words, and no text
-// that says the pod was released. The woken role's wake text is true (dispatch://INFRA-3589).
+// that says the pod was released. The woken role's wake text is true.
 func TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -392,7 +392,7 @@ func TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole(
 
 // A cancel after a CI settlement's wake, as in TestACancelAfterASettlementWakeTellsTheRoleTheSettlement,
 // with a production check's look of the implementer queued beside the wake's start (the reviewer's
-// read-ahead of dispatch://INFRA-3589, finding 2). The look names no phase and waits for no slot,
+// read-ahead). The look names no phase and waits for no slot,
 // as the wake's start does, but it carries no wake's kind (record.SuperviseRequest.WakeKind): it
 // is work the pod was given, not a wake. So the cancel deletes the wake's resume and the wake's
 // start and keeps the look as it was queued. The cancel's own start tells the role the

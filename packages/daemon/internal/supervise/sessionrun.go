@@ -16,12 +16,12 @@ import (
 
 // controllerSessionEnds is how many launches of the project controller's session in a row may end
 // before that session finishes a turn: the launch after the second such end starts a fresh session
-// (replaceEndedSession, dispatch://INFRA-2045 R1). One end is routine — a node is lost, a pod is
+// (replaceEndedSession). One end is routine — a node is lost, a pod is
 // replaced — and in each measured outage the session failed at every resume, so the second end
 // already shows that the session is the cause.
 const controllerSessionEnds = 2
 
-// The lines of the controller session's replacement (dispatch://INFRA-2045 R4), which an operator
+// The lines of the controller session's replacement, which an operator
 // and a production check read whole: the Warn line of the launch that replaces the session under
 // R1 (replaceEndedSession) and under R3 (replaceAgedSession), the Error line of a session that is
 // not replaced because it never finished a turn (reportNotReplaced), whose `oldSession` names the
@@ -37,7 +37,7 @@ const (
 )
 
 // SessionRun is the run of the recorded session's launches since that session last finished a
-// turn (Claim.SessionRun, dispatch://INFRA-2045 R1): how many of them ended in one of the three
+// turn (Claim.SessionRun): how many of them ended in one of the three
 // ways counted, how the last of them ended, and whether the session has finished a turn under this
 // claim at all.
 //
@@ -137,7 +137,7 @@ func diedEnding(beforeReady bool, cause string) string {
 // failed — spawns a fresh agent, and what the old process ended is recorded before the forget, which
 // tells the fresh agent none of it (forgetSession). The fresh agent is told in its first prompt
 // which session it replaces and why (abandonedTask), and one Warn line names the old session, the
-// reason and how each of the two launches ended (dispatch://INFRA-2045 R4). The old session's
+// reason and how each of the two launches ended. The old session's
 // transcript stays in its store.
 //
 // A session the claim may not clear yet — one it records and does not hold, whose role the Envoy
@@ -166,8 +166,8 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 }
 
 // replaceAgedSession forgets the project controller's recorded session where its id says it began
-// more than Deps.ControllerSessionMaxAge ago, so the relaunch running it spawns a fresh agent
-// (dispatch://INFRA-2045 R3). It runs in every launch, after the launch let the old process go
+// more than Deps.ControllerSessionMaxAge ago, so the relaunch running it spawns a fresh agent.
+// It runs in every launch, after the launch let the old process go
 // (launchNow, letGo), which is what makes it a rule of relaunches alone: the daemon stops no live
 // controller for its session's age, and an old session is replaced at the next launch the daemon
 // makes anyway — every launch of the controller that no operator's request raised, a death's, a
@@ -237,7 +237,7 @@ func turnPastBound(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // endTurnPastBound is the controller keeper's end of a controller turn open longer than its bound
-// (TurnPastBound, dispatch://INFRA-2045 R2). It acts only on the turn the keeper read: one still
+// (TurnPastBound). It acts only on the turn the keeper read: one still
 // open, begun at the moment the keeper read, and still past the bound now, since a turn that ended
 // and one that began since are the controller working. What is a turn is the machine's own answer:
 // the claim reads working at a let-go (endState), which a claim working for a compaction with no

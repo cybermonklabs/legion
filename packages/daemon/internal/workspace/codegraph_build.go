@@ -26,7 +26,7 @@ import (
 // INFRA's issue pods over the last day; then it is the largest multiple of 256 MiB under that
 // bound. Over the 24 hours to 2026-11-27T08:17Z the median was 3,616 MiB, so the bound is
 // 3,347 MiB and the cap 3,328 MiB, 19% above the larger peak. So a build at the cap on a pod whose
-// roles hold their median leaves the pod under the mark (INFRA-5717 R1). It is a variable so that
+// roles hold their median leaves the pod under the mark. It is a variable so that
 // a test can lower it.
 var codegraphMemoryCap uint64 = 3328 << 20
 
@@ -60,7 +60,7 @@ const (
 )
 
 // warmExitsHeld is how many non-zero exits in a row, under one CodeGraph and one cap in one
-// workspace, hold the next warm-up (INFRA-5717 R2, spec v12): the first allows one more build, and
+// workspace, hold the next warm-up: the first allows one more build, and
 // the second holds. A deterministic failure costs one more build, which the cap bounds.
 const warmExitsHeld = 2
 
@@ -68,7 +68,7 @@ const warmExitsHeld = 2
 // bytes. A file an agent made larger is no record of a build.
 const warmBuildRecordLimit = 4096
 
-// warmBuild is the record of a warm-up build (INFRA-5717 R2): which subcommand it ran, when it
+// warmBuild is the record of a warm-up build: which subcommand it ran, when it
 // started, how it ended, and the CodeGraph and the cap it ran under. A warm-up writes it
 // `running` before the build starts and rewrites it with the build's end, so a record still
 // `running` while a warm-up holds the lease is a build that died unseen: a pod that ended, the

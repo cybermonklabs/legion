@@ -521,7 +521,7 @@ func (r *Runtime) driftedInPod(pod *corev1.Pod, role claim.Role) []movedAddress 
 // bundle and recorded as left out (appauth's mintBundle and LeftOut), so appauth.GitHubDirs leaves
 // it out of this answer too, and a pod without it is no pod to replace. Were it named here, the
 // pod would be replaced at every sweep and its replacement's bundle would lack the directory
-// again, for ever (INFRA-513). A mint that answers for it again clears the record, and the pod
+// again, for ever. A mint that answers for it again clears the record, and the pod
 // is then replaced once, which is right.
 //
 // That record is read for the Apps this pod runs and no others: the roles of the kind the role
@@ -533,8 +533,8 @@ func (r *Runtime) driftedInPod(pod *corev1.Pod, role claim.Role) []movedAddress 
 //
 // Owner directories alone are compared, on both sides (ghOwnerDirs). A bundle this daemon
 // builds holds none but owner directories: a lease reaches every repository its installation
-// holds, so there is nothing narrower for a directory to stand for (appauth.GitHubCredential,
-// INFRA-2543). A pod holding a `<owner>/<repo>` directory was launched before that change and
+// holds, so there is nothing narrower for a directory to stand for
+// (appauth.GitHubCredential). A pod holding a `<owner>/<repo>` directory was launched before that change and
 // has drifted on that alone — the names ghOwnerDirs drops are the second reason below, which
 // names the directory — since its gh holds a token that reaches one repository where the
 // bundle of a pod created now holds its owner's, which reaches every repository of that
@@ -663,7 +663,7 @@ func podAppRoles(kind podKind) []appauth.AppRole {
 func PodAppRoles(role claim.Role) []appauth.AppRole { return podAppRoles(podKindFor(role)) }
 
 // ghOwnerDirs is the owner directories of a gh directory set, in the order they come: the names
-// holding no slash, where a repository's directory a pod launched before INFRA-2543 projects is
+// holding no slash, where a repository's directory a pod launched before a later change projects is
 // `<owner>/<repo>`. It is what movedGhDirs compares, a repository directory a pod lacks being no
 // address of its own.
 func ghOwnerDirs(dirs []string) []string {
@@ -796,7 +796,7 @@ func (r *Runtime) heldRoleOverlays(pod corev1.PodSpec, role claim.Role) (own, va
 //
 // It is the pod's half of the one enrollment decision, and is read through that decision alone
 // (Runtime.enrollsIn), never on its own: a caller that read it beside r.agentSecrets would be
-// free to disagree with the generation's argv, which is the split INFRA-484 closed.
+// free to disagree with the generation's argv, which is the split a change closed.
 func carriesEnrollment(pod corev1.PodSpec, role claim.Role) bool {
 	token, key := false, false
 	for _, volume := range pod.Volumes {

@@ -137,7 +137,7 @@ func decideIdleRows(t *testing.T, rows []idleRuleRow) {
 // claim owes its phase, with that hold's own row, are
 // TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder's.
 //
-// The condition this branch left out until sjawhar/legion#2538 landed — "no INFRA-484 update
+// The condition this branch left out until sjawhar/legion#2538 landed — "no a change update
 // round open on the pod" — is the two rows below the plugin contract's: #2538 is on main now,
 // and the rule reads supervise.Claim.UpdateRound with supervise.IsPodRound.
 func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
@@ -563,7 +563,7 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-2746 R1 (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its
+// a change R1 (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its
 // workflow row): the idle release holds a pod for a phase reminder that is due only of a claim
 // that owes its phase, by the rule the owed answer reads (record.PhaseOwed). A live implementer
 // whose reported reminder wake is a minute past due is held reminder_due while it owes its

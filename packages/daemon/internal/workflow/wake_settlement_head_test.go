@@ -32,7 +32,7 @@ func noWake(t *testing.T, rig wakeRig, what string) {
 }
 
 // A settlement wakes a released worker only where it is the settlement checks applies for the
-// record's head (dispatch://INFRA-4135 R4), on the wake rig (LEGION-208 implementing, its pull
+// record's head, on the wake rig (LEGION-208 implementing, its pull
 // request #42 at head1, its implementer released), in each way the record comes to stand at head1:
 // as the rig records it, from head0 by its push and its synchronize, and from head0 by a
 // synchronize whose push has not arrived, which opens a head run and already makes head1 the
@@ -119,13 +119,13 @@ func TestWakeOnSettlementOfAnOldHeadWakesNobody(t *testing.T) {
 }
 
 // A settlement of a head the record has not reached yet, one that arrives before that head's
-// synchronize, stands for no head the record holds, so it wakes nobody (dispatch://INFRA-4135 R4),
+// synchronize, stands for no head the record holds, so it wakes nobody,
 // on the wake rig with the implementer released and the record at head0, in each way it stands
 // there: with no head run open, and reached by a synchronize whose push has not arrived, so a head
 // run is open. The settlement of head1 queues no start row, records no resume and tells no role,
 // and checks' drop line names it as a settlement that stands for no head the record holds, with
 // the recorded head head0 and whether a head run is open (R6). Applying it once its head arrives
-// is dispatch://INFRA-4665's R3, not this rule's.
+// is the R3, not this rule's.
 //
 // The control is a settlement of head0, the head the record holds, which then wakes the
 // implementer once.
@@ -195,7 +195,7 @@ func TestWakeOnSettlementOfAnEarlyHeadWakesNobody(t *testing.T) {
 // body edit runs pr-title again and skips the Large PR label job: at the first edit of a labelled
 // pull request, a newer pr-title run that stays success beside the label job's skipped run, a
 // name new to the head. A settlement whose only change is such skipped runs, beside newer runs of
-// checks that keep the word success, wakes nobody, as it tells nobody (dispatch://INFRA-6293 R6),
+// checks that keep the word success, wakes nobody, as it tells nobody,
 // on the wake rig (LEGION-208 implementing, its pull request #42 at head1, its implementer
 // released):
 //

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// This file is the architect-stalled wake (dispatch://INFRA-2614, R7): the three arms the
+// This file is the architect-stalled wake: the three arms the
 // admission pass reads over the own architect of every root it weighs, the wake that tells the
 // project's controller of each arm once per run, and the reading the state route serves of the
 // same arms. The arms are stated here once: the pass, the entry sweep's gate (OwesEntryWork) and
@@ -114,8 +114,8 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 // pauseHolds, supervise's sendPending), so while it stood an architect could register no step of
 // its gate, take no task and be relaunched by no start. That time is no time the architect failed
 // to use. So each arm whose bound is a stretch of time counts it from the later of the moment it
-// names and this one, as no stuck clock starts before the resume either (decision 14 and
-// departure 2 of dispatch://INFRA-3759, store.SetProjectResumeClocksTx). Without it, the resume's
+// names and this one, as no stuck clock starts before the resume either
+// (store.SetProjectResumeClocksTx). Without it, the resume's
 // own pass (internal/daemon's applyResumePass) would tell the controller of each stall the pause
 // made, and spend the arm's one mark for the run on it (record.Store.TellArchitectsStalled).
 //
@@ -217,8 +217,7 @@ func (f stallFloor) count(since time.Time) (from time.Time, said string) {
 // with no time counted by the first arm while an architect waits for its launch in the resume's
 // wave of launches, and with the third counting from no earlier than the let-out of a launch the
 // pause held, and than the first confirmation of the architect's entry where there is one, as
-// the stuck clocks start at each launch's let-out (decision 14 and departure 2 of
-// dispatch://INFRA-3759).
+// the stuck clocks start at each launch's let-out.
 func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error) {
 	floor, paused, err := a.readStallFloor(ctx, tx)
 	if err != nil || paused {
@@ -312,7 +311,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 // not read.
 //
 // The task is read as the delivery of the entry the row names, of the root's generation, which is
-// R7's "its entry's task" (dispatch://INFRA-2614), and no other. A task of an earlier run, or of
+// R7's "its entry's task", and no other. A task of an earlier run, or of
 // an entry the row has moved past, that carries an entry is one the row has superseded: the
 // sweep's send passes over it and writes the start of the row's entry, whose task takes its place
 // in the claim's hands (workflow.ArchitectStartPending), so it is no work the architect failed to
@@ -462,8 +461,8 @@ func firstQueued(held record.RoleClaim) time.Time {
 // nobody. Every re-admission of a closed tree makes that shape, since the linger's end retires the
 // architect's claim and the promotion queues its start in the same pass that reads this arm. A
 // claim whose start has run against it and failed, or whose start has stood owed past the bound,
-// is the failure no further send cures, which R7's second arm names (the architect's reading of R7
-// at dispatch://INFRA-2614, measured by its tester on the whole daemon).
+// is the failure no further send cures, which R7's second arm names
+// (measured by its tester on the whole daemon).
 //
 // A root waiting on a person is in the workflow, holding its slot through the wait
 // (record.KeepsSlot), so the arm reads it as it reads any root, and its reason says that it waits.

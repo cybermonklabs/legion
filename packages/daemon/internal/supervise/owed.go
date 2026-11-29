@@ -22,8 +22,8 @@ type owedClaimWrite struct {
 	// first is still owed adds its report here instead of replacing it, since the two name
 	// different transitions and the daemon acts on each.
 	reports []owedReport
-	// stops are the project pause's stops whose transaction did not land (Deps.PauseStopped,
-	// decision 6 of dispatch://INFRA-3759's plan), oldest first and one per pause, each with the
+	// stops are the project pause's stops whose transaction did not land
+	// (Deps.PauseStopped), oldest first and one per pause, each with the
 	// pause's id and whether the role is owed a launch. While any is owed, every claim write the
 	// machine makes is that transaction (putStops): the repair, and each write that settles this
 	// mark when it lands — putClaim, putClaimAndPending, and retirePending, which writes them

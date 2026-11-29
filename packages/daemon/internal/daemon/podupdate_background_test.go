@@ -1,6 +1,6 @@
 package daemon
 
-// The early end's wait for background work (dispatch://INFRA-4203 R1, R4, R5): before its bound,
+// The early end's wait for background work: before its bound,
 // a round whose asked claims have all answered, and in which no turn runs, still keeps its pod
 // while a claim that records a process in that pod reports background work that runs, has sent no
 // activity report, or has sent none since its last turn started (supervise.Claim.LastTurnStart).
@@ -177,7 +177,7 @@ func holdLinesNaming(t *testing.T, rig *podUpdateRig, role claim.Role) []map[str
 // each time, and its line names the role that holds the round, with the kind its report names,
 // and no other role.
 //
-// This is the loss of dispatch://BET-1064: the round ended on the answers while the implementer's
+// This is the loss: the round ended on the answers while the implementer's
 // report named running subagents. Before R1, the first sweep after the answers replaces the pod,
 // and the first assertion fails.
 func TestPodUpdateBackgroundSubagentHoldsTheRoundBeforeItsBound(t *testing.T) {
@@ -624,7 +624,7 @@ func TestPodUpdateBackgroundOfAClaimTheRoundHasNotAskedHoldsTheRound(t *testing.
 }
 
 // The round reads the report from the store's row, not from the claim's machine
-// (dispatch://INFRA-4203/spec, Design, "The round reads the report from the store"). The
+// ("The round reads the report from the store"). The
 // implementer reports a subagent, and the daemon restarts: each machine boots holding the report
 // it read then. The activity route writes the store and posts nothing to a machine, so the later
 // report that nothing runs reaches the row alone, and the restarted daemon replaces the pod on

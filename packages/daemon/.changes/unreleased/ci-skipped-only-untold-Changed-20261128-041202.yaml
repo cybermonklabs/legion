@@ -13,4 +13,4 @@ body: |-
     their word, with no skipped run among them, wakes as before.
 time: 2026-11-28T04:12:02Z
 custom:
-    Issue: INFRA-6293
+    Issue: ci-skipped-only-untold

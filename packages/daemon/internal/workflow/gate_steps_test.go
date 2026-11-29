@@ -383,10 +383,10 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 // word (SupersedingApproval): it never says an approval the predicate holds standing no longer
 // stands, and never says a changes request the predicate holds standing asks for no revision. What
 // it says of the gate of the step in question is what that gate holds. Both orders of the two
-// steps are driven for an approval. (INFRA-3136 R2, the doubt left by review round 16.) A document
+// steps are driven for an approval. (the doubt left by review round 16.) A document
 // registered on the step after the answer, in place of the one reviewed, is named as what that
 // step holds now, the step in question or not: no changes request cleared the approval it took the
-// place of, and the changes request of the document before it still stands (INFRA-3136 R29).
+// place of, and the changes request of the document before it still stands.
 func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -446,7 +446,7 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			// of another document on the spec step after the answer leaves no row holding the
 			// primary document approved. The answer records the spec step it was of
 			// (record.AnsweredDocument.Step), so the resume names the primary document and the
-			// document the spec step holds now, not the Verification document (INFRA-3136 R29).
+			// document the spec step holds now, not the Verification document.
 			name:    "a wait on the Verification document, answered by the primary document's approval, another primary document registered after it",
 			waitDoc: criteriaDoc,
 			answer: intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4,
@@ -525,7 +525,7 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not: []string{"newer version of your Verification document", DesignApprovedWake},
 		},
 		{
-			// INFRA-3136 R29: the architect registers another document on the spec step after the
+			// The architect registers another document on the spec step after the
 			// approval of the primary document answered the wait, which starts a fresh row with no
 			// approval (gateRegistered). No changes request cleared the approval: the step holds
 			// another document, and the resume names it.
@@ -540,7 +540,7 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 			not: []string{"a later changes request", "a later approval", DesignApprovedWake},
 		},
 		{
-			// INFRA-3136 R29: the same registration after the person's changes request of the
+			// The same registration after the person's changes request of the
 			// primary document answered the wait. The review stands, and the resume says that the
 			// step holds another document now.
 			name:    "a wait on the primary document, answered by its changes request, another document registered on the step after it",

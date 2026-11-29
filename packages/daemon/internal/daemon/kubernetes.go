@@ -384,7 +384,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	// (sandbox Runtime.LauncherResolver). Nil is what the launcher reads as "no settings", on
 	// which its trimmer reads and deletes nothing, so a deployment that turned
 	// `runtime.kubernetes.volume_trim` off and a daemon built before this work write the same ack
-	// (shimwire.LauncherHelloAck.VolumeTrim, INFRA-2009).
+	// (shimwire.LauncherHelloAck.VolumeTrim).
 	var volumeTrim *shimwire.LauncherVolumeTrim
 	if t := k.VolumeTrim; t.Enabled {
 		volumeTrim = &shimwire.LauncherVolumeTrim{
@@ -425,7 +425,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher
 		// runtime.kubernetes.memory_guard.controller_pod. Nil is what the launcher reads as "run no
 		// guard", so a deployment that turned a kind off and a daemon built before the guard write
-		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557).
+		// the same ack (shimwire.LauncherHelloAck.MemoryGuard).
 		MemoryGuard:           launcherMemoryGuard(k.MemoryGuard.IssuePods),
 		ControllerMemoryGuard: launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:      cfg.LeakCheck,
@@ -908,7 +908,7 @@ func volumeMissing(missing []shimwire.LauncherVolumeMissing) []record.VolumeMiss
 // That last one once fell back to the owner's own write token, since a request naming a
 // repository the installation did not reach was refused with the same 422 as a permission it
 // was not granted, and a pod that could not clone was worth a wider token. No request names a
-// repository any longer (INFRA-2543), so the owner's write token now reaches every repository of
+// repository any longer, so the owner's write token now reaches every repository of
 // the owner's installation: a fallback would answer a refused reading lease with the widest
 // credential the daemon holds, handed to the process that provisions a pod. A refused reading
 // lease fails the mint instead.
@@ -971,7 +971,7 @@ func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Se
 
 // leakCheckToken mints the token the shared public leak check is read with: the implement App's
 // read lease on repository's owner (appauth.Tokens.ReadToken, whose read permissions hold all a
-// tarball read needs). No request names a repository any longer (INFRA-2543), so the lease reaches
+// tarball read needs). No request names a repository any longer, so the lease reaches
 // every repository that owner's installation holds and the reading permissions are the whole of
 // what keeps it from writing. It mints nothing else: an installation the account has not granted
 // those permissions is refused, with no wider token in its place, since the owner's own write

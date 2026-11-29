@@ -198,7 +198,7 @@ func CallerToken(env map[string]string) string {
 // rename moves (dirFor answers one with the pair's own refusal, or routes it to the `to` owner's
 // directory) and whose working directory's remotes named no github.com repository for it, runs
 // with GH_CONFIG_DIR's directory, the one a command naming no owner runs with, rather than being
-// refused (R4 of dispatch://INFRA-3399); every other call is routed and refused by the rule
+// refused; every other call is routed and refused by the rule
 // above. The target's WritesNothing stays writesNothing's alone, which a caller's guard reads the
 // call by. The target's repository is the one repository they all name, which is none where a
 // selector names an owner alone. A GraphQL query naming its repository otherwise, by a node id or

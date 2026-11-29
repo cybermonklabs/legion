@@ -82,11 +82,11 @@ func (p Priority) band() uint8 {
 	return uint8(p)
 }
 
-// Resolved is the priority Dispatch resolves an issue to (`resolved_priority`, J1 of
-// dispatch://INFRA-5793): the issue's own where it has one, else that of the nearest issue above it
-// on its Dispatch parent chain that has one, in any project. It is the priority admission reads (C1
-// and C2 of dispatch://INFRA-5636). Known says Dispatch sent `resolved_priority` at all: a Dispatch
-// release before INFRA-5793 sends none, and the zero Resolved, a record stored before the daemon read
+// Resolved is the priority Dispatch resolves an issue to
+// (`resolved_priority`): the issue's own where it has one, else that of the nearest issue above it
+// on its Dispatch parent chain that has one, in any project. It is the priority admission reads.
+// Known says Dispatch sent `resolved_priority` at all: a Dispatch
+// release before a later change sends none, and the zero Resolved, a record stored before the daemon read
 // it, is that too. Priority is what Dispatch sent, NoPriority for a present null, which is no
 // priority and replaces any resolved priority before it. From is `priority_from`, the key of the
 // issue the priority comes from, empty where the priority is the issue's own or none.
@@ -126,8 +126,8 @@ func PriorityOf(issue, root Issue) Priority {
 	return root.Priority
 }
 
-// StartsNow says whether issue starts outside the admission cap (R10 of dispatch://INFRA-3199, C2
-// of dispatch://INFRA-5636): whether admission reads it as P0 (Issue.AdmissionPriority), directly
+// StartsNow says whether issue starts outside the admission cap
+// whether admission reads it as P0 (Issue.AdmissionPriority), directly
 // or by Dispatch's inheritance. It never reads PriorityOf's tree root: a P0 Legion tree root makes
 // none of its children P0.
 func (i Issue) StartsNow() bool { return i.AdmissionPriority() == P0 }

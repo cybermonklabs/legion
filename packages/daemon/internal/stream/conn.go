@@ -151,7 +151,7 @@ func (c *Conn) logCodeless(reason string) {
 	c.mu.Unlock()
 	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is charged unless "+
 		"the daemon's record or the agent's get_state shows it in a turn: Legion reads a busy answer from code "+
-		"session_busy and never from a refusal's words (dispatch://INFRA-3538)",
+		"session_busy and never from a refusal's words",
 		"claim", c.claim, "error", reason, "agent", fmt.Sprintf("RPC protocol v%d, release not named by the hello", protocolVersion),
 		"unloggedSinceLast", unlogged)
 }
@@ -322,7 +322,7 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 
 // Compact shortens Oh My Pi's session context with a handoff (shimwire.Handoff), and never with
 // Oh My Pi's `compact`, whose summary request Anthropic's classifier refuses for a long Claude
-// session (dispatch://INFRA-5798). The shim answers nothing of it and forwards it as it forwards
+// session. The shim answers nothing of it and forwards it as it forwards
 // a prompt, so the answer is Oh My Pi's own `response` to the command, read by handoffResult.
 // `success: false` is a handoff Oh My Pi refused — one asked for while a turn runs, a session with
 // nothing to hand off, a model call that failed — which is a *RefusedError carrying Oh My Pi's

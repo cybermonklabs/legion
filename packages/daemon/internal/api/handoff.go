@@ -495,7 +495,7 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // reason (noRunCompletion), one of a run the issue has left HANDOFF_STALE_GENERATION
 // (staleCompletion), and holds one of the current run to the entry its role's phases row stands
 // on (entryFence). The owed route (owedBy) reads the same answers for the first and the third
-// term of what a claim owes (dispatch://INFRA-2746 R1), so a claim it tells it owes a completion
+// term of what a claim owes, so a claim it tells it owes a completion
 // is one this function attributes to the issue's current run and to the entry the row stands on.
 //
 // The fallback to the held task is narrow: a held task of another run, of another phase, or of no
@@ -631,7 +631,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // A completion at admitted is answered so too, whichever role sends it. Admitted is the
 // architect's own phase (phase.RoleFor), and the architect completes nothing (workflow's
 // handoff refuses it ACCEPTANCE_IS_SIGN_OFF), so the guard keeps the answer a completion at
-// admitted had while no role was named for that phase (dispatch://INFRA-2614, R2), now that a
+// admitted had while no role was named for that phase, now that a
 // root's architect holds an entry there.
 //
 // An entry above the row's is refused with the entry below it (unraisedEntry), though the record

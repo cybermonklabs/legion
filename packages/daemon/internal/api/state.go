@@ -78,14 +78,14 @@ type State struct {
 	// pacing at a time (supervise.RefreshGate), so the wakes waiting are what it has admitted,
 	// never what it has left; a reader of the 2026-11-10 wave counted 395 live processes on the
 	// old contract against about 600 of the lane's wakes and nothing in the body reconciled the
-	// two (dispatch://INFRA-2712 R4).
+	// two.
 	//
 	// A daemon that can relaunch onto no plugin at all is in the count like any other: the
 	// number stands at what that lane cannot act on, beside the Error line such a daemon writes
 	// for each of those claims (supervise.NoPluginSourceMessage).
 	ClaimsToRefresh int `json:"claimsToRefresh"`
-	// Paused is the project's open pause while the project is paused (dispatch://INFRA-3759,
-	// decision 25): who paused, since when and why, the claims whose stop it still waits on, and
+	// Paused is the project's open pause while the project is paused
+	// who paused, since when and why, the claims whose stop it still waits on, and
 	// every row it holds (PausedView, PauseStateTx). Absent while the project runs, and from a body
 	// served a caller below pauseContract (shaping.go's withoutPause).
 	Paused *PausedView `json:"paused,omitempty"`
@@ -255,7 +255,7 @@ func (v IntakeGiveUpsView) MarshalJSON() ([]byte, error) {
 }
 
 // RepositoriesView is the repositories the daemon works in, as legion state reports them
-// (INFRA-4401 A6): Live, one entry for each repository the project's live records name — the
+// Live, one entry for each repository the project's live records name — the
 // records of the state's own read, so the list and the issues beside it come from one snapshot —
 // WithoutWebhookApp, each of those that Dispatch's webhook App is not known to be installed on,
 // with why, and Caches, the repository caches of repositories no live record names, each kept until
@@ -339,7 +339,7 @@ func (r LiveRepositoryView) NotInstalled() string {
 func (r LiveRepositoryView) servedName() string { return cmp.Or(r.ServedAs, r.Repo) }
 
 // AppInstallationsView is each role App's installation on one repository, which is what decides
-// whether a project can work there at all (INFRA-2543 R6): the implement App a worker pushes and
+// whether a project can work there at all: the implement App a worker pushes and
 // opens pull requests with, and the review App a reviewer approves with. It is a field rather
 // than a sentence a reader must parse out of a reason, because it is the answer an operator and a
 // plugin both ask of a repository, and the daemon holds it for every repository it has read.
@@ -686,8 +686,8 @@ type Admission struct {
 	// P0Holders is how many of the issues holding a slot admission treats as P0 (record.HoldersOf,
 	// record.Issue.StartsNow): Dispatch resolves them to P0 (own or inherited), or with an older
 	// Dispatch release that sends no `resolved_priority` their own priority is P0. They start and
-	// hold their slot outside the cap, so the cap counts the other holders of `active` alone (R10
-	// of dispatch://INFRA-3199). Every body at p0BoundContract carries it, 0 included; a body
+	// hold their slot outside the cap, so the cap counts the other holders of `active` alone.
+	// Every body at p0BoundContract carries it, 0 included; a body
 	// served a caller below that contract leaves it out (shaping.go's withoutP0Start).
 	P0Holders *int `json:"p0Holders,omitempty"`
 	// P0Bound is the P0 bound in force, legion.yaml's and the live value that stands, with who set
@@ -695,7 +695,7 @@ type Admission struct {
 	// p0BoundContract carries it; a body served a caller below that contract leaves it out.
 	P0Bound *P0BoundView `json:"p0Bound,omitempty"`
 	// Active is every issue holding an admission slot, a child as much as a root: the cap counts
-	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), and an
+	// the issues the daemon has started rather than the trees, and an
 	// issue holds one of the cap's slots while it stands in a phase that keeps one, from the moment
 	// the daemon starts it until it is done or Dispatch takes it out of the workflow — accepting,
 	// retro and merging hold none, and a step after accepting whose phase keeps one waits for one
@@ -728,7 +728,7 @@ type Admission struct {
 	// a reader such as the controller which trees run. Never null; empty when no tree is live.
 	Trees []string `json:"trees,omitzero"`
 	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for
-	// (INFRA-225), by issue key: a waiting root admission skips, a child the workflow holds at
+	// by issue key: a waiting root admission skips, a child the workflow holds at
 	// `admitted`, and an issue the daemon has started that gave its slot back for the wait,
 	// together in one list, each with what it still waits on. A blocked issue the line carries
 	// is in Waiting too. Never null; empty when nothing waits on a link.
@@ -838,8 +838,8 @@ type Issue struct {
 	// (record.QueuedRoot). It is on every root the record holds of this daemon's project and on
 	// no other issue, since no other field of the record decides it in every case: a root a
 	// re-admission left at todo waiting for a slot runs nothing whatever its architect's claim
-	// reads, and a root a person answered runs while it waits in the line for its resume
-	// (dispatch://INFRA-3320, R4). A pointer, so a tree that does not run writes `false`. It is
+	// reads, and a root a person answered runs while it waits in the line for its resume.
+	// A pointer, so a tree that does not run writes `false`. It is
 	// absent from the body the route serves a caller below gateBasisContract (api's stateFor,
 	// withoutGateBasis).
 	TreeRuns *bool `json:"treeRuns,omitempty"`
@@ -908,10 +908,10 @@ type Issue struct {
 	// from every issue of the body served a caller below priorityContract (shaping.go's
 	// withoutPriority).
 	Priority *PriorityView `json:"priority,omitempty"`
-	// ResolvedPriority is the priority Dispatch resolves the issue to (record.Issue.Resolved, J1 of
-	// dispatch://INFRA-5793), the one admission reads: its number, 0 for P0 to 3 for P3, or null
-	// for none. It is absent where Dispatch sent no `resolved_priority`, as a release before
-	// INFRA-5793 sends none, and then admission reads the issue's own priority alone. PriorityFrom
+	// ResolvedPriority is the priority Dispatch resolves the issue to
+	// (record.Issue.Resolved), the one admission reads: its number, 0 for P0 to 3 for P3, or null
+	// for none. It is absent where Dispatch sent no `resolved_priority`, as a release before a later change
+	// sends none, and then admission reads the issue's own priority alone. PriorityFrom
 	// is the key of the issue it comes from (`priority_from`), absent where it is the issue's own or
 	// none. A body served a caller below the P0 start's entry (p0BoundContract) carries neither
 	// (withoutResolvedPriority).
@@ -1189,7 +1189,7 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 
 // ClaimView is one role claim as the record holds it: the session its agent registered as, where
 // it is in its life (`supervise.ClaimState`), its locator, and the capability report its session
-// sent on a `claims/ready` of its own while it ran (LEGION-663, INFRA-927). The locator is the
+// sent on a `claims/ready` of its own while it ran (LEGION-663). The locator is the
 // runtime's own nested shape —
 // `{"runtime":"tmux","claim":…,"incarnation":…,"tmux":{"window":…,"pane":…}}` or the `sandbox`
 // member for a pod — marshalled by the standard library from `runtime.Locator`; the process
@@ -1264,7 +1264,7 @@ type ClaimView struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row
 	// (supervise.Claim.ProviderErrorRun), and is absent for a claim whose last turn ended with
 	// none. It bounds nothing — a limit here would fail every claim of a project at once in a
-	// provider outage (dispatch://INFRA-956's R2). At a run of six the daemon sends the
+	// provider outage. At a run of six the daemon sends the
 	// provider-errors notice once (internal/daemon's providerErrorRunReached says to whom), so this
 	// key is the only surface that shows the count before or after that notice.
 	ProviderErrorRun int `json:"providerErrorRun,omitempty"`
@@ -1560,7 +1560,7 @@ type HandoffRecordView struct {
 // that read has run. It is what says whether GitHub would merge the head now ("clean") or holds
 // it on a check or a review the repository requires ("blocked").
 // No CI verdict is shown: a CI result moves no issue, so the daemon keeps none
-// (dispatch://INFRA-714/spec R1), and GitHub's own merge state is what says whether a check the
+// and GitHub's own merge state is what says whether a check the
 // repository requires holds the head.
 type PullRequestView struct {
 	// Repo is the repository (owner/name) the pull request is in, which is the issue's own until
@@ -1607,7 +1607,7 @@ func (p PullRequestView) MarshalJSON() ([]byte, error) {
 // GateView is the design gate: the spec document, the version Dispatch currently holds, and the
 // version a human approved. ApprovedVersion is nil until someone approves one; the gate is open
 // exactly when it equals CurrentVersion. A spec step that stands open on an ancestor's approval
-// (dispatch://INFRA-3320, R1) holds the version its root registered there, which no person
+// holds the version its root registered there, which no person
 // approved: the step's entry in GatedSteps reads `open_on_basis` and names that approval.
 type GateView struct {
 	ArtifactID      string `json:"artifactId"`
@@ -1704,7 +1704,7 @@ func gatedStepBasisOf(basis record.GateBasis) *GatedStepBasis {
 // A step on an ancestor's basis is read before the person's review, so a step a basis opened is
 // never answered `approved`, the word for a person's approval, and a step waiting on the
 // ancestor's request never `waiting`, which would send its architect to ask a person for an
-// approval of its own (dispatch://INFRA-3320, R2).
+// approval of its own.
 func GatedStepViewsOf(steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) []GatedStepView {
 	views := make([]GatedStepView, 0, len(steps))
 	for _, step := range steps {
@@ -1976,8 +1976,8 @@ type HeldOutboxRow struct {
 // architect, in a tree that runs — named by its issue, its role and its state; the issue's own
 // entry under `issues` carries the rest. Its state, its role and who suspended it say the move
 // that brings it back (Move), and that suspender is no field of it: every plugin parses this
-// body with the schema of the contract it was built at, and a session whose plugin predates
-// INFRA-1048 refuses the whole state over a key it does not know — a daemon that relaunches no
+// body with the schema of the contract it was built at, and a session whose plugin predates a later change
+// refuses the whole state over a key it does not know — a daemon that relaunches no
 // stale session (spec R10) would break every such pod the moment a claim is stranded. A plugin
 // built after it strips the key instead, which loses the field rather than the state, and the
 // drift gate in packages/contracts names it at the next golden write. It is served on the

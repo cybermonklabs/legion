@@ -111,7 +111,7 @@ type workflowRuntime struct {
 	// hears a repository runs — a fact that records an issue, a launch, the refresher's backfill —
 	// so no caller asks whether they are open. A test sets it to a stand-in, since consumers is the
 	// concrete *intake.Consumers: a test of the heard set's publication, which has to hold the call
-	// while it proves no transaction waits on it (INFRA-3169), and a test whose runtime opens no
+	// while it proves no transaction waits on it, and a test whose runtime opens no
 	// consumers and whose launch or backfill hears a repository (hearsNothing).
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
 	outbox          *outbox
@@ -132,7 +132,7 @@ type workflowRuntime struct {
 	// taskConfirmedApplied is overrides.taskConfirmedApplied, a test's seam after each
 	// confirmation of a task has been applied (taskConfirmed). nil runs nothing.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
-	// pauses is the project's pause (projectPause, dispatch://INFRA-3759): the pause service the
+	// pauses is the project's pause (projectPause): the pause service the
 	// API's routes are handed, with the stop transaction, the let-out stamp and the after-commit
 	// steps the machines and the service call. run builds it once this runtime is open and before
 	// supervision, since a pause's stops run on this runtime's outbox; a runtime a test builds by
@@ -570,7 +570,7 @@ func bootLimit(err error) (*githubrest.Answer, bool) {
 	return refused.Answer, true
 }
 
-// rateLimitPolicy is how the start waits for GitHub's rate limit (dispatch://INFRA-2597/spec R4):
+// rateLimitPolicy is how the start waits for GitHub's rate limit:
 // Max, the longest one wait lasts, whatever GitHub names; Bound, how long after the start's first
 // such wait every one of them ends, none ending at all when it is zero; and NoTime, the wait for a
 // call's first refusal that names no time, doubled for each further one of the same call.
@@ -877,7 +877,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}
 	engineCfg.MessageMarked = w.messageMarked
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
-	// runtime's passes read too (dispatch://INFRA-3759).
+	// runtime's passes read too.
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
 	w.engine = workflow.New(w.records, engineCfg, log)
@@ -969,7 +969,7 @@ func (w *workflowRuntime) queueGatedStepsPublish(ctx context.Context) error {
 // the daemon was down or been dropped: each seed reads Dispatch's state of the ancestor's document
 // and issue (readBasis), which the workflow judges by its one verdict (workflow's judgeBasisRead),
 // so the person's approval of the version opens the step and a changes request, a newer version,
-// the request's close or the ancestor's leave ends its wait (dispatch://INFRA-3320, R1). The seeds
+// the request's close or the ancestor's leave ends its wait. The seeds
 // carry their roots' generations, read in one query (IssuesOf) where any step waits so and in none
 // otherwise, and run on each root's lifecycle lane once the outbox attaches. An issue Dispatch
 // shows done is left out by the read (record.GatedIssues), as its gates are left out of the
@@ -1466,7 +1466,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	// servesNone is whether the live records the boot just read (heardAtBoot) name no repository,
 	// as a fresh install's do: the daemon then serves none until an issue names one, and says so
-	// once, at info, for an operator to read (dispatch://INFRA-4401 A2). It says it once the
+	// once, at info, for an operator to read. It says it once the
 	// consumers are open, so an attempt that fails after the read, whose next attempt reads the
 	// records again, says nothing.
 	servesNone := len(w.repositories.liveNames()) == 0
@@ -1522,7 +1522,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // One task holds although its issue has left its phase: a task of the retro phase of run g while
 // the retro after the close of run g that was running at the close is open (record.RunRetro, its
 // Entry set), read with the issue in the same read. The close keeps that retro's turn and sends it
-// no task of its own (workflow's retroAtClose, P4 of dispatch://INFRA-5602), so this task is the
+// no task of its own (workflow's retroAtClose), so this task is the
 // retro's whole work: one the claim holds and no turn has taken yet, its claim booting after a
 // resume, queued behind a turn of the agent's own or in a send's backoff, and one a provider error
 // took back from the turn that had it, which goes again on the ladder. Dropped, it would leave the
@@ -1599,8 +1599,8 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 
 // phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open
 // phase (workflow.OpenPhaseRole), which the pod start gate puts first among the starts no request
-// raised — deaths, a roles container's restart, a pod an update round replaced
-// (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
+// raised — deaths, a roles container's restart, a pod an update round replaced.
+// An issue in a phase the architect works (admitted, accepting)
 // has no phase worker, so the order falls back to claim.Roles there, and so does an issue the
 // daemon does not record, which has no phase: the answer is "" for both, as it is for a phase no
 // role works.
@@ -1662,8 +1662,8 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // task where the task carried it (workflow.NarrowRootTask). An issue the record does not hold is
 // kept rather than dropped: a person's decision is never lost, and this answer drops one only
 // where the record says another tree is owed it. The start task names the roots that rest on the
-// root's approval apart from its decisions (workflow.ArchitectStart.Resting, dispatch://INFRA-3320
-// R8), so a task written again names them again, as the record shows them now
+// root's approval apart from its decisions
+// (workflow.ArchitectStart.Resting), so a task written again names them again, as the record shows them now
 // (workflow.ArchitectStartOf, workflow.NarrowRootTask), and a task left naming no decision still
 // names them. A task left naming nothing at all is retired rather than sent, and its delivery's
 // write releases whatever it still held.
@@ -2294,7 +2294,7 @@ type sweptFact struct {
 // time. A sweep runs every minute over every claim, and a claim that is silent and stays silent
 // mints the same id at every sweep for ever, since the id is the claim token and a last step
 // that does not move. The reading this work was filed for found hundreds of claims with a last
-// step more than an hour old (dispatch://INFRA-3163), and without this read the pass would open
+// step more than an hour old, and without this read the pass would open
 // a transaction for each of them every minute on the one advisory lock every fact of the daemon
 // takes (intake.ApplyFact), each one only to be told the fact was applied already.
 //
@@ -2577,7 +2577,7 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 // repairCutoverMergers applies the boot's one-time repair of the mergers the `awaiting_merge`
 // cutover left stopped (intake.CutoverMergerRepair, workflow's cutoverMergerRepair), under the
 // one event id the project keeps for it, so processed_events records that it ran and a later
-// boot's apply is a duplicate that repairs nothing (dispatch://INFRA-3274/spec R2). run applies
+// boot's apply is a duplicate that repairs nothing. run applies
 // it after the listing's reconcile and the roots' catch-up and before the consumers start, so no
 // wake of the boot comes before it. A duplicate runs no handler, and the boot still writes its one
 // record of the repair (R2), so this logs it: the repair owed a start to no merger.
@@ -2628,11 +2628,11 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 // serializer is free. That lock is a queue behind every fact, and intake gives a message at least
 // ten minutes for the same wait (intake.HandlerLimitFor), so a wait of tens of seconds is load and
 // not a fault; and an error here ends the workflow (w.failed) and with it the daemon, so a bound
-// would turn a slow queue into a restart, which is what started INFRA-3169. The wait still ends
+// would turn a slow queue into a restart, which is what started a change. The wait still ends
 // when the real work ahead of it ends: every connection of the daemon's pool carries the idle
 // bound (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its
 // transaction with no statement running loses its connection, and the lock with it — the
-// transaction nobody ended, which INFRA-3169 measured. The boot's bound stays the boot's own:
+// transaction nobody ended, which a change measured. The boot's bound stays the boot's own:
 // replayTerminal gives each fact it replays a budget (bootTimeout, daemon.go), since a boot that
 // waits on a Postgres that never answers would hang with nothing logged.
 //

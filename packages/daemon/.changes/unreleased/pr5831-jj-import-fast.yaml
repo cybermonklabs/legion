@@ -13,7 +13,7 @@ body: |-
     And it carries sjawhar/jj#5, so a `jj git import` that brings in many conflicted merges of many
     commits finishes: the import of cybermonklabs/oh-my-pi's 2,760 release refs takes 0.6 to 1.2 s,
     against 15 to 27 s for v0.46.0-sami.20261120-120102 and about an hour for the earlier builds
-    with sjawhar/jj#4 (INFRA-5926).
+    with sjawhar/jj#4.
 time: 2026-11-27T11:47:21Z
 custom:
     Issue: pr5831

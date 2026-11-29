@@ -1292,7 +1292,7 @@ func repositoriesGitHub(t *testing.T) string {
 // stopBound(stopBudget) — the budget, then the NATS close's, the stamp's and the store close's
 // bounds (daemon.go, stopBudget). Held to that contract a row reds on a machine that spends a
 // few milliseconds more than the budget on a stop that waited for nothing, 3.005826798 s
-// against 3 s, which is what INFRA-985 was filed for (stopHangGuard, inflight_test.go).
+// against 3 s, which is what a change was filed for (stopHangGuard, inflight_test.go).
 func (d *daemon) stop() {
 	d.t.Helper()
 	if d.stopped.Swap(true) {
@@ -1539,8 +1539,8 @@ func (s *shim) prompt() shimwire.Prompt {
 // boot makes (servedBootCall) and an empty listing of issues, with every other call answered 404.
 // A request under /api/v1/settings/repo-projects, Dispatch's repo-projects table, is answered 404
 // too, and told to onRepoProjects, since the daemon reads nothing of it: that case proves the
-// daemon sends the route no request (dispatch://INFRA-4401 check a-go, item 1), and
-// dispatch://INFRA-3532's own change deletes it, with the rename pass.
+// daemon sends the route no request, and
+// the own change deletes it, with the rename pass.
 func repoProjectsBoard(t *testing.T, project string, onRepoProjects func(*http.Request)) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
@@ -1562,7 +1562,7 @@ func repoProjectsBoard(t *testing.T, project string, onRepoProjects func(*http.R
 
 // liveTreeBoard is the Dispatch of a daemon booted over a live tree (bootOverALiveTree),
 // repoProjectsBoard failing the test on a request under /api/v1/settings/repo-projects, a case
-// dispatch://INFRA-3532's own change deletes with the rename pass.
+// the own change deletes with the rename pass.
 func liveTreeBoard(t *testing.T, project string) string {
 	t.Helper()
 	return repoProjectsBoard(t, project, func(r *http.Request) {
@@ -1577,7 +1577,7 @@ func liveTreeBoard(t *testing.T, project string) string {
 // Apps or its read error): the boot itself reads GitHub for no repository here, since the record
 // carries its repository columns and no `repository_renames` pair is configured (so neither the
 // backfill nor the rename pass reads one), and the preparation runs once the API serves
-// (prepareAtStart, INFRA-4401 D4). The daemon's Envoy listener is a notice listener that takes
+// (prepareAtStart). The daemon's Envoy listener is a notice listener that takes
 // every publish (newNoticeListener): a workflow daemon publishes its state events through it, its
 // boot event first, and a publish nothing answers is an ERROR line of the outbox's own, which a
 // caller reading the log for ERROR lines would read whenever the state lane ran before its read.
@@ -1662,7 +1662,7 @@ func errorLines(logged string) []string {
 // A daemon over a live record on a repository a role App is not installed on boots and serves,
 // and its state names the repository with each App's installation, the review App's missing, for
 // an operator to install: a project works in each repository both role Apps reach, so a missing
-// App refuses no boot (INFRA-4401 A2), and the record is left as it is.
+// App refuses no boot, and the record is left as it is.
 func TestABootOverARecordOnARepositoryAnAppIsNotInstalledOnNamesTheApp(t *testing.T) {
 	t.Parallel()
 	tokens := &workflowTokenRecorder{missing: map[string]bool{"review acme/widgets": true}}
@@ -1702,11 +1702,11 @@ func TestABootOverARecordWhoseInstallationReadFailsAnswersItsState(t *testing.T)
 // A daemon over a live record on a repository GitHub answers 404 for boots and serves: /readyz
 // answers 200, the state's entry for the repository carries the 404 as its read error beside both
 // Apps installed, one WARN line names it, and the record is unchanged. A boot read of a
-// repository a record names never stops the boot (INFRA-4401 A2): a 404 is shown in legion state
+// repository a record names never stops the boot: a 404 is shown in legion state
 // and the log and changes no record.
 //
 // The control is a boot preparation that returns the 404 as an error that stops the boot
-// (INFRA-4401 P4; dispatch://INFRA-4401 check a-go, item 4): the daemon then exits before its
+// the daemon then exits before its
 // state names the repository.
 func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 	t.Parallel()
@@ -1740,7 +1740,7 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 // No boot warning names commit_issue_trailer_repos or a configured rename: the daemon reads no
 // table of Dispatch's about repositories, so a trailer repository or a pair's name that no such
 // table names is no gap to warn of, and nothing of the boot or of the refresher's first job says
-// either (dispatch://INFRA-4401 check a-go, item 9). Here the project's commit_issue_trailer_repos
+// either. Here the project's commit_issue_trailer_repos
 // names orbit/gadgets and repository_renames pairs sjawhar/legion with cybermonklabs/legion
 // (transferredLegion), and no record names any of them. The lines are matched by the phrases of
 // the two warnings this change deleted, not by the word rename, since the rename pass and the
@@ -1785,8 +1785,8 @@ const servesNoRepositoryLine = "the daemon serves no repository until an issue n
 
 // A boot of a project with no live record logs one INFO line that says the daemon serves no
 // repository until an issue names one, naming the project and no mapping, and a boot over one
-// live record, a tree running on acme/widgets (bootOverALiveTree), does not log it
-// (dispatch://INFRA-4401 check a-go, item 11). Controls: with the line deleted, the first case
+// live record, a tree running on acme/widgets (bootOverALiveTree), does not log it.
+// Controls: with the line deleted, the first case
 // finds no such line; with the line logged whatever the live records name, the second finds one.
 func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 	t.Parallel()

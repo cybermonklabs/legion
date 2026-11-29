@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The live proof of the two operations dispatch://INFRA-956 R3 gives an operator and a project's
+// The live proof of the two operations a change R3 gives an operator and a project's
 // controller over a claim whose provider keeps refusing its session: `legion claims compact` and
 // the controller's `compact`, and `legion claims retry --fresh-session` and the controller's
 // `fresh_session`. Each is driven through both of its doors against real `omp --mode rpc` panes
@@ -18,7 +18,7 @@
 // compaction the endpoint holds for over half a minute.
 //
 // The compaction the daemon asks for is Oh My Pi's handoff, never its `compact`, whose summary
-// request Anthropic refuses for a long Claude session (dispatch://INFRA-5798). Step 2 and step 4
+// request Anthropic refuses for a long Claude session. Step 2 and step 4
 // read the compaction entry back out of the pane's own session file and hold that its method is
 // `handoff` and its summary is text (awaitCompactionEntry). The overlays are this deployment's
 // rendered shape (paneOverlays), with `compaction.keepRecentTokens` small enough that a session
@@ -573,7 +573,7 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	told := r.controllerNotices(r.notice)
 	r.note("the project's controller was told once on %s: %q", notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), told[0])
 	// Six refused turns in a row, twice launch_failure_limit's default, fail no claim: a 529 can
-	// clear, so each turn's task went to the same session again (dispatch://INFRA-4508).
+	// clear, so each turn's task went to the same session again.
 	if held := r.claim(token); held.State == string(supervise.StateFailed) {
 		t.Fatalf("%s failed after six refused turns whose 529 can clear: %+v", token, held)
 	}

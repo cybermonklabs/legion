@@ -505,7 +505,7 @@ func podDiskSource(t *testing.T, pod corev1.PodSpec) corev1.VolumeSource {
 
 // podDisk is the claim template of an issue pod's own disk: its issue volume is a generic
 // ephemeral volume, which Kubernetes creates with the pod and deletes with the pod, never a claim
-// that outlived an earlier pod (INFRA-80).
+// that outlived an earlier pod.
 func podDisk(t *testing.T, pod corev1.PodSpec) *corev1.PersistentVolumeClaimTemplate {
 	t.Helper()
 	disk := podDiskSource(t, pod)
@@ -1188,7 +1188,7 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 // mount (no other mount covering them) and outside the workspace, whose tree is the project's, so
 // every role of the pod runs the .venv as it is and reuses what another role of the pod
 // downloaded. No later pod reuses any of it: the disk is the pod's own and dies with it
-// (INFRA-80), so a second pod of the issue downloads afresh. The cache is at the same path in
+// so a second pod of the issue downloads afresh. The cache is at the same path in
 // every pod, and the interpreter directory is the issue's, so two pods of one issue name the same
 // paths on disks of their own, and a second issue of the tree names another.
 func TestUvKeepsItsPythonsAndCacheOnTheIssueVolume(t *testing.T) {
@@ -2454,7 +2454,7 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 
 // An issue's Sandbox owns no volume at all: its pod's disk is a generic ephemeral volume declared
 // in the pod template, which Kubernetes creates with the pod and deletes with the pod, so an
-// issue's work never outlives the pod that did it (INFRA-80). The claim it is made from is the
+// issue's work never outlives the pod that did it. The claim it is made from is the
 // operator's StorageClass, a microVM pod's the microVM block's, at the operator's size, and
 // carries no metadata: the pinned CRD declares ephemeral.volumeClaimTemplate.metadata a bare object
 // with no properties, so a label set there would be pruned by the API server without a word
@@ -2941,7 +2941,7 @@ func TestTheMicroVMKeepVolumeKey(t *testing.T) {
 // and a gVisor project with no canary renders the root's Sandbox of a project with no sandbox
 // block, byte for byte. The controller's Sandbox is the one of today for its project's kind,
 // whatever keep_volume says: the controller golden in a gvisor project, and the controller-microvm
-// golden in a microvm project, whose controller's pod runs in a microVM (#4485, INFRA-4567). The
+// golden in a microvm project, whose controller's pod runs in a microVM (#4485). The
 // stored side reads the kept Sandbox as kept, decoded and as the API server holds it, and every
 // other Sandbox, the controller's `issue` template included, as not kept. With the setting off, a
 // microVM project's root is the root-microvm golden byte for byte.

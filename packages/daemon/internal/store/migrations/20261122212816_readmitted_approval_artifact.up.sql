@@ -1,5 +1,5 @@
 -- 20261122212816_readmitted_approval_artifact.up.sql — the kept approval names the document
--- approved (dispatch://INFRA-3136).
+-- approved.
 --
 -- readmitted_approvals keeps the one approval a re-admission found below its document's latest
 -- version, for the new architect's start task, which tells that architect to request approval of

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// These two tests are a check of their own (dispatch://INFRA-3589, check l2), and its negative
+// These two tests are a check of their own, and its negative
 // control runs them at the commit before that change. So they name only what that commit has:
 // the retry's delay and limit are literal durations here, and the log lines string literals.
 

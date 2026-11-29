@@ -567,7 +567,7 @@ func TestMemoryGuardTheListenerWritesTheResolversAcknowledgement(t *testing.T) {
 // What an accepted launcher's cache trimmer runs by travels on the ack the listener writes, and is
 // read here from that line as a launcher reads it: an acceptor that hands settings has them reach
 // the launcher whole, and one that hands none writes an ack with no member at all, the one absence
-// that means "run no trimmer" (shimwire.LauncherHelloAck.VolumeTrim, INFRA-2009).
+// that means "run no trimmer" (shimwire.LauncherHelloAck.VolumeTrim).
 func TestTheLauncherHelloAckCarriesWhatItsAcceptorHanded(t *testing.T) {
 	for name, handed := range map[string]*shimwire.LauncherVolumeTrim{
 		"a daemon with trimmer settings": {HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60},

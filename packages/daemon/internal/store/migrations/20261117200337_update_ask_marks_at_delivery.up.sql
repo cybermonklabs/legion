@@ -1,6 +1,5 @@
 -- 20261117200337_update_ask_marks_at_delivery.up.sql -- an update ask still queued at the deploy
--- is sent: the mark the earlier release wrote when it queued that ask goes (dispatch://INFRA-4109
--- R4, dispatch://INFRA-4131 R4).
+-- is sent: the mark the earlier release wrote when it queued that ask goes.
 --
 -- What this changes: claims.update_tasked_at is cleared on every claim whose ask of the round it
 -- records still waits in the outbox, an update_ask row (record.UpdateAsk) of that claim's issue,

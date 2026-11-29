@@ -81,8 +81,7 @@ func plannerDone(key string) intake.HandoffComplete {
 // One outbox row is one task, which is what a claim's record of the rows it has already taken a
 // task from rests on (supervise.Claim.DeliveredRows). A row rewritten in place could be one whose
 // earlier payload had already reached the claim, and the lane running it would then recognise the
-// row, drop the later task and finish clean: a phase with no task, no error and no row behind it
-// (dispatch://INFRA-2800).
+// row, drop the later task and finish clean: a phase with no task, no error and no row behind it.
 func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

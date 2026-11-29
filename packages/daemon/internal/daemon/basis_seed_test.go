@@ -24,7 +24,7 @@ import (
 )
 
 // The root whose spec step rests on, or waits on, the ancestor's primary document in these tests
-// (dispatch://INFRA-3320, R1 and R3), and the two documents.
+// and the two documents.
 const (
 	basisSeedRoot     = "LEGION-208"
 	basisSeedRootDoc  = "artifact-208"

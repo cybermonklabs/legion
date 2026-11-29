@@ -30,7 +30,7 @@ const (
 	controllerRoleTopic = "notifications.role." + legionController
 )
 
-// R2 (d) of dispatch://INFRA-1585: a controller notice row waits while no session holds the
+// R2 (d): a controller notice row waits while no session holds the
 // controller role, and while the registered controller session holds it but the listener reads it
 // unresponsive, and logs each attempt as a wait, never as a failed row; once the registered
 // session is the role's live holder, the row is published once, on the controller's role topic,

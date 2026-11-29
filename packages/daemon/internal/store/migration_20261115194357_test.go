@@ -92,7 +92,7 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 		t.Fatalf("write the controller's pause: %v", err)
 	}
 	refused("a second open pause of the project", "23505", pauseRow, "LEGION", at, "operator", "", "again")
-	if err := exec(pauseRow, "INFRA", at, "operator", "", "another project's own pause"); err != nil {
+	if err := exec(pauseRow, "ALPHA", at, "operator", "", "another project's own pause"); err != nil {
 		t.Fatalf("pause another project beside the paused one: %v", err)
 	}
 
@@ -118,13 +118,13 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 	refused("a stop naming no claim", "23514", stopOf, paused, "LEGION", "", "LEGION-208", "tester", at)
 	refused("a stop naming no role", "23514", stopOf, paused, "LEGION", "legion-legion-legion-208-tester", "LEGION-208", "", at)
 	refused("a stop of something that is not an issue key", "23514", stopOf, paused, "LEGION", "legion-legion-legion-208-tester", "legion-208", "tester", at)
-	refused("a stop of a claim under another project's token", "23514", stopOf, paused, "LEGION", "legion-infra-infra-208-tester", "INFRA-208", "tester", at)
+	refused("a stop of a claim under another project's token", "23514", stopOf, paused, "LEGION", "legion-infra-alpha-208-tester", "ALPHA-208", "tester", at)
 	refused("a stop of a claim whose token only begins with the project's", "23514", stopOf, paused, "LEGION", "legion-legionx-legion-208-tester", "LEGION-208", "tester", at)
 	refused("a stop of a claim of no role token", "23514", stopOf, paused, "LEGION", "legion-208-tester", "LEGION-208", "tester", at)
-	refused("a stop naming its pause under another project", "23503", stopOf, paused, "INFRA", "legion-infra-infra-208-tester", "INFRA-208", "tester", at)
+	refused("a stop naming its pause under another project", "23503", stopOf, paused, "ALPHA", "legion-infra-alpha-208-tester", "ALPHA-208", "tester", at)
 	// The operator's spawn makes a claim of another project's issue under this project's token,
 	// and this project's pause stops it.
-	if err := exec(stopOf, paused, "LEGION", "legion-legion-infra-208-tester", "INFRA-208", "tester", at); err != nil {
+	if err := exec(stopOf, paused, "LEGION", "legion-legion-alpha-208-tester", "ALPHA-208", "tester", at); err != nil {
 		t.Fatalf("open the stop of a claim of another project's issue under the pause's project: %v", err)
 	}
 	refused("a stop naming no project", "23502", stopOf, paused, nil, "legion-legion-legion-208-tester", "LEGION-208", "tester", at)
@@ -137,10 +137,10 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 	}
 	refused("a second open hold of one pod", "23505", holdRow, paused, "LEGION", "LEGION-208", at)
 	// The pod of a claim of another project's issue, held by the pause of the claim's project.
-	if err := exec(holdRow, paused, "LEGION", "INFRA-208", at); err != nil {
+	if err := exec(holdRow, paused, "LEGION", "ALPHA-208", at); err != nil {
 		t.Fatalf("hold the pod of a claim of another project's issue under the pause's project: %v", err)
 	}
-	refused("a hold naming its pause under another project", "23503", holdRow, paused, "INFRA", "INFRA-208", at)
+	refused("a hold naming its pause under another project", "23503", holdRow, paused, "ALPHA", "ALPHA-208", at)
 	refused("a hold ended for no reason", "23514", `update project_pause_pod_holds set ended_at = $2 where pause_id = $1`, paused, at)
 	refused("a hold ended for a reason it does not know", "23514",
 		`update project_pause_pod_holds set ended_at = $2, ended_why = 'forgotten' where pause_id = $1`, paused, at)
