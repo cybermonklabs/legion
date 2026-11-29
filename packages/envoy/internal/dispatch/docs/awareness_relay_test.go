@@ -15,6 +15,7 @@ import (
 
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 )
 
@@ -31,9 +32,16 @@ const (
 	bobClient   uint64 = 2002
 )
 
-// runAwareness runs service's room sync, as cmd/dispatch does, and returns a channel that receives
-// each awareness notification once the service's relay has handled it.
+// runAwareness is runAwarenessOnClock on the real clock.
 func runAwareness(t *testing.T, service *Service) <-chan awarenessMessage {
+	t.Helper()
+	return runAwarenessOnClock(t, service, nil)
+}
+
+// runAwarenessOnClock runs service's room sync, as cmd/dispatch does, on a listener hub whose waits
+// run on hubClock (runRoomSyncOnClock), and returns a channel that receives each awareness
+// notification once the service's relay has handled it.
+func runAwarenessOnClock(t *testing.T, service *Service, hubClock clock.Clock) <-chan awarenessMessage {
 	t.Helper()
 	rs := newRoomSync(service)
 	relay := rs.awareness
@@ -51,7 +59,7 @@ func runAwareness(t *testing.T, service *Service) <-chan awarenessMessage {
 			t.Errorf("the test read no note of an awareness notification for %s", message.Room)
 		}
 	}
-	runRoomSync(t, rs)
+	runRoomSyncOnClock(t, rs, hubClock)
 	return handled
 }
 

@@ -80,7 +80,9 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 	// Both processes run on a fake nothing moves, so the bound on a release's write of the rows
 	// read below (conditionalEditReleaseTimeout) never ends it.
 	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
-	pair.runRoomSync(t)
+	// Each listener hub runs on a clock that nothing moves, so its idle wait and ping never end the
+	// connection the room sync carries (INFRA-3149's ruling on pglisten's bounds).
+	pair.runRoomSyncOnClock(t, clocktest.Held())
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
 	first, err := taskA.AcquireConditionalEdit(context.Background(), artifactID)
 	if err != nil {
@@ -158,7 +160,9 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 	// Both processes run on a fake nothing moves, so the bound on a release's write of the rows
 	// read below (conditionalEditReleaseTimeout) never ends it.
 	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
-	pair.runRoomSync(t)
+	// Each listener hub runs on a clock that nothing moves, so its idle wait and ping never end the
+	// connection the room sync carries (INFRA-3149's ruling on pglisten's bounds).
+	pair.runRoomSyncOnClock(t, clocktest.Held())
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
 	gone := uuid.NewString()
 	if _, err := database.Pool.Exec(context.Background(), `

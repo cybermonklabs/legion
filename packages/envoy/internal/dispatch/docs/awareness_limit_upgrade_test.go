@@ -18,8 +18,10 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 	// Both processes run on a fake nothing moves, so the bound on the relay's send that carries
 	// the marker below to bob (roomSyncSendTimeout) never ends it.
 	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	// Each listener hub runs on a clock that nothing moves, so its idle wait and ping never end the
+	// connection the marker crosses (INFRA-3149's ruling on pglisten's bounds).
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	carol := pair.openReader(t, pair.serverA, "carol")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	mallory := pair.openReader(t, pair.serverA, "mallory")
