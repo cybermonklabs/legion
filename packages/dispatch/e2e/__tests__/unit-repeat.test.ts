@@ -822,24 +822,32 @@ function asSubreaper(): string[] {
  *  `count` kills each process it finds that has not ended as soon as it has read it, so no process
  *  it has seen can start another, and the children of a process that ends go to the driver: each
  *  walk reads the driver's list again at its end, until that read finds no process the walk has
- *  not listed. A process that SIGKILL stands for can still adopt orphans until it begins to exit
- *  (the kernel skips only a reaper that is exiting). So `count` ends only on a walk that finds no
- *  process the walks before it had not seen, and that began once each process it saw alive had
- *  begun to exit or was gone; until then it walks again, every 10 ms once nothing new turns up,
- *  for 1 s at the most. That is its one wait, and only a tree that holds such a process waits.
- *  Such a walk has seen every process below the driver.
+ *  not listed, or until it has read that list 12 times; a walk cut at that bound has not seen every
+ *  process, and `count` never ends on one. A process that SIGKILL stands for can still adopt
+ *  orphans until it begins to exit (the kernel skips only a reaper that is exiting). So `count`
+ *  ends only on a whole walk that finds no process the walks before it had not seen, and that
+ *  began once each process it saw alive had begun to exit or was gone; until then it walks again,
+ *  after a wait of 10 ms where nothing new turned up. Each process it saw alive has 100 such waits
+ *  from the moment it was seen, so 1 s or more after its SIGKILL, to begin to exit. That is its one
+ *  wait, and only a tree that holds such a process waits. Such a walk has seen every process below
+ *  the driver.
  *
  *  `shdpnd` reads a status whole, with one buffered `mapfile`, which never seeks back. A `read` per
  *  line seeks back after each line, and the kernel writes a status anew at each seek, so where a
  *  line above `ShdPnd:` changed width between two reads, the read after it begins inside its line,
- *  and `ShdPnd:` reads as `hdPnd:`. In a normal run two such lines change: `SigQ`, the count of
- *  signals queued for every process of the user, which on a busy runner can go from 10 to 9
- *  between two reads, and `State`, which goes from `S (sleeping)` to `R (running)` each time a
- *  process wakes. A process reads its own `State` as R, so `SigQ` moving is the explanation that
- *  reproduces harness lane job 140222405203 (run 45912026705), where the driver read `no ShdPnd:
- *  line` in its own status on a kernel whose status has that line; no record shows the runner's
- *  `SigQ` at that moment. A children list is read with `read`, whose error lands in `$err`: a
- *  read that fails after the list opened is no empty list.
+ *  and `ShdPnd:` reads as `hdPnd:`. Several lines above it change width in a normal run: `State`,
+ *  from `S (sleeping)` to `R (running)` each time a process wakes; `PPid`, when a process moves to
+ *  the subreaper; `FDSize` and `Threads`, as a process opens files and starts threads, as Bun does;
+ *  and `SigQ`, the count of signals queued for every process of the user, which on a busy runner
+ *  can go from 10 to 9 between two reads. A process reads its own `State` as R, and `SigQ` moving
+ *  is the explanation that reproduces harness lane job 140222405203 (run 45912026705), where the
+ *  driver read `no ShdPnd: line` in its own status on a kernel whose status has that line; no
+ *  record shows the runner's `SigQ` at that moment. `mapfile` returns 0 where a read fails part
+ *  way, with the lines it read: a status that reads no line counts as one that could not be read,
+ *  and one cut short reads as a status with no `ShdPnd:` line, which is unknown; both fail closed.
+ *  A children list is read with `read`, which assigns nothing where its file does not open, where
+ *  its `2>` does not open, or where its read fails, before or after a part of the list: `c` then
+ *  keeps `unread`, a word no list holds, and the list counts as one that could not be read.
  *
  *  It fails closed, printing `left behind: unknown: <why>`, wherever it could not tell: `capable`,
  *  before the driver starts anything, where the driver's own status has no `ShdPnd:` line, as
@@ -847,20 +855,24 @@ function asSubreaper(): string[] {
  *  does not show the pid the driver started, as `$1`; and `count`, where a process that has not
  *  ended has a status with no `ShdPnd:` line, which is unknown and not gone, where a status, a
  *  stat or a children list cannot be read while its process's directory is there, where the tree
- *  still changed after 10 walks, or where a process it saw alive had not begun to exit after 1 s.
- *  `PROC_ROOT` (default `/proc`) and `WALK_ROOT` (default the driver's own pid) are for the row
- *  that reads a stub process tree. Each redirection of a read goes after its `2>`, since bash
- *  applies them in order and reports a file it cannot open before a later `2>` applies. */
+ *  still changed after 10 walks, where the walk it would end on was cut at its bound, or where a
+ *  process it saw alive had not begun to exit after its 100 waits. `PROC_ROOT` (default `/proc`)
+ *  and `WALK_ROOT` (default the driver's own pid) are for the row that reads a stub process tree.
+ *  Each redirection of a read goes after its `2>`, since bash applies them in order and reports a
+ *  file it cannot open before a later `2>` applies.
+ *
+ *  It needs bash 4.4 or later (`mapfile -d ''`, `exec {fd}<>`, a `read -t` of a fraction of a
+ *  second), and its first line refuses an older one by name; macOS's `/bin/bash` is 3.2. */
 const leftBehind = `
+((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404)) || { echo "left behind: unknown: the walk needs bash 4.4 or later, and this is bash $BASH_VERSION"; exit 2; }
 proc=\${PROC_ROOT:-/proc}
 root=\${WALK_ROOT:-$$}
 scratch=$(mktemp -d) && mkfifo "$scratch/never" || { echo "left behind: unknown: no scratch directory"; exit 2; }
-err=$scratch/err
 trap 'rm -rf "$scratch"' EXIT
 shdpnd() {
   local line status=()
   shd=""
-  mapfile -t status 2>/dev/null <"$proc/$1/status" || return 1
+  mapfile -t status 2>/dev/null <"$proc/$1/status" && ((\${#status[@]})) || return 1
   for line in "\${status[@]}"; do
     case $line in ShdPnd:*) shd=\${line#ShdPnd:}; shd=\${shd//[[:space:]]/}; return 0 ;; esac
   done
@@ -899,9 +911,9 @@ children() {
       [ -e "$proc/$1" ] && hidden+=("$proc/$1/task")
       return
     fi
-    c=""
-    read -r c 2>"$err" <"$d/children"
-    if [ -s "$err" ]; then
+    c=unread
+    read -r c 2>/dev/null <"$d/children"
+    if [ "$c" = unread ]; then
       [ -e "$d" ] && hidden+=("$d/children")
       continue
     fi
@@ -916,7 +928,7 @@ take() {
 }
 walk() {
   local queue=("$root") p kids listed=" " again=0
-  tree=() hidden=()
+  tree=() hidden=() cut=no
   while :; do
     while ((\${#queue[@]})); do
       p=\${queue[0]}; queue=("\${queue[@]:1}")
@@ -925,7 +937,8 @@ walk() {
     done
     children "$root"
     take
-    ((\${#queue[@]})) && ((++again <= 10)) || break
+    ((\${#queue[@]})) || break
+    ((++again <= 10)) || { cut=yes; break; }
   done
 }
 judge() {
@@ -945,7 +958,7 @@ judge() {
 }
 count() {
   local p t line verdict walks=0 waits=0 never counted=" " fresh argv lines=() alive=() dying=()
-  local unknown=() unread=() unreadable=() changing=no
+  local unknown=() unread=() unreadable=() late=() since=() changing=no short=no cut
   left=()
   exec {never}<>"$scratch/never"
   while :; do
@@ -962,7 +975,12 @@ count() {
     fresh=()
     for p in "\${tree[@]}"; do case $counted in *" $p "*) ;; *) fresh+=("$p"); counted+="$p " ;; esac; done
     if ((\${#fresh[@]} == 0)); then
-      ((\${#dying[@]})) && ((++waits <= 100)) || break
+      # The walk this count would end on stopped at its bound with processes still to read.
+      [ "$cut" = yes ] && { short=yes; break; }
+      ((\${#dying[@]})) || break
+      for p in "\${dying[@]}"; do ((waits - since[$p] >= 100)) && late+=("$p"); done
+      ((\${#late[@]})) && break
+      ((++waits))
       read -t 0.01 -u "$never"
       continue
     fi
@@ -970,7 +988,7 @@ count() {
     for p in "\${fresh[@]}"; do
       judge "$p"
       [ "$verdict" = ended ] && continue
-      alive+=("$p")
+      alive+=("$p"); since[$p]=$waits
       [ "$verdict" = killed ] && continue
       argv=(); line=""
       mapfile -d '' -t argv 2>/dev/null <"$proc/$p/cmdline"
@@ -985,8 +1003,9 @@ count() {
   ((\${#unknown[@]})) && echo "left behind: unknown: no ShdPnd: line in the status of \${unknown[*]}"
   ((\${#unreadable[@]})) && echo "left behind: unknown: could not read \${unreadable[*]}"
   [ "$changing" = no ] || echo "left behind: unknown: the tree under $root still changed after 10 walks"
-  ((\${#dying[@]})) && echo "left behind: unknown: \${dying[*]} had not begun to exit 1 s after SIGKILL"
-  ((\${#unknown[@]} + \${#unreadable[@]} + \${#dying[@]})) || [ "$changing" = yes ] || echo "left behind: \${#left[@]}"
+  [ "$short" = no ] || echo "left behind: unknown: the last walk under $root read the children of $root 12 times and still found processes it had not read"
+  ((\${#late[@]})) && echo "left behind: unknown: \${late[*]} had not begun to exit 1 s after SIGKILL"
+  ((\${#unknown[@]} + \${#unreadable[@]} + \${#late[@]})) || [ "$changing" = yes ] || [ "$short" = yes ] || echo "left behind: \${#left[@]}"
 }
 `;
 
@@ -1026,9 +1045,38 @@ const shdPnd = (() => {
   }
 })();
 
-/** A row that runs a driver over `leftBehind`: run wherever `ShdPnd` can be read, and under
- *  `GITHUB_ACTIONS` in any case (`shdPnd`). */
-const driverRow = test.skipIf(!shdPnd && process.env.GITHUB_ACTIONS !== "true");
+/** What keeps the first bash on `PATH`, the one each row here that runs `leftBehind` starts, from
+ *  running it: a version older than the 4.4 `leftBehind` needs, or no bash at all; null where none.
+ *  Where there is one, each such row is skipped outside CI, and this file says why once; under
+ *  `GITHUB_ACTIONS` they run, and the driver's first line refuses by name (`left behind: unknown:
+ *  the walk needs bash 4.4 or later, …`). */
+const oldBash = (() => {
+  let version = "";
+  try {
+    version = Bun.spawnSync(["bash", "-c", 'printf %s "$BASH_VERSION"']).stdout.toString();
+  } catch {
+    version = "";
+  }
+  const [major = 0, minor = 0] = version.split(".").map(Number);
+  if (major > 4 || (major === 4 && minor >= 4)) return null;
+  const found = version === "" ? "no bash runs" : `the first bash on PATH is ${version}`;
+  if (process.env.GITHUB_ACTIONS !== "true") {
+    console.error(
+      `packages/dispatch/e2e/__tests__/unit-repeat.test.ts: the rows that run the walk (leftBehind) are skipped, since it needs bash 4.4 or later and ${found}.`
+    );
+  }
+  return found;
+})();
+
+/** A row that runs `leftBehind` over a stub process tree: run wherever bash is 4.4 or later, and
+ *  under `GITHUB_ACTIONS` in any case (`oldBash`). */
+const bashRow = test.skipIf(oldBash !== null && process.env.GITHUB_ACTIONS !== "true");
+
+/** A row that runs a driver over `leftBehind`: run wherever `ShdPnd` can be read and bash is 4.4
+ *  or later, and under `GITHUB_ACTIONS` in any case (`shdPnd`, `oldBash`). */
+const driverRow = test.skipIf(
+  (!shdPnd || oldBash !== null) && process.env.GITHUB_ACTIONS !== "true"
+);
 
 /** Copies the tool and its preload into `directory` as a package of `files` under
  *  `e2e/__tests__`, with a `test:harness` of two workers whatever the machine's CPUs. Runs the
@@ -1598,7 +1646,7 @@ function stubTree(
   }
 }
 
-test(
+bashRow(
   "the walk names each process left, and reads a status with no ShdPnd: line as unknown, not as gone",
   async () => {
     // The lie: under gVisor a process's status has no `ShdPnd:` line, and a walk that reads that
@@ -1714,8 +1762,27 @@ test(
     expect(await run(marked, growing)).toBe(
       "left behind: unknown: the tree under 9000001 still changed after 10 walks\nwalk calls: 11\n"
     );
+    // A walk cut at its bound, 12 reads of the driver's list, with processes still to read, has
+    // not seen every process, and `count` does not end on it as on a whole walk. Here a stand-in
+    // `children` gives the driver one more child at each read of its list, the same 12 at each
+    // walk, so the second walk finds no process the first had not, and is cut too.
+    const cut =
+      'reads=0; children() { kids=""; [ "$1" = 9000001 ] || return 0; reads=$((reads + 1)); kids=$((9000300 + (reads - 1) % 12)); }; count; echo "reads of 9000001: $reads"';
+    expect(await run(marked, cut)).toBe(
+      "left behind: unknown: the last walk under 9000001 read the children of 9000001 12 times and still found processes it had not read\nreads of 9000001: 24\n"
+    );
+    // A status that reads no line while its stat says the process runs could not be read, as a
+    // read that fails at once leaves it (`mapfile` returns 0 there); it is no status read whole.
+    const blank = join(directory, "blank");
+    stubTree(blank, { driver: "0000000000000000", below: "0000000000000000" });
+    writeFileSync(join(blank, "9000006", "status"), "");
+    const blanked = await run(blank, "count");
+    expect(blanked).toContain(`left behind: unknown: could not read ${blank}/9000006/status\n`);
+    expect(() => leftOf(blanked, "")).toThrow("could not list what the leg left behind");
   },
   rowLimit(
+    "short",
+    "short",
     "short",
     "short",
     "short",
@@ -1783,11 +1850,14 @@ driverRow(
     // process it lists. Once the subshells are reaped, each sleep is a child of the driver, so a
     // sleep in the driver's own list that still runs, with no SIGKILL pending and not exiting, is
     // one `count` missed. The check reads a sleep's status first: SIGKILL stands in it from the
-    // kill until the process is gone, so a status that reads nothing is a sleep that went. An
-    // earlier check read the stat first, and so could name a sleep that ended between its two
-    // reads; CI run 45937283483 named one sleep that way, and did not keep whether `count` had
-    // listed it, which a miss now says. On a development box on 2026-11-27 main's one walk missed
-    // a sleep in 146 of 300 such rounds, and this driver in none of 600.
+    // kill until the process is gone, so a status that reads nothing is a sleep that went. It
+    // reads that status with a `mapfile` of its own, and no function of the driver under test but
+    // `capable` and `count`, so it holds whatever that driver is: put main's driver back, and it
+    // prints `missed:` lines. A status with no `ShdPnd:` line fails the row by name. An earlier
+    // check read the stat first, and so could name a sleep that ended between its two reads; CI
+    // run 45937283483 named one sleep that way, and did not keep whether `count` had listed it,
+    // which a miss now says. On a development box on 2026-11-27 main's one walk missed a sleep in
+    // 146 of 300 such rounds, and this driver in none of 600.
     const directory = scratch();
     const check = `
 capable || exit 2
@@ -1800,8 +1870,11 @@ for ((r = 0; r < 20; r++)); do
   wait
   c=""; read -r c 2>/dev/null <"/proc/$$/task/$$/children"
   for p in $c; do
-    shdpnd "$p" && [ -n "$shd" ] || continue
-    ((0x$shd & 0x100)) && continue
+    s=(); mapfile -t s 2>/dev/null <"/proc/$p/status" || continue
+    ((\${#s[@]})) || continue
+    k=""; for l in "\${s[@]}"; do case $l in ShdPnd:*) k=\${l#ShdPnd:}; k=\${k//[[:space:]]/} ;; esac; done
+    [ -n "$k" ] || { echo "no ShdPnd: line in /proc/$p/status"; continue; }
+    ((0x$k & 0x100)) && continue
     stat=""; read -r stat 2>/dev/null <"/proc/$p/stat" || continue
     f=(\${stat##*) })
     [ "\${f[0]}" = Z ] && continue
@@ -1833,25 +1906,43 @@ driverRow(
   async () => {
     // The lie: a process that SIGKILL stands for can still adopt orphans until it begins to
     // exit, so a count that ends while one has not begun could miss a child it adopts. Here a
-    // stand-in `kill` sends no SIGKILL, so the sleep `count` kills never begins to exit, and
-    // `count` waits its 1 s and says so. The count starts once the child has become `sleep`: CI
-    // run 45940711619 read it still as the forked `bash -c`, before its exec.
-    const script = `${leftBehind}sleep 30 & s=$!
-until [ "$(<"/proc/$s/comm")" = sleep ]; do :; done
+    // stand-in `kill` sends no SIGKILL, so a sleep `count` kills never begins to exit, and
+    // `count` waits its 1 s and says so. Each sleep is counted from once its command line reads
+    // `sleep 3x`: CI run 45940711619 read one still as the forked `bash -c`, before its exec, and
+    // the exec sets `comm` before the command line, which reads empty between the two.
+    const run = async (script: string) => {
+      const { stdout } = await runBounded({
+        argv: [...asSubreaper(), "bash", "-c", leftBehind + script],
+        bound: "short",
+        env: { PATH: process.env.PATH ?? "" },
+        from: import.meta.url,
+      });
+      return stdout;
+    };
+    const started = `became() { until mapfile -d '' -t a 2>/dev/null <"/proc/$1/cmdline" && [ "\${a[*]}" = "sleep $2" ]; do :; done; }
+sleep 30 & s=$!; became "$s" 30
 kill() { [ "$1" = -KILL ] && return 0; builtin kill "$@"; }
-count
-unset -f kill
-kill -KILL "$s"
 `;
-    const { stdout } = await runBounded({
-      argv: [...asSubreaper(), "bash", "-c", script],
-      bound: "short",
-      env: { PATH: process.env.PATH ?? "" },
-      from: import.meta.url,
-    });
-    expect(stdout).toMatch(
+    const stop = 'unset -f kill; kill -KILL "$s" "$second" 2>/dev/null\n';
+    expect(await run(`${started}count\n${stop}`)).toMatch(
       /^left: (\d+) sleep 30 \nleft behind: unknown: \1 had not begun to exit 1 s after SIGKILL\n$/
     );
+    // Each process has 1 s of its own: a sleep found 48 waits after the first is not named when
+    // the first's 100 waits are up. Here a stand-in `walk` finds the second from its 50th call.
+    const later = `sleep 31 & second=$!; became "$second" 31
+calls=0; walk() { calls=$((calls + 1)); hidden=(); tree=("$s"); ((calls < 50)) || tree+=("$second"); }
+`;
+    expect(await run(`${started}${later}count\n${stop}`)).toMatch(
+      /^left: (\d+) sleep 30 \nleft: \d+ sleep 31 \nleft behind: unknown: \1 had not begun to exit 1 s after SIGKILL\n$/
+    );
+    // Where the 10-walk bound ends the count, a sleep killed in the walk before has had no 1 s,
+    // and is not named so. Here a stand-in `walk` finds a new pid past Linux's largest, which
+    // reads as gone, at each call, and the sleep at its tenth.
+    const growing =
+      'calls=0; walk() { calls=$((calls + 1)); hidden=(); tree=($((9000100 + calls))); ((calls != 10)) || tree+=("$s"); }\n';
+    expect(await run(`${started}${growing}count\n${stop}`)).toMatch(
+      /^left: \d+ sleep 30 \nleft behind: unknown: the tree under \d+ still changed after 10 walks\n$/
+    );
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short")
 );
