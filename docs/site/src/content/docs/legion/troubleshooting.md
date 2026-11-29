@@ -2444,7 +2444,9 @@ notice comes once per handoff commit, from whichever read finds it first.
     know. `overflowed`, `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning
     when every recorded check run has finished. The listener reads the record from the bucket for
     this line; when that read fails, the line is a warning with `record_unread`, the read's error,
-    and names the head and its holds without `running`, `suites` or `no_run_id`.
+    and names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds
+    no record writes no line once the listener's copy has taken a later write of the record or
+    dropped the record: a later record that is still held gets its own line.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the

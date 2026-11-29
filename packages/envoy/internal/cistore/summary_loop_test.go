@@ -144,7 +144,6 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 			}
 			// far is past every mark: an idle or stuck record must stay so there too.
 			far := last + 10*grace
-			// The summary loop schedules the copy's row of the record, never the record itself.
 			row := cachedOf(tc.st, 0)
 			seen := map[verdict]bool{}
 			for _, mark := range marks {

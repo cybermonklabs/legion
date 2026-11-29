@@ -31,8 +31,7 @@ type Publisher interface {
 // SummaryScheduled names the record each decision was made on by its revision, the record the
 // store's copy held a row of (cachedRecord), and precedes any resulting publication; only
 // SummaryPassEnded witnesses that the whole pass, including verification and publication,
-// finished. Callbacks must not block or change state, whose maps belong to the store.
-// WithSummaryObserver opts a store in.
+// finished. Callbacks must not block. WithSummaryObserver opts a store in.
 type SummaryObserver interface {
 	SummaryScheduled(key string, revision uint64, reason string)
 	SummaryPassEnded()
@@ -588,15 +587,18 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 			logHeld(logger, st, line.mark)
 			continue
 		}
+		movedOn := false
 		if errors.Is(err, nats.ErrKeyNotFound) {
-			if row, cached := z.store.cached(line.key); !cached || row.Revision != line.row.Revision {
-				z.mu.Lock()
-				if z.heldLogged[line.key] == line.mark {
-					delete(z.heldLogged, line.key)
-				}
-				z.mu.Unlock()
-				continue
+			row, cached := z.store.cached(line.key)
+			movedOn = !cached || row.Revision != line.row.Revision
+		}
+		if movedOn {
+			z.mu.Lock()
+			if z.heldLogged[line.key] == line.mark {
+				delete(z.heldLogged, line.key)
 			}
+			z.mu.Unlock()
+			continue
 		}
 		logger.Warn("checks held a head",
 			slog.String("owner", line.row.Owner),

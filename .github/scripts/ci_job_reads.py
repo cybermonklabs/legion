@@ -743,8 +743,6 @@ MEMORY_STEP = "Memory tests of the Dispatch server"
 MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./cmd/dispatch)
 {gotestsum_prefix('dispatch-memory', verbose=True)} -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch"""
-# The CI store's memory test fills a bucket of 106,464 records, 3.3 GB on disk, on a NATS server
-# in a process of its own (.github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own).
 CISTORE_MEMORY_STEP = "Memory tests of the CI store"
 CISTORE_MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)

@@ -1254,11 +1254,11 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 // life a claim waiting for a GitHub read needs (claimWindow).
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
 	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
+		if state.Claim != nil || state.Generation != expectedGeneration {
+			return false, nil
+		}
 		current := cachedOf(*state, 0)
-		if state.Claim != nil ||
-			state.Generation != expectedGeneration ||
-			current.Hash() != expectedHash ||
-			!due(current, now, debounce) {
+		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
 		}
 		state.Claim = &SettlementClaim{

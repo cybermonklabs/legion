@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -439,39 +440,120 @@ func TestAnUnansweredEpisodeIsGivenUpAndANewObservationAsksAgainAtOnce(t *testin
 	}
 }
 
-// A wait whose authorization read failed, with its claim still held, is kept and looked at again
-// after authorizationRetry rather than at its request's timeout: here the listener's own
-// connection closes after the answer reached its cache, so the fresh read at the authorization
-// point fails. Nothing is published, and the claim is kept, so no replica's claim is lost to it.
+// A wait whose read failed before it published, with its claim still held, is kept and looked at
+// again after authorizationRetry rather than at its request's timeout. Nothing is published, and
+// the claim is kept, so no replica's claim is lost to it. Two reads can fail there, each a read
+// from the stream leader: the whole read of the record the settlement is made from (leaderState),
+// which the listener's own connection closing after the answer reached its cache fails, and the
+// authorization read after it (ClaimStillHeld), which a leader that answers the first and fails
+// the next fails alone.
 func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
+	t.Run("the whole read of the record fails", func(t *testing.T) {
+		s, storeConn, z, pub := answeredVerifyWait(t, nil)
+		storeConn.Close()
+		failedReadKeepsTheWait(t, s, z, pub)
+	})
+	t.Run("the authorization read fails", func(t *testing.T) {
+		var leader *leaderFailsAfterKV
+		s, _, z, pub := answeredVerifyWait(t, func(s *Store) {
+			leader = &leaderFailsAfterKV{KeyValue: s.watcher.KV().Legacy(), leader: s.watcher.KV(), key: verifyRecordKey}
+			useKV(t, s, leader)
+		})
+		leader.arm()
+		failedReadKeepsTheWait(t, s, z, pub)
+		if answered, failed := leader.reads(); answered != 1 || failed != 1 {
+			t.Fatalf("the leader answered %d reads of the record and failed %d, want the whole read answered and the authorization read failed", answered, failed)
+		}
+	})
+}
+
+// answeredVerifyWait opens a verifying store on a connection of its own, through wrap where wrap is
+// not nil, readies the head, claims it with a summary pass and answers its verify request, and
+// returns the store, its connection, the summarizer and its publisher.
+func answeredVerifyWait(t *testing.T, wrap func(*Store)) (*Store, *natsgo.Conn, *summarizer, *recPub) {
+	t.Helper()
 	url := testnats.URL(t)
 	writerConn := testnats.Connect(t, url)
-	defer writerConn.Close()
+	t.Cleanup(writerConn.Close)
 	storeConn := testnats.Connect(t, url)
-	defer storeConn.Close()
+	t.Cleanup(storeConn.Close)
 	s := openVerifyingStore(t, storeConn)
+	if wrap != nil {
+		wrap(s)
+	}
 	writer := dispatchWriter(t, writerConn)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	z.pass(pub, logging.New("test"), time.Now().UnixMilli())
 	answer(t, writer, asked(t, z), s)
-	storeConn.Close()
+	return s, storeConn, z, pub
+}
 
+// failedReadKeepsTheWait runs a pass whose read before publication fails, and checks that it
+// published nothing, kept the wait due authorizationRetry after the pass, and kept the claim.
+func failedReadKeepsTheWait(t *testing.T, s *Store, z *summarizer, pub *recPub) {
+	t.Helper()
 	now := time.Now().UnixMilli()
 	z.pass(pub, logging.New("test"), now)
 	if pub.count() != 0 {
-		t.Fatalf("published %d settlements on an authorization read that failed", pub.count())
+		t.Fatalf("published %d settlements on a read that failed", pub.count())
 	}
 	wait, ok := waiting(z)
 	if !ok {
-		t.Fatal("the summary loop dropped its wait on an authorization read that failed")
+		t.Fatal("the summary loop dropped its wait on a read that failed")
 	}
 	if want := now + authorizationRetry.Milliseconds(); wait.retryAt != want || wait.dueAt(z.verifyTimeout) != want {
 		t.Fatalf("the wait is due at %d (retry %d), want %d, a second after the failed read", wait.dueAt(z.verifyTimeout), wait.retryAt, want)
 	}
 	if st, cached := s.cached(verifyRecordKey); !cached || st.Claim == nil {
-		t.Fatalf("the claim is gone after an authorization read that failed: %+v", st)
+		t.Fatalf("the claim is gone after a read that failed: %+v", st)
 	}
+}
+
+// errLeaderUnanswered is the read a leaderFailsAfterKV fails.
+var errLeaderUnanswered = errors.New("the stream leader did not answer")
+
+// leaderFailsAfterKV is the CI bucket whose stream leader, once armed, answers the next read of key
+// from the leader and fails every one after it (bus.LeaderReads); every other call, and every read
+// before it is armed, is the bucket's own.
+type leaderFailsAfterKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	key    string
+
+	mu               sync.Mutex
+	armed            bool
+	answered, failed int
+}
+
+func (kv *leaderFailsAfterKV) arm() {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	kv.armed = true
+}
+
+func (kv *leaderFailsAfterKV) reads() (answered, failed int) {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	return kv.answered, kv.failed
+}
+
+func (kv *leaderFailsAfterKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	kv.mu.Lock()
+	fail := false
+	if kv.armed && key == kv.key {
+		fail = kv.answered > 0
+		if fail {
+			kv.failed++
+		} else {
+			kv.answered++
+		}
+	}
+	kv.mu.Unlock()
+	if fail {
+		return nil, errLeaderUnanswered
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
 }
 
 // A record's VerifiedRev compares only with revisions of the stream of the bucket it was read in.
