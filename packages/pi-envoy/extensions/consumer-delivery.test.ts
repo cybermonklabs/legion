@@ -79,6 +79,11 @@ describe("consumer delivery", () => {
     const renewed = session.registrations.at(-1);
     expect(renewed?.delivery?.epoch).toBe(first?.delivery?.epoch ?? "");
     expect(renewed?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 7 });
+    // Every registration the listener took asks for consumer delivery, the renewed one that
+    // carries the resume point included.
+    expect(session.registrations.map((registration) => registration.delivery?.consumer)).toEqual(
+      session.registrations.map(() => true)
+    );
   });
 
   test("a relay subject whose connection closes under its round trip is closed, and the next tick opens it", async () => {

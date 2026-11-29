@@ -945,7 +945,7 @@ describe("envoy OMP extension", () => {
 
     expect(await viewerReplay("ses_resumed", "inbox-resumed-viewer")).toEqual(resumedTurns(sent));
     await fixture.handlers.get("session_shutdown")?.({}, resumed);
-  }, 30_000);
+  });
 
   // Oh My Pi keeps the transcript's message objects and rewrites them in place: a prune pass blanks
   // a stale tool result's content (`blankToolResult` in its `packages/agent/src/compaction/
@@ -984,7 +984,7 @@ describe("envoy OMP extension", () => {
     );
     expect(outputs).toEqual(["export {};"]);
     await fixture.handlers.get("session_shutdown")?.({}, resumed);
-  }, 30_000);
+  });
 
   // An in-process `/resume` takes up a session the same way: its viewer reads its transcript's
   // turns, and none of the session the host left.
@@ -1021,7 +1021,7 @@ describe("envoy OMP extension", () => {
       resumedTurns(sent)
     );
     await fixture.handlers.get("session_shutdown")?.({}, switched);
-  }, 30_000);
+  });
 
   // R2: a session with no earlier turns replays what it records, and nothing else.
   test("a session that starts fresh replays only the turns it records", async () => {
@@ -1052,7 +1052,7 @@ describe("envoy OMP extension", () => {
       { dispatchMessageId: undefined, id: "a7", role: "assistant" },
     ]);
     await fixture.handlers.get("session_shutdown")?.({}, fresh);
-  }, 30_000);
+  });
 
   // A ring a session holds does not say its transcript was read back: the host can record a turn
   // under a session before a pass has taken that session up, and that ring then holds the one turn
@@ -1107,7 +1107,7 @@ describe("envoy OMP extension", () => {
       { dispatchMessageId: undefined, id: "a20", role: "assistant" },
     ]);
     await fixture.handlers.get("session_shutdown")?.({}, rolledBack);
-  }, 30_000);
+  });
 
   // A move away and back leaves the view where it was: a viewer's watch keeps the ring, the
   // session is filled once per ring (`restoredAgentStreams`), and a fill into a ring that already
@@ -1163,7 +1163,7 @@ describe("envoy OMP extension", () => {
       role: "assistant",
     });
     await fixture.handlers.get("session_shutdown")?.({}, watched);
-  }, 30_000);
+  });
 
   test("natsCredential is kept renewed for the connection's life, and the keeper stops at shutdown", async () => {
     // Two-second tokens, so the keeper renews within the test: each renewal lands a new token,

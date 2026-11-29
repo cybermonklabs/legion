@@ -3,9 +3,11 @@ import { LISTENER_CALL_RETRY_DELAY_MS } from "@legion/contracts";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { until } from "@legion/test-fixtures/wait";
+import { SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
+  onPassClock,
   rowProbe,
   sessionContext,
   settle,
@@ -421,10 +423,19 @@ test("a heartbeat's role claim that fails after the stop began tells the pane no
     const notified = run.notifications.length;
 
     await run.stop();
-    for (const answer of run.held.claims.splice(0)) answer();
-    // The client waits its retry delay out before the stop gate refuses the retry, and nothing
-    // marks that refusal, so the row waits the delay out on the real clock too.
-    await Bun.sleep(LISTENER_CALL_RETRY_DELAY_MS * 2);
+    // The client waits its retry delay out (`LISTENER_CALL_RETRY_DELAY_MS`, 250 ms) before the
+    // stop gate refuses the retry, and nothing marks that refusal: the call ends with no request,
+    // log line or pane note. So the row answers the claim on the test's clock (`onPassClock`) and
+    // moves that clock 1 s, four times the delay, 10 ms at a time, each step held on real turns
+    // (`steps`). The client's retry timer ends inside that span, as one due up to 750 ms late
+    // would, in the order the code gives it whatever the host's speed, and a retry the gate let
+    // through reaches `claims` there. No other timer of that clock comes into it: the stop is
+    // done, and a retry would be answered at once, in process, inside its 5 s bound
+    // (`LISTENER_CALL_TIMEOUT_MS`).
+    await onPassClock(async (clock) => {
+      for (const answer of run.held.claims.splice(0)) answer();
+      await clock.steps(LISTENER_CALL_RETRY_DELAY_MS * 4);
+    });
     await settle();
 
     expect(run.claims.length - claimed).toBe(1);
@@ -500,11 +511,15 @@ async function heldRegistrationSession(query: string, session: string) {
 // A heartbeat's registration is on the wire when the session's stop begins, and the listener
 // answers it only after the pass's deadline. The pass is abandoned at that deadline, after the
 // stop began. That is no stall that recovers, since the DELETE follows it, so the pane hears
-// nothing. The wait is real: the queue abandons its task on a real timer, read at the task's
-// start. The deadline is never shorter than the refresh interval, so the interval names 25 ms for
-// a 1 s deadline to stand; every tick here is hand-driven, so none of them fires on it.
+// nothing. The queue abandons its task on a timer of this process, armed at the task's start, and
+// nothing marks that abandonment once the stop began: the tell gate drops its log line and its
+// pane note alike. So the row runs on the test's clock (`onPassClock`) from the tick on, where
+// that deadline ends only as the row moves the clock past it. The deadline is never shorter than
+// the refresh interval, so the interval names 25 ms for a 1 s deadline to stand; every tick here
+// is hand-driven, so none of them fires on it.
 test("a heartbeat's pass abandoned at its deadline after the stop began tells the pane nothing", async () => {
-  await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 1_000 }, async () => {
+  const passDeadlineMs = 1_000;
+  await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, async () => {
     const run = await heldRegistrationSession(
       "abandoned-while-stopping",
       "ses_abandoned_while_stopping"
@@ -512,18 +527,29 @@ test("a heartbeat's pass abandoned at its deadline after the stop began tells th
     try {
       run.hold();
       const notified = run.notifications.length;
-      const ticked = performance.now();
-      run.intervals[0]?.();
-      await until(
-        "the heartbeat's registration on the wire",
-        rowProbe(() => run.held.length === 1)
-      );
-      // The pass is still inside its deadline when the stop begins.
-      expect(run.notifications.slice(notified)).toEqual([]);
+      await onPassClock(async (clock) => {
+        run.intervals[0]?.();
+        await clock.hold("the heartbeat's registration on the wire", () => run.held.length === 1);
+        // The pass is still inside its deadline when the stop begins.
+        expect(run.notifications.slice(notified)).toEqual([]);
 
-      await run.fixture.handlers.get("session_shutdown")?.({}, run.context);
-      // Past the pass's deadline, with room for its timer to run late.
-      await Bun.sleep(Math.max(0, ticked + 1_500 - performance.now()));
+        // The stop waits out the registration on the wire for its settle (`SHUTDOWN_SETTLE_MS`,
+        // 250 ms) and then deletes the record, on the same clock, which moves until the stop has
+        // ended: a quarter of the way to the pass's deadline, so the stop begins and ends inside
+        // it. A stop still running at its own deadline (`SHUTDOWN_DEADLINE_MS`) of that clock
+        // fails the row here.
+        await clock.stepping(
+          "the stop",
+          run.fixture.handlers.get("session_shutdown")?.({}, run.context),
+          SHUTDOWN_DEADLINE_MS
+        );
+        // Then twice the pass's deadline, 10 ms at a time, each step held on real turns
+        // (`steps`): the deadline armed at the tick ends inside that span, as one due up to a
+        // second late would, and what the pass's abandonment does runs there. The registration's
+        // own bound (`LISTENER_CALL_TIMEOUT_MS`, 5 s from the tick) is still ahead at the span's
+        // end, so the registration stays on the wire throughout.
+        await clock.steps(passDeadlineMs * 2);
+      });
       await settle();
 
       expect(run.notifications.slice(notified)).toEqual([]);

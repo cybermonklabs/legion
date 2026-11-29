@@ -377,82 +377,99 @@ describe("envoy OMP extension", () => {
         expect(natsState.controls.get(control)?.active()).toBe(true);
         expect(natsState.connectedNames).toHaveLength(1);
 
-        // The connection closes for good: nats.js ends every subscription on it, and the hub
-        // refuses each dial from now on.
-        natsState.failConnects = 99;
-        await natsState.connections[0]?.close();
-        natsState.controls.get(relay)?.end();
-        natsState.controls.get(control)?.end();
-        await until(
-          "the relay's own redial",
-          rowProbe(() => natsState.failConnects < 99)
-        );
-        await settle();
+        // The relay's own resubscribe, once its redial has failed, waits 15 s (`retryRelay`, at
+        // `NATS_RETRY_INTERVAL_MS`), a timer of this process. On the real clock that retry could
+        // open the relay before the row's wait for the second heartbeat's reopening ended, so a
+        // heartbeat that never reopened it passed. So the row runs on the test's clock from the
+        // loss on (`onPassClock`), which moves only through the own resubscribe delay of the
+        // relay and of the control subject, 10 ms here (`ENVOY_RESUBSCRIBE_DELAY_MS`), 10 ms at a
+        // time until the relay has redialed, at most 1 s (`stepUntil`). No other timer matters:
+        // each dial is refused or answered at once, in process, and dials once (the stand-in's
+        // plan); each heartbeat's pass ends at its 45 s deadline only once the clock moves; the
+        // heartbeat's extra call after a failed pass is 20 to 40 s out, past the context's horizon
+        // (`TIMER_HORIZON_MS`), so the context never arms it; and the follow's and the heartbeats'
+        // listener calls are answered at once, in process. The boot runs before, on the real
+        // clock: its dial and its registration are answered at once, in process.
+        await onPassClock(async (clock) => {
+          // The connection closes for good: nats.js ends every subscription on it, and the hub
+          // refuses each dial from now on.
+          natsState.failConnects = 99;
+          await natsState.connections[0]?.close();
+          natsState.controls.get(relay)?.end();
+          natsState.controls.get(control)?.end();
+          await stepUntil(clock, () => natsState.failConnects < 99, "the relay did not redial");
+          await settle();
 
-        // A registration sent outside a pass while the subject is missing - here the one a new
-        // follow sends - is refused naming why, and the session is told so.
-        const told = () => ({
-          logged: warnings.filter((m) => m.includes("this session receives nothing")),
-          shown: notifications.filter((m) => m.includes("inbound messages are unavailable")),
-          written: transcript().filter((content) => content.includes("Envoy inbound unavailable")),
-        });
-        const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
-        if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-        const followed = await subscribe.execute("", { topics: ["team.relay-lost"] });
-        expect(String(followed.details.registrationError)).toContain(reason);
-        for (const part of Object.values(told())) {
-          expect(part).toHaveLength(1);
-          expect(part[0]).toContain(reason);
-        }
+          // A registration sent outside a pass while the subject is missing - here the one a
+          // new follow sends - is refused naming why, and the session is told so.
+          const told = () => ({
+            logged: warnings.filter((m) => m.includes("this session receives nothing")),
+            shown: notifications.filter((m) => m.includes("inbound messages are unavailable")),
+            written: transcript().filter((content) =>
+              content.includes("Envoy inbound unavailable")
+            ),
+          });
+          const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+          if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+          const followed = await clock.run(
+            "the follow",
+            subscribe.execute("", { topics: ["team.relay-lost"] })
+          );
+          expect(String(followed.details.registrationError)).toContain(reason);
+          for (const part of Object.values(told())) {
+            expect(part).toHaveLength(1);
+            expect(part[0]).toContain(reason);
+          }
 
-        // The heartbeat's pass dials to open the relay again, is refused, and sends a
-        // registration with no relay subject; that refusal tells the session nothing more.
-        const beforeHeartbeat = natsState.failConnects;
-        heartbeat();
-        await until(
-          "the heartbeat's dial and its failure",
-          rowProbe(
+          // The heartbeat's pass dials to open the relay again, is refused, and sends a
+          // registration with no relay subject; that refusal tells the session nothing more.
+          const beforeHeartbeat = natsState.failConnects;
+          heartbeat();
+          await clock.hold(
+            "the heartbeat's dial and its failure",
             () =>
               natsState.failConnects < beforeHeartbeat &&
               notifications.some((m) => m.includes("registry heartbeat failed"))
-          )
-        );
-        await settle();
-        for (const part of Object.values(told())) expect(part).toHaveLength(1);
-        expect(
-          transcript().filter((content) => content.includes("Envoy inbound restored"))
-        ).toEqual([]);
+          );
+          await settle();
+          for (const part of Object.values(told())) expect(part).toHaveLength(1);
+          expect(
+            transcript().filter((content) => content.includes("Envoy inbound restored"))
+          ).toEqual([]);
 
-        // The hub admits again. The next heartbeat dials a new connection, opens the relay and
-        // the control subject on it, registers, and tells the session once that it receives
-        // again.
-        natsState.failConnects = 0;
-        heartbeat();
-        await until(
-          "the restored notice",
-          rowProbe(() => notifications.some((m) => m.includes("inbound messages are back")))
-        );
-        await settle();
-        expect(natsState.connectedNames).toHaveLength(2);
-        expect(natsState.controls.get(relay)?.active()).toBe(true);
-        expect(natsState.controls.get(control)?.active()).toBe(true);
-        expect(infos.filter((m) => m.includes("this session receives again"))).toHaveLength(1);
-        expect(
-          transcript().filter((content) => content.includes("Envoy inbound restored"))
-        ).toHaveLength(1);
+          // The hub admits again. The next heartbeat dials a new connection, opens the relay and
+          // the control subject on it, registers, and tells the session once that it receives
+          // again. The relay's own retry is still 15 s out on the held clock, so the heartbeat
+          // alone opens it.
+          natsState.failConnects = 0;
+          heartbeat();
+          await clock.hold("the restored notice", () =>
+            notifications.some((m) => m.includes("inbound messages are back"))
+          );
+          await settle();
+          expect(natsState.connectedNames).toHaveLength(2);
+          expect(natsState.controls.get(relay)?.active()).toBe(true);
+          expect(natsState.controls.get(control)?.active()).toBe(true);
+          expect(infos.filter((m) => m.includes("this session receives again"))).toHaveLength(1);
+          expect(
+            transcript().filter((content) => content.includes("Envoy inbound restored"))
+          ).toHaveLength(1);
 
-        natsState.controls
-          .get(`notifications.agent.${id}`)
-          ?.push(forwardedRoleEnvelope("legion-controller", "after the relay came back", "back"));
-        await until(
-          "the message relayed on the new connection",
-          rowProbe(() => fixture.messages.some((m) => m.includes("after the relay came back")))
-        );
+          natsState.controls
+            .get(`notifications.agent.${id}`)
+            ?.push(forwardedRoleEnvelope("legion-controller", "after the relay came back", "back"));
+          await clock.hold("the message relayed on the new connection", () =>
+            fixture.messages.some((m) => m.includes("after the relay came back"))
+          );
+        });
       } finally {
         stopSink();
         await stop();
       }
     });
+    // What can hang is the boot or the shutdown, each awaited on the real clock with no bound of
+    // its own; every wait on the test's clock ends by its own count of turns or steps
+    // (`onPassClock`, `stepUntil`).
   });
 
   test("a live view control subject whose own resubscribe failed is opened again by the next heartbeat", async () => {
