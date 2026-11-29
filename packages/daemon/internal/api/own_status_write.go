@@ -82,9 +82,9 @@ type statusWriteCaller struct{ name string }
 func callerOf(grant credential.Grant) statusWriteCaller {
 	switch {
 	case grant.Operator:
-		return statusWriteCaller{"operator"}
+		return statusWriteCaller{operatorCaller}
 	case grant.Controller:
-		return statusWriteCaller{"controller session " + grant.Session}
+		return statusWriteCaller{controllerSessionCaller(grant.Session)}
 	default:
 		return statusWriteCaller{string(grant.Role) + " claim " + string(grant.Claim)}
 	}

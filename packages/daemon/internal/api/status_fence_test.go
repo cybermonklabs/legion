@@ -65,14 +65,13 @@ var fencedRows = []fencedRow{
 				statuses.before[key] = func() { statuses.moved(key, status) }
 			},
 			shows:  func(key string) dispatch.Issue { return statuses.issues[key] },
-			sent:   func() []int64 { return nil },
 			writes: func() []statusWrite { return statuses.writes },
 		}
 	}},
 	{"the wire", func(t *testing.T) fencedDispatch {
 		wire := newWireDispatch(t, childOfStatusRoot(fencedIssue, "todo", 10))
 		h, _, _ := statusHarnessOver(t, func(*statusRecorder) dispatch.Client { return wire.client() })
-		return fencedDispatch{h: h, move: wire.moved, shows: wire.shows, sent: wire.sentSequences, writes: func() []statusWrite { return nil }}
+		return fencedDispatch{h: h, move: wire.moved, shows: wire.shows, sent: wire.sentSequences}
 	}},
 }
 
@@ -97,11 +96,15 @@ func TestAControllerStatusWriteOverAPersonsNewerMoveIsRefusedIssueChanged(t *tes
 			if got := d.shows(fencedIssue); got.Status != "icebox" || got.LastSeq != 11 {
 				t.Errorf("Dispatch shows %s %s at %d, want the person's icebox at 11 kept", fencedIssue, got.Status, got.LastSeq)
 			}
-			if writes := d.writes(); len(writes) != 0 {
-				t.Errorf("Dispatch took the writes %#v, want none", writes)
+			if d.writes != nil {
+				if writes := d.writes(); len(writes) != 0 {
+					t.Errorf("Dispatch took the writes %#v, want none", writes)
+				}
 			}
-			if sent := d.sent(); sent != nil && !slices.Equal(sent, []int64{10}) {
-				t.Errorf("the status writes carried the sequences %v (-1 for none), want the one write at 10", sent)
+			if d.sent != nil {
+				if sent := d.sent(); !slices.Equal(sent, []int64{10}) {
+					t.Errorf("the status writes carried the sequences %v (-1 for none), want the one write at 10", sent)
+				}
 			}
 			if got := recordedChild(t, d.h, fencedIssue); got != nil {
 				t.Errorf("the record of %s = %#v, want none, as before the refused write", fencedIssue, got)
@@ -128,11 +131,15 @@ func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 			if got := d.shows(fencedIssue); got.Status != "todo" || got.LastSeq != 11 {
 				t.Errorf("Dispatch shows %s %s at %d, want the todo written at 11", fencedIssue, got.Status, got.LastSeq)
 			}
-			if writes := d.writes(); writes != nil && !reflect.DeepEqual(writes, []statusWrite{{issue: fencedIssue, status: "todo", seq: 10}}) {
-				t.Errorf("Dispatch took the writes %#v, want the todo at 10", writes)
+			if d.writes != nil {
+				if writes := d.writes(); !reflect.DeepEqual(writes, []statusWrite{{issue: fencedIssue, status: "todo", seq: 10}}) {
+					t.Errorf("Dispatch took the writes %#v, want the todo at 10", writes)
+				}
 			}
-			if sent := d.sent(); sent != nil && !slices.Equal(sent, []int64{10}) {
-				t.Errorf("the status writes carried the sequences %v (-1 for none), want the one write at 10", sent)
+			if d.sent != nil {
+				if sent := d.sent(); !slices.Equal(sent, []int64{10}) {
+					t.Errorf("the status writes carried the sequences %v (-1 for none), want the one write at 10", sent)
+				}
 			}
 			if got := recordedChild(t, d.h, fencedIssue); got == nil || got.LastDispatchSeq != 11 {
 				t.Errorf("the record of %s = %#v, want it to take the write at its sequence 11", fencedIssue, got)
@@ -147,13 +154,7 @@ func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 // member from 0, and Dispatch takes a write with no expected_sequence as unfenced, so neither may
 // reach the write.
 func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
-	for _, grant := range []struct {
-		name string
-		mint func(t *testing.T, h *harness) string
-	}{
-		{"a controller session's grant", func(t *testing.T, h *harness) string { return h.controllerSession() }},
-		{"the operator's grant", func(t *testing.T, h *harness) string { return controllerGrant(t, h).GrantID }},
-	} {
+	for _, grant := range controllerGrantMints {
 		for _, sequence := range []struct {
 			name  string
 			value any
@@ -347,15 +348,14 @@ func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T)
 // release adopts (adoptReleasedChildren, as newAdoptionHarness sets it up).
 func queuedRoot(t *testing.T, h *harness, handlers []intake.Handler, key string) {
 	t.Helper()
-	const filler = "LEGION-160"
-	h.recordIssue(record.Issue{Key: filler, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: filler, Project: testDispatchProject,
-		Title: filler, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "0"})
+	h.recordIssue(record.Issue{Key: adoptionFiller, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionFiller, Project: testDispatchProject,
+		Title: adoptionFiller, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "0"})
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: filler, Index: 9, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
+		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: adoptionFiller, Index: 9, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 	}); err != nil {
-		t.Fatalf("seed the slot of %s: %v", filler, err)
+		t.Fatalf("seed the slot of %s: %v", adoptionFiller, err)
 	}
-	h.openTree(t, testDispatchProject, filler)
+	h.openTree(t, testDispatchProject, adoptionFiller)
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "queued-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
 		Seq: 1, Type: "issue.updated", Status: "todo", Title: key, Rank: "C", HandedOver: true}, handlers...); err != nil {
 		t.Fatalf("apply %s's todo as a root of its own: %v", key, err)
@@ -454,13 +454,13 @@ func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
 // a fake's SetStatusAt cannot show: GET /api/v1/issues/<KEY> answers the issue it holds, and PATCH
 // /api/v1/issues/<KEY> answers 409 ISSUE_CHANGED where the body's expected_sequence is absent or is
 // not the issue's last_seq, and otherwise the issue as the write left it, its sequence moved on by
-// the write's one event. It keeps the body of each PATCH as the client sent it. It holds its state
-// under its own lock, since its handler runs on the server's goroutines.
+// the write's one event. It keeps the expected_sequence each PATCH carried, -1 for one that carried
+// none. It holds its state under its own lock, since its handler runs on the server's goroutines.
 type wireDispatch struct {
-	server  *httptest.Server
-	mu      sync.Mutex
-	issues  map[string]dispatch.Issue
-	patches []string
+	server *httptest.Server
+	mu     sync.Mutex
+	issues map[string]dispatch.Issue
+	sent   []int64
 }
 
 func newWireDispatch(t *testing.T, issues ...dispatch.Issue) *wireDispatch {
@@ -499,7 +499,11 @@ func (d *wireDispatch) serve(w http.ResponseWriter, r *http.Request) {
 			wireAnswer(w, http.StatusBadRequest, map[string]any{"code": "INVALID_JSON", "error": err.Error()})
 			return
 		}
-		d.patches = append(d.patches, string(body))
+		sequence := int64(-1)
+		if write.ExpectedSequence != nil {
+			sequence = *write.ExpectedSequence
+		}
+		d.sent = append(d.sent, sequence)
 		if write.ExpectedSequence == nil || *write.ExpectedSequence != issue.LastSeq {
 			wireAnswer(w, http.StatusConflict, map[string]any{"code": "ISSUE_CHANGED", "error": "the issue changed since the sequence you read"})
 			return
@@ -546,21 +550,10 @@ func (d *wireDispatch) shows(key string) dispatch.Issue {
 	return d.issues[key]
 }
 
-// sentSequences is the expected_sequence of each PATCH this Dispatch took, in order, read from the
-// body as sent: -1 for a body that carried none.
+// sentSequences is the expected_sequence of each PATCH this Dispatch took, in order, as the body
+// carried it: -1 for a body that carried none.
 func (d *wireDispatch) sentSequences() []int64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	sent := []int64{}
-	for _, body := range d.patches {
-		var write struct {
-			ExpectedSequence *int64 `json:"expected_sequence"`
-		}
-		if json.Unmarshal([]byte(body), &write) != nil || write.ExpectedSequence == nil {
-			sent = append(sent, -1)
-			continue
-		}
-		sent = append(sent, *write.ExpectedSequence)
-	}
-	return sent
+	return append([]int64{}, d.sent...)
 }

@@ -27,6 +27,16 @@ func wantBothProjects(t *testing.T, text string) {
 	}
 }
 
+// controllerGrantMints are the two controller grants a set_status is made with: one a controller
+// session minted, and one the operator's bearer minted.
+var controllerGrantMints = []struct {
+	name string
+	mint func(t *testing.T, h *harness) string
+}{
+	{"a controller session's grant", func(t *testing.T, h *harness) string { return h.controllerSession() }},
+	{"the operator's grant", func(t *testing.T, h *harness) string { return controllerGrant(t, h).GrantID }},
+}
+
 // A controller's set_status on an issue of another Dispatch project is refused 403
 // ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's, before anything is read or
 // written (dispatch://INFRA-3109/spec R1): Dispatch holds no write of it, read from the fake after
@@ -36,13 +46,7 @@ func wantBothProjects(t *testing.T, text string) {
 // rule the Dispatch consumer reads an event's key with (intake's projectIssueKey).
 func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testing.T) {
 	const foreign = foreignProject + "-12"
-	for _, grant := range []struct {
-		name string
-		mint func(t *testing.T, h *harness) string
-	}{
-		{"a controller session's grant", func(t *testing.T, h *harness) string { return h.controllerSession() }},
-		{"the operator's grant", func(t *testing.T, h *harness) string { return controllerGrant(t, h).GrantID }},
-	} {
+	for _, grant := range controllerGrantMints {
 		t.Run(grant.name, func(t *testing.T) {
 			h, _, statuses := statusHarness(t)
 			statuses.issues[foreign] = dispatch.Issue{Key: foreign, ResolvedRepo: "acme/widgets", Title: foreign, Status: "backlog", Labels: []string{"legion"}, HandedOver: true, LastSeq: 7}
@@ -184,21 +188,11 @@ func TestSetStatusAnswersItsRefusalsInOrder(t *testing.T) {
 	// capability, and it registers again under that one. A mint revokes every controller grant
 	// minted before it, the operator's too, so the operator's grant that expires is minted after
 	// the last mint, and the controller's current grant after the clock moved past that one's end.
-	sessionGrant := func(secret string) string {
-		t.Helper()
-		recorder := h.controllerSessionGrant(controllerSession, secret)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("the controller session's grant = %d; body %s", recorder.Code, recorder.Body)
-		}
-		var grant GrantResponse
-		decodeInto(t, recorder, &grant)
-		return grant.GrantID
-	}
-	revoked := sessionGrant(h.registeredController(h.mintedSecret(), controllerSession).Secret)
+	revoked := h.controllerSessionGrantID(h.registeredController(h.mintedSecret(), controllerSession).Secret)
 	current := h.registeredController(h.mintedSecret(), controllerSession)
 	expired := controllerGrant(t, h).GrantID
 	now = now.Add(time.Minute)
-	controller := sessionGrant(current.Secret)
+	controller := h.controllerSessionGrantID(current.Secret)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect).grant(t)
 
 	for _, row := range []struct {

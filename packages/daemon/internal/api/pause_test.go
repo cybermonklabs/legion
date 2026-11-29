@@ -108,8 +108,14 @@ func (h *pauseHarness) pauseOptions(svc PauseService) Options {
 // answers a grant that session minted.
 func (h *harness) controllerSession() string {
 	h.t.Helper()
-	registration := h.registeredController(h.mintedSecret(), controllerSession)
-	recorder := h.controllerSessionGrant(controllerSession, registration.Secret)
+	return h.controllerSessionGrantID(h.registeredController(h.mintedSecret(), controllerSession).Secret)
+}
+
+// controllerSessionGrantID is the id of a grant the session the constant controllerSession names
+// mints with secret, its registration's secret.
+func (h *harness) controllerSessionGrantID(secret string) string {
+	h.t.Helper()
+	recorder := h.controllerSessionGrant(controllerSession, secret)
 	if recorder.Code != http.StatusOK {
 		h.t.Fatalf("the controller session's grant = %d; body %s", recorder.Code, recorder.Body)
 	}

@@ -83,6 +83,9 @@ func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T)
 	if got := d.dispatch.writes; !slices.Equal(got, []string{"LEGSMOKE-3=backlog"}) {
 		t.Fatalf("Dispatch was asked for %v, want LEGSMOKE-3=backlog", got)
 	}
+	if got := d.dispatch.sequences; !slices.Equal(got, []int64{5}) {
+		t.Fatalf("Dispatch was asked to write at the sequences %v, want 5", got)
+	}
 }
 
 // --config finds the daemon the way `legion state --config` does.
