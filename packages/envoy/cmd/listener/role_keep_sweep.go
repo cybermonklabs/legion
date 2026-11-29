@@ -64,16 +64,17 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 // sweepKeptRoleLanes hands over every role the stream holds a kept copy on that its cursor has not
 // finished, and every role a takeover record that is not finished names (bus.TakeoverRecords). It
 // reads every kept role subject the stream holds a copy on in one call (bus.Client.KeptRoleLanes),
-// and every takeover record in another, so a deployment where no role has a kept copy and no
-// takeover record pays two round trips a pass and no per-role work at all; a role that has a kept
-// copy costs the read of its lane head (readKeptLaneHead, two stream reads), and a lane with
-// copies left a handover of its own. A role with a takeover record that is not finished is handed
-// over whatever its lane head says, its record's passes first (handOverTakenRole), since a pass
-// can put copies on a lane that held none: a release of the role, the reaper's delete of its
-// claim and a claim no read answers leave the record where it is, so none of them ends a copy. The
-// sweep reads no claim record: whether the role has a live holder, and whether it has any, is the
-// handover's own resolution to make, and a role with no live holder is walked all the same, with no
-// holder, so its copies end at the end of their hour.
+// and every takeover record in another, each one STREAM.INFO for each form of the lane, so a
+// deployment where no role has a kept copy and no takeover record pays four round trips a pass and
+// no per-role work at all; a role that has a kept copy costs the read of its lane head
+// (readKeptLaneHead: the lane and its cursor, each in both forms), and a lane with copies left a
+// handover of its own. A role with a takeover record that is not finished is handed over whatever
+// its lane head says, its record's passes first (handOverTakenRole), since a pass can put copies on
+// a lane that held none: a release of the role, the reaper's delete of its claim and a claim no
+// read answers leave the record where it is, so none of them ends a copy. The sweep reads no claim
+// record: whether the role has a live holder, and whether it has any, is the handover's own
+// resolution to make, and a role with no live holder is walked all the same, with no holder, so its
+// copies end at the end of their hour.
 //
 // The pass waits for a slot of slots, the pool of roleKeepSweepHandovers its loop shares across
 // passes (startKeptRoleSweep), before it takes a role's guard: a pass whose pool is full waits for
@@ -221,13 +222,14 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 // from - the first copy still inside its hour, where the handover's walk with no holder stopped -
 // holds a copy the listener kept with at least twenty minutes of its hour left
 // (keptLaneWakesItsRole). The report is published once, under the message id of the interval the
-// listener's clock falls in (publishSweptRoleWake), so every listener that sweeps the lane in that
-// interval names the same report and the stream stores one. A lane whose copies read nothing that
-// answers is passed over under a debug line, and the next sweep reads it again. It runs after the
-// sweep's handover of the role has given back the role's guard, so neither this read, which can
-// take up to roleKeepDrainWindow, nor the report's publish holds up a handover of the role that
-// the claim route, a keep or a registration started; it runs under that handover's sweep slot,
-// which is given back after it (sweepKeptRoleLanes).
+// listener's clock falls in (publishSweptRoleWake), in the form of the role's project as the view
+// reads it (roleWakeSubject), so every listener that sweeps the lane in that interval names the
+// same report and the stream stores one. A lane whose copies read nothing that answers is passed
+// over under a debug line, and the next sweep reads it again. It runs after the sweep's handover of
+// the role has given back the role's guard, so neither this read, which can take up to
+// roleKeepDrainWindow, nor the report's publish holds up a handover of the role that the claim
+// route, a keep or a registration started; it runs under that handover's sweep slot, which is
+// given back after it (sweepKeptRoleLanes).
 func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, from uint64) {
 	now := cfg.now()
 	readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
@@ -242,26 +244,27 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		return
 	}
 	if wakes {
-		publishSweptRoleWake(ctx, cfg.client, cfg.logger, role, now)
+		publishSweptRoleWake(ctx, cfg.client, cfg.logger, roleWakeSubject(cfg.privateProjects, role), role, now)
 	}
 }
 
 // keptLaneWakesItsRole reports whether role's kept lane holds, from the copy stored at from on and
-// within roleKeepScanMax copies, a copy the listener kept (any kind but bus.KeptCopyOutbox) whose
-// age at now is at most roleKeepWakeAge - a copy of Dispatch's delivery of a post the publish
-// route kept (bus.KeptCopyDispatchDelivery) among them, whose keep raised the role's wake as every
-// keep of the route does. The read goes forward because the stream reads no message before a
-// sequence; a lane's copies grow younger along it, so the read ends at the first copy that wakes
-// the role. An outbox copy wakes nothing, as the outbox's own keep raises no report, and a copy
-// whose role no read can tell (readRoleFrame) wakes nothing either, as the walk ends it, nor does a
-// withdrawal mark (isWithdrawnFrame), which the walk ends and forwards to no one. A copy is read
-// field by field, as the walk reads it (roleFrame.envelope), so a copy the walk forwards wakes the
-// role, an expects_reply word this build does not know among it.
+// within roleKeepScanMax copies, in either form of the lane (nextInEitherForm), a copy the listener
+// kept (any kind but bus.KeptCopyOutbox) whose age at now is at most roleKeepWakeAge - a copy of
+// Dispatch's delivery of a post the publish route kept (bus.KeptCopyDispatchDelivery) among them,
+// whose keep raised the role's wake as every keep of the route does. The read goes forward because
+// the stream reads no message before a sequence; a lane's copies grow younger along it, so the read
+// ends at the first copy that wakes the role. An outbox copy wakes nothing, as the outbox's own
+// keep raises no report, and a copy whose role no read can tell (readRoleFrame) wakes nothing
+// either, as the walk ends it, nor does a withdrawal mark (isWithdrawnFrame), which the walk ends
+// and forwards to no one. A copy is read field by field, as the walk reads it
+// (roleFrame.envelope), so a copy the walk forwards wakes the role, an expects_reply word this
+// build does not know among it.
 func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, from uint64, now time.Time) (bool, error) {
 	subject := bus.KeptRoleSubject(role)
 	next := from
 	for range roleKeepScanMax {
-		stored, err := client.NextStoredMessage(ctx, subject, next)
+		stored, err := nextInEitherForm(ctx, client, subject, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			return false, nil
 		}

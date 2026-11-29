@@ -30,7 +30,7 @@ func TestAListenersUserStoresAnExpiryNoticeDispatchReadsBack(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	notice := bus.KeptCopyExpiry{EventID: "dispatch-7", SourceEventID: "7", Role: expiryNoticeRole, Attempt: 1, DedupeKey: "dispatch-7", Sequence: 3, KeptAt: 1, DroppedAt: 2}
-	require.NoError(t, hub.owner.PublishKeptCopyExpiry(ctx, notice))
+	require.NoError(t, hub.owner.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(expiryNoticeRole), notice))
 	outbox, err := bus.Connect([]string{hub.uri}, bus.WithName("dispatch"), seedEnvironment(hub.dispatch))
 	require.NoError(t, err, "Dispatch's user connects")
 	t.Cleanup(outbox.Close)

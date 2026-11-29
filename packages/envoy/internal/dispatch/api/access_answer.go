@@ -6,10 +6,9 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const codeAccessAccountRequired = "ACCESS_ACCOUNT_REQUIRED"
 
 type personAccessAnswerParams struct {
 	Person string `query:"person" required:"true"`
@@ -19,28 +18,28 @@ type projectAccessAnswerParams struct {
 	Person string `query:"person"`
 }
 
-// accessAnswerQuery admits only configured service accounts before reading the query or database.
+// accessAnswerQuery admits only configured service accounts before using the query or database.
 // A broker token can name a service but also proves a session. It is not a service-account token.
-func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, personRequired bool) (*store.Pool, string, bool) {
+func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, person string, personRequired bool) (*store.Pool, string, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return nil, "", false
 	}
 	cred := actor.Credential
 	if actor.Service == nil || actor.Kind != "" || actor.Owner != nil || cred == nil ||
 		cred.Session != "" || cred.TokenID != "" || !slices.Contains(s.deps.AccessAccounts, *actor.Service) {
-		writeError(w, codeAccessAccountRequired, http.StatusForbidden,
+		writeError(w, r, apicode.AccessAccountRequired,
 			"this route requires a verified service account listed in DISPATCH_ACCESS_ACCOUNTS")
 		return nil, "", false
 	}
-	person := strings.TrimSpace(r.URL.Query().Get("person"))
+	person = strings.TrimSpace(person)
 	if personRequired && person == "" {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, "person is required")
+		writeError(w, r, apicode.InvalidQuery, "person is required")
 		return nil, "", false
 	}
 	if s.deps.System == nil || s.deps.System.Pool == nil {
-		writeError(w, "DATABASE_UNAVAILABLE", http.StatusServiceUnavailable, "database unavailable")
+		writeError(w, r, apicode.DatabaseUnavailable, "database unavailable")
 		return nil, "", false
 	}
 	return s.deps.System.Pool, person, true
@@ -48,13 +47,21 @@ func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, perso
 
 // getProjectAccessAnswer reads a project's visibility to the named person, or to no person.
 func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	pool, person, ok := s.accessAnswerQuery(w, r, false)
+	s.getProjectAccessAnswerFrom(w, r, r.URL.Query().Get("person"))
+}
+
+func (s *server) getProjectAccessAnswerV2(w http.ResponseWriter, r *http.Request) {
+	s.getProjectAccessAnswerFrom(w, r, v2Query[projectAccessAnswerParams](r).Person)
+}
+
+func (s *server) getProjectAccessAnswerFrom(w http.ResponseWriter, r *http.Request, requested string) {
+	pool, person, ok := s.accessAnswerQuery(w, r, requested, false)
 	if !ok {
 		return
 	}
 	answer, err := access.Answer(r.Context(), pool, r.PathValue("key"), person)
 	if err != nil {
-		s.writeAccessError(w, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -62,13 +69,13 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 
 // getPersonAccessAnswer reads the person's member kind and the database time of that read.
 func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	pool, person, ok := s.accessAnswerQuery(w, r, true)
+	pool, person, ok := s.accessAnswerQuery(w, r, v2Query[personAccessAnswerParams](r).Person, true)
 	if !ok {
 		return
 	}
 	answer, err := access.PersonAnswer(r.Context(), pool, person)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Dispatch does not hold any person's credentials.

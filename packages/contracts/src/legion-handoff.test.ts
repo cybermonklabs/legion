@@ -66,7 +66,7 @@ describe("LegionAgentHandoffSchema", () => {
 });
 
 describe("legionAgentHandoffSubject", () => {
-  test("is the project's agents subject the daemon's consumer reads", () => {
+  test("is the project's agents subject the listener publishes a hand-off on", () => {
     expect(legionAgentHandoffSubject("legion", "ses_tester")).toBe(
       "notifications.legion.legion.agents.ses_tester"
     );

@@ -61,6 +61,28 @@ func newReconnectErrThrottle(now func() time.Time) *reconnectErrThrottle {
 	return &reconnectErrThrottle{now: now}
 }
 
+// refusalThrottle lets a connection's first line for each subject its server refused through, and
+// then one per privateFormsWarnEvery of its clock for that subject: the lines of the refusals of a
+// request of the private forms (refusedPrivateForm), which a client asks for again for as long as
+// the grant refuses them. now is the connection's reconnectErrThrottle's clock.
+type refusalThrottle struct {
+	mu   sync.Mutex
+	now  func() time.Time
+	last map[string]time.Time
+}
+
+// allow reports whether this refusal of subject is logged.
+func (t *refusalThrottle) allow(subject string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	at := t.now()
+	if last, ok := t.last[subject]; ok && at.Sub(last) < privateFormsWarnEvery {
+		return false
+	}
+	t.last[subject] = at
+	return true
+}
+
 // silentCutPingInterval and silentCutMaxPingsOut are the pings of WithSilentCutDetection. nats.go
 // counts a ping out at each interval and declares the connection stale on the interval that would
 // put a third one out, and any PONG clears the count, so a server that stops answering is found two
@@ -282,15 +304,18 @@ func handshakeReadFailed(err error) bool {
 // while reconnecting waits for the reconnect instead (ensureConnWithContext), and so does a bucket
 // call a caller bounds by its deadline (Bounded). A send that fails was not sent, and one nats.go
 // refused while reconnecting fails as ErrReconnecting (Reconnecting), never as nats.go's
-// "outbound buffer limit exceeded". AsyncErrorCB logs each error the connection reports on its own
-// and then hands it to asyncErrCB, where the client reads the server's refusal of its core
-// subscription (onAsyncError).
+// "outbound buffer limit exceeded". AsyncErrorCB logs each error the connection reports on its own,
+// at ERROR but for a watcher's missed heartbeats and a refusal of a request of the private forms
+// (refusedPrivateForm), each a WARN, the refusal once a privateFormsWarnEvery for each subject
+// (refusalThrottle), and then hands it to asyncErrCB, where the client reads the server's refusal
+// of its core subscription (onAsyncError).
 func options(logger *slog.Logger, name string, urls []string, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) nats.Options {
 	// The throttle is built here, one per call, so it is per connection and has its own mutex:
 	// options is rebuilt for every dial attempt in connectTrying's loop and only the attempt
 	// that connects leaves its closures on the *nats.Conn, so one live connection has exactly one
 	// throttle and a second client's first failure is never swallowed by this one's minute.
 	throttle := newReconnectErrThrottle(now)
+	privateRefusals := &refusalThrottle{now: throttle.now, last: map[string]time.Time{}}
 	opts := nats.GetDefaultOptions()
 	opts.Servers = urls
 	opts.Name = name
@@ -373,7 +398,7 @@ func options(logger *slog.Logger, name string, urls []string, reconnectCB func(*
 			}
 			return
 		}
-		level := slog.LevelError
+		level, logged := slog.LevelError, true
 		if errors.Is(err, nats.ErrConsumerNotActive) {
 			// Every consumer Envoy runs with idle heartbeats is a KV watcher's ordered consumer,
 			// which reports missed heartbeats only while the connection is not connected; once it
@@ -382,13 +407,22 @@ func options(logger *slog.Logger, name string, urls []string, reconnectCB func(*
 			// as long as cmd/listener's startListenerSubscription bound it, since that refuses one that
 			// does; a replaced connection binds the same durable again without that check.
 			level = slog.LevelWarn
+		} else if subject, private := refusedPrivateForm(err); private {
+			// A refusal of a request of the private forms (privateFormRequest) is what every hub
+			// whose grants predate them answers - the bucket's open, the private role lanes'
+			// subscribe, which the role lane sends again at each self-health probe - and what the
+			// client reads as no project being private (D15 of dispatch://INFRA-6179): no fault, so
+			// a WARN, and one a privateFormsWarnEvery for each refused subject.
+			level, logged = slog.LevelWarn, privateRefusals.allow(subject)
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
 		// own fixed words and a server's refusal print as they are, and an error nats.go formatted
 		// from what the server sent, or any other, by a fixed class.
-		if sub != nil {
+		switch {
+		case !logged:
+		case sub != nil:
 			logger.Log(context.Background(), level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
-		} else {
+		default:
 			logger.Log(context.Background(), level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
 		}
 		if asyncErrCB != nil {

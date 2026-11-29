@@ -2,7 +2,9 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { whoAmIDetailsQuery } from "../../api/queries";
 import type { AccessGroup } from "../../api/types";
@@ -22,6 +24,12 @@ const ops: AccessGroup = { members: [], name: "ops", not_signed_in: [], owner: n
 /** Mounts Groups with the caller and the group's current server record. */
 function renderGroups(memberKind: "full" | "limited" = "full") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  answerRequests(
+    http.get("/api/v1/access-groups", ({ request }) => {
+      const offset = new URL(request.url).searchParams.get("offset") === "1" ? 1 : 0;
+      return Response.json({ items: [offset === 0 ? crew : ops], total: 2, limit: 1, offset });
+    })
+  );
   const spies = {
     identity: spyOn(api, "whoAmIDetails").mockResolvedValue({
       admin: false,
@@ -30,7 +38,7 @@ function renderGroups(memberKind: "full" | "limited" = "full") {
       member_kind: memberKind,
       scopes: ["person", "approve"],
     }),
-    list: spyOn(api, "listAccessGroups").mockResolvedValue([crew, ops]),
+    list: spyOn(api, "listAccessGroups"),
     put: spyOn(api, "putAccessGroup").mockImplementation(async (name, input) => ({
       members: input.members,
       name,

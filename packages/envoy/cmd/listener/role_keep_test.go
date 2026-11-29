@@ -348,7 +348,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), roleKeepPublishWindow)
 		defer cancel()
 		started := time.Now()
-		kept, err := storeKeptRoleCopy(ctx, harness.config, role, item, publish)
+		kept, err := storeKeptRoleCopy(ctx, harness.config, role, "", item, publish)
 		elapsed := time.Since(started)
 		if err != nil {
 			t.Fatalf("a keep whose first two publishes were refused as in process: %v; want it kept by the third", err)
@@ -377,7 +377,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 4*inProcessPause)
 		defer cancel()
-		if _, err := storeKeptRoleCopy(ctx, harness.config, role, item, publish); !errors.Is(err, bus.ErrDuplicateInProcess) || !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := storeKeptRoleCopy(ctx, harness.config, role, "", item, publish); !errors.Is(err, bus.ErrDuplicateInProcess) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a keep refused as in process until its window ended = %v, want a failed keep naming the refusal and the window", err)
 		}
 		assertNothingKept(t, harness.client, role)
@@ -403,7 +403,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), roleKeepPublishWindow)
 		defer cancel()
-		kept, err := storeKeptRoleCopy(ctx, harness.config, ownRole, item, publish)
+		kept, err := storeKeptRoleCopy(ctx, harness.config, ownRole, "", item, publish)
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -591,7 +591,7 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 		return nil
 	}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-expired-1")
-	kept, err := keepRoleMessage(cfg, role, item)
+	kept, err := keepRoleMessage(cfg, role, "", item)
 	if err != nil {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
@@ -793,7 +793,7 @@ func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) 
 	var fresh []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-budget-%02d", i))
-		if _, err := keepRoleMessage(cfg, role, item); err != nil {
+		if _, err := keepRoleMessage(cfg, role, "", item); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		if !expired(i + 1) {
@@ -835,7 +835,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	var keys []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-two-drains-%02d", i))
-		if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+		if _, err := keepRoleMessage(harness.config, role, "", item); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		keys = append(keys, roleForwardDedupePrefix+item.DedupeKey)
@@ -949,7 +949,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 			})
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+tc.role, tc.role+"-1")
 			tc.prepare(&item, holder)
-			if _, err := keepRoleMessage(cfg, tc.role, item); err != nil {
+			if _, err := keepRoleMessage(cfg, tc.role, "", item); err != nil {
 				t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 			}
 			claimRoleWith(t, harness, holder, tc.role, tc.entry)
@@ -1076,7 +1076,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, "", item, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	select {

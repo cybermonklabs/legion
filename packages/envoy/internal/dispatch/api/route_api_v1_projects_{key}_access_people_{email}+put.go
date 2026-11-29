@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Auth:        authAny,
 	Description: "As the project owner, add a person's email to the access list and return the list.",
 	Handler:     (*server).writeProjectAccessPerson,
+	Successor:   successorIs(http.MethodPut, "/projects/{key}/access/persons/{email}"),
 	WriteClass:  scopeProject,
 	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},

@@ -395,18 +395,25 @@ func waitUnlessDone(ctx context.Context, d time.Duration) error {
 
 // durableNeedsDelivery reports whether the stored message on subject, stored at stream sequence
 // storedSeq, may need this listener's delivery handler, read from the subject alone, and when it
-// does not, how many sessions of this machine take it another way. A role lane's subject always
-// needs it. A session's agent subject does unless the session has a record or is another
-// listener's (agentSubjectNeedsDelivery). Any other subject does when it matches a topic of an
-// interest of this machine (the registry's subject index) whose session's consumer does not hold
-// it (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's start is in
-// no consumer, and fanoutDelivery in cmd/listener/delivery.go decides it); with none, the fan-out
-// would deliver it to nobody and report nothing. An interest that matches subject only through a
-// topic its session's consumer filter leaves out is no recipient at all, an earlier build's row,
-// and is skipped with its WARN line (skipLeftOutInterest): were it read as a consumer that holds
-// the message, the message would be acknowledged here, before the fan-out could see it, with no
-// word.
+// does not, how many sessions of this machine take it another way. A subject in a closing or
+// private project's form, private.<P>.<S> (contracts.SplitPrivate), is read as S, the subject
+// every rule below names. A role lane's subject always needs it. A session's agent subject does
+// unless the session has a record or is another listener's (agentSubjectNeedsDelivery). Any other
+// subject does when it matches a topic of an interest of this machine (the registry's subject
+// index) whose session's consumer does not hold it (session.SessionEntry.ConsumerHoldsStored; a
+// message stored below a consumer's start is in no consumer, and fanoutDelivery in
+// cmd/listener/delivery.go decides it); with none, the fan-out would deliver it to nobody and report
+// nothing. An interest that matches subject only through a topic its session's consumer filter
+// leaves out is no recipient at all, an earlier build's row, and is skipped with its WARN line
+// (skipLeftOutInterest): were it read as a consumer that holds the message, the message would be
+// acknowledged here, before the fan-out could see it, with no word. Nor, for a message in P's
+// form, is the interest of a session whose stored record does not see P, or of one with no record
+// to say it does (entrySees), which the fan-out skips and counts as nothing.
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (needed bool, skipped int) {
+	project, wrapped, private := contracts.SplitPrivate(subject)
+	if private {
+		subject = wrapped
+	}
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return true, 0
 	}
@@ -418,6 +425,9 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 			continue
 		}
 		entry, err := cfg.sessions.Get(interest.SessionID)
+		if private && (err != nil || !entrySees(cfg.privateProjects, entry, project)) {
+			continue
+		}
 		if err != nil || !entry.ConsumerHoldsStored(storedSeq) {
 			return true, 0
 		}

@@ -137,8 +137,18 @@ as $$
 		'all', false)
 $$;
 
+-- dispatch_sees_project is the last arm of the project rule in every policy that asks it, after
+-- the fast path (dispatch_viewer_open and not dispatch_viewer_private) and the viewer's own list
+-- (dispatch_viewer_sees). Those arms are init plans, run at execution, so no plan can tell that
+-- they answer first, and it costs every row it reads this call. At the default cost of a SQL
+-- function, 100 operators, a generic plan, which does not know how many rows a parameter selects,
+-- probes an index for each row it walks rather than hash the table once, and reads several times
+-- the buffers of the plan made for its values (the priorities read with a project named,
+-- api.TestThePrioritiesReadKeepsItsPlansWithAProjectNamed). It is declared at the cost the rule
+-- functions a policy calls are (session_clause_visible, session_content_visible), which keeps
+-- the plans of the request role the owner's.
 create function public.dispatch_sees_project(project text) returns boolean
-language sql stable parallel safe security definer set search_path = pg_catalog, public
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
 as $$
 	select coalesce($1 = any(public.dispatch_viewer_sees())
 		or (public.dispatch_viewer_open() and exists (
@@ -159,7 +169,7 @@ $$;
 -- author. It reads projects as the owner, so whether a key names a hidden project is decided here
 -- and never shown.
 create function public.dispatch_going_request_visible(project text, author jsonb) returns boolean
-language sql stable parallel safe security definer set search_path = pg_catalog, public
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
 as $$
 	select coalesce(case
 		when $1 <> '' and exists (select 1 from public.projects named where named.key = $1)
@@ -179,8 +189,16 @@ as $$
 	from (select public.dispatch_viewer_credential() as credential) caller
 $$;
 
+create function public.dispatch_going_request_id_visible(request_id uuid) returns boolean
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.going_requests seen
+		where seen.id = $1 and public.dispatch_going_request_visible(seen.project, seen.author))
+$$;
+
 create function public.dispatch_repo_visible(repo text) returns boolean
-language sql stable parallel safe security definer set search_path = pg_catalog, public
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
 as $$
 	select coalesce($1 is not null and (
 		(public.dispatch_viewer_open() and not public.dispatch_viewer_private())
@@ -205,214 +223,242 @@ as $$
 				select 1 from chain c group by c.start having bool_and(c.repo is null)))), false)
 $$;
 
+-- Owner-run slow-path helpers for child and polymorphic policies. Each policy tests the R5 fast
+-- path (not dispatch_request_role(), and dispatch_viewer_open() and not dispatch_viewer_private(),
+-- each an InitPlan Postgres decides once per statement) before it calls its helper, so a statement
+-- of an open viewer in a deployment that holds no private project calls none of them for any row.
+-- Behind those arms the slow path is a function Postgres never inlines (security definer, with a
+-- pinned search_path), so a policy that reads a parent table does not expand the parent's policy,
+-- and that policy's own reads of its parents, into the statement: written inline, a statement on a
+-- document's child table carried the whole tree of policies of the issue, the document, the
+-- session rules and the comment or ask it names, thousands of init plans and subplans that each
+-- statement planned and that each connection kept in its cached plans (about 550 KiB a statement,
+-- 30 times the owner's, and 10 to 130 ms of planning for a read the owner plans in 0.4 ms). Each
+-- helper answers what the policy it replaces answered, by the same clauses, and is declared at the
+-- cost the other rule functions a policy calls are (dispatch_sees_project, session_clause_visible,
+-- session_content_visible), so a generic plan reads the table as the owner's does.
+create function public.dispatch_session_visible(session_id text) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select /* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or ($1) = viewer.v::jsonb->>'session'
+		or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
+		or public.session_clause_visible(($1), viewer.v::jsonb,
+			case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
+				select 1 from public.session_projects_filled
+				offset 0)
+			else true end)), false)
+	from (select public.dispatch_viewer() as v) viewer
+$$;
+
+-- dispatch_session_content_visible is access.SessionContentClause over the viewer, the second rule
+-- a session party of a conversation is held to beside dispatch_session_visible.
+create function public.dispatch_session_content_visible(session_id text) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or ($1) = viewer.v::jsonb->>'session'
+		or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
+		or public.session_content_visible(($1), viewer.v::jsonb)), false)
+	from (select public.dispatch_viewer() as v) viewer
+$$;
+
+-- dispatch_party_visible is access.PartyClause over the viewer: each session party of a
+-- conversation must pass both session rules above.
+create function public.dispatch_party_visible(parties text[]) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
+		or ((('person:' || (viewer.v::jsonb->>'person')) = any($1)
+				or ('session:' || (viewer.v::jsonb->>'session')) = any($1)
+				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality($1), 0) > 0))
+				or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality($1), 0) > 0 and not exists (
+					select 1 from unnest($1) party
+					where party not like 'session:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest($1) party
+				where party like 'session:%' and not (public.dispatch_session_visible(substr(party, 9)) and public.dispatch_session_content_visible(substr(party, 9)))
+				offset 0))), false)
+	from (select public.dispatch_viewer() as v) viewer
+$$;
+
+-- dispatch_role_visible is access.RoleClause over the viewer for the role named role_name.
+create function public.dispatch_role_visible(role_name text) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select /* project access: RoleClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
+			or (/* project access: RoleProjectClause */ coalesce((not (coalesce((viewer.v::jsonb->>'private')::boolean, false) and exists (
+				select 1 from public.projects hidden
+				where hidden.key = (translate(substring(($1) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')) and hidden.visibility = 'private'
+					and not /* project access: ProjectClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (viewer.v::jsonb->'sees') ? (hidden.key)), false)
+				offset 0))), false)
+				and ((coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or not exists (
+					select 1 from public.graph_tuples holder
+					where holder.from_kind = 'role' and holder.from_id = ($1) and holder.kind = 'held_by'
+						and holder.to_kind = 'session' and holder.asserted
+						and not exists (
+							select 1 from public.graph_tuples later
+							where later.from_kind = holder.from_kind and later.from_id = holder.from_id
+								and later.kind = holder.kind and later.to_kind = holder.to_kind
+								and later.to_id = holder.to_id and later.seq > holder.seq
+							offset 0)
+						and not public.dispatch_session_visible(holder.to_id)
+					offset 0))) or exists (
+					select 1 from public.graph_tuples holder
+					where holder.from_kind = 'role' and holder.from_id = ($1) and holder.kind = 'held_by'
+						and holder.to_kind = 'session' and holder.asserted
+						and not exists (
+							select 1 from public.graph_tuples later
+							where later.from_kind = holder.from_kind and later.from_id = holder.from_id
+								and later.kind = holder.kind and later.to_kind = holder.to_kind
+								and later.to_id = holder.to_id and later.seq > holder.seq
+							offset 0)
+						and public.dispatch_session_visible(holder.to_id)
+					offset 0)))), false)
+	from (select public.dispatch_viewer() as v) viewer
+$$;
+
+-- dispatch_uuid_of is the uuid a text holds, null for a text that is no uuid, so a rule that
+-- looks a row up by a key held in text never casts a key that is not one.
+create function public.dispatch_uuid_of(value text) returns uuid
+language sql immutable parallel safe
+as $$
+	select case when $1 ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then $1::uuid end
+$$;
+
+create function public.dispatch_issue_visible(issue_key text) returns boolean
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.issues seen
+		where seen.key = $1 and public.dispatch_sees_project(seen.project_key))
+$$;
+
+create function public.dispatch_artifact_row_visible(issue_key text, project_key text, session_id text) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select coalesce(case
+		when $1 is not null then public.dispatch_issue_visible($1)
+		when $2 is not null then public.dispatch_sees_project($2)
+		else public.dispatch_party_visible(array['session:' || $3])
+	end, false)
+$$;
+
+create function public.dispatch_artifact_visible(artifact_id uuid) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.artifacts seen
+		where seen.id = $1 and public.dispatch_artifact_row_visible(seen.issue_key, seen.project_key, seen.session_id))
+$$;
+
+-- dispatch_issue_or_document_visible is the rule of a row that belongs to an issue, else to a
+-- document: the asks, the comments and the comment watermarks. The row's own policy and every
+-- policy of a row that belongs to such a row (dispatch_comment_visible, dispatch_ask_visible) ask
+-- this one function.
+create function public.dispatch_issue_or_document_visible(issue_key text, artifact_id uuid) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select coalesce(case when $1 is not null then public.dispatch_issue_visible($1)
+		else public.dispatch_artifact_visible($2) end, false)
+$$;
+
+create function public.dispatch_comment_visible(comment_id uuid) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.comments seen
+		where seen.id = $1 and public.dispatch_issue_or_document_visible(seen.issue_key, seen.artifact_id))
+$$;
+
+create function public.dispatch_ask_visible(ask_id uuid) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.asks seen
+		where seen.id = $1 and public.dispatch_issue_or_document_visible(seen.issue_key, seen.artifact_id))
+$$;
+
+create function public.dispatch_event_row_visible(project_key text, issue_key text, artifact_id uuid, event_type text, payload jsonb) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select coalesce(case
+		when $1 is not null then public.dispatch_sees_project($1)
+		when $2 is not null then public.dispatch_issue_visible($2)
+		when $3 is not null then public.dispatch_artifact_visible($3)
+		when $4 in ('priority.updated', 'access_group.changed') then public.dispatch_viewer_open()
+		else public.dispatch_session_content_visible(case when $5->>'target' like 'session:%' then substr($5->>'target', 9) else $5->>'session_id' end)
+	end, false)
+$$;
+
+create function public.dispatch_event_visible(event_id bigint) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.events seen
+		where seen.id = $1 and public.dispatch_event_row_visible(seen.project_key, seen.issue_key, seen.artifact_id, seen.type, seen.payload))
+$$;
+
+create function public.dispatch_check_result_visible(result_id uuid) returns boolean
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.check_results seen
+		where seen.id = $1 and public.dispatch_issue_visible(seen.issue_key))
+$$;
+
+create function public.dispatch_priority_tuple_visible(from_kind text, from_id text, to_kind text, to_id text) returns boolean
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
+as $$
+	select coalesce(
+		(case $1
+			when 'priority' then public.dispatch_viewer_open()
+			when 'issue' then public.dispatch_issue_visible($2)
+			when 'value' then true
+			else false end)
+		and (case $3
+			when 'priority' then public.dispatch_viewer_open()
+			when 'issue' then public.dispatch_issue_visible($4)
+			when 'value' then true
+			else false end), false)
+$$;
+
 create function public.dispatch_node_visible(node_kind text, node_id text, node_project text, node_parties text[]) returns boolean
 language sql stable cost 10000 security definer set search_path = pg_catalog, public
 as $$
 	select coalesce((public.dispatch_viewer_open() and not public.dispatch_viewer_private()) or case $1
 		when 'issue' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-				or ((('person:' || (viewer.v::jsonb->>'person')) = any($4)
-						or ('session:' || (viewer.v::jsonb->>'session')) = any($4)
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality($4), 0) > 0))
-						or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality($4), 0) > 0 and not exists (
-							select 1 from unnest($4) party
-							where party not like 'session:%'
-							offset 0)))
-					and not exists (
-						select 1 from unnest($4) party
-						where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-						offset 0))), false)
+		when $4 is not null then public.dispatch_party_visible($4)
 		else false end)
 		when 'artifact' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-				or ((('person:' || (viewer.v::jsonb->>'person')) = any($4)
-						or ('session:' || (viewer.v::jsonb->>'session')) = any($4)
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality($4), 0) > 0))
-						or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality($4), 0) > 0 and not exists (
-							select 1 from unnest($4) party
-							where party not like 'session:%'
-							offset 0)))
-					and not exists (
-						select 1 from unnest($4) party
-						where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-						offset 0))), false)
+		when $4 is not null then public.dispatch_party_visible($4)
 		else false end)
 		when 'ask' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-				or ((('person:' || (viewer.v::jsonb->>'person')) = any($4)
-						or ('session:' || (viewer.v::jsonb->>'session')) = any($4)
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality($4), 0) > 0))
-						or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality($4), 0) > 0 and not exists (
-							select 1 from unnest($4) party
-							where party not like 'session:%'
-							offset 0)))
-					and not exists (
-						select 1 from unnest($4) party
-						where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-						offset 0))), false)
+		when $4 is not null then public.dispatch_party_visible($4)
 		else false end)
 		when 'comment' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-				or ((('person:' || (viewer.v::jsonb->>'person')) = any($4)
-						or ('session:' || (viewer.v::jsonb->>'session')) = any($4)
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality($4), 0) > 0))
-						or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality($4), 0) > 0 and not exists (
-							select 1 from unnest($4) party
-							where party not like 'session:%'
-							offset 0)))
-					and not exists (
-						select 1 from unnest($4) party
-						where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-						offset 0))), false)
+		when $4 is not null then public.dispatch_party_visible($4)
 		else false end)
 		when 'message' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-				or ((('person:' || (viewer.v::jsonb->>'person')) = any($4)
-						or ('session:' || (viewer.v::jsonb->>'session')) = any($4)
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality($4), 0) > 0))
-						or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality($4), 0) > 0 and not exists (
-							select 1 from unnest($4) party
-							where party not like 'session:%'
-							offset 0)))
-					and not exists (
-						select 1 from unnest($4) party
-						where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-						offset 0))), false)
+		when $4 is not null then public.dispatch_party_visible($4)
 		else false end)
 		when 'block' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-				or ((('person:' || (viewer.v::jsonb->>'person')) = any($4)
-						or ('session:' || (viewer.v::jsonb->>'session')) = any($4)
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality($4), 0) > 0))
-						or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality($4), 0) > 0 and not exists (
-							select 1 from unnest($4) party
-							where party not like 'session:%'
-							offset 0)))
-					and not exists (
-						select 1 from unnest($4) party
-						where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-						offset 0))), false)
+		when $4 is not null then public.dispatch_party_visible($4)
 		else false end)
 		when 'ask_block' then coalesce((
 			select (case when owner_item.project_key is not null then public.dispatch_sees_project(owner_item.project_key)
-				when owner_item.parties is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-						or ((('person:' || (viewer.v::jsonb->>'person')) = any(owner_item.parties)
-								or ('session:' || (viewer.v::jsonb->>'session')) = any(owner_item.parties)
-								or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality(owner_item.parties), 0) > 0))
-								or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality(owner_item.parties), 0) > 0 and not exists (
-									select 1 from unnest(owner_item.parties) party
-									where party not like 'session:%'
-									offset 0)))
-							and not exists (
-								select 1 from unnest(owner_item.parties) party
-								where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-						or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-							case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-								select 1 from public.session_projects_filled
-								offset 0)
-							else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-						or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-								offset 0))), false)
+				when owner_item.parties is not null then public.dispatch_party_visible(owner_item.parties)
 				else false end)
 			from public.graph_nodes owner_item
 			where owner_item.kind = split_part(split_part($2, '#', 1), '/', 1) and owner_item.id = split_part(split_part($2, '#', 1), '/', 2)), false)
 		when 'comment_block' then coalesce((
 			select (case when owner_item.project_key is not null then public.dispatch_sees_project(owner_item.project_key)
-				when owner_item.parties is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-						or ((('person:' || (viewer.v::jsonb->>'person')) = any(owner_item.parties)
-								or ('session:' || (viewer.v::jsonb->>'session')) = any(owner_item.parties)
-								or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality(owner_item.parties), 0) > 0))
-								or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality(owner_item.parties), 0) > 0 and not exists (
-									select 1 from unnest(owner_item.parties) party
-									where party not like 'session:%'
-									offset 0)))
-							and not exists (
-								select 1 from unnest(owner_item.parties) party
-								where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-						or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-							case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-								select 1 from public.session_projects_filled
-								offset 0)
-							else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-						or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-								offset 0))), false)
+				when owner_item.parties is not null then public.dispatch_party_visible(owner_item.parties)
 				else false end)
 			from public.graph_nodes owner_item
 			where owner_item.kind = split_part(split_part($2, '#', 1), '/', 1) and owner_item.id = split_part(split_part($2, '#', 1), '/', 2)), false)
 		when 'message_block' then coalesce((
 			select (case when owner_item.project_key is not null then public.dispatch_sees_project(owner_item.project_key)
-				when owner_item.parties is not null then /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-						or ((('person:' || (viewer.v::jsonb->>'person')) = any(owner_item.parties)
-								or ('session:' || (viewer.v::jsonb->>'session')) = any(owner_item.parties)
-								or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality(owner_item.parties), 0) > 0))
-								or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality(owner_item.parties), 0) > 0 and not exists (
-									select 1 from unnest(owner_item.parties) party
-									where party not like 'session:%'
-									offset 0)))
-							and not exists (
-								select 1 from unnest(owner_item.parties) party
-								where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-						or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-							case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-								select 1 from public.session_projects_filled
-								offset 0)
-							else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-						or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-						or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-								offset 0))), false)
+				when owner_item.parties is not null then public.dispatch_party_visible(owner_item.parties)
 				else false end)
 			from public.graph_nodes owner_item
 			where owner_item.kind = split_part(split_part($2, '#', 1), '/', 1) and owner_item.id = split_part(split_part($2, '#', 1), '/', 2)), false)
@@ -434,103 +480,11 @@ as $$
 					offset 0)
 				or (seen.visibility = 'public' and (select person_kind.member_kind from public.people person_kind where person_kind.email = ($2)) = 'full'))
 					offset 0)), false)
-		when 'session' then /* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or ($2) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible(($2), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false)
-		when 'role' then /* project access: RoleClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-				or (/* project access: RoleProjectClause */ coalesce((not (coalesce((viewer.v::jsonb->>'private')::boolean, false) and exists (
-				select 1 from public.projects hidden
-				where hidden.key = (translate(substring(($2) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')) and hidden.visibility = 'private'
-					and not /* project access: ProjectClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (viewer.v::jsonb->'sees') ? (hidden.key)), false)
-				offset 0))), false)
-					and ((coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or not exists (
-					select 1 from public.graph_tuples holder
-					where holder.from_kind = 'role' and holder.from_id = ($2) and holder.kind = 'held_by'
-						and holder.to_kind = 'session' and holder.asserted
-						and not exists (
-							select 1 from public.graph_tuples later
-							where later.from_kind = holder.from_kind and later.from_id = holder.from_id
-								and later.kind = holder.kind and later.to_kind = holder.to_kind
-								and later.to_id = holder.to_id and later.seq > holder.seq
-							offset 0)
-						and not /* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (holder.to_id) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((holder.to_id), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false)
-					offset 0))) or exists (
-					select 1 from public.graph_tuples holder
-					where holder.from_kind = 'role' and holder.from_id = ($2) and holder.kind = 'held_by'
-						and holder.to_kind = 'session' and holder.asserted
-						and not exists (
-							select 1 from public.graph_tuples later
-							where later.from_kind = holder.from_kind and later.from_id = holder.from_id
-								and later.kind = holder.kind and later.to_kind = holder.to_kind
-								and later.to_id = holder.to_id and later.seq > holder.seq
-							offset 0)
-						and /* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (holder.to_id) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((holder.to_id), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false)
-					offset 0)))), false)
+		when 'session' then public.dispatch_session_visible($2)
+		when 'role' then public.dispatch_role_visible($2)
 		when 'page' then case split_part($2, '/', 1)
-			when 'session' then /* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr($2, 9)) = viewer.v::jsonb->>'session'
-					or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-					or session_clause_visible((substr($2, 9)), viewer.v::jsonb,
-						case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-							select 1 from public.session_projects_filled
-							offset 0)
-						else true end)), false)
-			when 'role' then /* project access: RoleClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-					or (/* project access: RoleProjectClause */ coalesce((not (coalesce((viewer.v::jsonb->>'private')::boolean, false) and exists (
-					select 1 from public.projects hidden
-					where hidden.key = (translate(substring((substr($2, 6)) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')) and hidden.visibility = 'private'
-						and not /* project access: ProjectClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (viewer.v::jsonb->'sees') ? (hidden.key)), false)
-					offset 0))), false)
-						and ((coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or not exists (
-						select 1 from public.graph_tuples holder
-						where holder.from_kind = 'role' and holder.from_id = (substr($2, 6)) and holder.kind = 'held_by'
-							and holder.to_kind = 'session' and holder.asserted
-							and not exists (
-								select 1 from public.graph_tuples later
-								where later.from_kind = holder.from_kind and later.from_id = holder.from_id
-									and later.kind = holder.kind and later.to_kind = holder.to_kind
-									and later.to_id = holder.to_id and later.seq > holder.seq
-								offset 0)
-							and not /* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (holder.to_id) = viewer.v::jsonb->>'session'
-					or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-					or session_clause_visible((holder.to_id), viewer.v::jsonb,
-						case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-							select 1 from public.session_projects_filled
-							offset 0)
-						else true end)), false)
-						offset 0))) or exists (
-						select 1 from public.graph_tuples holder
-						where holder.from_kind = 'role' and holder.from_id = (substr($2, 6)) and holder.kind = 'held_by'
-							and holder.to_kind = 'session' and holder.asserted
-							and not exists (
-								select 1 from public.graph_tuples later
-								where later.from_kind = holder.from_kind and later.from_id = holder.from_id
-									and later.kind = holder.kind and later.to_kind = holder.to_kind
-									and later.to_id = holder.to_id and later.seq > holder.seq
-								offset 0)
-							and /* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (holder.to_id) = viewer.v::jsonb->>'session'
-					or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-					or session_clause_visible((holder.to_id), viewer.v::jsonb,
-						case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-							select 1 from public.session_projects_filled
-							offset 0)
-						else true end)), false)
-						offset 0)))), false)
+			when 'session' then public.dispatch_session_visible(substr($2, 9))
+			when 'role' then public.dispatch_role_visible(substr($2, 6))
 			else false end
 		when 'supertag' then (public.dispatch_viewer_open() or public.dispatch_viewer_person() is not null
 			or public.dispatch_viewer_session() is not null or coalesce(cardinality(public.dispatch_viewer_sees()), 0) > 0)
@@ -549,7 +503,7 @@ as $$
 $$;
 
 create function public.dispatch_broadcast_visible(broadcast_id uuid, broadcast_author jsonb) returns boolean
-language sql stable security definer set search_path = pg_catalog, public
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
 as $$
 	select coalesce((public.dispatch_viewer_open() and not public.dispatch_viewer_private()) or case
 		when exists (select 1 from public.broadcasts stored where stored.id = $1) then /* project access: BroadcastClause */ coalesce(exists (
@@ -559,13 +513,7 @@ as $$
 					and not exists (
 						select 1 from public.messages clause_broadcast_copy
 						where clause_broadcast_copy.broadcast_id = clause_broadcast.id
-							and not /* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(clause_broadcast_copy.target, 9)) = viewer.v::jsonb->>'session'
-				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-				or session_clause_visible((substr(clause_broadcast_copy.target, 9)), viewer.v::jsonb,
-					case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-						select 1 from public.session_projects_filled
-						offset 0)
-					else true end)), false)
+							and not public.dispatch_session_visible(substr(clause_broadcast_copy.target, 9))
 						offset 0)
 				offset 0), false)
 		else (coalesce((viewer.v::jsonb->>'open')::boolean, false)
@@ -574,7 +522,7 @@ as $$
 $$;
 
 create function public.dispatch_workflow_node_visible(node_kind text, node_id text, node_attributes jsonb, node_made_by jsonb) returns boolean
-language sql stable security definer set search_path = pg_catalog, public
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
 as $$
 	select coalesce((public.dispatch_viewer_open() and not public.dispatch_viewer_private()) or case
 		when node.issue is not null then exists (
@@ -588,32 +536,20 @@ as $$
 		where part_of.from_kind = $1 and part_of.from_id = $2 and part_of.kind = 'part_of' and part_of.to_kind = 'issue'
 		order by part_of.seq desc limit 1)) as issue) node
 $$;
+create function public.dispatch_workflow_tuple_visible(from_kind text, from_id text) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.workflow_nodes seen
+		where seen.kind = $1 and seen.id = $2
+			and public.dispatch_workflow_node_visible(seen.kind, seen.id, seen.attributes, seen.made_by))
+$$;
 
 create function public.dispatch_message_visible(message_id uuid, message_author jsonb, message_target text, message_in_reply_to uuid) returns boolean
-language sql stable security definer set search_path = pg_catalog, public
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
 as $$
-	select coalesce((public.dispatch_viewer_open() and not public.dispatch_viewer_private()) or /* project access: PartyClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false)
-			or ((('person:' || (viewer.v::jsonb->>'person')) = any(scope.parties)
-					or ('session:' || (viewer.v::jsonb->>'session')) = any(scope.parties)
-					or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality(scope.parties), 0) > 0))
-					or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality(scope.parties), 0) > 0 and not exists (
-						select 1 from unnest(scope.parties) party
-						where party not like 'session:%'
-						offset 0)))
-				and not exists (
-					select 1 from unnest(scope.parties) party
-					where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-			or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-			or session_clause_visible((substr(party, 9)), viewer.v::jsonb,
-				case when coalesce((viewer.v::jsonb->>'private')::boolean, false) then exists (
-					select 1 from public.session_projects_filled
-					offset 0)
-				else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or (substr(party, 9)) = viewer.v::jsonb->>'session'
-			or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false))
-			or session_content_visible((substr(party, 9)), viewer.v::jsonb)), false))
-					offset 0))), false), false)
-	from (select public.dispatch_viewer() as v) viewer,
-	lateral (select coalesce(
+	select coalesce((public.dispatch_viewer_open() and not public.dispatch_viewer_private()) or public.dispatch_party_visible(scope.parties), false)
+	from (select coalesce(
 		(select stated.parties from public.graph_nodes stated where stated.kind = 'message' and stated.id = $1::text),
 		(with recursive thread as (
 				select m.id, m.in_reply_to, m.author, m.target from public.messages m where m.id = $4
@@ -626,6 +562,96 @@ as $$
 		array_remove(array[case when $2->>'kind' = 'user' and coalesce($2->>'id', '') <> '' then 'person:' || public.user_threads_login($2->>'id')
 			when $2->>'kind' = 'session' and coalesce($2->>'id', '') <> '' then 'session:' || ($2->>'id')
 			when coalesce($2->>'owner', '') <> '' then 'person:' || public.user_threads_login($2->>'owner') end, nullif($3, '')], null)) as parties) scope
+$$;
+
+-- dispatch_message_row_visible is the rule of a message: one on an issue by the issue, one on no
+-- issue by its conversation. messages' own policy and every policy of a row that belongs to a
+-- message (dispatch_message_id_visible) ask this one function.
+create function public.dispatch_message_row_visible(message_id uuid, issue_key text, message_author jsonb, message_target text, message_in_reply_to uuid) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select coalesce(case when $2 is not null then public.dispatch_issue_visible($2)
+		else public.dispatch_message_visible($1, $3, $4, $5) end, false)
+$$;
+
+create function public.dispatch_message_id_visible(message_id uuid) returns boolean
+language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+	select exists (
+		select 1 from public.messages seen
+		where seen.id = $1 and public.dispatch_message_row_visible(seen.id, seen.issue_key, seen.author, seen.target, seen.in_reply_to))
+$$;
+
+-- dispatch_ref_visible is the rule of a reference: both ends, each judged by the rule of the row
+-- it names (a kind that holds no project passes an open viewer).
+create function public.dispatch_ref_visible(p_from_kind text, p_from_id text, p_to_kind text, p_to_id text) returns boolean
+language plpgsql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+declare
+	from_ok boolean;
+	to_ok boolean;
+begin
+	from_ok := case p_from_kind
+		when 'comment' then public.dispatch_comment_visible(public.dispatch_uuid_of(p_from_id))
+		when 'ask' then public.dispatch_ask_visible(public.dispatch_uuid_of(p_from_id))
+		when 'message' then public.dispatch_message_id_visible(public.dispatch_uuid_of(p_from_id))
+		when 'artifact' then public.dispatch_artifact_visible(public.dispatch_uuid_of(p_from_id))
+		else public.dispatch_viewer_open() end;
+	if not coalesce(from_ok, false) then
+		return false;
+	end if;
+	to_ok := case p_to_kind
+		when 'issue' then public.dispatch_issue_visible(p_to_id)
+		when 'artifact' then exists (
+			select 1 from public.artifacts seen
+			where seen.ref_key = p_to_id and public.dispatch_artifact_row_visible(seen.issue_key, seen.project_key, seen.session_id))
+		when 'ask' then public.dispatch_ask_visible(public.dispatch_uuid_of(p_to_id))
+		when 'comment' then public.dispatch_comment_visible(public.dispatch_uuid_of(p_to_id))
+		when 'message' then public.dispatch_message_id_visible(public.dispatch_uuid_of(p_to_id))
+		when 'block' then exists (
+			select 1 from public.document_blocks seen
+			where seen.node_id = p_to_id and public.dispatch_artifact_visible(seen.artifact_id))
+		else public.dispatch_viewer_open() end;
+	return coalesce(to_ok, false);
+end;
+$$;
+
+-- dispatch_embedding_visible is the rule of an embedding: one with a project by the project rule,
+-- one with none by the rule of the row it embeds, found by its kind and id.
+create function public.dispatch_embedding_visible(p_project_key text, p_kind text, p_id text) returns boolean
+language plpgsql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+begin
+	if p_project_key is not null then
+		return public.dispatch_sees_project(p_project_key);
+	end if;
+	return coalesce(case p_kind
+		when 'issue' then public.dispatch_issue_visible(p_id)
+		when 'document' then public.dispatch_artifact_visible(public.dispatch_uuid_of(p_id))
+		when 'comment' then public.dispatch_comment_visible(public.dispatch_uuid_of(p_id))
+		when 'ask' then public.dispatch_ask_visible(public.dispatch_uuid_of(p_id))
+		when 'message' then public.dispatch_message_id_visible(public.dispatch_uuid_of(p_id))
+		when 'document_block' then public.dispatch_artifact_visible(public.dispatch_uuid_of(split_part(p_id, '#', 1)))
+		when 'comment_block' then public.dispatch_comment_visible(public.dispatch_uuid_of(split_part(split_part(p_id, '#', 1), '/', 2)))
+		when 'message_block' then public.dispatch_message_id_visible(public.dispatch_uuid_of(split_part(split_part(p_id, '#', 1), '/', 2)))
+		when 'ask_part' then public.dispatch_ask_visible(public.dispatch_uuid_of(split_part(split_part(p_id, '#', 1), '/', 2)))
+		else false end, false);
+end;
+$$;
+
+-- dispatch_embedding_window_visible is the rule of an embedding window's state: the rule of the
+-- row its owner key names, by the window's kind.
+create function public.dispatch_embedding_window_visible(p_kind text, p_owner_key text) returns boolean
+language plpgsql stable cost 0.0001 security definer set search_path = pg_catalog, public
+as $$
+begin
+	return coalesce(case p_kind
+		when 'document_block' then public.dispatch_artifact_visible(public.dispatch_uuid_of(p_owner_key))
+		when 'comment_block' then public.dispatch_comment_visible(public.dispatch_uuid_of(split_part(p_owner_key, '/', 2)))
+		when 'message_block' then public.dispatch_message_id_visible(public.dispatch_uuid_of(split_part(p_owner_key, '/', 2)))
+		when 'ask_part' then public.dispatch_ask_visible(public.dispatch_uuid_of(split_part(p_owner_key, '/', 2)))
+		else false end, false);
+end;
 $$;
 
 create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean

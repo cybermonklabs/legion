@@ -1183,7 +1183,7 @@ func TestSessionConsumerMessageRaisesNoExceptionOnTheDurablePath(t *testing.T) {
 	rig := newSessionConsumerRig(t)
 	exceptions := subscribeExceptionLanes(t, rig.harness.client.Conn)
 	control := listenerTestEnvelope("notifications.dispatch.issue.R.control", "probe-control")
-	if err := publishDeliveryException(rig.harness.client, control, "delivery_failed", "ses_probe_control"); err != nil {
+	if err := publishDeliveryException(rig.harness.client, nil, control, "", "delivery_failed", "ses_probe_control"); err != nil {
 		t.Fatalf("publish the probe's control exception: %v", err)
 	}
 	if _, err := exceptions.NextMsg(2 * time.Second); err != nil {

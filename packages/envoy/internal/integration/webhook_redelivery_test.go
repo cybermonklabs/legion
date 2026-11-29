@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// GitHub, Slack and Ghost Wispr redeliver a webhook under the delivery id it first carried (GitHub's
-// X-GitHub-Delivery GUID, Slack's event_id, Ghost Wispr's X-GhostWispr-Delivery). When the first
-// attempt already reached the stream — it was answered too slowly, or failed after publishing part
-// of a fan-out — the redelivery must not put a second copy there. A different delivery id must.
+// GitHub and Slack redeliver a webhook under the delivery id it first carried (GitHub's
+// X-GitHub-Delivery GUID, Slack's event_id). When the first attempt already reached the stream —
+// it was answered too slowly, or failed after publishing part of a fan-out — the redelivery must
+// not put a second copy there. A different delivery id must.
 
 const redeliverySecret = "redelivery-secret"
 
@@ -82,7 +82,7 @@ func TestWebhookRedelivery_AGitHubFanOutLandsOncePerTopic(t *testing.T) {
 func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject)
 	event := func(eventID string) string {
 		return fmt.Sprintf(`{"type":"event_callback","team_id":"T1","event_id":%q,"event":{"type":"message","channel":"C1","user":"U1","text":"hello","ts":"1700000000.000100"}}`, eventID)
 	}
@@ -103,7 +103,7 @@ func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T
 func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
-	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.SlackHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject)
 	body := `{"type":"event_callback","team_id":"T1","event_id":"Ev_attachment_1","event":{"type":"message","subtype":"bot_message","channel":"C1","bot_id":"B1","username":"datadog","ts":"1700000000.000100","text":"","attachments":[{"title":"[Triggered] CPU load high","text":"host web-1 is at 97% for 10 minutes","fallback":"[Triggered] CPU load high"}]}}`
 
 	postSlack(t, handler, body)
@@ -121,22 +121,6 @@ func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
 	}
 	if want := "[Triggered] CPU load high\nhost web-1 is at 97% for 10 minutes"; payload["text"] != want {
 		t.Fatalf("payload text = %q, want %q", payload["text"], want)
-	}
-}
-
-func TestWebhookRedelivery_AGhostWisprRedeliveryLandsOnceAndAnotherDeliveryLands(t *testing.T) {
-	t.Parallel()
-	env := setupTestEnv(t)
-	handler := webhook.GhostWisprHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
-	body := `{"event_type":"summary_ready","payload":{"session_id":"20260326041629","type":"summary_ready"}}`
-
-	postGhostWispr(t, handler, "gw-1", body)
-	postGhostWispr(t, handler, "gw-1", body) // Ghost Wispr's redelivery
-	postGhostWispr(t, handler, "gw-2", body)
-
-	got := streamDedupeKeys(t, env, contracts.GhostWisprSubject("20260326041629", "summary.ready"))
-	if want := []string{"ghostwispr.gw-1", "ghostwispr.gw-2"}; !slices.Equal(got, want) {
-		t.Fatalf("stream holds %v on the summary topic, want %v", got, want)
 	}
 }
 
@@ -180,15 +164,6 @@ func postSlack(t *testing.T, handler http.Handler, body string) {
 	req := httptest.NewRequest(http.MethodPost, "/webhook/slack", strings.NewReader(body))
 	req.Header.Set("X-Slack-Request-Timestamp", timestamp)
 	req.Header.Set("X-Slack-Signature", "v0="+hmacHex(redeliverySecret, "v0:"+timestamp+":"+body))
-	serveOK(t, handler, req)
-}
-
-func postGhostWispr(t *testing.T, handler http.Handler, delivery, body string) {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/ghostwispr", strings.NewReader(body))
-	req.Header.Set("X-GhostWispr-Delivery", delivery)
-	req.Header.Set("X-GhostWispr-Event", "summary_ready")
-	req.Header.Set("X-GhostWispr-Signature", "sha256="+hmacHex(redeliverySecret, body))
 	serveOK(t, handler, req)
 }
 

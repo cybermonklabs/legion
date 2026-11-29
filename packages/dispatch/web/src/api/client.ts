@@ -1223,21 +1223,20 @@ export class DispatchApiClient {
     return this.remove("/api/v1/projects/{key}/access/groups/{name}", { key, name }, bounds);
   }
 
-  /** Reads the live personal tokens that explicitly list the project, as its owner. */
+  /** Reads every live personal token that explicitly lists the project, as its owner. */
   listProjectAccessTokens(key: string) {
-    return this.read("/api/v1/projects/{key}/access/tokens", { key });
+    return this.#listOffsetPages((offset) =>
+      this.read("/api/v1/projects/{key}/access/tokens", { key }, { offset })
+    );
   }
 
   revokeProjectAccessToken(key: string, id: string, bounds: WriteBounds) {
     return this.remove("/api/v1/projects/{key}/access/tokens/{id}", { key, id }, bounds);
   }
 
-  /** Reads every access group, following the server's name cursor until the last page. */
+  /** Reads every access group in name order. */
   listAccessGroups(): Promise<AccessGroup[]> {
-    return this.#listCursorPages(
-      (after) => this.read("/api/v1/access-groups", {}, { after }),
-      (page) => page.groups
-    );
+    return this.#listOffsetPages((offset) => this.read("/api/v1/access-groups", {}, { offset }));
   }
 
   /** Creates an access group or replaces its members, optionally transferring ownership. */
@@ -1256,24 +1255,26 @@ export class DispatchApiClient {
 
   /** Reads every member in email order, including those who have not signed in. */
   listMembers(): Promise<Member[]> {
-    return this.#listCursorPages(
-      (after) => this.read("/api/v1/members", {}, { after }),
-      (page) => page.members
-    );
+    return this.#listOffsetPages((offset) => this.read("/api/v1/members", {}, { offset }));
   }
 
-  async #listCursorPages<Page extends { next?: string }, Row>(
-    read: (after: string | undefined) => Promise<Page>,
-    rowsOf: (page: Page) => readonly Row[] | null | undefined
+  async #listOffsetPages<Row>(
+    read: (offset: number | undefined) => Promise<{
+      items: readonly Row[] | null;
+      total: number;
+      offset: number;
+    }>
   ): Promise<Row[]> {
     const rows: Row[] = [];
-    let after: string | undefined;
-    do {
-      const page = await read(after);
-      for (const row of rowsOf(page) ?? []) rows.push(row);
-      after = page.next;
-    } while (after !== undefined);
-    return rows;
+    let offset: number | undefined;
+    for (;;) {
+      const page = await read(offset);
+      const items = page.items ?? [];
+      for (const row of items) rows.push(row);
+      const next = page.offset + items.length;
+      if (items.length === 0 || next >= page.total) return rows;
+      offset = next;
+    }
   }
 
   /** Sets the member kind, registering the email if Dispatch does not yet know it. */

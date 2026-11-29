@@ -27,8 +27,8 @@ body: |-
   cannot see it is refused `invalid_request`, as before; a token minted before lives out its own
   lifetime. A project before its full switch may have no namespace of its own yet, where the
   refusal says to work on it. To undo the closure for a project, its owner sets it public
-  (`PATCH /api/v1/projects/{key}/access` with `visibility: "public"`), which also ends any
-  closing state.
+  (`PATCH /api/v1/projects/{key}/access`, or `PUT /api/v2/projects/{key}/access`, with
+  `visibility: "public"`), which also ends any closing state.
 time: 2026-11-28T21:31:00Z
 custom:
     Issue: devbox-tokens-closed-projects

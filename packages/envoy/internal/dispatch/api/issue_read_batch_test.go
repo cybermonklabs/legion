@@ -401,7 +401,10 @@ func countedIssueRead(t *testing.T, handler http.Handler, key string) *httptest.
 }
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
-// statement run on its own and one for each batch, whatever that batch holds.
+// statement run on its own and one for each batch, whatever that batch holds. A request pool's
+// pipeline under a viewer, whose begin, viewer's settings and commit ride the caller's own round
+// trip, is counted as what its caller sent (storetest.RequestPipeline): one statement, or one
+// batch of the caller's statements.
 type roundTrips struct {
 	mu         sync.Mutex
 	statements []string
@@ -433,7 +436,12 @@ func (r *roundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 func (r *roundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	r.record(ctx, "batch of "+strconv.Itoa(data.Batch.Len())+" statements")
+	queued, pipelined := storetest.RequestPipeline(data.Batch)
+	if pipelined && len(queued) == 1 {
+		r.record(ctx, queued[0].SQL)
+		return ctx
+	}
+	r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
 	return ctx
 }
 
@@ -454,6 +462,8 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 		// own statements and not the sign-in lookup every request makes, which runs on the
 		// request's own context and would otherwise be one of the statements it marks.
 		identity: headerIdentity(database),
+		// The request's viewer is resolved on the untraced system store too (access.Resolve).
+		system: database,
 		// A settlement of one of the issue's documents is database work of its own, on the same
 		// pool; a delay no test run reaches keeps it off the issue's rows, and the server's
 		// shutdown settles the documents after the counts.

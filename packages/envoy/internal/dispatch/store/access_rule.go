@@ -7,6 +7,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// PersonSignedInFilterSQL filters people to those who have signed in.
+const PersonSignedInFilterSQL = `signed_in_at is not null`
+
+// PersonSignedInSQL reports whether the person named by emailExpr has signed in.
+// A row with a null signed_in_at is an email an admin registered before its first sign-in.
+func PersonSignedInSQL(emailExpr string) string {
+	return `exists (select 1 from people where email = ` + emailExpr + ` and ` + PersonSignedInFilterSQL + `)`
+}
+
 // PersonSeesProjectSQL is the rule for one person over one project row: true when the person,
 // whose member kind memberExpr answers, sees the project projectAlias names: they own it, its
 // access list names them, its list names a group they are a member of, or it is public and they

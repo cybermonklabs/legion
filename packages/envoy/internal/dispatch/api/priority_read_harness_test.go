@@ -9,14 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -121,25 +119,12 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	}
 }
 
-// requestLayerStatement reports whether sql is one the request layer sends around a read's own
-// statements, the same for every read: the viewer's resolution on the system store, which
-// withViewer makes once per request (access.Resolve), and what the request store sends around the
-// statements it runs under that viewer (store's viewer.go), the begin, the viewer's settings and
-// the commit or rollback. Each takes a round trip of its own, and no handler sends one.
-func requestLayerStatement(sql string) bool {
-	text := strings.ToLower(strings.TrimSpace(sql))
-	return sql == access.VisibleProjectsSQL() ||
-		text == "begin" || strings.HasPrefix(text, "begin ") || text == "commit" || text == "rollback" ||
-		strings.Contains(text, "set_config('dispatch.viewer_sees'")
-}
-
 // counted makes one GET of target as alice on a context the trace counts, holds it to 200 OK,
 // and answers the response, every statement the server sent for it, in the order it sent them,
 // each with the arguments it was sent with, and the round trips it sent them in, as the trace of
-// TestPrioritiesReadSpeed counts them (speedTrace). The request layer's own statements
-// (requestLayerStatement) and their round trips are left out: they are the same for every read,
-// and the viewer's resolution runs on the system store's connection, not on the one the read's
-// statements run on and the harness reads.
+// TestPrioritiesReadSpeed counts them (speedTrace.takeRead): the request layer's own statements
+// and their round trips are left out, and the viewer's resolution runs on the system store's
+// connection, not on the one the read's statements run on and the harness reads.
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
 	t.Helper()
 	s.trace.take()
@@ -147,12 +132,7 @@ func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.Re
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
 	}
-	trips := s.trace.roundTrips.take()
-	s.trace.mu.Lock()
-	sent := slices.DeleteFunc(s.trace.sent, func(statement speedStatement) bool { return requestLayerStatement(statement.sql) })
-	s.trace.sent = nil
-	s.trace.mu.Unlock()
-	roundTrips := len(slices.DeleteFunc(trips, requestLayerStatement))
+	sent, roundTrips := s.trace.takeRead()
 	if len(sent) == 0 {
 		t.Fatalf("read %s under %s: the trace saw no statement, so nothing would be read of it", target, s.plan.called)
 	}

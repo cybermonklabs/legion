@@ -3,12 +3,12 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,15 +44,15 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 			t.Fatalf("PUT %s answered %+v, want %+v", path, got, want)
 		}
 	}
-	page := func(query string) model.MemberPage {
+	readPage := func(query string) page[model.Member] {
 		t.Helper()
-		return decodeBody[model.MemberPage](t, call(http.MethodGet, members+query, nil, admin, http.StatusOK, ""))
+		return decodeBody[page[model.Member]](t, call(http.MethodGet, members+query, nil, admin, http.StatusOK, ""))
 	}
 	requireMember := func(kind string, signedIn bool) {
 		t.Helper()
-		listed := page("")
+		listed := readPage("")
 		want := model.Member{Email: target, MemberKind: kind, SignedIn: signedIn}
-		if !slices.Contains(listed.Members, want) {
+		if !slices.Contains(listed.Items, want) {
 			t.Fatalf("GET %s answered %+v, want it to include %+v", members, listed, want)
 		}
 	}
@@ -65,17 +65,17 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 	}
 
 	set(members+"/Recruit@Other.Example", "limited", false)
-	first := page("?limit=2")
-	if len(first.Members) != 2 || first.Members[0].Email != admin || first.Members[1].Email != "alice" || first.Next != "alice" {
-		t.Fatalf("first member page = %+v, want %s then the fixture's legacy login alice and its cursor", first, admin)
+	first := readPage("?limit=2")
+	if len(first.Items) != 2 || first.Items[0].Email != admin || first.Items[1].Email != "alice" || first.Total != 5 || first.Limit != 2 || first.Offset != 0 {
+		t.Fatalf("first member page = %+v, want %s then the fixture's legacy login alice", first, admin)
 	}
-	middle := page("?limit=2&after=" + url.QueryEscape(first.Next))
-	if len(middle.Members) != 2 || middle.Members[0].Email != "bob" || middle.Members[1].Email != owner || middle.Next != owner {
-		t.Fatalf("second member page = %+v, want bob then %s and its cursor", middle, owner)
+	middle := readPage("?limit=2&offset=2")
+	if len(middle.Items) != 2 || middle.Items[0].Email != "bob" || middle.Items[1].Email != owner || middle.Total != 5 || middle.Limit != 2 || middle.Offset != 2 {
+		t.Fatalf("second member page = %+v, want bob then %s", middle, owner)
 	}
-	last := page("?limit=2&after=" + url.QueryEscape(middle.Next))
-	if want := []model.Member{{Email: target, MemberKind: "limited"}}; !slices.Equal(last.Members, want) || last.Next != "" {
-		t.Fatalf("last member page = %+v, want %+v and no cursor", last, want)
+	last := readPage("?limit=2&offset=4")
+	if want := []model.Member{{Email: target, MemberKind: "limited"}}; !slices.Equal(last.Items, want) || last.Total != 5 || last.Limit != 2 || last.Offset != 4 {
+		t.Fatalf("last member page = %+v, want %+v at offset 4 of 5", last, want)
 	}
 	call(http.MethodGet, members, nil, owner, http.StatusForbidden, "ADMIN_REQUIRED")
 	call(http.MethodPut, memberPath, memberInput{MemberKind: "full"}, owner, http.StatusForbidden, "ADMIN_REQUIRED")
@@ -88,16 +88,18 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		check(response, row.method, row.path, http.StatusForbidden, codeScopeRequired)
+		check(response, row.method, row.path, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 		if got := response.Header().Get("WWW-Authenticate"); got != insufficientScopeChallenge(model.ScopeApprove) {
 			t.Fatalf("%s challenge = %q, want it to name approve", row.method, got)
 		}
 	}
 	call(http.MethodPut, memberPath, memberInput{MemberKind: "restricted"}, admin, http.StatusBadRequest, "MEMBER_INPUT")
 	call(http.MethodPut, members+"/not-email", memberInput{MemberKind: "full"}, admin, http.StatusBadRequest, "MEMBER_INPUT")
-	for _, invalid := range []string{"?limit=0", "?limit=101", "?limit=1&limit=2", "?after=not-email"} {
-		call(http.MethodGet, members+invalid, nil, admin, http.StatusBadRequest, "INVALID_QUERY")
+	for _, invalid := range []string{"?limit=0", "?limit=101", "?limit=1&limit=2"} {
+		call(http.MethodGet, members+invalid, nil, admin, http.StatusBadRequest, "INVALID_LIMIT")
 	}
+	call(http.MethodGet, members+"?after=not-email", nil, admin, http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
+	call(http.MethodGet, members+"?offset=-1", nil, admin, http.StatusBadRequest, "INVALID_OFFSET")
 	requireMember("limited", false)
 
 	for _, key := range []string{"LISTED", "OPEN"} {
@@ -162,7 +164,11 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 	call(http.MethodPut, secondMemberGroup, map[string]any{"members": []string{}}, target, http.StatusOK, "")
 	call(http.MethodGet, "/api/v1/projects/HIDDEN/access", nil, admin, http.StatusNotFound, "PROJECT_NOT_FOUND")
 	refused := call(http.MethodPut, memberPath, memberInput{MemberKind: "limited"}, admin, http.StatusConflict, "MEMBER_OWNS")
-	message := decodeBody[refusalAnswer](t, refused).Error
+	ownership := decodeBody[memberOwnsBody](t, refused)
+	if !slices.Equal(ownership.Projects, []string{"OPEN"}) || !slices.Equal(ownership.Groups, []string{"member-crew", "release-crew"}) {
+		t.Errorf("owner downgrade refusal names projects %v and groups %v", ownership.Projects, ownership.Groups)
+	}
+	message := ownership.Error
 	for _, want := range []string{"OPEN", "member-crew", "release-crew", "and 1 project you cannot see", "another full member"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("owner downgrade refusal %q does not contain %q", message, want)
@@ -177,7 +183,11 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 	call(http.MethodGet, open, nil, admin, http.StatusNotFound, "PROJECT_NOT_FOUND")
 	call(http.MethodGet, "/api/v1/access-groups", nil, admin, http.StatusForbidden, "FULL_MEMBER_REQUIRED")
 	refused = call(http.MethodPut, memberPath, memberInput{MemberKind: "limited"}, admin, http.StatusConflict, "MEMBER_OWNS")
-	message = decodeBody[refusalAnswer](t, refused).Error
+	ownership = decodeBody[memberOwnsBody](t, refused)
+	if ownership.Projects == nil || len(ownership.Projects) > 0 || ownership.Groups == nil || len(ownership.Groups) > 0 {
+		t.Errorf("limited admin's refusal lists projects %v and groups %v, want empty lists", ownership.Projects, ownership.Groups)
+	}
+	message = ownership.Error
 	if !strings.Contains(message, "2 projects you cannot see and 2 groups you cannot list") {
 		t.Errorf("limited admin's refusal does not count hidden ownership: %q", message)
 	}

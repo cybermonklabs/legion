@@ -234,12 +234,18 @@ func (r *roleLaneHealthRig) requireStopped(t *testing.T) {
 // it, so a lane read as healthy is one the server delivers to.
 func (r *roleLaneHealthRig) requireDelivers(t *testing.T) {
 	t.Helper()
+	r.requireDeliversOn(t, contracts.RoleTopicPrefix+"health-probe")
+}
+
+// requireDeliversOn publishes a role message on topic as the lane's user and waits for the lane to
+// receive it.
+func (r *roleLaneHealthRig) requireDeliversOn(t *testing.T, topic string) {
+	t.Helper()
 	conn, err := testnats.ConnectSeed(t, r.uri, r.seed)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	defer conn.Close()
-	topic := contracts.RoleTopicPrefix + "health-probe"
 	if err := conn.Publish(topic, []byte("{}")); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
@@ -379,12 +385,24 @@ func TestTheSelfHealthProbeSendsARefusedRoleLaneAgainOncePerPeriod(t *testing.T)
 	}
 }
 
-// A role lane that stays granted fails no probe, and the probe sends it no subscription.
+// A role lane that stays granted fails no probe, and the probe sends it no subscription. The
+// lane's private subscription (private.*.notifications.role.>), which this grant refuses at the
+// lane's connect while the public one serves, is sent again by the probe once a reload grants it
+// (checkRoleLane, D13 of dispatch://INFRA-6179), and a role message on a private role lane then
+// reaches the lane, still with no probe failed: a probe that sent a refused subscription only while
+// the public lane was inactive would never ask for the private one again.
 func TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).
 	rig := newRoleLaneHealthRig(t, "role-lane-health-control")
 	from := rig.traceFrom()
 	waitFor(t, "ten probes", func() bool { return rig.probes.Load() >= 10 })
+	privateLane := contracts.PrivateSubject("*", contracts.RoleTopicPrefix+">")
+	rig.reloadBetweenProbes(t, testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+">", privateLane))
+	reloaded := rig.traceFrom()
+	waitFor(t, "a probe to send the private role lane again under the new grant", func() bool {
+		return strings.Contains(rig.server.Log()[reloaded:], "<<- [SUB "+privateLane+" ")
+	})
+	rig.requireDeliversOn(t, contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"health-probe"))
 	rig.stop()
 	if err := rig.lane.Conn.Flush(); err != nil {
 		t.Fatalf("flush the role lane: %v", err)

@@ -466,11 +466,11 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 			want  []byte
 		}{
 			{"erin made limited", func(tx pgx.Tx, w *BucketWrite) error {
-				_, _, err := SetMemberKind(r.ctx, tx, w, erin, model.MemberRestricted, r.by)
+				_, _, err := SetMemberKind(r.ctx, tx, w, erin, model.MemberRestricted)
 				return err
 			}, wantLimited(t, map[string][]string{bob: {"OTHER"}, erin: {}, lena: {}})},
 			{"erin made full again", func(tx pgx.Tx, w *BucketWrite) error {
-				_, _, err := SetMemberKind(r.ctx, tx, w, erin, model.MemberFull, r.by)
+				_, _, err := SetMemberKind(r.ctx, tx, w, erin, model.MemberFull)
 				return err
 			}, wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}})},
 			{"PUB, a public project, lists lena", func(tx pgx.Tx, w *BucketWrite) error {
@@ -573,10 +573,10 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 		r := hub.rig(t)
 		r.reconcile()
 		concurrently(r, func(tx pgx.Tx, w *BucketWrite) error {
-			_, _, err := SetMemberKind(r.ctx, tx, w, bob, model.MemberFull, r.by)
+			_, _, err := SetMemberKind(r.ctx, tx, w, bob, model.MemberFull)
 			return err
 		}, func(tx pgx.Tx, w *BucketWrite) error {
-			_, _, err := SetMemberKind(r.ctx, tx, w, lena, model.MemberFull, r.by)
+			_, _, err := SetMemberKind(r.ctx, tx, w, lena, model.MemberFull)
 			return err
 		})
 		r.requireValue("after both writes", privatebucket.LimitedMembersKey, wantLimited(t, nil))

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1142,6 +1143,72 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
+	// One statement under a viewer is one round trip: its begin, the viewer's settings and its
+	// commit go with it as one pipeline. A statement that fails answers its error, and the pool
+	// rolls back the transaction it left failed on the same connection before it gives the
+	// connection back, so the connection is idle, and the next statement runs on it. The pools
+	// hold one connection each, so the next statement takes the same one.
+	t.Run("a_statement_under_a_viewer_is_one_round_trip_and_an_error_leaves_no_open_transaction", func(t *testing.T) {
+		trips := &tracedRoundTrips{}
+		config := f.system.Pool.Config()
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trips
+		opened, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("open a traced system pool of one connection: %v", err)
+		}
+		system := NewPool(opened)
+		t.Cleanup(system.Close)
+		request, err := OpenRequestPoolForTest(ctx, system)
+		if err != nil {
+			t.Fatalf("open a request pool beside the traced system pool: %v", err)
+		}
+		t.Cleanup(request.Close)
+		viewed := WithViewer(ctx, seesPublic)
+		const counted = `select count(*) from issues where key = 'PUB-1'`
+		// The connection's first pipeline also prepares the statements it has not seen, in a round
+		// trip before it; the one counted is sent on a connection that has seen them.
+		var backend uint32
+		if err := request.QueryRow(viewed, `select pg_backend_pid()`).Scan(&backend); err != nil {
+			t.Fatalf("read the request pool's backend under a viewer: %v", err)
+		}
+		if _, err := request.Exec(viewed, counted); err != nil {
+			t.Fatalf("Exec under a viewer: %v", err)
+		}
+		trips.take()
+		if _, err := request.Exec(viewed, counted); err != nil {
+			t.Fatalf("Exec under a viewer: %v", err)
+		}
+		pipeline := "batch: begin; " + requestSettingsSQL + "; " + counted + "; commit"
+		if sent := trips.take(); !slices.Equal(sent, []string{pipeline}) {
+			t.Errorf("one Exec under a viewer sent %q, want the one batch %q", sent, pipeline)
+		}
+
+		const failing = `select count(*) / 0 from issues`
+		_, err = request.Exec(viewed, failing)
+		var failed *pgconn.PgError
+		if !errors.As(err, &failed) || failed.Code != "22012" {
+			t.Fatalf("Exec of a statement that divides by zero under a viewer answered %v, want its division_by_zero error (22012)", err)
+		}
+		if sent := trips.take(); len(sent) != 2 || sent[1] != "rollback" {
+			t.Errorf("the failed Exec sent %q, want its pipeline and then a rollback", sent)
+		}
+		var state string
+		if err := f.system.Pool.QueryRow(ctx, `select state from pg_stat_activity where pid = $1`, backend).Scan(&state); err != nil {
+			t.Fatalf("read the state of backend %d, the request pool's connection: %v", backend, err)
+		}
+		if state != "idle" {
+			t.Errorf("after a failed statement the request pool's connection is %q, want idle: no connection goes back to the pool inside a transaction", state)
+		}
+		var next uint32
+		if err := request.QueryRow(viewed, `select pg_backend_pid()`).Scan(&next); err != nil {
+			t.Fatalf("read under a viewer after the failed statement: %v", err)
+		}
+		if next != backend {
+			t.Errorf("the statement after the failed one ran on backend %d, want %d: the pool closed the connection rather than roll it back", next, backend)
+		}
+	})
+
 	t.Run("acquire_copy_and_side_pools_are_refused_on_the_request_pool", func(t *testing.T) {
 		request := f.requestPool(t)
 		viewed := WithViewer(ctx, seesBoth)
@@ -1322,6 +1389,89 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		asTheViewer("after AsOwner over a rule that failed")
 	})
 
+	// AsOwner decides whether to switch the role by the settings its transaction began with:
+	// dispatch.viewer_open true and dispatch.viewer_private false, which every policy's first two
+	// arms read (dispatch_viewer_open() and not dispatch_viewer_private()), pass every row to
+	// dispatch_app, so the owner would read the same and no statement is sent. Each viewer state
+	// is held to the database's own answer to that question (the policies' fast path), read in the
+	// transaction AsOwner runs on, so the two cannot disagree; an all-public deployment's open
+	// viewer sends only fn's statements, and a private project, or a viewer that is not open,
+	// switches to the owner and back, so a write the request role is refused (PRIV-1's, which no
+	// viewer here sees) succeeds inside AsOwner and is refused outside it.
+	t.Run("as_owner_switches_the_role_only_where_the_policies_do_not_pass_every_row", func(t *testing.T) {
+		trips := &tracedRoundTrips{}
+		config := f.system.Pool.Config()
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trips
+		opened, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("open a traced system pool: %v", err)
+		}
+		system := NewPool(opened)
+		t.Cleanup(system.Close)
+		request, err := OpenRequestPoolForTest(ctx, system)
+		if err != nil {
+			t.Fatalf("open a request pool beside the traced system pool: %v", err)
+		}
+		t.Cleanup(request.Close)
+
+		const hiddenWrite = `update issues set title = title where key = 'PRIV-1'`
+		for _, state := range []struct {
+			name     string
+			viewer   model.Viewer
+			switches bool
+		}{
+			{"an open viewer, no private project", model.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"PUB"}}, false},
+			{"an open viewer, one private project", seesPublic, true},
+			{"a limited viewer, no private project", model.Viewer{Person: "dave@example.com", Sees: []string{"PUB"}}, true},
+			{"a limited viewer, one private project", model.Viewer{Person: "dave@example.com", Sees: []string{"PUB"}, AnyPrivate: true}, true},
+		} {
+			t.Run(strings.ReplaceAll(state.name, " ", "_"), func(t *testing.T) {
+				viewed := WithViewer(ctx, state.viewer)
+				tx, err := request.Begin(viewed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(viewed)
+				var passesEveryRow bool
+				if err := tx.QueryRow(viewed, `select dispatch_viewer_open() and not dispatch_viewer_private()`).Scan(&passesEveryRow); err != nil {
+					t.Fatalf("read the policies' fast path in the transaction: %v", err)
+				}
+				if passesEveryRow == state.switches {
+					t.Fatalf("the database says the policies' fast path is %t for %s, and AsOwner is to switch the role: %t; the two must be opposites", passesEveryRow, state.name, state.switches)
+				}
+				if switched := !trackedOf(tx).settings.readsEveryRow(); switched != state.switches {
+					t.Errorf("AsOwner switches the role for %s: %t, but the policies' fast path in the same transaction is %t", state.name, switched, passesEveryRow)
+				}
+				trips.take()
+				var inside string
+				var written int64
+				if err := AsOwner(viewed, tx, func(tx pgx.Tx) error {
+					if err := tx.QueryRow(viewed, `select current_user::text`).Scan(&inside); err != nil {
+						return err
+					}
+					tag, err := tx.Exec(viewed, hiddenWrite)
+					written = tag.RowsAffected()
+					return err
+				}); err != nil {
+					t.Fatalf("AsOwner: %v", err)
+				}
+				sent := trips.take()
+				if state.switches {
+					if inside != f.login || written != 1 || len(sent) != 4 {
+						t.Errorf("inside AsOwner the write ran as %q and wrote %d rows over %d statements (%q), want the owner %q, 1 row, and 4 statements (switch, the role read, the write, switch back)", inside, written, len(sent), sent, f.login)
+					}
+					tag, err := tx.Exec(viewed, hiddenWrite)
+					if err != nil || tag.RowsAffected() != 0 {
+						t.Errorf("after AsOwner the same write wrote %d rows (%v), want none: the role is dispatch_app again and PRIV-1 is hidden", tag.RowsAffected(), err)
+					}
+				} else if inside != requestRole || written != 1 || len(sent) != 2 {
+					t.Errorf("AsOwner on a transaction whose policies pass every row ran as %q, wrote %d rows over %d statements (%q), want %s, 1 row and only fn's 2 statements", inside, written, len(sent), sent, requestRole)
+				}
+			})
+		}
+	})
+
 	t.Run("as_owner_on_a_system_transaction_leaves_the_owner_role", func(t *testing.T) {
 		tx, err := f.system.Pool.Begin(ctx)
 		if err != nil {
@@ -1400,3 +1550,45 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 }
+
+// tracedRoundTrips records each round trip a pool it traces sends: a statement sent on its own by
+// its SQL, and a batch as "batch: " and its statements' SQL, separated by "; ".
+type tracedRoundTrips struct {
+	mu    sync.Mutex
+	trips []string
+}
+
+func (r *tracedRoundTrips) add(trip string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.trips = append(r.trips, trip)
+}
+
+// take answers the round trips recorded since the last take.
+func (r *tracedRoundTrips) take() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	taken := r.trips
+	r.trips = nil
+	return taken
+}
+
+func (r *tracedRoundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.add(data.SQL)
+	return ctx
+}
+
+func (r *tracedRoundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *tracedRoundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	statements := make([]string, len(data.Batch.QueuedQueries))
+	for index, queued := range data.Batch.QueuedQueries {
+		statements[index] = queued.SQL
+	}
+	r.add("batch: " + strings.Join(statements, "; "))
+	return ctx
+}
+
+func (r *tracedRoundTrips) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *tracedRoundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

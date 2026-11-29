@@ -74,12 +74,12 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 func VisibleProjectsSQL() string {
 	return fragment("VisibleProjectsSQL", `
 		with deployment as (
-			select exists (select 1 from projects where visibility = 'private') as private
+			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
 			select $1::text as person,
 				case when $1::text is null then null
 					else coalesce(
-						(select member_kind from people where email = $1::text),
+						(select member_kind from public.people where email = $1::text),
 						case when $2::boolean then 'full' end)
 				end as member_kind
 		), viewer as (
@@ -91,7 +91,7 @@ func VisibleProjectsSQL() string {
 		)
 		select
 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
-				(viewer.person is null or `+store.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p")+`)
+				(viewer.person is null or `+store.PersonSeesProjectSQLIn("public.", "viewer.person", "viewer.member_kind", "p")+`)
 				and ((viewer.person is not null and not $3::boolean)
 					or p.visibility = 'public'
 					or coalesce(p.key = any($4::text[]), false))), '[]'::jsonb),
@@ -99,7 +99,7 @@ func VisibleProjectsSQL() string {
 			viewer.private,
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
 		from viewer
-		left join projects p on true
+		left join public.projects p on true
 		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`)
 }
 

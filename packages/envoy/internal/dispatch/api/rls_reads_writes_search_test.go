@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -103,12 +104,12 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		result := func(project string) *httptest.ResponseRecorder {
 			return w.presenting(t, token, http.MethodPost, "/api/v1/projects/"+project+"/results", passOf("k1"))
 		}
-		if other := result(rlsList); other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), codeProjectScope) {
-			t.Errorf("the results token of OPEN writing LIST's results: status=%d body=%s, want 403 %s", other.Code, other.Body.String(), codeProjectScope)
+		if other := result(rlsList); other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), apicode.ProjectScope.V1Name()) {
+			t.Errorf("the results token of OPEN writing LIST's results: status=%d body=%s, want 403 %s", other.Code, other.Body.String(), apicode.ProjectScope.V1Name())
 		}
 		answeredAsMissing(t, "the results token of OPEN writing a hidden project's results", result(rlsHush), result(rlsMissingProject), rlsHush, rlsMissingProject)
-		if own := result(rlsOpen); strings.Contains(own.Body.String(), codeProjectScope) {
-			t.Errorf("the results token of OPEN writing OPEN's results is refused %s: %s", codeProjectScope, own.Body.String())
+		if own := result(rlsOpen); strings.Contains(own.Body.String(), apicode.ProjectScope.V1Name()) {
+			t.Errorf("the results token of OPEN writing OPEN's results is refused %s: %s", apicode.ProjectScope.V1Name(), own.Body.String())
 		}
 	})
 
@@ -513,7 +514,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		before = read()
 		response := bob(t, http.MethodPut, "/api/v1/me/agents/"+hush.session+"/state", map[string]any{"cleared_before": cutAtNow(t, w.database)})
 		missing := httptest.NewRecorder()
-		w.served.writeHandlerError(missing, pgx.ErrNoRows)
+		w.served.writeHandlerError(missing, nil, pgx.ErrNoRows)
 		if response.Code != missing.Code || response.Body.String() != missing.Body.String() {
 			t.Errorf("bob's upsert of his state of a hidden session answered %d %s, want the missing row's %d %s",
 				response.Code, response.Body.String(), missing.Code, missing.Body.String())
@@ -530,8 +531,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			return w.presenting(t, token, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark."})
 		}
 		hidden, missing := comment(hush.issue), comment(rlsMissingIssue)
-		if hidden.Code != http.StatusForbidden || !strings.Contains(hidden.Body.String(), codeProjectScope) {
-			t.Errorf("the token naming OPEN commenting on %s: status=%d body=%s, want 403 %s", hush.issue, hidden.Code, hidden.Body.String(), codeProjectScope)
+		if hidden.Code != http.StatusForbidden || !strings.Contains(hidden.Body.String(), apicode.ProjectScope.V1Name()) {
+			t.Errorf("the token naming OPEN commenting on %s: status=%d body=%s, want 403 %s", hush.issue, hidden.Code, hidden.Body.String(), apicode.ProjectScope.V1Name())
 		}
 		answeredAsMissing(t, "the token naming OPEN commenting on a hidden issue", hidden, missing, hush.issue, rlsMissingIssue)
 	})
@@ -683,8 +684,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Fatalf("take dispatch_app's insert on comments away: %v", err)
 		}
 		response := server.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A remark."})
-		if code, _ := refusalOf(t, response); response.Code != http.StatusInternalServerError || code != codeInternal {
-			t.Errorf("a comment dispatch_app may not insert: status=%d body=%s, want 500 %s", response.Code, response.Body.String(), codeInternal)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusInternalServerError || code != apicode.InternalError.V1Name() {
+			t.Errorf("a comment dispatch_app may not insert: status=%d body=%s, want 500 %s", response.Code, response.Body.String(), apicode.InternalError.V1Name())
 		}
 	})
 
@@ -919,8 +920,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}
 			return
 		}
-		if code, _ := refusalOf(t, stream); stream.Code != http.StatusNotFound || code != codeGoingRequestNotFound {
-			t.Errorf("%s's stream of the run %s: status=%d body=%s, want 404 %s", who, id, stream.Code, cutBody(stream.Body.String()), codeGoingRequestNotFound)
+		if code, _ := refusalOf(t, stream); stream.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.V1Name() {
+			t.Errorf("%s's stream of the run %s: status=%d body=%s, want 404 %s", who, id, stream.Code, cutBody(stream.Body.String()), apicode.GoingRequestNotFound.V1Name())
 		}
 	}
 	// goingRowsAs is what the request store reads of the run id under a viewer whose caller is

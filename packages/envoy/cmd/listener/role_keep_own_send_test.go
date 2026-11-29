@@ -42,7 +42,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"own-send", "own-send-00")
-			_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish)
+			_, err := storeKeptRoleCopy(ctx, cfg, "own-send", "", item, publish)
 			if err == nil {
 				t.Fatal("the keep stored the copy; want it to fail")
 			}

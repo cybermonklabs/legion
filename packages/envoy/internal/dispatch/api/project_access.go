@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/privatebucket"
@@ -24,12 +25,12 @@ type projectAccessInput struct {
 func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer, err := access.ReadVisibleProject(r.Context(), pool, r.PathValue("key"))
 	if err != nil {
-		s.writeAccessError(w, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -44,12 +45,24 @@ func (s *server) patchProjectAccess(w http.ResponseWriter, r *http.Request) {
 	var input projectAccessInput
 	if r.ContentLength != 0 {
 		if err := decodeJSON(r, &input); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
+	s.putProjectAccessFrom(w, r, by, input)
+}
+
+func (s *server) putProjectAccessV2(w http.ResponseWriter, r *http.Request) {
+	by, ok := s.projectAccessWriter(w, r)
+	if !ok {
+		return
+	}
+	s.putProjectAccessFrom(w, r, by, v2Body[projectAccessInput](r))
+}
+
+func (s *server) putProjectAccessFrom(w http.ResponseWriter, r *http.Request, by model.Actor, input projectAccessInput) {
 	if input.Owner == nil && input.Visibility == nil {
-		writeError(w, "PROJECT_ACCESS_INPUT", http.StatusBadRequest, "name the owner, the visibility, or both")
+		writeError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
 		return
 	}
 	s.writeProjectAccess(w, r, by, "", "", func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, key string) (model.ProjectAccess, []model.Event, error) {
@@ -57,7 +70,7 @@ func (s *server) patchProjectAccess(w http.ResponseWriter, r *http.Request) {
 		var appended []model.Event
 		if input.Visibility != nil {
 			if *input.Visibility == model.ProjectPrivate {
-				return model.ProjectAccess{}, nil, errorf(http.StatusConflict, "PRIVATE_PROJECTS_OFF", "a project cannot be made private until the private-project switch ships")
+				return model.ProjectAccess{}, nil, errorf(apicode.PrivateProjectsOff, "a project cannot be made private until the private-project switch ships")
 			}
 			written, event, err := access.SetVisibility(ctx, tx, bucket, s.deps.Events, key, *input.Visibility, by)
 			if err != nil {
@@ -100,7 +113,7 @@ func (s *server) writeProjectPrincipal(w http.ResponseWriter, r *http.Request, k
 		var err error
 		removed, err = access.PersonPrincipal(principal)
 		if err != nil {
-			s.writeAccessError(w, err)
+			s.writeAccessError(w, r, err)
 			return
 		}
 		principal = removed
@@ -137,17 +150,17 @@ func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 	}
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
 	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
-	return by, s.checkProjectAccessOwner(w, by, owner, err)
+	return by, s.checkProjectAccessOwner(w, r, by, owner, err)
 }
 
 // checkProjectAccessOwner answers a hidden or missing project as 404 and a visible non-owner as 403.
-func (s *server) checkProjectAccessOwner(w http.ResponseWriter, by model.Actor, owner *string, err error) bool {
+func (s *server) checkProjectAccessOwner(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error) bool {
 	if refusal := projectAccessOwnerRefusal(by, owner, err); refusal != nil {
-		s.writeAccessError(w, refusal)
+		s.writeAccessError(w, r, refusal)
 		return false
 	}
 	return true
@@ -164,7 +177,7 @@ func projectAccessOwnerRefusal(by model.Actor, owner *string, err error) error {
 // projectOwnerRequired refuses access changes unless the caller is the project's owner.
 func projectOwnerRequired(by model.Actor, owner *string) error {
 	if owner == nil || *owner != by.ID {
-		return errorf(http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner can change its access")
+		return errorf(apicode.ProjectOwnerRequired, "only the project's owner can change its access")
 	}
 	return nil
 }
@@ -177,6 +190,11 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	var answer model.ProjectAccess
 	var appended []model.Event
 	if err := access.WriteWithBucket(ctx, s.begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if group != "" && r.Method == http.MethodDelete {
+			if err := access.LockGroupRemovalApprovals(ctx, tx, group, key, nil); err != nil {
+				return err
+			}
+		}
 		owner, err := access.LockForAccessWrite(ctx, tx, key, group, removed)
 		if err := projectAccessOwnerRefusal(by, owner, err); err != nil {
 			return err
@@ -184,7 +202,7 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		answer, appended, err = write(ctx, tx, bucket, key)
 		return err
 	}); err != nil {
-		s.writeAccessError(w, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
 	s.publish(ctx, appended...)
@@ -204,31 +222,21 @@ func (s *server) listAccessGroups(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	viewer, _ := store.ViewerFrom(ctx)
 	if !viewer.Open {
-		writeError(w, "FULL_MEMBER_REQUIRED", http.StatusForbidden, "only full members can list access groups")
+		writeError(w, r, apicode.FullMemberRequired, "only full members can list access groups")
 		return
 	}
-	query := r.URL.Query()
-	limit, err := pageLimit(query, maxAccessGroupPage)
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	after := query.Get("after")
-	if values, present := query["after"]; present && (len(values) != 1 || !access.ValidGroupName(after)) {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, "after must be one group name")
-		return
-	}
+	query := v2Query[pageQuery](r)
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	page, err := access.ListGroups(ctx, pool, after, limit)
+	groups, total, err := access.ListGroups(ctx, pool, query.Limit, query.Offset)
 	if err != nil {
-		s.writeAccessError(w, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, page)
+	WriteJSON(w, http.StatusOK, newPage(groups, total, query))
 }
 
 // checkAccessGroupOwner allows the caller to create a missing group, or to edit a group they own.
@@ -241,7 +249,7 @@ func checkAccessGroupOwner(ctx context.Context, q access.Querier, name, caller s
 		return false, err
 	}
 	if owner != caller {
-		return true, errorf(http.StatusForbidden, "GROUP_OWNER_REQUIRED", "only the group's owner can change it")
+		return true, errorf(apicode.GroupOwnerRequired, "only the group's owner can change it")
 	}
 	return true, nil
 }
@@ -253,51 +261,56 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	viewer, _ := store.ViewerFrom(ctx)
+	if !viewer.Open {
+		writeError(w, r, apicode.FullMemberRequired, "only full members can change access groups")
+		return
+	}
 	name, err := access.GroupPrincipal(r.PathValue("name"))
 	if err != nil {
-		s.writeAccessError(w, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
 	put := r.Method == http.MethodPut
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if _, err := checkAccessGroupOwner(ctx, pool, name, by.ID, put); err != nil {
-		s.writeAccessError(w, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
 	var input accessGroupInput
 	if put {
-		if err := decodeJSON(r, &input); err != nil {
-			s.writeHandlerError(w, err)
-			return
-		}
+		input = v2Body[accessGroupInput](r)
 		if input.Members == nil {
-			writeError(w, "PROJECT_ACCESS_INPUT", http.StatusBadRequest, "members is required; use [] for an empty group")
+			writeError(w, r, apicode.ProjectAccessInput, "members is required; use [] for an empty group")
 			return
 		}
 	}
 	var answer model.AccessGroup
 	var appended []model.Event
 	if err := access.WriteWithBucket(ctx, s.begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
-		if err := access.LockGroupName(ctx, tx, name); err != nil {
-			return err
-		}
-		exists, err := checkAccessGroupOwner(ctx, tx, name, by.ID, put)
-		if err != nil {
-			return err
-		}
-		owner := by.ID
-		if input.Owner != nil {
-			owner = model.CanonicalLogin(*input.Owner)
-			if !exists && owner != by.ID {
-				return errorf(http.StatusBadRequest, "PROJECT_ACCESS_INPUT", "create the group before transferring it to another owner")
-			}
-		}
 		// A group's owner can change the group even when another owner's private project lists it.
 		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			if err := access.LockGroupRemovalApprovals(ctx, tx, name, "", input.Members); err != nil {
+				return err
+			}
+			if err := access.LockGroupName(ctx, tx, name); err != nil {
+				return err
+			}
+			exists, err := checkAccessGroupOwner(ctx, tx, name, by.ID, put)
+			if err != nil {
+				return err
+			}
+			owner := by.ID
+			if input.Owner != nil {
+				owner = model.CanonicalLogin(*input.Owner)
+				if !exists && owner != by.ID {
+					return errorf(apicode.ProjectAccessInput, "create the group before transferring it to another owner")
+				}
+			}
 			if !put {
 				events, err := access.DeleteGroup(ctx, tx, bucket, s.deps.Events, name, by)
 				appended = events
@@ -308,7 +321,7 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 	}); err != nil {
-		s.writeAccessError(w, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
 	s.publish(ctx, appended...)
@@ -320,29 +333,28 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeAccessError maps refusals from the access store to their public codes.
-func (s *server) writeAccessError(w http.ResponseWriter, err error) {
+func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
 	for _, refusal := range []struct {
-		match  error
-		code   string
-		status int
+		match error
+		code  apicode.Code
 	}{
-		{access.ErrProjectNotFound, "PROJECT_NOT_FOUND", http.StatusNotFound},
-		{access.ErrGroupNotFound, "GROUP_NOT_FOUND", http.StatusNotFound},
-		{access.ErrOwnerNotAllowed, "OWNER_NOT_ALLOWED", http.StatusBadRequest},
-		{access.ErrPrincipalInput, "PROJECT_ACCESS_INPUT", http.StatusBadRequest},
-		{access.ErrVisibilityInput, "PROJECT_ACCESS_INPUT", http.StatusBadRequest},
-		{access.ErrListFull, "ACCESS_LIST_FULL", http.StatusConflict},
-		{access.ErrGroupFull, "GROUP_FULL", http.StatusConflict},
-		{access.ErrGroupsPerOwnerFull, "CAP_EXCEEDED", http.StatusBadRequest},
-		{store.ErrMachineLoginApprovalInFlight, "MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict},
-		{access.ErrSlackChannelShared, "SLACK_CHANNEL_SHARED", http.StatusConflict},
-		{privatebucket.ErrValueTooLarge, "PRIVATE_BUCKET_VALUE_TOO_LARGE", http.StatusUnprocessableEntity},
-		{access.ErrBucketUnavailable, "PRIVATE_BUCKET_UNAVAILABLE", http.StatusServiceUnavailable},
+		{access.ErrProjectNotFound, apicode.ProjectNotFound},
+		{access.ErrGroupNotFound, apicode.GroupNotFound},
+		{access.ErrOwnerNotAllowed, apicode.OwnerNotAllowed},
+		{access.ErrPrincipalInput, apicode.ProjectAccessInput},
+		{access.ErrVisibilityInput, apicode.ProjectAccessInput},
+		{access.ErrListFull, apicode.AccessListFull},
+		{access.ErrGroupFull, apicode.GroupFull},
+		{access.ErrGroupsPerOwnerFull, apicode.CapExceeded},
+		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight},
+		{access.ErrSlackChannelShared, apicode.SlackChannelShared},
+		{privatebucket.ErrValueTooLarge, apicode.PrivateBucketValueTooLarge},
+		{access.ErrBucketUnavailable, apicode.PrivateBucketUnavailable},
 	} {
 		if errors.Is(err, refusal.match) {
-			writeError(w, refusal.code, refusal.status, err.Error())
+			writeError(w, r, refusal.code, err.Error())
 			return
 		}
 	}
-	s.writeHandlerError(w, err)
+	s.writeHandlerError(w, r, err)
 }

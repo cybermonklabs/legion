@@ -71,6 +71,21 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
+	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
+	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
+	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
+	// narrower than KVWrite (natsgrant.ListenerState).
+	ListenerStateBucket = "envoy_listener"
+	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
+	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
+	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
+	// of its own because that listener gives the two buckets different ages: a last-seen record
+	// must outlive the session's last-seen window, 4 hours at that listener's default session
+	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
+	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
+	LastSeenBucket = "envoy_last_seen"
 	// PrivateProjectsBucket holds one key per closing or private project, the project's key,
 	// whose value names the project's Slack channels and the people who see it, and the one key
 	// limited-members, whose value names each limited member with the projects that person sees
@@ -98,6 +113,85 @@ const (
 // Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, DPoPProofBucket}
+}
+
+// LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
+// (natsgrant.LastSeen) allows a read and a write of these keys for every session, whichever
+// machine registered it, because the listener of dispatch://INFRA-557 and dispatch://INFRA-6344
+// will read them across machines: a role claim (RoleClaimBucket, one bucket for the whole fleet)
+// names its holder session and no machine, so that listener will read a lapsed holder's record on
+// whichever machine the role is asked about, not only on the one the holder registered through.
+// A key scoped to the writing machine would leave such a read with no record to find.
+const LastSeenPrefix = "seen."
+
+// ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
+// key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
+// other machine's lease key. The machine's token in it is its durable's name in the bucket's
+// spelling (listenerStateToken).
+func ListenerLeaseKey(machineID string) string {
+	return "lease." + listenerStateToken(ListenerDurable(machineID))
+}
+
+// ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
+// listeners that bind durable (ListenerDurable), durable spelled as one token of the bucket's keys
+// (listenerStateToken). By a key write, the listener's grant (natsgrant.ListenerState) allows a
+// write of its own machine's ledger keys and of no other machine's.
+func ListenerLedgerPrefix(durable string) string {
+	return "delivery." + listenerStateToken(durable) + "."
+}
+
+// ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
+// that bind durable (ListenerDurable): the key `handback.<durable>.<revision>` is for a mark that
+// vouches for the lease record released at that revision. No listener of this build writes or
+// reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod that
+// stops gracefully will write that mark, and the pod that takes the record will read it before it
+// shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
+// a write of its own machine's marks and of no other machine's, and the MaxAge that listener gives
+// the bucket removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by
+// the machine alone, so a mark that names the revision a stopping pod released says nothing about
+// the record another pod wrote when it took the lease. durable is spelled in the key as
+// listenerStateToken spells it.
+func ListenerHandBackPrefix(durable string) string {
+	return "handback." + listenerStateToken(durable) + "."
+}
+
+// listenerStateToken is durable, a listener's durable name (ListenerDurable), as one token of a
+// key of ListenerStateBucket. nats.go takes a key only in its alphabet, `-`, `/`, `_`, `=`, `.`, a
+// letter or a digit (nats.go@v1.55.0 kv.go validKeyRe), and a `.` there separates two tokens of the
+// key, so every byte outside that alphabet, and a `.`, is written as `/` and its two upper-case hex
+// digits: the `%` that starts each escape in a dotted machine id's durable
+// (listener-host%2Eexample%2Einternal) is `/25`, so that machine's lease key is
+// `lease.listener-host/252Eexample/252Einternal`. Every other byte stays as it is, so a durable
+// that holds only `-`, `_`, `=`, letters and digits, such as listener-example-host, is its own
+// token. A durable never holds a `/`, which listenerName escapes, so no two durables give one
+// token, and each machine's grant (natsgrant.ListenerState) names its own keys alone.
+func listenerStateToken(durable string) string {
+	keySafe := func(c byte) bool {
+		return c == '-' || c == '/' || c == '_' || c == '=' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	}
+	escape := false
+	for i := range len(durable) {
+		if !keySafe(durable[i]) {
+			escape = true
+			break
+		}
+	}
+	if !escape {
+		return durable
+	}
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(3 * len(durable))
+	for i := range len(durable) {
+		if c := durable[i]; keySafe(c) {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('/')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&0x0f])
+		}
+	}
+	return b.String()
 }
 
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
@@ -142,6 +236,25 @@ func InEitherForm(subjects ...string) []string {
 	both = append(both, subjects...)
 	for _, subject := range subjects {
 		both = append(both, anyPrivateForm(subject))
+	}
+	return both
+}
+
+// formsInReach is the part of both, a list InEitherForm built (each public subject, then the
+// private form of each under any project, private.*.<subject>), that topic can meet, whether read
+// as a pattern (subjectsOverlap) or literally (subjectsCapture): a topic whose first token is the
+// literal `notifications` (NotificationTopicPrefix) meets no subject in the private form, whose
+// first token is the literal `private`, so it is weighed against the public subjects alone; a topic
+// in the private form, or any other, such as one whose first token is `*` or `>`, against both
+// forms. Weighing the part answers what weighing the whole list answers. It is the one place the
+// readers of such a list on a session's consumer filter (RoleLane, OverlapsPrivateStreamSubject
+// and, through it, ReachesPrivateStreamSubject), which weigh every topic of the filter and every
+// filter its reduction makes, cut the list, so a topic in the public form, as nearly every one of
+// them is, is weighed against as many subjects as before the lists carried both forms
+// (dispatch://INFRA-6179), and its comparisons split no more subjects.
+func formsInReach(both []string, topic string) []string {
+	if strings.HasPrefix(topic, NotificationTopicPrefix) {
+		return both[:len(both)/2]
 	}
 	return both
 }
@@ -629,9 +742,10 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 // OverlapsPrivateStreamSubject reports whether topic overlaps a private stream subject
 // (privateStreamSubjects) under NATS wildcard rules, whoever's that subject is: the first question
 // ReachesPrivateStreamSubject asks, so a topic it answers false for reaches no session's private
-// subject, whatever session or roles a caller would weigh it for.
+// subject, whatever session or roles a caller would weigh it for. It weighs topic against the forms
+// it can meet (formsInReach).
 func OverlapsPrivateStreamSubject(topic string) bool {
-	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
+	return slices.ContainsFunc(formsInReach(privateStreamSubjects, topic), func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
 // StreamSubjects reports the notification subjects the stream carries, in both forms
@@ -902,9 +1016,10 @@ var roleLaneSubjects = InEitherForm(
 // private.<P>.notifications.role.>. The publish path sends such a topic over core NATS
 // (publishPathOf), and a session's consumer filter leaves it out (cmd/listener's
 // sessionConsumerFilter), since the stream never stores it and a role message reaches its holder
-// as a forward on the holder's agent subject.
+// as a forward on the holder's agent subject. It weighs topic against the forms it can meet
+// (formsInReach).
 func RoleLane(topic string) bool {
-	return subjectsCapture(roleLaneSubjects, topic)
+	return subjectsCapture(formsInReach(roleLaneSubjects, topic), topic)
 }
 
 // subjectCapturesRoleLanes reports whether some role-lane subject would land in a stream carrying
@@ -1137,6 +1252,19 @@ const (
 // unset cap is no limit rather than the default of 1000, so such a server is handed no update it
 // refuses for a stream that has nothing this cap fixes.
 //
+// A refused update of a deployed stream that only adds private forms is no end of the ensure. When
+// the update changes nothing of the deployed stream but this build's generation and the private
+// forms (private.*.<S>) it adds after every deployed subject (addsOnlyPrivateForms) - the update
+// this build makes of a stream an earlier release deployed with the same settings - its refusal
+// comes back as a privateFormsRefused naming the deployed subjects, which the owning client logs at
+// WARN and serves on (Client.ensureStream): that stream carries every subject a public message is
+// stored on, and a client refuses a publish whose name the deployed stream does not capture
+// (DeployedStreamCaptures), which no hub that refuses the update meets, since none holds a private
+// project (D15 of dispatch://INFRA-6179). The keeper asks again every period (keepStream). A
+// refusal of any other update - one that also raises the copies, the byte limit or the consumer
+// cap, adds the id, or drops or replaces a deployed subject, the role lanes' included - and a
+// refused create of a stream that does not exist still end the ensure, named as above.
+//
 // Every bus.ConnectOwningStream caller runs this on the one stream, and JetStream's stream update
 // has no compare-and-swap, so two starts can each read the stream before either writes, and the
 // later write wins. A start can therefore lose to a concurrent start with other settings: one that
@@ -1263,7 +1391,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// updateStream ends on a silence only when ctx does, and a silence refused no setting.
 		return nil, fmt.Errorf("update %s: %w", Stream, err)
 	case err != nil:
-		return nil, refusedSettings(err, &update.from.Config, &update.sent)
+		return nil, refusedUpdate(err, &update.from.Config, &update.sent)
 	case update.declined:
 		// A newer build's start wrote the stream while this one's update was unanswered: its
 		// settings stand, as on a first read that finds them, and so does its new election.
@@ -1593,6 +1721,59 @@ func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
 		return err
 	}
 	return fmt.Errorf("%s: %w", strings.Join(settings, ", "), err)
+}
+
+// privateFormsRefused is the server's refusal of an update that only adds this build's private
+// forms to a deployed stream (addsOnlyPrivateForms): what a start and a keeper pass answer for it
+// in place of the refusal itself (refusedUpdate), so an owning client serves on the deployed
+// stream and logs it (Client.warnPrivateFormsRefused) rather than end its start
+// (ensureStreamWithConfig) or log a stream the keeper could not restore (keepStream).
+type privateFormsRefused struct {
+	// deployed is the subjects the stream carries; missing, the private forms the update added.
+	deployed, missing []string
+	err               error
+}
+
+func (e *privateFormsRefused) Error() string {
+	return fmt.Sprintf("the update of %s that adds %s: %v", Stream, strings.Join(e.missing, ", "), e.err)
+}
+
+func (e *privateFormsRefused) Unwrap() error { return e.err }
+
+// refusedUpdate is err, the server's answer to request, an update of the stream deployed: a
+// privateFormsRefused when err is a refusal and request only adds private forms to deployed
+// (addsOnlyPrivateForms), else err as refusedSettings names it.
+func refusedUpdate(err error, deployed, request *nats.StreamConfig) error {
+	if unanswered(err) || errors.Is(err, context.Canceled) || !addsOnlyPrivateForms(deployed, request) {
+		return refusedSettings(err, deployed, request)
+	}
+	return &privateFormsRefused{deployed: deployed.Subjects, missing: request.Subjects[len(deployed.Subjects):], err: err}
+}
+
+// addsOnlyPrivateForms reports whether request, an update of the stream deployed, keeps every
+// deployed subject in its place, adds after them only private forms (private.*.<S>, anyPrivateForm)
+// and at least one, and changes nothing else but the generation in its metadata: the update a
+// start (reconcileSubjects) and the keeper (keptSubjects) make of a stream that lacks only this
+// build's private forms. The metadata is compared without the generation, so a stream that lacks
+// its StreamIDMetadataKey, which request would add, is no such stream.
+func addsOnlyPrivateForms(deployed, request *nats.StreamConfig) bool {
+	kept := len(deployed.Subjects)
+	if len(request.Subjects) <= kept || !slices.Equal(request.Subjects[:kept], deployed.Subjects) {
+		return false
+	}
+	for _, subject := range request.Subjects[kept:] {
+		if !strings.HasPrefix(subject, anyPrivateForm("")) {
+			return false
+		}
+	}
+	withoutGeneration := func(metadata map[string]string) map[string]string {
+		metadata = maps.Clone(metadata)
+		delete(metadata, streamGenerationKey)
+		return metadata
+	}
+	rest := *request
+	rest.Subjects, rest.Metadata = deployed.Subjects, deployed.Metadata
+	return reflect.DeepEqual(rest, *deployed) && maps.Equal(withoutGeneration(request.Metadata), withoutGeneration(deployed.Metadata))
 }
 
 // identifiedMetadata is a copy of the deployed stream's metadata that holds a StreamIDMetadataKey:

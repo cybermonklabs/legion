@@ -1662,6 +1662,33 @@ component refuses, by name, a value outside 1-65535 and the two ports the app po
 its loopback, `envoy-dispatch`'s `8766` and the `cloud-sql-proxy` sidecar's `5432`. Setting or
 unsetting it replaces the app's pods as any change to its pod template does.
 
+`apiV1End`, unset by default, is the instant Dispatch's `/api/v1` ends: an RFC 3339 time, with
+its offset, such as `2027-01-01T00:00:00Z` or `2027-01-01T09:00:00+09:00`, as Go's `time.RFC3339`
+parses it. The component sets `DISPATCH_API_V1_END` to it, as written, on the `envoy-dispatch`
+container alone. While the instant is ahead, a `/api/v1` answer carries a `Sunset` header
+(RFC 8594) naming it; once it has passed, a path under `/api/v1` answers `410` with the code
+`API_V1_ENDED`, pointing to `GET /api/v2`, which lists every route. Dispatch reads the clock on
+each request, so the end takes effect at that instant with no restart. Before it registers a
+resource the component refuses, by name, a value that is not an RFC 3339 time, a date alone or a
+time with no offset among them, since Dispatch refuses such a value at boot. Unset, nothing is
+rendered and `/api/v1` has no end. Arming the end needs an `envoy-infra` release that carries the
+input and no Dispatch release, but it takes effect only on an `envoyImage` whose `envoy-dispatch`
+reads the setting, the first `legion-envoy` release that carries pull request #4274 or a later
+one, the release that first serves `/api/v2`: an older one ignores it, as it ignores every
+variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Whatever
+this input says, a `/api/v1` route's answer of such a release, and an unknown `/api/v1` path's,
+carries a `Deprecation` header and a
+`Link` header: a route's own answer names the `/api/v2` route that answers for it, or
+`GET /api/v2`, and an unknown path's answer, the cookie-origin guard's refusal and, once the end
+has passed, the `410` name
+`GET /api/v2`. Arm the end only once no client the deployment runs still calls `/api/v1`: at that
+release the web app, the `dispatch` command, the Oh My Pi, Claude Code and Codex plugins, the
+Legion daemon and the secrets broker still do. The web app
+sets no `User-Agent` of its own, so its requests carry its browser's and Dispatch's access log
+does not name it.
+Setting, changing or unsetting it replaces the app's pods as any change to its pod
+template does.
+
 `parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
 `DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
 Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it:
@@ -1908,7 +1935,8 @@ entries are held to once IDNA lookup has made them ASCII; the domain renders tri
 namespaces, allowed namespaces, an `appCpu`, `appMemory`, `proxyCpu`, `proxyMemory`,
 `appEphemeralStorage` or `proxyEphemeralStorage` outside
 Autopilot's bounds for the app pod (above), a `pprofPort` outside 1-65535 or on a port the app pod
-already binds (above), a `replicas`, `frontDoorReplicas` or `listenerReplicas` below 1, a
+already binds (above), an `apiV1End` that is not an RFC 3339 time (above), a `replicas`,
+`frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
 other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS subdomain or a
@@ -4498,6 +4526,69 @@ It publishes to:
   callback, `internal/bus/connect.go`).
   It retries the open in the background (1 s doubling to 5 min, and at once after each NATS
   reconnect), so it takes the grant without a restart;
+- for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
+  stopping pods and its delivery ledger), the nine subjects that the calls of a listener that
+  opens the bucket send, and no wider one (`natsgrant.ListenerState`, whose doc names the function
+  behind each call), where `<u>` is `listener-<m>` as the bucket's keys spell it
+  (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
+  of each of `<m>`'s escapes among them, is written as `/` and two upper-case hex digits, so the
+  durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
+  No listener of this release opens the bucket yet: the listener of dispatch://INFRA-557 and
+  dispatch://INFRA-6344 will, and the grant is shaped to its calls:
+  - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
+    the copy and leader waits, the read of an age raise and the keeper's raise;
+  - `$JS.API.STREAM.CREATE.KV_envoy_listener`: the create of an absent bucket;
+  - `$JS.API.STREAM.UPDATE.KV_envoy_listener`: the copy raise, the age raise, the keeper's raise
+    and nats.go's update of a bucket another pod created first;
+  - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.<u>` and
+    `$KV.envoy_listener.lease.<u>`: the lease's reads (`Get`) and its create, renewal and release
+    (`Create`, `Update`);
+  - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.<u>.*` and
+    `$KV.envoy_listener.handback.<u>.*`: a clean-hand-back mark, written (`Put`) when a pod of
+    that listener stops gracefully and read (`Get`) by the pod that takes its lease, one token
+    after the prefix, the revision the mark vouches for;
+  - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.<u>.*.*` and
+    `$KV.envoy_listener.delivery.<u>.*.*`: the delivery ledger's attempt (`Create`, `Get`,
+    `Update`), record (`Put`) and clear (`Delete`), two tokens after the prefix, the digest and
+    the session token.
+
+  A read is a direct get of the key's own subject, which a `Get` sends, and so does nats.go's
+  `Create` after a write that failed. The entry holds no other call on the bucket: no get by
+  revision, history, key list or watch, so no stream message get, no consumer create or delete
+  and no flow-control reply, and one machine's user cannot write another machine's lease,
+  hand-back marks or ledger by a key write, nor request a read of one by a direct get.
+  That is a subject's reach, and it does not make the bucket a machine's own: NATS grants act on
+  subjects, not on headers or stream configuration. Every listener user of the fleet can purge
+  the shared bucket through a rollup header (a write to its own key carrying `Nats-Rollup: all`,
+  which the bucket's stream takes and answers by purging every machine's keys), change its
+  configuration, its limits included, through `$JS.API.STREAM.UPDATE.KV_envoy_listener`, which
+  the raises need, and read every reply through `_INBOX.>`, another machine's direct-get answer
+  included. So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>`
+  subscription already trusts them with every reply.
+  An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
+- for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
+  the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
+  the same for every machine.
+  No listener of this release opens this bucket yet either; the same listener of
+  dispatch://INFRA-557 and dispatch://INFRA-6344 will:
+  - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
+    the copy and leader waits, the read of an age raise and the keeper's raise;
+  - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;
+  - `$JS.API.STREAM.UPDATE.KV_envoy_last_seen`: the copy raise, the age raise, the keeper's raise
+    and nats.go's update of a bucket another pod created first;
+  - `$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*` and
+    `$KV.envoy_last_seen.seen.*`: every session's last-seen record, which that listener will
+    write when a session registers (`Put`) and read for a lapsed session (`Get`), one token after
+    the prefix, the session token.
+
+  The keys are not scoped to the reading or writing machine because that listener will read them
+  across machines: a role claim names its holder session and no machine, so that listener will
+  answer a lapsed holder's `last_seen` out of that session's record on whichever machine is asked
+  about the role, not only on the one the holder registered through. So the grant gives no
+  machine keys of its own there: every listener user of the fleet may write and read all of it,
+  and can purge it or change its configuration as it can `envoy_listener`'s.
+  A hub's users gain these subjects only when envoy-infra renders their grant again.
+  An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
 - `$JS.API.STREAM.PURGE.KV_envoy_interests`, which the interest bucket's delete-marker collection
   sends, and `$JS.API.STREAM.PURGE.KV_envoy_known_sessions`, which the known-session store's
   purge of its replaced chunks' markers sends every five minutes (a user without it keeps those
@@ -4510,11 +4601,14 @@ It publishes to:
   Its one difference is that a purge of a live record leaves no marker a watcher is delivered, so
   a running listener keeps serving that record until it reads the bucket again.
 
-Each bucket in that list is granted to every user built on this set: the listener's own, the host
-user a host's sessions share (`HostPermissions`) and Dispatch's.
-So every session on a host can write another session's record in any of those buckets, its
-session entry in `envoy_sessions` and its known-session record in `envoy_known_sessions` among
-them.
+Each bucket in the entries above is granted to every user built on this set: the listener's own,
+the host user a host's sessions share (`HostPermissions`) and Dispatch's.
+So every session on a host can write another session's record in any of the seven key-value
+buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
+its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
+in `envoy_last_seen`.
+In `envoy_listener` it can write, by a key write, the keys of the machine its host user names,
+and no other machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
@@ -4657,7 +4751,10 @@ session and no other listener shares. It is `ListenerPermissions(machineID)` wit
 no other, its publish deny included: it denies Dispatch's lane and GitHub's lane, as every set
 built on the listener grant does, since an edge listener publishes neither. Its publish list names
 neither lane, so the deny refuses nothing that list admits today; it keeps both lanes refused if
-the list grows. It refuses a machine id that holds a wildcard, white space, a control character or
+the list grows.
+It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
+bucket `envoy_last_seen`, which `ListenerPermissions` holds.
+It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
 its relay receipts spell the id as the durable spells it, each dot as `%2E`, so each is one subject
@@ -5333,7 +5430,10 @@ value of the flag's form that is not so shaped is used, and may be printed, as g
 `ghp_abc` is. A file flag's file is named by the flag and its place (`--rbac-render entry 2`), never
 its path.
 `scripts/operator-token-minters.test.sh` runs every plant and control against a fake `kubectl`,
-`gcloud`, `curl` and `agent-secrets`.
+`gcloud`, `curl` and `agent-secrets`. It runs whole, or one part (one of its row files) given the
+part's name, and `--parts` lists the parts; CI runs each part as a pool entry of its own. It needs
+bash 5.1 or later (it waits with `wait -n -p`), and its rows (cy) and (cz) pin review's calls to
+one CPU with `taskset` and Linux's `/proc/self/status`, so without either those two rows fail.
 
 A plugin release builds the sets from Envoy's names at its own commit, so a listener built from a
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -55,8 +56,10 @@ func (s *server) mayQueueForUnknownSession(
 // store) is published on that subject's private form instead,
 // private.<P>.notifications.agent.<session> (D8 of dispatch://INFRA-6179), with the envelope's own
 // topic left the session's subject, as the listener's send that names the project stores it. Its
-// stream id is bus.ForwardMsgID of the dedupe key and the subject it is published on, so a repeat
-// is the duplicate either way.
+// stream id follows the rule of a publish on the envelope's own topic (bus.Client.PublishAckWithin):
+// bus.ForwardMsgID of the dedupe key and the subject it is published on where the dedupe key names
+// the upstream event (contracts.DedupeKeyNamesTheUpstreamEvent), and none otherwise, so a public
+// project's copy goes under the id it went under before and a repeat is the duplicate either way.
 //
 // The listener's delivery of that copy finds no record of the session, waits once for its agent
 // wait and then reports the agent wake, which brings a released Legion pod back. The session
@@ -88,7 +91,11 @@ func (s *server) queueForUnknownSession(
 	if private != "" {
 		subject = contracts.PrivateSubject(private, subject)
 	}
-	ack, err := s.deps.AgentPublisher.PublishStoredAck(ctx, subject, envelope, bus.ForwardMsgID(envelope.DedupeKey, subject))
+	msgID := ""
+	if contracts.DedupeKeyNamesTheUpstreamEvent(envelope) {
+		msgID = bus.ForwardMsgID(envelope.DedupeKey, subject)
+	}
+	ack, err := s.deps.AgentPublisher.PublishStoredAck(ctx, subject, envelope, msgID)
 	if err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}
 	}
@@ -176,7 +183,8 @@ func (r *AgentPublishRecorder) recorded() []queuedCopy {
 	return slices.Clone(r.copies)
 }
 
-// queuedMessages is the body GET /api/v1/messages/_test/queued answers.
+// queuedMessages is the body GET /api/v1/messages/_test/queued and GET
+// /api/v2/_test/messages/queued answer.
 type queuedMessages struct {
 	Queued []queuedMessage `json:"queued"`
 }
@@ -203,7 +211,7 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	recorder, ok := s.deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
-		writeError(w, "QUEUED_ON_BUS", http.StatusNotFound,
+		writeError(w, r, apicode.QueuedOnBus,
 			"this process queues targeted messages on the bus, not in a test hook's recorder")
 		return
 	}

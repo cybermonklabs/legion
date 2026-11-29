@@ -28,11 +28,18 @@ import (
 // "<its text>: <reason>", so writeBusUnavailable writes the reason alone after the prefix.
 var errStoredCopyUnread = errors.New("no stored copy read")
 
-// storedPublish is the publish of an envelope on its own topic that returns the stream's
-// acknowledgement: bus.Client.PublishAckWithin for both routes in the listener, and a function of
-// the test's own where a test stands in for an answer of the stream's, as keptRolePublish is for
-// a keep.
-type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
+// storedPublish is the publish of an envelope on subject, its own topic or that topic's private
+// form (inForm), that returns the stream's acknowledgement: publishOn over the listener's bus
+// client for both routes in the listener (publishOnClient), and a function of the test's own where
+// a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
+type storedPublish func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error)
+
+// publishOnClient is the storedPublish of the listener's routes: publishOn over client.
+func publishOnClient(client *bus.Client) storedPublish {
+	return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+		return publishOn(ctx, client, subject, item)
+	}
+}
 
 // storedReader reads the message the stream holds on a subject at a sequence or after it:
 // bus.Client in the listener, and a reader of the test's own where a test stands in for a read
@@ -122,14 +129,15 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 		(!s.proven || held.SourceSession == s.tokenSession)
 }
 
-// publishHeld publishes *item within ctx through publish, marks record's charge by the stream's
-// answer to that publish (senderCharge.published), and leaves in *item the answer of the envelope
-// the stream holds for it, which it reads through reader, as sender may read it
-// (requestRecord.answerStored). It is the one publish of the send route and of the topic publish,
-// so neither answers its own envelope for a copy its sender may read, or names another sender's
-// words: a route answers *item. It publishes through publishPastInProcess, so a refusal of the
-// publish as still in process under an earlier one is made again until the stream names that
-// one's copy.
+// publishHeld publishes *item on subject - its own topic, or that topic's private form for a
+// message of a closing or private project (inForm) - within ctx through publish, marks record's
+// charge by the stream's answer to that publish (senderCharge.published), and leaves in *item the
+// answer of the envelope the stream holds for it, which it reads on subject through reader, as
+// sender may read it (requestRecord.answerStored). It is the one publish of the send route and of
+// the topic publish, so neither answers its own envelope for a copy its sender may read, or names
+// another sender's words: a route answers *item. It publishes through publishPastInProcess, so a
+// refusal of the publish as still in process under an earlier one is made again until the stream
+// names that one's copy.
 //
 // A publish the stream stored as a new copy leaves *item as it was, and duplicate false. A
 // duplicate verdict names the copy the stream holds under the same message id, at its sequence
@@ -148,13 +156,13 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
-func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
-	ack, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) { return publish(ctx, *item) })
+func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, subject string, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
+	ack, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) { return publish(ctx, subject, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
-	held, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
+	held, err := storedCopy(ctx, reader, subject, *item, ack.Sequence)
 	if err != nil {
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
@@ -189,13 +197,13 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 
 // storedCopy reads, through reader, the copy a duplicate verdict on item's publish to subject
 // named at seq: the message the stream holds at seq on subject, item's own topic for a send or a
-// topic publish and the holder's agent subject for a role forward (roleSend.deliveredHeld). Its
-// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID), and
-// the read is of that subject alone, so the message is that copy only when it is at seq itself and
-// carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a
-// holder's agent subject under that holder's own send key (contracts.RoleForwardDedupeKey) keeps
-// its role topic, and is the copy a direct send under the same key repeats. Every other answer is
-// an error wrapping errStoredCopyUnread:
+// topic publish and the holder's agent subject for a role forward (roleSend.deliveredHeld), each in
+// the form the message was stored in (inForm). Its message id is made of its dedupe key and the
+// subject it was stored on (bus.ForwardMsgID), and the read is of that subject alone, so the
+// message is that copy only when it is at seq itself and carries item's dedupe key. Its envelope's
+// own topic is not compared: a role forward stored on a holder's agent subject under that holder's
+// own send key (contracts.RoleForwardDedupeKey) keeps its role topic, and is the copy a direct
+// send under the same key repeats. Every other answer is an error wrapping errStoredCopyUnread:
 //
 //   - sequence 0, which names no copy, refused before any read as a defence: the read would hand
 //     back the subject's first message, another one. nats-server v2.10.29 acknowledged a

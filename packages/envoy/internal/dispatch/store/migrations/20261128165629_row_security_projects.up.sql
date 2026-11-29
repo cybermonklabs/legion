@@ -12,11 +12,10 @@
 -- (the R5 fast path), or the class's predicate. Only dispatch_app meets the predicate. The table's
 -- owner bypasses row security, which is not forced, so the migrations, the system pool and the
 -- release before this one, which run as the owner, read and write every row as before, and every
--- other role (the read login) passes the first arm. The first two arms and the viewer the access
--- clauses read ((select dispatch_viewer())) each read only the settings and are read once per
--- statement. A policy names no role, so it is made before dispatch_app exists (the last migration
--- of this release makes it). store.RowSecurityClasses names each table's class and reason, and
--- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
+-- other role (the read login) passes the first arm. The first two arms each read only the settings
+-- and are read once per statement. A policy names no role, so it is made before dispatch_app exists
+-- (the last migration of this release makes it). store.RowSecurityClasses names each table's class
+-- and reason, and store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS
 -- EXCLUSIVE on its table for the moment it runs, bounded by the runner's lock_timeout and tried
@@ -35,14 +34,21 @@ create policy viewer on public.projects for all to public
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
 		or (projects.key = any((select dispatch_viewer_sees())::text[]) or ((select dispatch_viewer_open()) and projects.visibility = 'public')));
 
+-- issues spells the list arm as containment, (select dispatch_viewer_sees()) @> array[project_key],
+-- which answers what project_key = any(...) answers for its key, never null. A plan cannot decide
+-- the arms before it, init plans run at execution, so it costs this one on every row it reads: an
+-- = any over an array no plan can size it costs as ten comparisons, which on issues, the table
+-- every walk of the tree reads, made a generic plan probe an index for each row it walks rather
+-- than hash the table once (the priorities read with a project named,
+-- api.TestThePrioritiesReadKeepsItsPlansWithAProjectNamed), and the containment costs as one.
 alter table public.issues enable row level security;
 create policy viewer on public.issues for all to public
 	using ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (issues.project_key = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(issues.project_key)))
+		or ((select dispatch_viewer_sees())::text[] @> array[issues.project_key] or dispatch_sees_project(issues.project_key)))
 	with check ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (issues.project_key = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(issues.project_key)));
+		or ((select dispatch_viewer_sees())::text[] @> array[issues.project_key] or dispatch_sees_project(issues.project_key)));
 
 alter table public.repo_projects enable row level security;
 create policy viewer on public.repo_projects for all to public
