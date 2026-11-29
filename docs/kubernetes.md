@@ -3097,7 +3097,9 @@ This release adds what that release cannot read:
 
 - The supervise op `slot_credential`: the write of the owner's slot back to the App of its own role, queued at the end of each step or retro of the owner's that its slot did as another role's App (`endStep` in `workflow/steps.go`, and `endOffWalk` in `workflow/run_end.go`, which queues one at the end of every run of the owner's that ends off its walk), and at the end of each merge forward asked of the owner, which its slot did as the implement App (`mergeForwardWriteBack` in `workflow/owner_merge_forward.go`).
   It brings the owner's slot back to its own App, unless the owner already does another act of another App, whose App the slot then holds.
+
 - The notice kind `merge-forward-lost`: an ask or a review of a merge forward that did not reach its agent, another agent than the owner, because that agent's claim failed or retired, told to the issue's architect (`mergeForwardLost` in `daemon/merge_forward.go`).
+
 - The field `covers` of a merge-forward message: the step of the message it stands in for where one claim holds the recipients of both, the ask covering the hold and the review the landed (`addressMergeForward` in `workflow/merge_forward.go`, and `askOwnerAgain` in `workflow/owner_merge_forward.go` through `MergeForward.Ask` in `record/record.go`).
 
 The release before decodes an outbox payload strictly (`validSuperviseOp` and `validNoticeKinds` in `record/outbox.go`, and each field of a merge-forward payload, `DisallowUnknownFields`), so such a row still queued when its image is pinned can never be decoded.
@@ -3121,8 +3123,10 @@ Then start the release before.
 The rollback loses:
 
 - Each deleted `slot_credential` row, a write the release before makes anyway: its refresh writes every slot for the App of its claim's own role within a minute.
+
 - Each deleted `merge-forward-lost` row, an ask or a review that did not reach its agent, which the architect is never told of.
   The release before tells it of no such message either: it ends the message undelivered with a log line alone.
+
 - What `covers` added to each merge-forward row that carried it.
   The row stays without the key, and the release before sends it as it sends an ask or a review of its own, to the claim the row names.
   So the ask or the review that the pull request's record says was asked is still sent: the merger does not wait for an approval nobody was asked for, and the merge forward is not left unasked at that head, which the release before asks again only where its record holds no ask.
