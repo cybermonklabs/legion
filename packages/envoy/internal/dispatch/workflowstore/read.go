@@ -16,14 +16,15 @@ import (
 // the runs happened: by generation, then by start, a run whose start never arrived first, then by
 // id. The attempt is the place of a run among the issue's runs of the same task, step and kind in
 // that order, from 1, so the retro and the merge, both at step 0, each count from 1. An issue
-// Legion never ran answers none. It reads the issue's runs as IssuesSteps reads them.
+// Legion never ran answers none. It reads the issue's runs as IssuesSteps reads them, and counts
+// none of their tuples, which its readers do not read.
 func IssueSteps(ctx context.Context, q Queryer, issue string) ([]StepRead, error) {
-	runs, err := IssuesSteps(ctx, q, []string{issue})
+	runs, err := readSteps(ctx, q, []string{issue}, false)
 	if err != nil {
 		return nil, err
 	}
-	steps := make([]StepRead, 0, len(runs[issue]))
-	for _, step := range runs[issue] {
+	steps := make([]StepRead, 0, len(runs[issue].Steps))
+	for _, step := range runs[issue].Steps {
 		steps = append(steps, StepRead{Step: step})
 	}
 	type place struct {
@@ -39,14 +40,38 @@ func IssueSteps(ctx context.Context, q Queryer, issue string) ([]StepRead, error
 	return steps, nil
 }
 
+// IssueRuns is what IssuesSteps answers of one issue: every run of every step of it, in the order
+// the runs happened (compareRuns), and Tuples, how many tuples those runs hold (RunTuplesOf),
+// counted in the statement that read them, so the count is of exactly the runs read.
+type IssueRuns struct {
+	Steps  []Step
+	Tuples int64
+}
+
 // IssuesSteps answers, by issue, every run of every step of each issue of keys, in the order the
-// runs happened (compareRuns). An issue Legion never ran answers none. It reads the `part_of`
-// tuples into those issues through workflow_tuples_inbound, whose predicate the literal to_kind
-// implies, and joins each to its node row, so it costs their own runs and nothing else. The
-// metrics' fallback timeline reads it for the runs of the steps of the roles a deployment defines.
-func IssuesSteps(ctx context.Context, q Queryer, keys []string) (map[string][]Step, error) {
+// runs happened (compareRuns), and the count of the tuples of the issue's runs. An issue Legion
+// never ran answers none. It reads the `part_of` tuples into those issues through
+// workflow_tuples_inbound, whose predicate the literal to_kind implies, and joins each to its node
+// row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
+// the runs of the steps of the roles a deployment defines, and the Legion facts consumer keeps the
+// count (legionfacts' run_tuples).
+func IssuesSteps(ctx context.Context, q Queryer, keys []string) (map[string]IssueRuns, error) {
+	return readSteps(ctx, q, keys, true)
+}
+
+// readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,
+// the count of the tuples of each run in the same statement, so the count sees the snapshot the
+// runs are read in: a run write that commits while the statement runs is in both or in neither.
+// Each row counts its own run's tuples (nodeTuples) and the read adds them up by issue, which is
+// RunTuplesOf's count: a term that counted the issue's every run on each row would read the
+// issue's run tuples once for each of its runs.
+func readSteps(ctx context.Context, q Queryer, keys []string, counted bool) (map[string]IssueRuns, error) {
+	count := `0::bigint`
+	if counted {
+		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
+	}
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes
+		select t.to_id, n.id, n.attributes, `+count+`
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
@@ -56,24 +81,28 @@ func IssuesSteps(ctx context.Context, q Queryer, keys []string) (map[string][]St
 		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 	}
 	defer rows.Close()
-	runs := map[string][]Step{}
+	runs := map[string]IssueRuns{}
 	for rows.Next() {
 		var issue, id string
 		var attributes []byte
-		if err := rows.Scan(&issue, &id, &attributes); err != nil {
+		var tuples int64
+		if err := rows.Scan(&issue, &id, &attributes, &tuples); err != nil {
 			return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 		}
 		step, err := stepFrom(id, attributes)
 		if err != nil {
 			return nil, err
 		}
-		runs[issue] = append(runs[issue], step)
+		held := runs[issue]
+		held.Steps = append(held.Steps, step)
+		held.Tuples += tuples
+		runs[issue] = held
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 	}
 	for _, held := range runs {
-		slices.SortFunc(held, compareRuns)
+		slices.SortFunc(held.Steps, compareRuns)
 	}
 	return runs, nil
 }
@@ -149,25 +178,10 @@ func compareRuns(left, right Step) int {
 // earlier seq can commit after the one that drew the later. A read between the two commits sees
 // the later seq, and the newest seq then stays where it was when the other write lands.
 //
-// It reads the `part_of` tuples into the issue through workflow_tuples_inbound, as IssueSteps
-// does, and each run's own tuples through the two partial indexes that key a node's tuples by the
-// node: workflow_tuples_values its attributes and workflow_tuples_current its relations, the
-// literal to_kind of each half implying its index's predicate. A join that named no to_kind would
-// imply neither predicate and read the whole table. So it costs the issue's own runs' tuples and
-// nothing else.
+// It reads RunTuplesOf of the issue, which IssuesSteps counts beside the runs as well, so the
+// count costs the issue's own runs' tuples and nothing else.
 func IssueRunsRevision(ctx context.Context, q Queryer, issue string) (int64, error) {
-	rows, err := q.Query(ctx, `
-		select count(*)
-		from workflow_tuples t, lateral (
-			select 1 from workflow_tuples v
-			where v.from_kind = t.from_kind and v.from_id = t.from_id and v.to_kind = '`+KindValue+`'
-			union all
-			select 1 from workflow_tuples r
-			where r.from_kind = t.from_kind and r.from_id = t.from_id and r.to_kind <> '`+KindValue+`'
-		) tuples
-		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
-			and t.from_kind = '`+KindStep+`' and t.asserted
-	`, issue)
+	rows, err := q.Query(ctx, `select `+RunTuplesOf("$1"), issue)
 	if err != nil {
 		return 0, fmt.Errorf("read the runs' revision of %s: %w", issue, err)
 	}
@@ -384,24 +398,44 @@ func IssuesPlans(ctx context.Context, q Queryer, keys []string) (map[string]Issu
 }
 
 // PlanTuplesOf is the SQL term that counts the tuples of the plan nodes of one issue, the issue
-// whose key the SQL expression issue gives: every value tuple and every relation of each node of
-// kind plan that an asserted `part_of` tuple ties to that issue. It counts a plan's tuples as
-// IssueRunsRevision counts a run's, and for the reason it gives: nothing updates or deletes a
-// tuple, and every write that moves a plan appends one (putNode), so the count rises with each
-// commit of such a write and with nothing else, whichever order two writes commit in. It reads the
-// `part_of` tuples through workflow_tuples_inbound and each node's own tuples through
-// workflow_tuples_values and workflow_tuples_current, as IssueRunsRevision does. IssuesPlans reads
-// it beside the plans, and the Legion facts consumer compares a stored row's count with it
-// (legionfacts' plansMoved), so the two count by this one term.
+// whose key the SQL expression issue gives (issueTuplesOf). Nothing updates or deletes a tuple,
+// and every write that moves a plan appends one (putNode), so the count rises with each commit of
+// such a write and with nothing else, whichever order two writes commit in, as IssueRunsRevision
+// says of a run's. IssuesPlans reads it beside the plans, and the Legion facts consumer compares a
+// stored row's count with it (legionfacts' workflowMoved), so the two count by this one term.
 func PlanTuplesOf(issue string) string {
+	return issueTuplesOf(KindPlan, issue)
+}
+
+// RunTuplesOf is the SQL term that counts the tuples of the runs of one issue, the issue whose key
+// the SQL expression issue gives (issueTuplesOf): the revision of its runs (IssueRunsRevision).
+// IssuesSteps counts the same tuples beside the runs, run by run, and the Legion facts consumer
+// compares a stored row's count with it (legionfacts' workflowMoved).
+func RunTuplesOf(issue string) string {
+	return issueTuplesOf(KindStep, issue)
+}
+
+// issueTuplesOf is the SQL term that counts the tuples of the nodes of kind nodeKind of one issue,
+// the issue whose key the SQL expression issue gives: every value tuple and every relation of each
+// node of that kind that an asserted `part_of` tuple ties to that issue (nodeTuples). It reads the
+// `part_of` tuples into the issue through workflow_tuples_inbound, whose predicate the literal
+// to_kind implies, so it costs the issue's own nodes' tuples and nothing else.
+func issueTuplesOf(nodeKind, issue string) string {
 	return `(select count(*)
-		from workflow_tuples part, lateral (
-			select 1 from workflow_tuples v
-			where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = '` + KindValue + `'
+		from workflow_tuples part, lateral (` + nodeTuples("part.from_kind", "part.from_id") + `) tuples
+		where part.to_kind = '` + KindIssue + `' and part.to_id = ` + issue + ` and part.kind = '` + RelationPartOf + `'
+			and part.from_kind = '` + nodeKind + `' and part.asserted)`
+}
+
+// nodeTuples is the SQL query of one row for each tuple of one node, the node whose kind and id
+// the SQL expressions kind and id give: its value tuples through workflow_tuples_values and its
+// relations through workflow_tuples_current, the two partial indexes that key a node's tuples by
+// the node, the literal to_kind of each half implying its index's predicate. A query that named no
+// to_kind would imply neither predicate and read the whole table.
+func nodeTuples(kind, id string) string {
+	return `select 1 from workflow_tuples v
+			where v.from_kind = ` + kind + ` and v.from_id = ` + id + ` and v.to_kind = '` + KindValue + `'
 			union all
 			select 1 from workflow_tuples r
-			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> '` + KindValue + `'
-		) tuples
-		where part.to_kind = '` + KindIssue + `' and part.to_id = ` + issue + ` and part.kind = '` + RelationPartOf + `'
-			and part.from_kind = '` + KindPlan + `' and part.asserted)`
+			where r.from_kind = ` + kind + ` and r.from_id = ` + id + ` and r.to_kind <> '` + KindValue + `'`
 }

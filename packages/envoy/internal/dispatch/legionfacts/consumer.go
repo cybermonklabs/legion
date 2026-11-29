@@ -157,12 +157,12 @@ type Deps struct {
 	// are drained, which is how the build a project's record names hears of a row the other
 	// build of a roll wrote (otherBuildsRows).
 	Deliveries <-chan struct{}
-	// Plans is the plan feed: the issues whose plans a write signalled on
-	// workflowstore.PlansChannel, and the compare of every stored row's plan_tuples that the
-	// consumer's start and each connection of the listener owe (PlanSignals). The server gives it
-	// ListenForPlans of its listener hub; nil is no plan feed, which a rig that calls a pass itself
-	// runs with.
-	Plans *PlanSignals
+	// Workflow is the workflow feed: the issues whose plans or runs a write signalled on
+	// workflowstore.PlansChannel or workflowstore.RunsChannel, and the compare of every stored
+	// row's plan_tuples and run_tuples that the consumer's start and each connection of the
+	// listener owe (WorkflowSignals). The server gives it ListenForWorkflow of its listener hub;
+	// nil is no workflow feed, which a rig that calls a pass itself runs with.
+	Workflow *WorkflowSignals
 }
 
 // schedule is what a test replaces of the loop: page is the most rows a page reads of each feed
@@ -204,7 +204,7 @@ type process struct {
 // recomputation whose inputs did not move answers the row the table holds and writes nothing,
 // and a reader gives each fact at its own clock (Row.At).
 //
-// Four inputs move a stored row. A pass reads the first three each from a cursor of its own:
+// Five inputs move a stored row. A pass reads the first three each from a cursor of its own:
 //  1. The issue's events, woken by Deps.Events. Every event of an issue can move that issue's
 //     facts - a status mark, a role event, an ask turn, a handoff.recorded, and the session
 //     title an event's actor carries, which decides whether the issue carries Legion phase work
@@ -216,11 +216,15 @@ type process struct {
 //  3. A pull request's merge time, woken by Deps.Deliveries: of the issue that holds the pull
 //     request now, and of the issue a move of it left with a merge no pull request backs
 //     (readChangePage).
-//  4. The issue's plans, woken by Deps.Plans, which holds no cursor: a plan write appends no
+//  4. The issue's plans, woken by Deps.Workflow, which holds no cursor: a plan write appends no
 //     event and signals its issue on workflowstore.PlansChannel, and the first page of the next
 //     pass computes each signalled issue, and, at the consumer's start and after each connection
 //     of its listener, each issue whose stored plan_tuples differs from the count of its plans'
-//     tuples now (PlanSignals, plannedIssues).
+//     tuples now (WorkflowSignals, workflowIssues).
+//  5. The issue's runs of the steps of the roles the deployment defines, woken by Deps.Workflow
+//     as its plans are: a run write appends no event and signals its issue on
+//     workflowstore.RunsChannel, and a pass computes each signalled issue, and each whose stored
+//     run_tuples differs from the count of its runs' tuples now, as it computes a plan's issue.
 //
 // Two reads answer what no feed carries, both on the first page of a pass (unfed, passPage).
 // A project the running build has not read whole is read whole (legionProjects, R27): the rule
@@ -267,7 +271,7 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Lease:  Lease,
 		Leases: deps.Leases,
-		Wake:   duty.MergeWakes(ctx, deps.Events, deps.Observations, deps.Deliveries, deps.Plans.wakes()),
+		Wake:   duty.MergeWakes(ctx, deps.Events, deps.Observations, deps.Deliveries, deps.Workflow.wakes()),
 		Retry:  PassRetry,
 		Pass:   func(ctx context.Context) time.Time { return runPass(ctx, deps, sched, held) },
 	})
@@ -386,11 +390,12 @@ type nextPage struct {
 // unfed says the page carries the work no feed names: the whole read of a project the running
 // build has not read whole, the whole read the stop of another stamped build's last process calls
 // for, the whole read a lost change cursor calls for, the rows another build wrote
-// (otherBuildsRows), and the issues the plan feed names (PlanSignals). The first page of a pass
-// carries it, and so does the page after one that met a lost change cursor it held (readPages); no
-// other page does, because each part of that work reads the whole of what it covers, and the plan
-// feed is emptied by the page that takes it. The page reads its feeds under the same flag, because
-// only a page that carries the whole read may move a lost change cursor.
+// (otherBuildsRows), and the issues the workflow feed names (WorkflowSignals). The first page of a
+// pass carries it, and so does the page after one that met a lost change cursor it held
+// (readPages); no other page does, because each part of that work reads the whole of what it
+// covers, and the workflow feed is emptied by the page that takes it. The page reads its feeds
+// under the same flag, because only a page that carries the whole read may move a lost change
+// cursor.
 //
 // The rows are computed before the transaction opens and written inside it, so no connection is
 // held open while a whole project is read. The cursor moves in the transaction that wrote the
@@ -413,8 +418,8 @@ func passPage(ctx context.Context, deps Deps, sched schedule, safe int64, now ti
 // pageRead is what one page read and computed, which its write takes (writePage): where the
 // feeds stood when the page read them (from, and committed, whether any cursor row stood at all,
 // readCursors), the projects it computed, where the feeds stand after it (to), the moment it
-// computed at, what the page after it owes, and what it took of the plan feed (plans), which a
-// write that writes nothing gives back.
+// computed at, what the page after it owes, and what it took of the workflow feed (workflow),
+// which a write that writes nothing gives back.
 type pageRead struct {
 	from      feedCursors
 	committed bool
@@ -422,12 +427,12 @@ type pageRead struct {
 	to        feedCursors
 	now       time.Time
 	next      nextPage
-	plans     planWork
+	workflow  workflowWork
 }
 
 // readPage is the first half of passPage: it reads where each feed stands, reads a page of each and
 // computes the rows those pages name, all before the write's transaction opens. A page that fails
-// after it took the plan feed gives the feed back what it took (PlanSignals.restore).
+// after it took the workflow feed gives the feed back what it took (WorkflowSignals.restore).
 func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, now time.Time, unfed bool) (_ pageRead, err error) {
 	self := process{build: deps.Build, started: sched.started}
 	cursors, committed, err := readCursors(ctx, deps.Pool)
@@ -496,22 +501,22 @@ func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, now ti
 			}
 		}
 	}
-	// The issues the plan feed names join the feeds' keys, so each is computed as an event's issue
-	// is, with the issues above and below it (rowsToCompute). The page empties the feed when it
-	// takes it, so it gives the feed back what it took where it writes nothing.
-	var plans planWork
+	// The issues the workflow feed names join the feeds' keys, so each is computed as an event's
+	// issue is, with the issues above and below it (rowsToCompute). The page empties the feed when
+	// it takes it, so it gives the feed back what it took where it writes nothing.
+	var workflow workflowWork
 	if unfed {
-		plans = deps.Plans.take()
+		workflow = deps.Workflow.take()
 		defer func() {
 			if err != nil {
-				deps.Plans.restore(plans)
+				deps.Workflow.restore(workflow)
 			}
 		}()
-		planned, err := plannedIssues(ctx, deps.Pool, plans, projects)
+		signalled, err := workflowIssues(ctx, deps.Pool, workflow, projects)
 		if err != nil {
 			return pageRead{}, err
 		}
-		for _, touched := range planned {
+		for _, touched := range signalled {
 			if work := needed(touched.project); work != nil {
 				work.keys[touched.issue] = true
 			}
@@ -592,9 +597,9 @@ func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, now ti
 			changes: delivery.ChangeCursor{Seq: read.changes.position, At: read.changes.at, ReadAt: read.changes.readAt},
 			rollAt:  rollAt,
 		},
-		now:   now,
-		next:  nextPage{more: read.more, unfed: read.unfed, held: read.observations.held},
-		plans: plans,
+		now:      now,
+		next:     nextPage{more: read.more, unfed: read.unfed, held: read.observations.held},
+		workflow: workflow,
 	}, nil
 }
 
@@ -603,13 +608,13 @@ func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, now ti
 // owes. A page whose write found the logs reset since the page read them (writePass) wrote
 // nothing and answers that it held an input back, with no page after it: the loop runs the next
 // pass soon (runPass), which finds the cursors where the reset left them and reads the logs from
-// their heads. A write that failed or found the reset gives the plan feed back what the page took
-// of it (PlanSignals.restore), so the next pass computes those issues.
+// their heads. A write that failed or found the reset gives the workflow feed back what the page
+// took of it (WorkflowSignals.restore), so the next pass computes those issues.
 func writePage(ctx context.Context, deps Deps, sched schedule, page pageRead) ([]string, nextPage, error) {
 	self := process{build: deps.Build, started: sched.started}
 	changed, reset, err := writePass(ctx, deps.Pool, page, self)
 	if err != nil || reset {
-		deps.Plans.restore(page.plans)
+		deps.Workflow.restore(page.workflow)
 	}
 	if err != nil {
 		return changed, nextPage{}, err

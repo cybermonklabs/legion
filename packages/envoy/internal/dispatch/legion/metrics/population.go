@@ -108,6 +108,13 @@ type Issue struct {
 	// Runs are the runs of the steps of roles the deployment defines, oldest first (readRuns).
 	Runs []StepRun
 
+	// RunTuples is how many tuples the issue's runs hold, every value tuple and relation of each
+	// run of each of its steps, the runs Runs leaves out included, counted in the statement that
+	// reads Runs (workflowstore.IssuesSteps), so it counts the tuples of exactly the runs this
+	// population read. A stored row keeps it (legionfacts' run_tuples), which tells a row that
+	// read every run write from one that missed one.
+	RunTuples int64
+
 	// Plans is each version of the plan of each run of the issue, oldest first: what the fallback timeline reads
 	// the order of the task's steps from (phaseLine). An issue Legion ran before it recorded
 	// plans has none.
@@ -815,7 +822,9 @@ func (p *Population) readHandoffs(ctx context.Context, pool *store.Pool, keys []
 // readRuns reads the runs of the steps of the issues (workflowstore.IssuesSteps), keeping the
 // runs of a step of a role the deployment defines that started: a role that is not one of
 // Legion's own (ownRole), whose time the fallback timeline reads from its runs. A run of Legion's
-// own roles is left out: their phases come from their own events, handoffs and statuses.
+// own roles is left out: their phases come from their own events, handoffs and statuses. The count
+// of the tuples of each issue's runs, which the same statement read, is of every run it read
+// (Issue.RunTuples).
 func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []string) error {
 	runs, err := workflowstore.IssuesSteps(ctx, pool, keys)
 	if err != nil {
@@ -826,7 +835,8 @@ func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []stri
 		if issue == nil {
 			continue
 		}
-		for _, run := range held {
+		issue.RunTuples = held.Tuples
+		for _, run := range held.Steps {
 			if run.Kind != workflowstore.StepKindStep || run.StartedAt == nil || ownRole(run.Role) {
 				continue
 			}

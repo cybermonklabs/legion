@@ -47,12 +47,14 @@ var (
 // RunsChannel is the Postgres notification channel a write of a run signals its issue on, with the
 // issue's key as its payload. A run's write appends no event (NoEvent), so no event a page follows
 // comes with a run: the live hub listens on this channel to mark an open view of the issue's Legion
-// state owed, whose body carries the count IssueRunsRevision reads. PutStep sends it inside the
-// write's own transaction, so Postgres delivers it at the commit, to every Dispatch process that
-// listens, and never for a write rolled back; and only where the write appended a tuple, so a write
-// sent again, which sets nothing, sends nothing, and each signal comes with a rise of that count. A
-// plan's write (PutPlan) signals PlansChannel instead, so this channel keeps its one meaning: a
-// plan is no run.
+// state owed, whose body carries the count IssueRunsRevision reads, and the Legion facts consumer
+// listens on it to compute the issue's stored row again, since a run of a step of a role the
+// deployment defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it inside
+// the write's own transaction, so Postgres delivers it at the commit, to every Dispatch process
+// that listens, and never for a write rolled back; and only where the write appended a tuple, so a
+// write sent again, which sets nothing, sends nothing, and each signal comes with a rise of that
+// count. A plan's write (PutPlan) signals PlansChannel instead, so this channel keeps its one
+// meaning: a plan is no run.
 const RunsChannel = "dispatch_workflow_runs"
 
 // PutStep writes one run of one step inside the caller's transaction and answers its node as it

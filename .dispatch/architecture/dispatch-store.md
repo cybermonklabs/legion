@@ -20,7 +20,7 @@ It holds the record of each run of each step of an issue's workflow as a node an
 A write of a run that appends a tuple (`PutStep`) sends `pg_notify` on `dispatch_workflow_runs` (`workflowstore.RunsChannel`) with the run's issue key, inside the write's own transaction.
 So Postgres delivers the signal at the commit, to every Dispatch process that listens, and never for a write rolled back.
 A write sent again appends nothing and sends nothing, and a plan's write (`PutPlan`) sends nothing on it, because a plan is no run: a plan's write that appends a tuple sends `dispatch_workflow_plans` (`workflowstore.PlansChannel`) with its issue key in the same way, which the Legion facts consumer computes the issue's stored row again on.
-A run's write appends no event, so this signal is how the live hub learns of a run (`dispatch-api`).
+A run's write appends no event, so this signal is how the live hub learns of a run (`dispatch-api`), and how the Legion facts consumer computes the run's issue's stored row again (`legionfacts.WorkflowSignals`, which also counts each issue's run tuples in `issue_facts.run_tuples` to find a signal it missed).
 `IssueRunsRevision` counts the tuples of an issue's runs, `0` for an issue with no run, through `workflow_tuples_inbound` and the two partial indexes that key a node's tuples by the node, so it reads the issue's own runs' tuples and nothing else.
 No write updates or deletes a tuple, so the count rises with each commit of a write that appends one, stays where it is for a write sent again, and never falls.
 It is a count and not the newest `seq`, because two writes of one issue's runs do not wait for each other, and the write that drew the earlier `seq` can commit after the other.
