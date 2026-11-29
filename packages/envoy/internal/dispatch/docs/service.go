@@ -129,9 +129,11 @@ type Deps struct {
 	// whose request context was cancelled with a cause (Server.CloseFrameTimeout), the
 	// admission-revoked close among them (schemaAdmission.cancel), in place of the fork's one
 	// second; the zero value is production's, and a deployment leaves it zero. It becomes a span
-	// as PeerWriteDeadline does. A test hands its give-up, so a close that waits behind a message
-	// a loaded machine is slow to send, or that the machine is slow to write, still goes out,
-	// where the second would end the socket with no close frame.
+	// as PeerWriteDeadline does, and that span also bounds the close a refused socket gets before
+	// anything of the document is sent (closeRefusedSocket), in place of its own one second. A test
+	// hands its give-up, so a close that waits behind a message a loaded machine is slow to send,
+	// or that the machine is slow to write, still goes out, where the second would end the socket
+	// with no close frame.
 	CloseFrameDeadline clock.Deadline
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
 	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
