@@ -3332,6 +3332,13 @@ type Store interface {
 	// StepStarts is the count of starts of place on issue with the agent, the moment, the run and
 	// the start totals of the latest, unchanged: the zero StepStart where the place has no row.
 	StepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, error)
+	// MarkLastStepPassed writes pass onto issue's own record: whether it had a pull request record
+	// when its task's last step passed, and the run of that step it was written at (LastStepPass).
+	// The pass of the last step writes it (workflow's transition), in that pass's transaction.
+	MarkLastStepPassed(ctx context.Context, tx pgx.Tx, issue string, pass LastStepPass) error
+	// LastStepPassed is what the pass of issue's last step wrote (MarkLastStepPassed), nil where
+	// no value is stored: the move out of the retro reads it (workflow's retroDecision).
+	LastStepPassed(ctx context.Context, tx pgx.Tx, issue string) (*LastStepPass, error)
 	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
 	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
@@ -3440,6 +3447,10 @@ type Store interface {
 	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
 	// the store their caller hands (GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
+	// FirstStepsInForce is the version in force of each generation of each issue of keys, whatever
+	// its source, with the role of its task's first step, each issue's newest first: the one read
+	// the phase each of them starts its run in is judged from (ReadFirstPhases).
+	FirstStepsInForce(ctx context.Context, tx pgx.Tx, keys []string) ([]PlanInForce, error)
 	// AddPlanGiver adds giver, at at, to the givers of version of the plan of issue at generation
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.

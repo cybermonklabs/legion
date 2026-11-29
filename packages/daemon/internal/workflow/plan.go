@@ -92,6 +92,19 @@ func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
 }
 
+// TakesNoPlan is takesNoPlan over an issue's assignments (record.Store.AssignmentsFor), its group
+// as groupOf reads it: admission judges by it, beside DefaultSteps, the phase the first step of the
+// issue's run starts in before planFirstStep settles the plan (record.ReadFirstPhases).
+func TakesNoPlan(assignments []record.Assignment) bool {
+	return takesNoPlan(experiment.GroupOf(assignments))
+}
+
+// DefaultSteps is the project's default steps (Config.DefaultSteps), which the run of an issue
+// whose owner gave no plan, or whose group takes none, takes at its first step (defaultRows), and
+// which admission reads the phase of that step from before the step runs
+// (record.ReadFirstPhases). The slice is the engine's own, which the caller does not change.
+func (e *Engine) DefaultSteps() []plan.Step { return e.cfg.DefaultSteps }
+
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
 // starts it (gateOpened) and before the transition reads it (walk), so each run that starts its
 // work in this release has plan rows. A plan an earlier owner gave is passed over first
@@ -109,6 +122,12 @@ func takesNoPlan(group record.Assignment) bool {
 // An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes the default
 // steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
 // what it passed over names the group (tellNotTaken).
+//
+// Admission reads the phase the first step of that plan runs as before this settles it, for the
+// slot the promotion that starts the step takes or does not take (record.ReadFirstPhases), from
+// these same sources in this same order: a source added, dropped or moved here is one there too,
+// or the promotion grants a row the next pass takes back, or starts a step that keeps a slot on
+// none.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	steps, err := e.store.PlanStepsOf(ctx, tx, issue.Key)
 	if err != nil {

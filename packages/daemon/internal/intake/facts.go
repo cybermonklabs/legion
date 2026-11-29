@@ -1399,20 +1399,25 @@ type BackwardMove struct {
 	// Commit is the commit the owner's review read, on the owner's fail of its acceptance by
 	// complete_step (api's ownersAcceptance), which names it: the workflow records it as the
 	// step's reviewed commit, which the step's next run is told (workflow's recordOwnersReview).
-	// On the architect's own request_backward_move (Direct) it is the optional `commit` the call
-	// names, 40 lower-case hexadecimal characters as the route checks it, "" for none.
+	// On the architect's own request_backward_move (Direct), and on a phase worker's, it is the
+	// optional `commit` the call names, 40 lower-case hexadecimal characters as the route checks
+	// it, "" for none: the workflow records it where no step before the step that moves back holds
+	// a commit for it to read, or where a merge forward landed while that step ran, at an owner's
+	// review step and at a review step a worker ends by its verdict (the fresh agent of
+	// acceptance, a reviewer with no pull request record).
 	Commit string
 	// Direct says the move is the architect's own request_backward_move (api's phaseBackward), not
-	// the owner's report by complete_step: its Commit is read only at an owner's review step that
-	// waited for a merge forward that landed (workflow's ownersCommitAt), and any commit it names
-	// is held to the heads the record's merge forwards replaced. false on a phase worker's move and
-	// on the owner's report, whose Commit is read wherever its step stands.
+	// the owner's report by complete_step: its Commit is read only where the step's own source holds
+	// no commit or where its step waited for a merge forward that landed (workflow's
+	// ownersCommitAt), and any commit it names is held to the heads the record's merge forwards
+	// replaced. false on a phase worker's move and on the owner's report, whose Commit is read
+	// wherever its step stands.
 	Direct bool
 	// CommitRequired says the caller's claim records a plugin contract at or above the daemon API
-	// entry that added `commit` (api's reviewCommitContract), so a Direct move that names no
-	// commit at a step that waited for a merge forward that landed is refused
-	// OWNER_COMMIT_REQUIRED; a caller below it cannot send the field, and its move is taken as the
-	// release before took it, recording the pull request's head.
+	// entry that added `commit` (api's reviewCommitContract), so a move that names no commit where
+	// its review step's own source holds none, or where it waited for a merge forward that landed,
+	// is refused OWNER_COMMIT_REQUIRED; a caller below it cannot send the field, and its move is
+	// taken as the release before took it.
 	CommitRequired bool
 }
 
@@ -1480,8 +1485,11 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // judges again under the fact lock (ArchitectRequest, EnteredRequest). Commit is the commit the
 // owner's review read, which the owner's report names, and the optional `commit` sign_off names
 // ("" for none). Direct and CommitRequired are BackwardMove's, for sign_off (api's signOff): its
-// Commit is read only at an owner's acceptance that waited for a merge forward that landed, and a
-// caller on the contract that added the field names one there (workflow's ownersCommitAt).
+// Commit is recorded where no step before the acceptance holds a commit for it to read, or where
+// the acceptance waited for a merge forward that landed, and a caller on the contract that added
+// the field names one there (workflow's ownersCommitAt, recordOwnersReview). Summary is the owner's
+// report's summary, which the workflow writes on the acceptance's phases row with the verdict pass
+// beside its commit, so a later step reads that report (workflow's reportsBefore); "" on sign_off.
 type SignOff struct {
 	Issue          string
 	By             claim.Token
@@ -1490,6 +1498,7 @@ type SignOff struct {
 	Commit         string
 	Direct         bool
 	CommitRequired bool
+	Summary        string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }

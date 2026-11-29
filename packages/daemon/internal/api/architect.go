@@ -1470,10 +1470,12 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 // worker's phases row under the fact's lock, since the phase can be handed to the role again
 // between the turn's decision and the fact; an architect's carries the run of accepting its read
 // found (intake.BackwardMove.Entry), which the workflow holds to the run that stands. A `commit`
-// of another shape than a head's is refused 400 INVALID_COMMIT for any caller (namedCommit). The
-// architect's move carries the commit it names and whether its claim's contract obliges it to
-// name one (intake.BackwardMove.Direct, CommitRequired, commitRequired); a phase worker's move
-// carries none, since no step of a worker reads it.
+// of another shape than a head's is refused 400 INVALID_COMMIT for any caller (namedCommit). Each
+// move carries the commit it names and whether its claim's contract obliges it to name one
+// (intake.BackwardMove.CommitRequired, commitRequired): the architect's (Direct), and a phase
+// worker's, which the workflow reads at a review step the worker ends by its verdict, the fresh
+// agent of acceptance's and a reviewer's with no pull request record (workflow's
+// recordOwnersReview).
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	var req PhaseBackwardRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -1540,7 +1542,8 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry,
+			Commit: commit, CommitRequired: s.commitRequired(grant.Claim)}, PhaseBackwardResponse{})
 }
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {

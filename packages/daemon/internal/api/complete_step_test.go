@@ -326,7 +326,11 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		seedOwnerPlan(t, at.h, key, "tester:owner", stepAt(1))
 		startRuns(t, at.h, key, taskStep("a", 1), 1)
 		owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-		refused(t, completeStep(at.h, report(owner, 1, map[string]any{"summary": "tested", "handoffId": owner.writeHandoff("test", 1), "handoffVersion": 1})),
+		// `tester:owner` holds no step of the type implementation, so the tester's report carries
+		// the commit it tested (stepReportRefusal's MISSING_FIELD, a row of its own), and this row
+		// is the verdict's refusal alone.
+		refused(t, completeStep(at.h, report(owner, 1, map[string]any{"summary": "tested", "handoffId": owner.writeHandoff("test", 1), "handoffVersion": 1,
+			"commit": headSHA})),
 			http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
 		noFact(t, at.facts)
 	})

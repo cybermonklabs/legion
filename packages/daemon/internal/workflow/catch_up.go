@@ -577,7 +577,7 @@ func treeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		}
 		live = append(live, member.Key)
 		switch {
-		case member.Phase == phase.Accepting:
+		case member.Phase == phase.Accepting && member.OwnersPlace():
 			accepting = append(accepting, member)
 		case member.Key == issue.Key && member.OwnersPlace():
 			words, err := ownersPlaceWords(ctx, tx, store, member)
@@ -610,7 +610,9 @@ func ownersPlaceWords(ctx context.Context, tx pgx.Tx, store record.Store, issue 
 }
 
 // awaitingAcceptance is the keys, in the order given, of accepting — issues of issue's tree that
-// wait in accepting and are still in the workflow — whose acceptance is issue's architect's: the
+// wait in accepting at an acceptance their owner does (record.Issue.OwnersPlace: an issue with no
+// plan rows, or a step acceptance:owner; a fresh agent of acceptance's is its own to end) and are
+// still in the workflow — whose acceptance is issue's architect's: the
 // architect the phase-finished notice that moved each there goes to, which is the owner walk from
 // the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk). So a
 // root's architect is not asked to accept an issue whose own architect, or an architect between

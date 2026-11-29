@@ -57,6 +57,8 @@ func TestOneRuleNamesWhoWorksEachPlaceOfATask(t *testing.T) {
 			true, "tester", plan.Agent{Task: "a", Place: 2}, 2, "tester", "tester"},
 		{"a step of the key owner", planSteps(t, "implementer:owner tester", plan.TypeImplementation, plan.TypeTesting), step(1),
 			true, "implementer", owner, 1, claim.RoleArchitect, ""},
+		{"a fresh agent of acceptance", planSteps(t, "implementer acceptance", plan.TypeImplementation, plan.TypeReview), step(2),
+			true, "acceptance", plan.Agent{Task: "a", Place: 2}, 2, "acceptance", "acceptance"},
 		{"the retro of the implementer", planSteps(t, "implementer tester", plan.TypeImplementation, plan.TypeTesting), retro,
 			true, "implementer", plan.Agent{Task: "a", Place: 1}, 1, "implementer", "implementer"},
 		{"the retro of the last implementation step", planSteps(t, "implementer:x reviewer implementer:y", plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation), retro,
@@ -98,6 +100,31 @@ func TestOneRuleNamesWhoWorksEachPlaceOfATask(t *testing.T) {
 				t.Errorf("Owner = %t, want %t", got, want)
 			}
 		})
+	}
+}
+
+// A failed step's work returns to the first step before it of the type implementation, read from
+// the types its rows record, and nowhere where none stands before it: a step of a role the
+// deployment defines may stand before its task's implementer. A position that is no step of the
+// task returns nowhere either.
+func TestAFailedStepReturnsToTheFirstImplementationStepBeforeIt(t *testing.T) {
+	t.Parallel()
+	steps := planSteps(t, "checker coder reviewer coder:x tester", plan.TypeTesting, plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation, plan.TypeTesting)
+	for _, tc := range []struct {
+		position int
+		want     int
+		ok       bool
+	}{
+		{5, 2, true},
+		{3, 2, true},
+		{2, 0, false},
+		{1, 0, false},
+		{0, 0, false},
+		{6, 0, false},
+	} {
+		if got, ok := ReturnTarget(steps, tc.position); got != tc.want || ok != tc.ok {
+			t.Errorf("ReturnTarget(step %d) = (%d, %t), want (%d, %t)", tc.position, got, ok, tc.want, tc.ok)
+		}
 	}
 }
 

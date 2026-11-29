@@ -126,6 +126,16 @@ func NotTheOwner(key string, owner, by claim.Token) string {
 	return fmt.Sprintf("the steps of the key owner of %s are its own architect's, %s, and this report is of %s. This report changed nothing.", key, owner, by)
 }
 
+// SignOffNotTheOwners is the sentence of SIGNOFF_NOT_THE_OWNERS, the refusal of a sign-off of
+// issue in accepting where the acceptance its task stands at, place of task on steps, is not the
+// owner's own step (Issue.OwnersPlace): a step `acceptance` with no key, whose agent, the fresh
+// agent of acceptance, ends it by its own verdict. The workflow's signOff writes it.
+func SignOffNotTheOwners(issue Issue, task string, place TaskPlace, steps []PlanStep) string {
+	worker, _ := PlaceWorker(task, place, steps)
+	return fmt.Sprintf("%s (%s) of task %s of %s is not a step of yours: its agent is %s, which ends it with its own verdict, and a sign-off takes only an acceptance whose agent is the owner. This sign-off changed nothing.",
+		PlaceWords(place), worker.Role, task, issue.Key, agentWords(worker, steps))
+}
+
 // ReturnTarget is the step, from 1, that the failed step at position of a task on steps returns
 // its work to when its report names none: the first step before it whose recorded type is
 // implementation. ok is false where no step before it has that type, and for a position that is no

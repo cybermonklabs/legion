@@ -238,7 +238,8 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	completion := req.completion()
-	if refusal := stepReportRefusal(at.role, step == 0, true, req.Verdict, req.Commit, issue.Key); refusal != nil {
+	noImplementation := at.stored && taskOfNoImplementation(at.task.Task, at.steps)
+	if refusal := stepReportRefusal(at.role, step == 0, true, noImplementation, req.Verdict, req.Commit, issue.Key); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -408,7 +409,7 @@ func (s *server) ownersAcceptance(w http.ResponseWriter, r *http.Request, req Co
 	step := *req.Step
 	if req.Verdict == "pass" {
 		s.applyFact(w, r, requestFactID("steps/complete"), intake.SignOff{Issue: req.Issue, By: by, Generation: at.issue.Generation, Entry: entry,
-			Commit: req.Commit}, CompleteStepResponse{})
+			Commit: req.Commit, Summary: req.Summary}, CompleteStepResponse{})
 		return
 	}
 	back := 0
