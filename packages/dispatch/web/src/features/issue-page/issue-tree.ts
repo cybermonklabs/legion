@@ -56,8 +56,8 @@ import type { TreeAnswer } from "./tree-read/tree-read";
  * coverage read, the decisions read, the results read, the asks, and the one batched reference
  * read, which names what a chip points at outside the answer. The decisions read also draws each
  * agent's decision no node of the answer holds - a section of `decisions.md` a server of the
- * release before answers - as the outline drew it from that read (`tree-drafts.ts`'s
- * `addDecisions`). No document's blocks are read.
+ * release before answers - as the outline drew it from that read, but for one that stands on a
+ * page of the read not read yet (`tree-drafts.ts`'s `addDecisions`). No document's blocks are read.
  */
 
 /** One tie of a node that places nothing, drawn beside the node as its target's name. */
@@ -609,17 +609,27 @@ export function treeWordsOf(reads: IssueTreeReads): TreeWords {
 /**
  * The issue's whole tree, from the reads it was given: the drafts of the tree read
  * (`treeDraftsFrom`), each where the read places it, with the outline's drafts of each decision
- * of today's decisions read that no node of the answer holds (`addDecisions`, while decisions are
- * sections of `decisions.md`). Until the tree read has answered its first page
+ * of the decisions read that no node of the answer holds and that stands on no page of the read
+ * not read yet (`addDecisions`): on an issue that has converted, while the answer names a next
+ * page, a decision of a document the read opens is drawn once its page is read, where the read
+ * puts it. Until the tree read has answered its first page
  * (`IssueTreeReads.tree`), the tree is the issue alone. While the answer names a next page the
  * issue's node says so (`TreeNode.moreToRead`), so each count over the tree carries "+".
+ *
+ * `draftsUnreadDecisions` drafts at once each decision that stands on a page not read yet, as
+ * the outline drafts a decision no page holds. The Decisions view sets it
+ * (`slots/view-decisions.tsx`): it lists each decision by its own ties, not in the tree's order,
+ * so an entry a later page brought in would be a row that moves after it is drawn (decision
+ * 579), and the header's count of what waits, which counts such a decision from the decisions
+ * read with "+" (`waiting.ts`), takes the reader to that list, which must hold the decision
+ * then. The outline, which draws in the tree's order, leaves each to its page.
  */
-export function buildIssueTree(reads: IssueTreeReads): TreeNode {
+export function buildIssueTree(reads: IssueTreeReads, draftsUnreadDecisions = false): TreeNode {
   const words = treeWordsOf(reads);
   const tree = reads.tree;
   if (tree === undefined) return assemble(reads.issue, [], words.chipOf);
   const drafts = treeDraftsFrom(tree, reads, words);
-  addDecisions(drafts, reads, words, () => askNodeIds(drafts, tree, reads));
+  addDecisions(drafts, reads, words, () => askNodeIds(drafts, tree, reads), draftsUnreadDecisions);
   const root = assemble(reads.issue, [...drafts.values()], words.chipOf);
   return nextTreeCursor(tree) === undefined ? root : { ...root, moreToRead: true };
 }

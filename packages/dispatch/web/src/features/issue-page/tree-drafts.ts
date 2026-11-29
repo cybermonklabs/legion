@@ -59,6 +59,7 @@ import {
 } from "./page-words";
 import { titleReading } from "./statement-rules";
 import { storedReading } from "./stored-reading";
+import { nextTreeCursor } from "./tree-read/comment-positions";
 import type { TreeAnswer } from "./tree-read/tree-read";
 
 /**
@@ -66,8 +67,8 @@ import type { TreeAnswer } from "./tree-read/tree-read";
  * keeps: how this issue addresses a node and names what a reference points
  * at (`treeContext`), how a check stands (`checkStanding`),
  * the gaps a statement draws (`requirementGaps`), and the drafts of the decisions read's agent
- * decisions that no node of the tree read holds (`addDecisions`): a section of `decisions.md` a
- * server of the release before answers.
+ * decisions that no node of the tree read holds and that stand on no page of it not read yet
+ * (`addDecisions`): a section of `decisions.md` a server of the release before answers.
  *
  * Every other node is drafted from the tree read (`tree-read/tree-nodes.ts`'s
  * `treeDraftsFrom`), which places and orders each one. Every function here is pure and takes the
@@ -662,6 +663,48 @@ function stableDecisionContent(decision: DecisionEntry): DecisionContent {
 }
 
 /**
+ * Whether a decision of the decisions read can stand on a page of the tree read's `answer` not
+ * read yet: on an issue that has converted (`TreeAnswer.converted`), where each decision of a
+ * document the read opens is a node of the read, while the answer names a next page
+ * (`nextTreeCursor`). Only then does `addDecisions` leave a decision to its page
+ * (`onPageNotRead`), and so only then does a tree that drafts every decision at once
+ * (`buildIssueTree`'s `draftsUnreadDecisions`) differ from the outline's.
+ */
+export function decisionsOnUnreadPages(answer: TreeAnswer | undefined): boolean {
+  return answer?.converted === true && nextTreeCursor(answer) !== undefined;
+}
+
+/**
+ * Whether a decision of the decisions read that no node of the tree read's answer (`reads.tree`)
+ * holds stands on a page of that read not read yet, which `addDecisions` leaves it to: only
+ * while a decision can stand on such a page (`decisionsOnUnreadPages`), and then where it is a
+ * decision of a document the read opens, each of which is a node of the read. The read opens the
+ * blocks of the issue's spec (`primarySpec`), its Verification document and its plan
+ * (`roleDocument`), and its tree's own fragment, and of no other document. A
+ * decision's document is the one `decisionDocumentId` reads: its entry's `document`, else the
+ * document its address (`DecisionEntry.ref`) names among those the issue read lists. The issue
+ * read never lists the issue's tree artifact, so a decision whose document it names none of is of
+ * the tree's own fragment, which the read opens. A decision of any other document of the issue -
+ * an upload, a `decisions.md` an earlier release stored - stands on no page of the read. A
+ * decision of another issue is no concern here: this issue addresses no node of it
+ * (`context.nodeIdOf`), so `addDecisions` drafts none.
+ */
+function onPageNotRead(reads: IssueTreeReads): (decision: DecisionEntry) => boolean {
+  if (!decisionsOnUnreadPages(reads.tree)) return () => false;
+  const opened = new Set(
+    [
+      primarySpec(reads.issue),
+      roleDocument(reads.issue, "verification"),
+      roleDocument(reads.issue, "plan"),
+    ].flatMap((document) => (document === undefined ? [] : [document.id]))
+  );
+  return (decision) => {
+    const document = decisionDocumentId(reads.issue, decision);
+    return document === undefined || opened.has(document);
+  };
+}
+
+/**
  * Each agent's decision of the decisions read that no node of the tree read holds
  * (`decisionNodes`) - a section of the issue's `decisions.md` a server of the release before
  * answers - drafted as the outline drafted it, beside the drafts of the tree read, with its
@@ -669,6 +712,15 @@ function stableDecisionContent(decision: DecisionEntry): DecisionContent {
  * an open or a declined ask decided nothing. A person's decision is the answered ask itself
  * (`DecisionEntry.kind`), which the tree read answers as the ask's own node with the ties it
  * shaped, so nothing is drafted for it here.
+ *
+ * On an issue that has converted, a decision of a document the read opens is a node of the read,
+ * so while the answer names a next page one no page read so far holds stands on a page not read
+ * yet, as every other node of that page does (`onPageNotRead`): it is not drafted here, and is
+ * drawn where the read puts it once that page is read. A decision of any other document of the
+ * issue stands on no page of the read and is drafted at once, as is each decision of an issue
+ * that has not converted, and each decision no node holds once no page is left. Where
+ * `draftsUnreadDecisions` is set, a decision that stands on a page not read yet is drafted at
+ * once all the same, as the Decisions view builds its tree (`buildIssueTree`).
  *
  * It stands under the question it settles (R4): the asks its entry names for it
  * (`DecisionEntry.from_ask`), the first of them where it is edited and every other one a
@@ -702,13 +754,17 @@ export function addDecisions(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
   context: TreeContext,
-  asksOf: () => ReadonlyMap<string, string>
+  asksOf: () => ReadonlyMap<string, string>,
+  draftsUnreadDecisions: boolean
 ): void {
   const all = (reads.decisions?.entries ?? []).filter(
     (decision) => isDecisionEntry(decision) && decision.kind !== "person"
   );
   const held = decisionNodes(all, reads.tree);
-  const rows = all.filter((decision) => !held.has(decision.ref));
+  const unread = onPageNotRead(reads);
+  const rows = all.filter(
+    (decision) => !held.has(decision.ref) && (draftsUnreadDecisions || !unread(decision))
+  );
   if (rows.length === 0) return;
   const asks = asksOf();
   const comments = treeComments(reads.tree);

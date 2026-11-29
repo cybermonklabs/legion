@@ -2,6 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
 import { api } from "../../../api/client";
+import { decisionsFromTree } from "../../../api/decisions-tree";
 import { routeUrl } from "../../../api/paths";
 import { CONVERSATION_KINDS } from "../../../api/queries";
 import type {
@@ -1433,6 +1434,46 @@ test("a press reads the next page and draws its rows in order", async () => {
   }
 });
 
+// R1, R3 and decision 443: on an issue that has converted, every decision is a node of the tree
+// read, so a decision the loaded pages hold no node of stands on a page not read yet, as every
+// other node of that page does. No row of it is drawn until that page is read, and then it stands
+// where the read puts it: the outline draws no row for it from the decisions read meanwhile,
+// ahead of the issue's other children, that the next page then moves (part T's tester, on a copy
+// of an issue whose decisions stand on its tree read's second page).
+test("on a converted issue, a decision on a page not read yet has no row until that page is read", () => {
+  const whole = answer([
+    block("r1", "requirement", KEY, SPEC, 0),
+    node("c1", "comment", KEY, { made_at: "2026-11-06T00:00:00Z" }),
+    block("d2", "decision", KEY, SPEC, 2),
+    block("d1", "decision", KEY, SPEC, 1),
+  ]);
+  const nodes = whole.nodes ?? [];
+  const first = pagedAnswer({ ...whole, nodes: nodes.slice(0, 3) }, "page-2", 2);
+  const view = answer(
+    nodes.slice(3).map((one) => ({ ...one, role: "query" })),
+    [],
+    { view: "decisions" }
+  );
+  const decisions = decisionsFromTree(KEY, view.nodes ?? [], view.tuples ?? []);
+  expect(
+    (decisions.entries ?? []).map((entry) => entry.ref).sort(),
+    "the decisions read answers both decisions"
+  ).toEqual([`dispatch://${KEY}/artifact/spec#b-d1`, `dispatch://${KEY}/artifact/spec#b-d2`]);
+  const rows = (tree: TreeAnswer) =>
+    rowsOf(buildIssueTree({ decisions, issue: issueDetails(), tree }));
+
+  expect(rows(first), "the first page's rows, and none of a page not read").toEqual([
+    `${blockNodeId("spec", "r1")} requirement`,
+    "c1 comment",
+  ]);
+  expect(rows(whole), "once the page is read, each decision where the read puts it").toEqual([
+    `${blockNodeId("spec", "r1")} requirement`,
+    "c1 comment",
+    `${blockNodeId("spec", "d2")} decision`,
+    `${blockNodeId("spec", "d1")} decision`,
+  ]);
+});
+
 // The tree read honours TanStack's abort signal, so a read given up - a reset, the last observer
 // gone - asks for no next page, and a walk of many pages stops there.
 test("a read given up asks for no next page", async () => {
@@ -1471,6 +1512,80 @@ test("a read given up asks for no next page", async () => {
   } finally {
     read.mockRestore();
   }
+});
+
+// On an issue that has not converted, a decision of the decisions read is drawn from that read
+// while the tree read names a next page, first under the issue, as it was before the read paged:
+// the outline waits for no page to draw it (`addDecisions`).
+test("on an unconverted issue, a decision of the decisions read is drawn while the read names a next page", () => {
+  const first = pagedAnswer(
+    answer(
+      [
+        block("r1", "requirement", KEY, SPEC, 0),
+        node("c1", "comment", KEY, { made_at: "2026-11-06T00:00:00Z" }),
+      ],
+      [],
+      {
+        converted: false,
+        documents: { plan: PLAN.id, spec: SPEC.id, verification: null },
+        tree: null,
+      }
+    ),
+    "page-2",
+    1
+  );
+  const decided: TreeAnswerNode = { ...block("d1", "decision", KEY, SPEC, 1), role: "query" };
+  const decisions = decisionsFromTree(KEY, [decided], []);
+
+  expect(rowsOf(buildIssueTree({ decisions, issue: issueDetails(), tree: first }))).toEqual([
+    `${blockNodeId("spec", "d1")} decision`,
+    `${blockNodeId("spec", "r1")} requirement`,
+    "c1 comment",
+  ]);
+});
+
+// The tree read opens the blocks of the issue's spec, its Verification document, its plan and its
+// tree's own fragment, and of no other document: on an issue that has converted, a decision of
+// any other document of the issue - a `decisions.md` an earlier release stored, an upload -
+// stands on no page of the read, so it is drawn from the decisions read while the read names a
+// next page, first under the issue, as it was before the read paged.
+test("on a converted issue, a decision of a document the read opens no block of is drawn while the read names a next page", () => {
+  const first = pagedAnswer(
+    answer([
+      block("r1", "requirement", KEY, SPEC, 0),
+      node("c1", "comment", KEY, { made_at: "2026-11-06T00:00:00Z" }),
+    ]),
+    "page-2",
+    1
+  );
+  const decisions = decisionsRead(
+    [decisionsSection("d9", "Keep it", "Keep the model pure.")],
+    DECISIONS
+  );
+
+  expect(rowsOf(buildIssueTree({ decisions, issue: issueDetails(), tree: first }))).toEqual([
+    `${blockNodeId("decisions-md", "d9")} decision`,
+    `${blockNodeId("spec", "r1")} requirement`,
+    "c1 comment",
+  ]);
+});
+
+// Once the answer names no next page, a decision of the spec that no node of it holds stands on
+// no page left to read, and the outline draws it from the decisions read, first under the issue.
+test("on a converted issue, a decision of the spec no node holds is drawn once the read names no next page", () => {
+  const whole = answer([
+    block("r1", "requirement", KEY, SPEC, 0),
+    node("c1", "comment", KEY, { made_at: "2026-11-06T00:00:00Z" }),
+  ]);
+  const decided: TreeAnswerNode = { ...block("d1", "decision", KEY, SPEC, 1), role: "query" };
+  const decisions = decisionsFromTree(KEY, [decided], []);
+
+  expect(nextTreeCursor(whole)).toBeUndefined();
+  expect(rowsOf(buildIssueTree({ decisions, issue: issueDetails(), tree: whole }))).toEqual([
+    `${blockNodeId("spec", "d1")} decision`,
+    `${blockNodeId("spec", "r1")} requirement`,
+    "c1 comment",
+  ]);
 });
 
 // The rule every walk of the read ends by, the page's own and the e2e helpers' alike

@@ -1174,6 +1174,55 @@ test("a decision whose statement stands on a page not read yet is drawn in the r
   }
 });
 
+// The same seed on an issue that has converted, as the placed row's seed is: each decision is a
+// node of Conversation's read, on its next page. The outline leaves such a decision to that page,
+// but the Decisions view's tree drafts it at once (`buildIssueTree`'s `draftsUnreadDecisions`),
+// so its first drawing draws both decisions in the review list before that page is read, and
+// neither moves when the page lands with the statement and the decisions' nodes.
+test("on a converted issue, a decision whose node stands on a page not read yet is drawn in the review list at the first drawing, and stays there when that page lands", async () => {
+  const next = Promise.withResolvers<TreeAnswer>();
+  const first: TreeAnswer = {
+    ...treeOf(commentNodes(TWO_THREADS)),
+    comments_before: null,
+    converted: true,
+    cursor: "page-2",
+  };
+  const pagesSent = answerPages(first, next.promise, Promise.withResolvers<never>().promise);
+  spyOn(api, "getIssueCoverage").mockResolvedValue(S1_COVERAGE);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = drawStage("", { client });
+  // Where the decisions stood at each change the view drew.
+  const placed = recordDrawn(view, decisionParts);
+  try {
+    await waitFor(() =>
+      expect(pagesSent(), "the next page was not read").toEqual(["cursor page-2"])
+    );
+    expect(
+      decisionParts(view),
+      `the decisions were not drawn in the review list at the first drawing; the stage drew ${drawnSlot(view)}`
+    ).toBe("review review");
+    await act(async () =>
+      next.resolve(treeAnswer([STATEMENT_NODE, ...DECISION_NODES], [], { converted: true }))
+    );
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryData<TreeAnswer>(outlineQuery(KEY, "conversation").queryKey)
+          ?.nodes?.some((node) => node.block_id === "s1"),
+        "the next page was not merged"
+      ).toBe(true)
+    );
+    await waitInAct(20);
+    expect(decisionParts(view), "the decisions once the next page landed").toBe("review review");
+    expect(
+      placed.drawn.filter((now) => now !== "none none"),
+      "a decision stood somewhere other than the review list once drawn"
+    ).toEqual(["review review"]);
+  } finally {
+    placed.disconnect();
+  }
+});
+
 // Decision 578 (2): no view's first drawing waits on a page the helper reads. With Conversation's
 // first page holding the statement and both decisions and naming a next page, the Decisions view
 // draws its rows before that page is asked for, and keeps them drawn while it is out.

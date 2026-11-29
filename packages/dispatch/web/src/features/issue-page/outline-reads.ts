@@ -260,9 +260,10 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
  * read again, and no other read, and the line is busy while it runs (`retrying`). Whether the
  * names are held is the tree's own answer
  * (`IssueTreeView.namesHeld`). The conversation's reads are kept too, which tell a turn the
- * outline leaves out (`useAddressFallback`).
+ * outline leaves out (`useAddressFallback`). `draftsUnreadDecisions` is `useIssueTree`'s: the
+ * Decisions view's tree drafts each decision on a page not read yet at once.
  */
-export function useOutlineReads(issue: IssueDetails): OutlineReads {
+export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = false): OutlineReads {
   // The tree read's `pending` and `failed` are `useIssueTree`'s, under its key, so they cost no
   // request of their own: until it settles a node still out can draw rows above the row the page
   // would land on.
@@ -275,7 +276,7 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     pending,
     published,
     root,
-  } = useIssueTree(issue);
+  } = useIssueTree(issue, draftsUnreadDecisions);
   const key = issue.key;
   const beside = besideReads(key);
   const own = useQueries({

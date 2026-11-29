@@ -26,7 +26,7 @@ import {
   targetNaming,
 } from "./issue-tree";
 import { citedReferences } from "./row-references";
-import { askState } from "./tree-drafts";
+import { askState, decisionsOnUnreadPages } from "./tree-drafts";
 import { holdsPlanTask } from "./tree-read/tree-nodes";
 import { type TreeAnswer, type TreeRead, useTreeRead, viewQuery } from "./tree-read/tree-read";
 import { useLineRefusals } from "./useLineRefusals";
@@ -207,14 +207,17 @@ const TREE_INPUTS: Readonly<Record<Exclude<keyof IssueTreeReads, "tree">, true>>
 /** The members `TREE_INPUTS` names, which `builtTree` compares. */
 const TREE_INPUT_NAMES = Object.keys(TREE_INPUTS) as (keyof typeof TREE_INPUTS)[];
 
-/** How many trees are kept for one answer of the tree read: the tree before the names answer,
- *  the tree with them, and one more. */
-const TREES_PER_ANSWER = 3;
+/** How many trees are kept for one answer of the tree read: the tree before the names answer and
+ *  the tree with them, each as the outline drafts its decisions and, while a decision can stand
+ *  on a page not read yet, as the Decisions view does (`buildIssueTree`'s
+ *  `draftsUnreadDecisions`). */
+const TREES_PER_ANSWER = 4;
 
-/** The trees built for each answer of the tree read, newest last, each with its reads. */
+/** The trees built for each answer of the tree read, newest last, each with its reads and
+ *  whether it drafts every decision at once. */
 const builtTrees = new WeakMap<
   TreeAnswer,
-  readonly { readonly reads: IssueTreeReads; readonly root: TreeNode }[]
+  readonly { readonly drafted: boolean; readonly reads: IssueTreeReads; readonly root: TreeNode }[]
 >();
 
 /**
@@ -223,18 +226,23 @@ const builtTrees = new WeakMap<
  * Every read keeps its answer's object until it answers anew, so a slot the stage mounts again
  * on the same reads - the outline drawn again as a view is pressed off - builds nothing, and a
  * read that changed builds a tree of its own. The trees are held by the answer, so they go with
- * it.
+ * it. `draftsUnreadDecisions` drafts every decision at once (`buildIssueTree`); where no
+ * decision can stand on a page not read yet (`decisionsOnUnreadPages`) that tree is the
+ * outline's own, so it is the one tree built.
  */
-function builtTree(reads: IssueTreeReads): TreeNode {
+function builtTree(reads: IssueTreeReads, draftsUnreadDecisions = false): TreeNode {
   const answer = reads.tree;
   if (answer === undefined) return buildIssueTree(reads);
+  const drafted = draftsUnreadDecisions && decisionsOnUnreadPages(answer);
   const held = builtTrees.get(answer) ?? [];
-  const found = held.find((one) =>
-    TREE_INPUT_NAMES.every((input) => one.reads[input] === reads[input])
+  const found = held.find(
+    (one) =>
+      one.drafted === drafted &&
+      TREE_INPUT_NAMES.every((input) => one.reads[input] === reads[input])
   );
   if (found !== undefined) return found.root;
-  const root = buildIssueTree(reads);
-  builtTrees.set(answer, [...held.slice(1 - TREES_PER_ANSWER), { reads, root }]);
+  const root = buildIssueTree(reads, drafted);
+  builtTrees.set(answer, [...held.slice(1 - TREES_PER_ANSWER), { drafted, reads, root }]);
   return root;
 }
 
@@ -271,8 +279,13 @@ function builtTree(reads: IssueTreeReads): TreeNode {
  * citation to the tree. Until the names answer the tree draws, with a chip naming its target's
  * address; on every read after the first the names already in hand stand while the new set
  * loads, and after its read fails (`IssueTreeView.namesFailure`).
+ *
+ * `draftsUnreadDecisions` builds `root` drafting at once each decision that stands on a page of
+ * the outline read not read yet (`buildIssueTree`), for the Decisions view. The names read is
+ * asked for every decision either way (`drafted`), so the view asks for the one set every other
+ * caller asks for and sends no read of its own.
  */
-export function useIssueTree(issue: IssueDetails): IssueTreeView {
+export function useIssueTree(issue: IssueDetails, draftsUnreadDecisions = false): IssueTreeView {
   const key = issue.key;
   const read = useTreeRead(issue);
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
@@ -372,7 +385,12 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     ]
   );
   const unnamed = useMemo(() => builtTree(reads), [reads]);
-  const refs = useMemo(() => treeReferences(unnamed, asks.data), [unnamed, asks.data]);
+  // The tree with every decision drafted at once, those the outline leaves to a page not read
+  // yet among them: `unnamed` itself but while such a page stands (`builtTree`). The names are
+  // asked for from it, so a caller that draws it (`draftsUnreadDecisions`) and one that draws the
+  // outline ask for one set, and a decision the outline draws once its page lands is named then.
+  const drafted = useMemo(() => builtTree(reads, true), [reads]);
+  const refs = useMemo(() => treeReferences(drafted, asks.data), [drafted, asks.data]);
   // One request for every name, not one per read that landed. Each of these reads adds to the
   // tree as it arrives - the tree read every node and every comment, the decisions read a
   // decision no node holds, the asks an answer - so asking while any is still out would ask for
@@ -491,9 +509,15 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [naming, refs]
   );
   usePublishReferenceNames(published);
+  // The tree before the names answer: the outline's, or the one with every decision drafted at
+  // once where the caller draws that one.
+  const unnamedRoot = draftsUnreadDecisions ? drafted : unnamed;
   const built = useMemo(
-    () => (named === undefined ? unnamed : builtTree({ ...reads, targets: named })),
-    [named, reads, unnamed]
+    () =>
+      named === undefined
+        ? unnamedRoot
+        : builtTree({ ...reads, targets: named }, draftsUnreadDecisions),
+    [draftsUnreadDecisions, named, reads, unnamedRoot]
   );
   // Each held view's tree (`TreeViews.trees`): a getter per filter whose view answer is held,
   // which builds the tree from that answer with the outline's context on its first read and
