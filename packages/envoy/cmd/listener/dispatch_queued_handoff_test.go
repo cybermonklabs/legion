@@ -75,7 +75,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
 	}
 	wakes := subscribeWakes(t, harness.client.Conn)
-	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, item, 0)
+	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, item)
 
 	waitFor(t, "the queued copy to be handed to "+target+"'s daemon", func() bool {
 		count, _ := handoffs(t, harness.client, target)

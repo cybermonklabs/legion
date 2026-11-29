@@ -718,7 +718,7 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 		if after != nil {
 			after(meta)
 		}
-	}, sessionID, item, 0)
+	}, sessionID, item)
 	return run, seen
 }
 
