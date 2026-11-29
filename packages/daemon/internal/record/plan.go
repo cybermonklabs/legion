@@ -52,14 +52,23 @@ const (
 	TaskLeft    TaskState = "left"
 )
 
-// The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
-// a place by (StepPlace.Kind) and a step record names: a step of the task, from place 1, and the
-// task's retro and its merge, at place 0, which no plan names. Each is the word contracts gives
-// the kind of a step record (steprecord). A task at no act has the kind "" at place 0.
+// The kinds of act a task stands at (TaskPlace.Kind). A step of the task, from place 1, and the
+// task's retro and its merge, at place 0, which no plan names, are the kinds the count of starts
+// keys a place by (StepPlace.Kind) and a step record names: each is the word contracts gives the
+// kind of a step record (steprecord). A task with a sub-owner stands at its parts, then at its
+// report, each at place 0: the act of its sub-owner, which is no step, so no step record names
+// either. A task at no act has the kind "" at place 0.
 const (
 	PlaceStep  = steprecord.KindStep
 	PlaceRetro = steprecord.KindRetro
 	PlaceMerge = steprecord.KindMerge
+	// PlaceParts is where the sub-owner of a task writes, gives and watches the tasks that are its
+	// parts. PlaceReported is where a task will stand once its sub-owner has reported it, while the
+	// join of its parts runs. Nothing moves a task to either yet: no plan whose task names a
+	// sub-owner passes register_plan in this release (plan.Supported). Store migration
+	// 20261129053302_sub_owners lets plan_tasks.running_kind hold both.
+	PlaceParts    = "parts"
+	PlaceReported = "reported"
 )
 
 // PlanVersion is one version of the plan of an issue at one generation. The highest version of a
@@ -129,7 +138,7 @@ func GivenByEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, version P
 }
 
 // TaskPlace is where a task stands: at a step (PlaceStep, Position from 1), at its retro or its
-// merge (Position 0), or at no act (Kind "", Position 0).
+// merge, at its parts or its report (Position 0), or at no act (Kind "", Position 0).
 type TaskPlace struct {
 	Kind     string
 	Position int
@@ -141,9 +150,10 @@ func (p TaskPlace) StepPlace(task string) StepPlace {
 	return StepPlace{Task: task, Kind: p.Kind, Place: p.Position}
 }
 
-// Started says whether a task standing at p has started its work: it stands at a step, its retro
-// or its merge. A task at no act has not: it waits there for its first step, and a stop keeps it
-// there (StopTask keeps the place), so a task stopped at no act is one whose work never ran.
+// Started says whether a task standing at p has started its work: it stands at a step, its retro,
+// its merge, its parts or its report. A task at no act has not: it waits there for its first step,
+// and a stop keeps it there (StopTask keeps the place), so a task stopped at no act is one whose
+// work never ran.
 func (p TaskPlace) Started() bool {
 	return p != TaskPlace{}
 }
@@ -153,7 +163,7 @@ func (p TaskPlace) valid() bool {
 	switch p.Kind {
 	case PlaceStep:
 		return p.Position >= 1
-	case "", PlaceRetro, PlaceMerge:
+	case "", PlaceRetro, PlaceMerge, PlaceParts, PlaceReported:
 		return p.Position == 0
 	}
 	return false
@@ -193,6 +203,12 @@ type PlanTask struct {
 	StoppedReason  string
 	Place          TaskPlace
 	Counts         ReturnCounts
+	// PartsConflicts is the id of each part of a task with a sub-owner whose join into the task's
+	// branch GitHub refused as a conflict, nil for none (store migration
+	// 20261129053302_sub_owners). Nothing writes it yet: the join of a task's parts will. A carried
+	// plan keeps it with the task's place, and a plan started from its start holds none
+	// (CarryPlan).
+	PartsConflicts []string
 }
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
@@ -471,7 +487,8 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.part_of, plan_tasks.parent_ref, plan_tasks.owner_role, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
-	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told`
+	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
+	plan_tasks.parts_conflicts`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -483,12 +500,15 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 		var moves []byte
 		if err := rows.Scan(&task.Issue, &generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.ParentRef,
 			&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
-			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold); err != nil {
+			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold, &task.PartsConflicts); err != nil {
 			return nil, err
 		}
 		task.Generation = uint64(generation)
 		if len(task.Needs) == 0 {
 			task.Needs = nil
+		}
+		if len(task.PartsConflicts) == 0 {
+			task.PartsConflicts = nil
 		}
 		var err error
 		if task.Counts.BackwardMoves, err = decodeBackwardMoves(moves); err != nil {
@@ -591,8 +611,9 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, every task and every step. carried is a hand-over that carries its run, whose tasks go
-// on where they stood, so each task keeps its state, its place and its counts. Without carried,
-// the plan starts from its start: each task waits at no act with every count 0. Neither copies a
+// on where they stood, so each task keeps its state, its place, its counts and the parts whose join
+// conflicted (PlanTask.PartsConflicts). Without carried, the plan starts from its start: each task
+// waits at no act with every count 0 and no part whose join conflicted. Neither copies a
 // count of starts, which step_starts keeps by place alone. Where from has no plan rows it writes
 // nothing, so an issue that ran before plans goes on as it did; a generation to that holds a plan
 // already is refused.
@@ -618,9 +639,10 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		from plan_tasks where issue = $1 and generation = $2`
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told,
+			parts_conflicts)
 			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
-			state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told
+			state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told, parts_conflicts
 			from plan_tasks where issue = $1 and generation = $2`
 	}
 	for _, statement := range []string{

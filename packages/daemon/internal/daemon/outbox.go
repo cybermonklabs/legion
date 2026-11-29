@@ -563,7 +563,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // one left behind would keep naming the child's own tree as its Sandbox's home
 // (store.IssueSandboxHome) for good. The child stays where it is until a person labels it, which
 // admits it as an orphan. A message row Dispatch refused tells the architect that owns the issue
-// (noticeArchitect) what was not posted and Dispatch's own refusal (messagePostRefused), since
+// (noticeRecipient) what was not posted and Dispatch's own refusal (messagePostRefused), since
 // nothing else would: the message is the daemon's only word on the issue for what it carries. A
 // hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
 // for its role's undelivered prompts, one held for an hour from the first of them
@@ -1980,14 +1980,16 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 	return nil, nil
 }
 
-// notice publishes a notice row to its architect (noticeArchitect), on that architect's own role
-// topic, and to nothing else: a catch-up to the architect of its own issue, whose state it states,
-// and every other notice to the architect that owns its issue. Every notice kind is for an
-// architect, and no claim subscribes to an issue topic (packages/pi-legion/src/claim-session.ts),
-// so no issue topic carries one. The architect, the earlier notices it waits behind, and whether
-// its tree lingers are read from one snapshot of the tree (notice_routing.go). A notice waits
-// behind an earlier notice of its tree that is held for the same architect, so each architect is
-// told in the order the notices were written: on its backoff (errNoticeWaits), or, when the
+// notice publishes a notice row to its recipient (noticeRecipient), on that claim's own role
+// topic, and to nothing else: a notice that names the claim it goes to (record.Notice.To) to that
+// claim, a catch-up to the architect of its own issue, whose state it states, and every other
+// notice to the architect that owns its issue. Every notice kind is for an architect's claim
+// (record.NoticeGoesTo), and no claim subscribes to an issue topic
+// (packages/pi-legion/src/claim-session.ts), so no issue topic carries one. The recipient, the
+// earlier notices it waits behind, and whether its tree lingers are read from one snapshot of the
+// tree (notice_routing.go). A notice waits behind an earlier notice of its tree that is held for
+// the same recipient, so each recipient is told in the order the notices were written: on its
+// backoff (errNoticeWaits), or, when the
 // earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A role
 // topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
 // can hold its role again — relaunching, a suspended root whoever suspended it (the operator's or
@@ -2045,7 +2047,7 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // what matters to its reader, since one grep over the daemon's log finds every wake of a restart
 // or a plugin wave, whichever lane caused it, and counts the wakes of a minute against the rate
 // and burst each line names. The claim is the architect the catch-up goes to, the architect of
-// the row's own issue (noticeArchitect; QueueCatchUp writes the row on that issue), spelled as a
+// the row's own issue (noticeRecipient; QueueCatchUp writes the row on that issue), spelled as a
 // machine's own lines spell a claim, since this logger is the runner's and carries no claim of its
 // own — where a machine's logger carries one already, which is why the field is this caller's to
 // add.

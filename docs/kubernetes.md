@@ -2871,6 +2871,55 @@ The rollback loses two things:
 - The `claimLeft` entries.
   The release before serves no `claimLeft`, and after the roll-forward no issue has an entry until a release leaves a claim again.
 
+#### Rolling back the release that holds a task at its parts
+
+This release carries part D of the slice of sub-owners (dispatch://INFRA-4117): the store holds a task at its parts and at its report, each check of the store that lists roles takes the role `sub-owner`, and a notice can name the claim it goes to.
+Nothing of it runs for a real issue yet: no plan whose task names a sub-owner passes `register_plan` (`plan.Supported`).
+Its migration `20261129053302_sub_owners` writes `plan_tasks_running_kind_check` again with the kinds `parts` and `reported` added to those of `20261117034837_issue_plans`, and adds `plan_tasks.parts_conflicts`, no part on every task it finds.
+Its migration `20261129054017_sub_owner_role` writes `claims_role_check`, `phases_role_check` and `issue_releases_role_check` again with the role `sub-owner` added.
+
+The release before names each column of `plan_tasks` in every statement it runs and none of them is `parts_conflicts`, so it boots with the column standing.
+It writes no task at `parts` or at `reported` and no row of the role `sub-owner`, and a check that takes one kind or one role more refuses no row it writes.
+`20261129054017_sub_owner_role` carries no way back: the release before boots with the checks as that migration leaves them, and a rollback leaves them standing.
+
+This release also lets a notice name the claim it goes to: the key `to` of a `notice` row's payload (`record.Notice.To`).
+The release before decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields` in `record/outbox.go`), so it refuses a notice that holds `to` at every attempt, and that row retries for ever on its lane.
+No writer of this release sets `to`, and a `controller_notice` row never holds it (`record.ControllerNotice.MarshalJSON`).
+So roll back past this release only with no notice that holds `to` queued.
+`notice` rows hold the notices of every project that shares the database, so the rollback runs while no daemon of the database runs.
+Stop every daemon of the database, for every project, and check that no queued notice holds `to`: roll back only where this query answers 0.
+
+```sql
+select count(*) from outbox where kind = 'notice' and payload ? 'to';
+```
+
+Then run the way back below in one `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it, before the way back of any earlier migration, and start the release before after it:
+
+```sql
+begin;
+update plan_tasks set running_kind = '',
+  stopped_reason = case when state = 'running' then 'rolled back below sub-owners' else stopped_reason end,
+  state = case when state = 'running' then 'stopped' else state end
+  where running_kind in ('parts', 'reported');
+alter table plan_tasks drop constraint if exists plan_tasks_running_kind_check;
+alter table plan_tasks add constraint plan_tasks_running_kind_check check (running_kind in ('', 'step', 'retro', 'merge'));
+alter table plan_tasks drop column if exists parts_conflicts;
+delete from schema_version where version = 20261129053302;
+commit;
+```
+
+The header of `20261129053302_sub_owners.up.sql` carries this same block as its last paragraph, which `migrations.WayBack` returns.
+
+The update is owed to the release before: it stands each task at `parts` or at `reported` at no act, a place that release knows, which the check written again takes.
+A running task there is stopped for the reason `rolled back below sub-owners`, as a stop leaves a task, and a stopped, done or left one keeps its state and its reason.
+The rest is owed to the roll-forward: the check as `20261117034837_issue_plans` wrote it, no `parts_conflicts`, and no version row, so the store is as the release before left it.
+At the roll-forward, `store.apply` finds no row of this version and runs the migration again, which widens the check and adds the column again, no part on every task.
+The way back of `20261117034837_issue_plans` drops `plan_tasks`, so a rollback past that migration runs this way back first.
+
+What the rollback costs is the place of each task with a sub-owner and the parts whose join conflicted, which no writer of this release records yet.
+A task the way back stopped stays stopped under the release before, which takes no version that names a sub-owner: its owner gives a version without one, or stops the work.
+`plan_tasks` holds the tasks of every project that shares the database, and the check and the column are the database's, so roll back, and roll forward, every daemon of one database in the same change.
+
 #### Rolling back the broker release that holds a pod's grants to the daemon that enrolled it
 
 This release's broker migration `0037_pod_carry_launcher` rewrites, once, the `carry_principal` of every pod enrollment that carries the pod's account alone and that a token login which proved an account enrolled: to the pair of that account and the login's account, `account:<pod account> launched-by account:<login account>` (`exchange.PodLaunchPrincipal`).
@@ -3117,6 +3166,7 @@ An earlier release serves `holdReason` as the record holds it, and its plugin re
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
 On a store that cybermonklabs/legion#5310's release or a later one migrated, also run the way back in the header of `20261124033010_plan_earlier_givers.up.sql` in that session, before or after the block below: it drops `issue_plans.earlier_givers` where the table still stands and deletes that migration's version row, so the roll-forward's `Migrate` adds the column again to the table it creates.
 Each of its statements runs again with no error, so it runs in each project's session as the block below does.
+On a store that the release that holds a task at its parts migrated, run the way back of [Rolling back the release that holds a task at its parts](#rolling-back-the-release-that-holds-a-task-at-its-parts) before the block below, once, while `plan_tasks` still stands: it deletes the version row of `20261129053302_sub_owners`, so the roll-forward's `Migrate` adds `plan_tasks.parts_conflicts` again and widens the running kind's check of the table it creates, where without it the table would come back without the column that release reads.
 An earlier release refuses a `legion.yaml` that names `projects.<KEY>.default_steps`, with `Unknown key "projects.<KEY>.default_steps"` (`readProject` in `config/stage3.go`), so remove that key from `legion.yaml` before you pin the earlier image, where the file sets it.
 It drops the three tables and the two columns and deletes the migration's version row, so the roll-forward's `Migrate` runs the migration again (`versionRecorded` in `internal/store/store.go` decides each migration on its own row).
 The drop of `plan_tasks` takes with it `plan_tasks.parent_ref`, which a later migration, `20261124022547_plan_tasks_parent_ref.up.sql`, adds.
@@ -4335,6 +4385,7 @@ A rollback of a store that the release that lets a message wake go ahead of the 
 A rollback of a store that #5285's release migrated runs the way back of the line above first, since #5285's release carries the release that lets a message wake go ahead and `20261125163328_message_wake_pacing` is the newest of the three migrations, then the ways back in the headers of `20261125023100_pod_replacements.up.sql` and `20261125023041_idle_release_declines_told_pod.up.sql`, newest first ([Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace)), which delete those two versions' rows, and then the steps of the line for the release that backs a production check off, since #5285's release carries that release too.
 A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them.
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
+A rollback of a store that the release that holds a task at its parts migrated checks that no queued notice holds `to` and runs the way back in the header of `20261129053302_sub_owners.up.sql` first, before the way back of the release that counts each step's models and every other way back here, with every daemon of the database stopped, which stands each task at its parts or at its report at no act, writes `plan_tasks_running_kind_check` again as `20261117034837_issue_plans` wrote it, drops `plan_tasks.parts_conflicts` and deletes that version's row ([Rolling back the release that holds a task at its parts](#rolling-back-the-release-that-holds-a-task-at-its-parts)); its `20261129054017_sub_owner_role.up.sql` carries no way back, since the release before writes no row of the role `sub-owner` that its checks take.
 `20261120210000_issue_release_committed.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its column in place and the release before writes none of it (the migration's header).
 `20261126001514_pod_release_give_ups.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its table in place and the release before names it in no statement (the migration's header).
 #4194's release still adds one statement to such a rollback, which changes no schema version: it strips the `wakeDetail` key from each queued start, which the earlier release refuses, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
@@ -4469,6 +4520,8 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261126163320_state_events, of dispatch://INFRA-3931, writes the outbox's kind check again after 20261126110259_merge_holds_changed does, with the three state kinds added to that migration's list, `conflict_confirm`, `merge_forward`, `design_changes`, `pending_basis_seed`, `reparent_seed` and `merge_holds_changed` among it, and adds the tables `state_publication` and `state_admission_blocks`, the columns `outbox.state_seq`, `outbox.state_at` and `outbox.state_tx`, and the commit trigger that fills them; it touches none of the six, so the block holds over it and leaves what it adds standing, and a rollback to a release before it takes the steps of its own section, [Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events).
 20261126164240_run_retros, of dispatch://INFRA-5602, adds the table `run_retros` and the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, writes the outbox's kind check again after 20261126163320_state_events does, with `retro_bound` added to that migration's list, the three state kinds and `merge_holds_changed` among it, reads `phases.entry_raised_at` in its fill and writes none of the six, so the block holds over it; a rollback to a release before it takes the steps of its own section first, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which delete the queued rows the release before cannot decode, drop the table and the two columns and delete its version row, with every daemon of the database stopped: `outbox`, `claims` and `pending_task_deliveries` hold the rows of every project that shares the database.
 20261127193428_claim_left, of dispatch://INFRA-3144, adds `issues.claim_left`, null on every issue it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, a key the release before refuses as one it does not know, drops the column and deletes its version row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
+20261129053302_sub_owners, of dispatch://INFRA-4117, writes `plan_tasks_running_kind_check` again with the kinds `parts` and `reported` added to those of `20261117034837_issue_plans` and adds `plan_tasks.parts_conflicts`, no part on every task it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which stands each task at its parts or at its report at no act, writes that check again as `20261117034837_issue_plans` wrote it, drops the column and deletes its version row ([Rolling back the release that holds a task at its parts](#rolling-back-the-release-that-holds-a-task-at-its-parts)).
+20261129054017_sub_owner_role, of dispatch://INFRA-4117, writes `claims_role_check`, `phases_role_check` and `issue_releases_role_check` again with the role `sub-owner` added, and touches none of the six, so the block holds over it and leaves the three checks standing; it carries no way back, since the release before writes no row of that role and a check that takes one role more refuses no row it writes.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

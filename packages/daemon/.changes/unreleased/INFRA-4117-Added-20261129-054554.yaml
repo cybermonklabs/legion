@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+    The daemon's store holds a task at its parts and at its report, and each of its checks that
+    list roles takes the role `sub-owner`. The migration 20261129053302_sub_owners lets
+    `plan_tasks.running_kind` hold `parts` and `reported` (`record.PlaceParts`,
+    `record.PlaceReported`) and adds `plan_tasks.parts_conflicts`
+    (`record.PlanTask.PartsConflicts`), no part on every task it finds. The migration
+    20261129054017_sub_owner_role writes `claims_role_check`, `phases_role_check` and
+    `issue_releases_role_check` again with `sub-owner` added. A part is no sink of its plan
+    (`plan.Sinks` counts tasks of the top level alone). One function answers the owner of a task
+    (`record.OwnerClaim`): the architect that owns the issue for a task of the top level and for a
+    run with no plan rows, and no claim for a part (`record.ErrPartOwnerUnnamed`), whose sub-owner's
+    claim this release does not spell; each reader of the owner's claim reads it through that
+    function. A notice can name the claim it goes to (`record.Notice.To`, the key `to`), an
+    architect's claim alone (`record.NoticeGoesTo`), and the outbox sends it there, in the order
+    the notices for that claim were written; a controller notice never holds it. No plan with a
+    sub-owner or a part passes `register_plan` yet, and no writer sets `to`. A rollback below this
+    release checks that no queued notice holds `to`, which the release before refuses, and runs
+    the way back in the header of 20261129053302_sub_owners first, with every daemon of the
+    database stopped (docs/kubernetes.md, "Rolling back the release that holds a task at its
+    parts"); 20261129054017_sub_owner_role carries no way back.
+time: 2026-11-29T05:45:54.505689946Z
+custom:
+    Issue: INFRA-4117

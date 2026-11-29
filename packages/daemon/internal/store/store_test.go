@@ -1102,10 +1102,11 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261126164240 fills run_retros from step_starts (20261117004117) and phases.step_task
 // (20261117034837): applied before that version, it fails on the missing column or table. So does
 // one that changes a table a version of the list creates, as the givers of a plan version
-// (20261124033010) and the parent of a plan task (20261124022547) add a column to
-// 20261117034837's issue_plans and plan_tasks: applied as main's, before that table exists, each
-// fails on the missing table. So does the launch totals' 20261125171320, which alters step_starts
-// (20261117004117). This branch's 20261126164240 is now the last migration that writes
+// (20261124033010), the parent of a plan task (20261124022547) and the sub-owners' places
+// (20261129053302) change 20261117034837's issue_plans and plan_tasks: applied as main's, before
+// that table exists, each fails on the missing table. So does the launch totals' 20261125171320,
+// which alters step_starts (20261117004117). This branch's 20261126164240 is now the last
+// migration that writes
 // outbox_kind_check: it stands above main's 20261126163320, which stands above 20261126110259,
 // and those two, 20261122154643, 20261119203047 and 20261119003157 write it too, while main's
 // 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write none. The cache
@@ -1131,6 +1132,7 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
+	20261129053302: true,
 }
 
 const idleRelease = 20261101222956
