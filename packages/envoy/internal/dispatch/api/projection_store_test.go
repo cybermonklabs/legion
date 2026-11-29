@@ -60,78 +60,54 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // they insert with its node and its tuples from the transaction that inserted the row, and an
 // update of a column a tuple projects carries the transaction of the tuple it appended.
 //
-// Neither the source scan nor the read of the schema's migrations reads a database, and the
-// database run writes nothing either of them reads, so each runs on a goroutine of its own from
-// the test's start, beside the run and its rows: the scan is most of what the test computes
-// itself, and the read lexes every migration. The scan's row and the migrations', which need no
-// database, run once each has answered.
+// The source scan, the read of the schema's migrations and the database half share nothing:
+// neither the scan nor the read opens a database, and the database run writes nothing either of
+// them reads. So each runs as a parallel subtest of its own, beside the other two, and the two
+// that need no database run where the database half skips (storetest.Open skips it without
+// DISPATCH_TEST_DATABASE_URL).
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	type scan struct {
-		sources *projectionSources
-		err     error
-	}
-	scanned := make(chan scan, 1)
-	root, scanContext := repositoryRoot(t), t.Context()
-	go func() {
-		sources, err := readProjectionWriters(scanContext, root)
-		scanned <- scan{sources, err}
-	}()
-	type migrationsRead struct {
-		writes migrationWrites
-		err    error
-	}
-	migrated := make(chan migrationsRead, 1)
-	go func() {
-		writes, err := readMigrationWrites()
-		migrated <- migrationsRead{writes, err}
-	}()
-
-	run := newProjectionRun(t)
-	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
-		requireNoStoredFunctionWritesAProjection(t, ctx, run)
-	})
-	t.Run("no projected table carries a deferred check", func(t *testing.T) {
-		requireNoDeferredCheckOnAProjection(t, ctx, run)
-	})
-	t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
-		requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
-	})
-	t.Run("every statement of a write runs in the node write's own transaction", func(t *testing.T) {
-		requireOneTransactionPerWrite(t, ctx, run)
-	})
-	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
-		requireNeitherSideSurvivesAFailure(t, ctx, run)
-	})
-	// The rows are read before any step of the run updates one: an update moves a row's xmin to
-	// its own transaction, which the row's node need not share, so the reparent below comes after.
-	t.Run("the real write paths leave every row they insert with its node and its tuples", func(t *testing.T) {
-		requireEveryRowHasItsNodeAndTuples(t, ctx, run)
-	})
-	t.Run("a reparent's row carries the transaction of the part_of tuple it appended", func(t *testing.T) {
-		requireAReparentCarriesItsTuplesTransaction(t, ctx, run)
-	})
-	t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
-		requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
-	})
-	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
-		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
-	})
-
-	read := testwait.Receive(t, "the scan of the repository's Go sources", scanned)
-	if read.err != nil {
-		t.Fatal(read.err)
-	}
 	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
-		requireEveryWriteIsOnTheStorePath(t, read.sources)
+		t.Parallel()
+		requireEveryWriteIsOnTheStorePath(t, readProjectionWriters(t))
 	})
 	t.Run("no migration writes a projected table", func(t *testing.T) {
-		migrations := testwait.Receive(t, "the read of the schema's migrations", migrated)
-		if migrations.err != nil {
-			t.Fatal(migrations.err)
-		}
-		requireNoMigrationWritesAProjection(t, migrations.writes)
+		t.Parallel()
+		requireNoMigrationWritesAProjection(t)
+	})
+	t.Run("on a database written through the real write paths", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		run := newProjectionRun(t)
+		t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
+			requireNoStoredFunctionWritesAProjection(t, ctx, run)
+		})
+		t.Run("no projected table carries a deferred check", func(t *testing.T) {
+			requireNoDeferredCheckOnAProjection(t, ctx, run)
+		})
+		t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
+			requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
+		})
+		t.Run("every statement of a write runs in the node write's own transaction", func(t *testing.T) {
+			requireOneTransactionPerWrite(t, ctx, run)
+		})
+		t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
+			requireNeitherSideSurvivesAFailure(t, ctx, run)
+		})
+		// The rows are read before any step of the run updates one: an update moves a row's xmin to
+		// its own transaction, which the row's node need not share, so the reparent below comes after.
+		t.Run("the real write paths leave every row they insert with its node and its tuples", func(t *testing.T) {
+			requireEveryRowHasItsNodeAndTuples(t, ctx, run)
+		})
+		t.Run("a reparent's row carries the transaction of the part_of tuple it appended", func(t *testing.T) {
+			requireAReparentCarriesItsTuplesTransaction(t, ctx, run)
+		})
+		t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
+			requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
+		})
+		t.Run("two writers over one node commit one after the other", func(t *testing.T) {
+			requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
+		})
 	})
 }
 
@@ -231,9 +207,9 @@ type projectionSources struct {
 	files   int
 }
 
-// readProjectionWriters parses every non-test Go source under root, the repository's
-// (repositoryRoot), and answers its call graph with the projection writes in it. It fails no test,
-// since the test runs it on a goroutine of its own, and it stops once ctx ends.
+// readProjectionWriters parses every non-test Go source of the repository (repositoryRoot) and
+// answers its call graph with the projection writes in it. It fails t itself on a source it cannot
+// walk to, parse or name.
 //
 // The walk lists the files in its lexical order, and a pool of runtime.GOMAXPROCS(0) workers
 // parses them, each file on its own and without the object resolution nothing of the scan reads
@@ -243,7 +219,9 @@ type projectionSources struct {
 // depend on the order the pool parsed them in. A file is handed to the pool at most twice the
 // pool's size ahead of the one being recorded, so the scan holds a few syntax trees at a time
 // rather than the repository's.
-func readProjectionWriters(ctx context.Context, root string) (*projectionSources, error) {
+func readProjectionWriters(t *testing.T) *projectionSources {
+	t.Helper()
+	root := repositoryRoot(t)
 	skipped := map[string]struct{}{"node_modules": {}, "vendor": {}, "testdata": {}, ".git": {}, ".jj": {}, "dist": {}, "build": {}}
 	var paths []string
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -263,7 +241,7 @@ func readProjectionWriters(ctx context.Context, root string) (*projectionSources
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the repository's Go sources: %w", err)
+		t.Fatalf("read the repository's Go sources: %v", err)
 	}
 
 	type parsedFile struct {
@@ -275,9 +253,10 @@ func readProjectionWriters(ctx context.Context, root string) (*projectionSources
 		path   string
 		parsed chan<- parsedFile
 	}
-	ctx, stop := context.WithCancel(ctx)
+	ctx, stop := context.WithCancel(t.Context())
 	var group sync.WaitGroup
-	// The pool is stopped, and then waited for, however the scan returns.
+	// The pool is stopped, and then waited for, however the scan ends: a t.Fatal ends it through
+	// runtime.Goexit, which runs these defers as a return does.
 	defer group.Wait()
 	defer stop()
 	workers := runtime.GOMAXPROCS(0)
@@ -318,25 +297,25 @@ func readProjectionWriters(ctx context.Context, root string) (*projectionSources
 		select {
 		case parsed = <-answer:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			t.Fatalf("read the repository's Go sources: %v", ctx.Err())
 		}
 		if parsed.err != nil {
-			return nil, fmt.Errorf("read the repository's Go sources: parse %s: %w", parsed.path, parsed.err)
+			t.Fatalf("read the repository's Go sources: parse %s: %v", parsed.path, parsed.err)
 		}
 		name, err := filepath.Rel(root, parsed.path)
 		if err != nil {
-			return nil, fmt.Errorf("read the repository's Go sources: name %s under %s: %w", parsed.path, root, err)
+			t.Fatalf("read the repository's Go sources: name %s under %s: %v", parsed.path, root, err)
 		}
 		sources.files++
 		sources.read(fset, parsed.file, name)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		t.Fatalf("read the repository's Go sources: %v", err)
 	}
 	if sources.files < 100 {
-		return nil, fmt.Errorf("the scan read %d Go source, which is no repository: it is looking in the wrong place", sources.files)
+		t.Fatalf("the scan read %d Go source, which is no repository: it is looking in the wrong place", sources.files)
 	}
-	return sources, nil
+	return sources
 }
 
 // read records one parsed file: the functions it declares, the calls each makes, the projection
@@ -1081,63 +1060,38 @@ func (s *projectionSources) path(from map[string]string, key string) []string {
 	return path
 }
 
-// migrationClause is one statement of a migration that writes a projected table
-// (projectionClauses), with the name of the migration it stands in.
-type migrationClause struct {
-	migration string
-	matchedClause
-}
-
-// migrationWrites is what readMigrationWrites found: every statement of the schema's migrations
-// that writes a projected table, in the migrations' order, and how many migrations it read.
-type migrationWrites struct {
-	clauses []migrationClause
-	read    int
-}
-
-// readMigrationWrites reads every migration of the schema and answers each statement of them that
-// writes a projected table, with its migration's name, and how many migrations it read. It fails
-// no test, since the test runs it on a goroutine of its own: a migration it cannot read is its
-// error.
-func readMigrationWrites() (migrationWrites, error) {
+// requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
+// or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
+// no such column was ever written outside a writer. An update of another column, which restates
+// nothing the store holds, is listed.
+func requireNoMigrationWritesAProjection(t *testing.T) {
+	t.Helper()
 	entries, err := os.ReadDir("../store/migrations")
 	if err != nil {
-		return migrationWrites{}, fmt.Errorf("read the migrations: %w", err)
+		t.Fatalf("read the migrations: %v", err)
 	}
-	var writes migrationWrites
+	read := 0
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
 			continue
 		}
 		body, err := os.ReadFile(filepath.Join("../store/migrations", entry.Name()))
 		if err != nil {
-			return migrationWrites{}, fmt.Errorf("read migration %s: %w", entry.Name(), err)
+			t.Fatalf("read migration %s: %v", entry.Name(), err)
 		}
-		writes.read++
+		read++
 		for _, clause := range projectionClauses(pgmigrate.WithoutComments(string(body))) {
-			writes.clauses = append(writes.clauses, migrationClause{entry.Name(), clause})
+			if !clause.held {
+				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), clause.text)
+				continue
+			}
+			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.table, clause.text)
 		}
 	}
-	return writes, nil
-}
-
-// requireNoMigrationWritesAProjection holds what readMigrationWrites found: no migration of the
-// schema makes or unmakes a row of a projected table or sets a column a tuple projects, so no
-// row of one and no such column was ever written outside a writer. An update of another column,
-// which restates nothing the store holds, is listed.
-func requireNoMigrationWritesAProjection(t *testing.T, writes migrationWrites) {
-	t.Helper()
-	for _, clause := range writes.clauses {
-		if !clause.held {
-			t.Logf("migration %s: %s: no column it sets is one a tuple projects", clause.migration, clause.text)
-			continue
-		}
-		t.Errorf("migration %s writes %s: %s", clause.migration, clause.table, clause.text)
-	}
-	if writes.read == 0 {
+	if read == 0 {
 		t.Fatal("no migration was read, so nothing was checked")
 	}
-	t.Logf("%d migrations read, none making or unmaking a row of a projected table or setting a column a tuple projects", writes.read)
+	t.Logf("%d migrations read, none making or unmaking a row of a projected table or setting a column a tuple projects", read)
 }
 
 // --- the fixture the Postgres halves run on ---------------------------------------------
@@ -2107,7 +2061,7 @@ func requireOnlyTheMovedKindsReachedTheStore(t *testing.T, ctx context.Context, 
 // second waits at that node's row until the first commits, both commit, and the census over
 // the projections and the store reads no difference after them. That the second waits is read
 // from the database's own state, its backend queued behind the first's transaction
-// (storetest.WaitForQueuedBehind), not from a span it did not finish within.
+// (storetest.WaitForQueuedBehind).
 func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	before, err := projectionCensus(ctx, run.database)

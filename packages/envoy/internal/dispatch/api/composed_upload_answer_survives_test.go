@@ -155,14 +155,16 @@ func seedAnswerSurvives(t *testing.T) answerSurvivesFixture {
 	documents := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documents})
 	issue := createInteractionIssue(t, handler, "TEST", "A body the agent composed", answerSurvivesSpec)
-	// The spec's settlement indexes both blocks as asks, which then show in alice's Inbox: the read
-	// awaitIndexedAskBlock makes, so each wait below returns at once and checks the ask it lists.
-	awaitSettledOn(t, "alice's Inbox to list the asks of the spec's blocks transport and rollout (the block ids it lists)", func() ([]string, bool) {
-		listed := inboxAskBlockIDs(t, handler)
-		return listed, containsAll(listed, []string{"transport", "rollout"})
+	// The spec's settlement indexes both blocks as asks, which then show in alice's Inbox, each open
+	// and asking its block's question.
+	indexed := awaitSettledOn(t, "alice's Inbox to list the asks of the spec's blocks transport and rollout (the block ids it lists)", func() (blockAsks, bool) {
+		listed := inboxBlockAsks(t, handler)
+		_, transport := listed["transport"]
+		_, rollout := listed["rollout"]
+		return listed, transport && rollout
 	}, documents)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "transport", answerSurvivesQuestion)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "rollout", answerSurvivesRemovedQuestion)
+	indexed.requireOpen(t, issue.PrimaryArtifactID, "transport", answerSurvivesQuestion)
+	indexed.requireOpen(t, issue.PrimaryArtifactID, "rollout", answerSurvivesRemovedQuestion)
 	fixture := answerSurvivesFixture{
 		handler:     handler,
 		database:    database,

@@ -22,10 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storeStepWait is read only by askBlockOpened (object_node_lock_steps_test.go, another file's), as
-// three of it: the bound of that function's own poll for the ask a settlement opens, which answers
-// an error rather than failing the test. The waits of this file go through the shared wait
-// (testwait.Until, testwait.Receive), which takes no bound of its own.
+// storeStepWait is read by askBlockOpened in object_node_lock_steps_test.go.
 const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check

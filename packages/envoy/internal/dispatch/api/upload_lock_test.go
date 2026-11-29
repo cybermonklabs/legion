@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -98,13 +99,14 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	}
 	block := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	source := createProjectDocument(t, handler, "COPY", "Source", "Context\n\n"+block)
-	// The source's settlement indexes its block as an ask, which then shows in alice's Inbox: the
-	// read awaitIndexedAskBlock makes, so that wait returns at once and checks the ask it lists.
-	awaitSettledOn(t, "alice's Inbox to list the ask of the source's block shared (the block ids it lists)", func() ([]string, bool) {
-		listed := inboxAskBlockIDs(t, handler)
-		return listed, slices.Contains(listed, "shared")
+	// The source's settlement indexes its block as an ask, which then shows in alice's Inbox, open
+	// and asking the block's question.
+	indexed := awaitSettledOn(t, "alice's Inbox to list the ask of the source's block shared (the block ids it lists)", func() (blockAsks, bool) {
+		listed := inboxBlockAsks(t, handler)
+		_, shared := listed["shared"]
+		return listed, shared
 	}, documents)
-	awaitIndexedAskBlock(t, handler, source.ID, "shared", "Which region?")
+	indexed.requireOpen(t, source.ID, "shared", "Which region?")
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1`, source.ID).Scan(&ask); err != nil {
 		t.Fatalf("read the source ask: %v", err)
@@ -272,22 +274,44 @@ func awaitCopyShows(t *testing.T, ctx context.Context, database *store.Store, do
 	}, documents)
 }
 
-// inboxAskBlockIDs is the block id of every ask alice's Inbox lists that has one, in the Inbox's
-// order: what awaitIndexedAskBlock reads, for a wait that moves the document clock until the
-// block it names is listed.
-func inboxAskBlockIDs(t *testing.T, handler http.Handler) []string {
+// inboxBlockAsks reads alice's Inbox once and answers every ask it lists that stands on a block,
+// keyed by the block's id: the reading of a wait that moves the document clock until the blocks
+// it names are listed. Where two asks stand on blocks of one id, it keeps the first the Inbox
+// lists.
+func inboxBlockAsks(t *testing.T, handler http.Handler) blockAsks {
 	t.Helper()
 	inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 	if inbox.Code != http.StatusOK {
 		t.Fatalf("read alice's Inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
 	}
-	var listed []string
+	listed := blockAsks{}
 	for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-		if ask.BlockID != nil {
-			listed = append(listed, *ask.BlockID)
+		if ask.BlockID == nil {
+			continue
+		}
+		if _, kept := listed[*ask.BlockID]; !kept {
+			listed[*ask.BlockID] = ask
 		}
 	}
 	return listed
+}
+
+// blockAsks is what inboxBlockAsks read: each ask the Inbox lists that stands on a block, by the
+// block's id. A wait's give-up prints it as the block ids it holds, sorted.
+type blockAsks map[string]model.Ask
+
+func (asks blockAsks) String() string {
+	return fmt.Sprint(slices.Sorted(maps.Keys(asks)))
+}
+
+// requireOpen fails the test unless the ask asks holds on block blockID is open, stands on
+// artifactID and asks question, printing that ask.
+func (asks blockAsks) requireOpen(t *testing.T, artifactID, blockID, question string) {
+	t.Helper()
+	ask := asks[blockID]
+	if ask.Question != question || ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != artifactID {
+		t.Fatalf("the Inbox's ask on block %q = %#v, want it open on %s asking %q", blockID, ask, artifactID, question)
+	}
 }
 
 // The upload holds the document's owner lock across the room lock it then waits for, so that lock
