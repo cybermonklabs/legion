@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -365,11 +366,14 @@ func TestAnEventUnderAnOldNameAnotherRepositoryTookStoresNothing(t *testing.T) {
 // and an envelope under a renamed repository's old name reaches the renamed repository's row of
 // the same number, since both are keyed by the canonical name. Where GitHub answers the old name
 // with another repository, the edit is that repository's; where its answer cannot be read, or a
-// rate limit stops the read, nothing shows whose the edit is. In each case the renamed
-// repository's delivery row keeps its inputs unmarked and its updated_at, and no head row is
-// written: the old-name read comes before every write the event makes. The other repository's
-// edit is acknowledged, an unread answer is handed back (ErrHeadNotStored), and a rate limit is
-// acknowledged too, since a redelivery would spend the limit again.
+// rate limit stops the read, nothing shows whose the edit is. In each case, over two edits, the
+// renamed repository's delivery row keeps its inputs unmarked and its updated_at, and no head row
+// is written: the old-name read comes before every write the event makes. The other repository's
+// edit is acknowledged, and its answer is kept, so the second edit reads the old name no second
+// time. An unread answer is handed back (ErrHeadNotStored). A rate limit is acknowledged, since a
+// redelivery would spend the limit again, and is taken as no answer at all, so the second edit
+// reads the old name again: taken as an answer, it would hold the renamed repository's own
+// events off for a minute.
 func TestAnEditUnderAnOldNameAnotherRepositoryTookForgetsNothing(t *testing.T) {
 	t.Parallel()
 	rateLimited := func(w http.ResponseWriter, _ *http.Request) {
@@ -382,19 +386,40 @@ func TestAnEditUnderAnOldNameAnotherRepositoryTookForgetsNothing(t *testing.T) {
 		name   string
 		number int
 		old    func(t *testing.T) http.HandlerFunc
-		// handedBack is whether the envelope is handed back (ErrHeadNotStored) rather than
-		// acknowledged.
-		handedBack bool
+		// answered is whether GitHub's answer decided whose the edit is. That answer is kept for
+		// oldNameAnswerLife, so the second edit reads the old name no second time; an answer that
+		// was not had is kept by nothing, so the second edit reads it again.
+		answered bool
+		// outcome is why err is not the answer an edit of this case gets, and "" where it is.
+		outcome func(err error) string
 	}{
 		{"a new repository under the old name", 545,
 			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, squatterRepoID, gadgetsOldRepo) },
-			false},
+			true,
+			func(err error) string {
+				if err != nil {
+					return "want it acknowledged, with no error"
+				}
+				return ""
+			}},
 		{"an answer for the old name that names no repository id", 546,
 			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, 0, gadgetsOldRepo) },
-			true},
+			false,
+			func(err error) string {
+				if !errors.Is(err, errOldNameUnread) || !errors.Is(err, ErrHeadNotStored) {
+					return "want the old name unread (errOldNameUnread) and the envelope handed back (ErrHeadNotStored)"
+				}
+				return ""
+			}},
 		{"a rate limit on the read of the old name", 547,
 			func(*testing.T) http.HandlerFunc { return rateLimited },
-			false},
+			false,
+			func(err error) string {
+				if _, limited := githubapp.AsRateLimit(err); !limited || !errors.Is(err, errOldNameUnread) || errors.Is(err, ErrHeadNotStored) {
+					return "want the old name unread (errOldNameUnread) for a rate limit (githubapp.AsRateLimit), acknowledged and not handed back (ErrHeadNotStored)"
+				}
+				return ""
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -402,7 +427,7 @@ func TestAnEditUnderAnOldNameAnotherRepositoryTookForgetsNothing(t *testing.T) {
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			seedRenamedGadgets(t, ctx, pool)
 			fake := newFakeGitHub(t)
-			answerRepositoryReads(fake, repositoryAnswer(t, gadgetsRepoID, gadgetsRepo), tc.old(t))
+			reads := answerRepositoryReads(fake, repositoryAnswer(t, gadgetsRepoID, gadgetsRepo), tc.old(t))
 			pull := firstSourcePull{
 				title: "feat: the work", body: "Dispatch: " + issues.bystander, branch: "topic",
 				commits: []string{"Do the work"}, merged: true,
@@ -419,23 +444,27 @@ func TestAnEditUnderAnOldNameAnotherRepositoryTookForgetsNothing(t *testing.T) {
 			_, updatedBefore := stored()
 
 			pull.body, pull.updated = "Dispatch: "+issues.own, "2026-11-28T13:30:00Z"
-			payload := firstSourceEnvelope(t, tc.number, "edited", pull)
-			payload["repo"] = gadgetsOldRepo
+			payload := sentBeforeTheRename(firstSourceEnvelope(t, tc.number, "edited", pull))
 			in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
-			_, err := in.handlePullRequestEnvelope(ctx, nil, payload)
+			for edit := 1; edit <= 2; edit++ {
+				if _, err := in.handlePullRequestEnvelope(ctx, nil, payload); tc.outcome(err) != "" {
+					t.Errorf("edit %d of #%d under %s = %v; %s", edit, tc.number, gadgetsOldRepo, err, tc.outcome(err))
+				}
+			}
 
 			if stale, updated := stored(); stale || !updated.Equal(updatedBefore) {
-				t.Errorf("%s#%d's delivery row after an edit of #%d under %s = stale %t, updated_at %s; want unmarked at %s: the edit is not shown to be its own",
+				t.Errorf("%s#%d's delivery row after two edits of #%d under %s = stale %t, updated_at %s; want unmarked at %s: the edit is not shown to be its own",
 					gadgetsRepo, tc.number, tc.number, gadgetsOldRepo, stale, updated, updatedBefore)
 			}
 			if repos := headRepos(t, ctx, pool, tc.number); len(repos) != 0 {
-				t.Errorf("#%d's head rows after the edit under %s are under %v; want none", tc.number, gadgetsOldRepo, repos)
+				t.Errorf("#%d's head rows after two edits under %s are under %v; want none", tc.number, gadgetsOldRepo, repos)
 			}
-			switch {
-			case tc.handedBack && !errors.Is(err, ErrHeadNotStored):
-				t.Fatalf("the edit of #%d under %s = %v; want it handed back (ErrHeadNotStored)", tc.number, gadgetsOldRepo, err)
-			case !tc.handedBack && errors.Is(err, ErrHeadNotStored):
-				t.Fatalf("the edit of #%d under %s = %v; want it acknowledged, not handed back", tc.number, gadgetsOldRepo, err)
+			want, why := int64(2), "an answer that was not had is kept by nothing, so the second edit reads again"
+			if tc.answered {
+				want, why = 1, "the answer is kept for "+oldNameAnswerLife.String()
+			}
+			if got := reads.Load(); got != want {
+				t.Errorf("two edits under %s read the old name %d times, want %d: %s", gadgetsOldRepo, got, want, why)
 			}
 		})
 	}

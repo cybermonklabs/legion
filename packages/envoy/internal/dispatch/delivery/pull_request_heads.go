@@ -155,13 +155,9 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // (UpsertPullRequestHead). Handing a rate-limited envelope back instead would spend the limit over
 // again on every redelivery.
 //
-// Before the forget and the head write, handlePullRequestEnvelope's one read of GitHub is marked
-// too: whether GitHub still answers a renamed repository's old name with the renamed repository,
-// for an event that names the old name (Intake.admitOldName). Until that is answered nothing of
-// the event may be written, since a new repository at the old name sends the same names, so a
-// failed read leaves every row unwritten and a later delivery reads it again (errOldNameUnread).
-// A rate limit on that read is not marked, for the reason above: the envelope is acknowledged
-// with nothing written, and the pull request's next event reads the old name again.
+// It marks one read of GitHub too, which comes before the forget and the head write: the read of
+// GitHub's answer for a renamed repository's old name (Intake.admitOldName, whose doc says which
+// of that read's failures are marked).
 var ErrHeadNotStored = errors.New("the pull request's head row was not stored")
 
 // markHeadNotStored marks err, a failure on the way to the head write that a redelivery may get

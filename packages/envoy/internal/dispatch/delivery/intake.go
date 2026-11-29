@@ -4,11 +4,14 @@
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
 // that fails here is logged and the message is still acked, because the reconcile that runs
 // every five minutes is the actual catch-up mechanism ("a missed event appears by the next
-// five-minute reconcile", LEGION-567). The one failure that mechanism does not cover is a pull
-// request's head row that was never written, which no pass can offer because the passes read
-// the rows that exist: that envelope is handed back to NATS for a bounded number of
-// redeliveries instead (ErrHeadNotStored, Intake.deliver, headWriteMaxDeliveries). The intake also
-// hands a push of a branch to the architecture importer (PushImports), so a component source's
+// five-minute reconcile", LEGION-567), with one exception, below. What that mechanism does not
+// cover is a pull request's head row that was never written, which no pass can offer because
+// the passes read the rows that exist: an envelope whose head row could not be written is handed
+// back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored, Intake.deliver,
+// headWriteMaxDeliveries). The one GitHub call whose failure can be handed back so is the read of
+// whether GitHub still answers a renamed repository's old name with that repository, since an
+// event under the old name writes nothing until it is answered (Intake.admitOldName). The intake
+// also hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
 // that fails is logged and the message acked too, and that five-minute pass is its catch-up.
 package delivery
@@ -585,12 +588,13 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // handlePullRequestEnvelope processes one `kind:"pr"` envelope. Every action — opened,
 // synchronize, reopened, edited and closed — records the pull request's head first
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
-// check result is measured against that head. A head write that could not be made at all is
-// the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
+// check result is measured against that head. What this hands the envelope back for
+// (delivery.ErrHeadNotStored) is a failure that leaves the head row unwritten: nothing else
 // repairs a head row that was never stored, since the reconcile's passes read the rows that
 // exist, and both statements behind that write are `on conflict … do update`, so the
 // redelivery writes the same pair. That covers the write itself and the read of Postgres before
-// it, the attribution; the repository's canonical name is no read.
+// it, the attribution; the repository's canonical name is no read. It covers two steps before
+// the head write as well, the old-name read and the forget, both below.
 // One other failure of it is logged here and the merge handling goes on from it: a repository
 // name that is not `owner/repo` is malformed in the envelope itself, so the same envelope
 // delivered again fails on the same name. A read of GitHub the attribution makes that the App
@@ -598,16 +602,12 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // envelope alone, incomplete and unstamped, and the reconcile's own pass reads it again.
 // The head write reads no setting, so it runs with no settings saved (settings nil) as well.
 //
-// Before it writes anything — the forget below, the head write, the merge handling — it holds an
-// event under a renamed repository's old name to GitHub's answer for that name
-// (Intake.admitOldName). An event GitHub answers with another repository stores none of its
-// facts — no head row, no branch evidence a merge seeds, no delivery row — and marks no delivery
-// row's inputs stale, and is acknowledged; one whose answer for that name could not be read stores
-// and marks none of them either and is handed back, unless a rate limit stopped the read
-// (errOldNameIsAnotherRepository, errOldNameUnread). The acknowledged event of another
-// repository, like every pull request event routed without an error while settings are saved,
-// still moves the Delivery page's event freshness (route, RecordEventAt), which says that
-// GitHub's events are arriving, not that this one was stored.
+// Before it writes anything — the forget below, the head write, the merge handling — it asks
+// Intake.admitOldName whether to take an event under a renamed repository's old name at all; that
+// doc is the rule. An event that admitOldName finds is another repository's is acknowledged, and
+// like every pull request event routed without an error while settings are saved, it still moves
+// the Delivery page's event freshness (route, RecordEventAt), which says that GitHub's events are
+// arriving, not that this one was stored.
 //
 // An `edited` envelope of a merged pull request first marks the attribution inputs of its
 // delivery row stale (ForgetAttributionInputs), so the backfill reads the edited text from
