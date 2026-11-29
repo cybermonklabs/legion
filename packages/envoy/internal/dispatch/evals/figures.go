@@ -1424,6 +1424,21 @@ func movedSpans(moved map[figureGroupKey]map[time.Time]bool) map[string]daySpan 
 	return spans
 }
 
+// movedCuts is, by eval, the repository of each cut moved names a day of (figureCut.repo), each
+// once, in byte order: the cuts whose rows a fold of the moved days reads (readFoldGroups).
+func movedCuts(moved map[figureGroupKey]map[time.Time]bool) map[string][]string {
+	cuts := map[string][]string{}
+	for group := range moved {
+		if !slices.Contains(cuts[group.eval], group.repo) {
+			cuts[group.eval] = append(cuts[group.eval], group.repo)
+		}
+	}
+	for _, repos := range cuts {
+		slices.Sort(repos)
+	}
+	return cuts
+}
+
 // figureFoldWorkers is the usual limit on goroutines folding ranges and days in one transaction.
 // The settings rewrite folds its first paints on more (withFoldWorkers), since its views wait for
 // its commit. Neither limit exceeds the CPUs the process may use.
@@ -1461,12 +1476,12 @@ type dayTarget struct {
 
 // readFigurePlan reads, in q, what a write of the stored figures of each day moved names (by eval
 // and cut) folds, with every range whose span holds one, up to scope.through: one read of the
-// moved evals' rows of every cut over every day those ranges span (readFoldGroups), each range and
-// day to fold once, however many moved days it holds (add), and the stored row of each range of an
-// eval whose ranges fold its jobs, under its fold key (readStoredJobRanges).
+// moved evals' rows of the moved cuts over every day those ranges span (readFoldGroups, movedCuts),
+// each range and day to fold once, however many moved days it holds (add), and the stored row of
+// each range of an eval whose ranges fold its jobs, under its fold key (readStoredJobRanges).
 func readFigurePlan(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, moved map[figureGroupKey]map[time.Time]bool) (figurePlan, error) {
 	var plan figurePlan
-	groups, err := readFoldGroups(ctx, q, scope, entries, movedSpans(moved))
+	groups, err := readFoldGroups(ctx, q, scope, entries, movedSpans(moved), movedCuts(moved))
 	if err != nil {
 		return figurePlan{}, err
 	}
@@ -1521,23 +1536,28 @@ func (p *figurePlan) readStoredJobRanges(ctx context.Context, q delivery.Querier
 }
 
 // readFoldGroups reads, in q, the listed rows of each eval spans names (each by eval id, an eval of
-// entries) of every cut of scope's project, over the days the ranges that hold a day of its span
-// span, up to scope.through: the rows readFigureGroups reads of each cut, the same columns as
-// DayWindowIn answers them with no compare range and at most one repository named, and answers
-// each eval's group of each cut and deploy repository (figureGroupKey), none for a cut the eval
-// holds no row of there; and, of an eval whose ranges fold its jobs (foldsJobs), its job rows over
-// the same days, each with its samples, into the same groups. A row's cut is the one cutOf names,
-// so a row of the project's own stored under legionfacts.DefaultRepo is its published default's,
-// as a read of that repository reads it (repoCut); the rows of a deploy repository are of its cut
-// where the eval is keyed by it (KeyedByDeployRepo) and of none otherwise. Each eval and key the
-// project reads (eval_project_owners) is one range of eval_days_stamps (project, eval, writer,
-// day), as movedFigureDays reads their stamps, and one of eval_days_job_rows of its job rows,
-// where a read of a cut reads every listed row of the cut's days through eval_days_window
-// (project, repo, day), every eval's: a production rule's refold read
-// 10,792 rows of two cuts in 184 to 274 ms on the farm at ten times INFRA's size
-// (dispatch://INFRA-2916). The evals go in statements of at most statementBytes (statementChunks),
-// each with the pairs (eval, series) whose samples its folds read (readsSamples).
-func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans map[string]daySpan) (map[figureGroupKey]*figureGroup, error) {
+// entries) of each cut cuts names of it (by the cut's repository, figureCut.repo) of scope's
+// project, over the days the ranges that hold a day of its span span, up to scope.through: the
+// rows readFigureGroups reads of each cut, the same columns as DayWindowIn answers them with no
+// compare range and at most one repository named, and answers each eval's group of each of those
+// cuts and each deploy repository (figureGroupKey), none for a cut the eval holds no row of there;
+// and, of an eval whose ranges fold its jobs (foldsJobs), its job rows over the same days, each
+// with its samples, into the same groups. A row's cut is the one cutOf names, so a row of the
+// project's own stored under legionfacts.DefaultRepo is its published default's, as a read of that
+// repository reads it (repoCut); the rows of a deploy repository are of its cut where the eval is
+// keyed by it (KeyedByDeployRepo) and of none otherwise. Each eval and key the project reads
+// (eval_project_owners) is one range of eval_days_stamps (project, eval, writer, day), as
+// movedFigureDays reads their stamps, and one of eval_days_job_rows of its job rows, where a read
+// of a cut reads every listed row of the cut's days through eval_days_window (project, repo, day),
+// every eval's: a production rule's refold read 10,792 rows of two cuts in 184 to 274 ms on the
+// farm at ten times INFRA's size (dispatch://INFRA-2916). A group folds its own cut's rows alone,
+// so a write reads those of the cuts whose days moved (readFigurePlan, movedCuts) and no other: a
+// Legion fact's change moves its project's own cut and its issue's repository's, and the read of
+// the other repositories' cuts of the Legion evals was a quarter of the rows, and half of the
+// groups, of a facts write's fold on a bench seed (dispatch://INFRA-2918, T33). The evals go in
+// statements of at most statementBytes (statementChunks), each with the pairs (eval, cut) whose
+// rows it reads and the pairs (eval, series) whose samples its folds read (readsSamples).
+func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans map[string]daySpan, cuts map[string][]string) (map[figureGroupKey]*figureGroup, error) {
 	type given struct {
 		entry       Entry
 		first, last time.Time
@@ -1574,17 +1594,23 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 	multiDeploy := len(deployRepos.Of(scope.project)) > 1
 	byGroup := map[figureGroupKey][]WindowRow{}
 	// readRows reads the rows of one statement of chunk (foldGroupsQuery) into byGroup, args after
-	// the spans' arrays.
+	// the spans' arrays and the cuts' pairs.
 	readRows := func(chunk []given, query string, args ...any) error {
 		evalIDs, writers := make([]string, len(chunk)), make([]string, len(chunk))
 		firsts, lasts := make([]time.Time, len(chunk)), make([]time.Time, len(chunk))
+		var cutEvals, cutRepos []string
 		for index, one := range chunk {
-			evalIDs[index], writers[index], firsts[index], lasts[index] = one.entry.Definition.EvalID, one.entry.Definition.writer(), one.first, one.last
+			id := one.entry.Definition.EvalID
+			evalIDs[index], writers[index], firsts[index], lasts[index] = id, one.entry.Definition.writer(), one.first, one.last
+			for _, repo := range cuts[id] {
+				cutEvals, cutRepos = append(cutEvals, id), append(cutRepos, repo)
+			}
 		}
-		rows, err := q.Query(ctx, query, append([]any{scope.project, evalIDs, writers, firsts, lasts}, args...)...)
+		rows, err := q.Query(ctx, query, append([]any{scope.project, evalIDs, writers, firsts, lasts, cutEvals, cutRepos}, args...)...)
 		if err != nil {
 			return fmt.Errorf("read the day rows of %s's moved figures: %w", scope.project, err)
 		}
+		times := figureTimesIn(ctx)
 		read := 0
 		var key figureGroupKey
 		var row WindowRow
@@ -1603,22 +1629,36 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 				}
 				byGroup[union] = append(byGroup[union], unionRow)
 			}
+			if times != nil {
+				if times.cuts == nil {
+					times.cuts = map[string]bool{}
+				}
+				times.cuts[key.repo] = true
+			}
 			row, read = WindowRow{}, read+1
 			return nil
 		}); err != nil {
 			return fmt.Errorf("read the day rows of %s's moved figures: %w", scope.project, err)
 		}
-		if times := figureTimesIn(ctx); times != nil {
+		if times != nil {
 			times.reads++
 			times.rows += read
 		}
 		return nil
 	}
-	size := func(one *given) int {
-		return 4*4 + len(one.entry.Definition.EvalID) + len(one.entry.Definition.writer()) + 2*8 + windowEntryBytes(&one.entry, false)
+	// cutsBytes is what one eval's pairs (eval, cut) add to a statement's parameters.
+	cutsBytes := func(one *given) int {
+		bytes := 0
+		for _, repo := range cuts[one.entry.Definition.EvalID] {
+			bytes += 4 + len(one.entry.Definition.EvalID) + 4 + len(repo)
+		}
+		return bytes
 	}
-	sampled := `case when (given.eval_id, d.series) in (select * from unnest($6::text[], $7::text[])) then d.samples end`
-	for chunk := range statementChunks(named, paramBytes(6, scope.project), size) {
+	size := func(one *given) int {
+		return 4*4 + len(one.entry.Definition.EvalID) + len(one.entry.Definition.writer()) + 2*8 + cutsBytes(one) + windowEntryBytes(&one.entry, false)
+	}
+	sampled := `case when (given.eval_id, d.series) in (select * from unnest($8::text[], $9::text[])) then d.samples end`
+	for chunk := range statementChunks(named, paramBytes(8, scope.project), size) {
 		var sampledEvals, sampledSeries []string
 		for _, one := range chunk {
 			for _, series := range one.entry.Series {
@@ -1632,9 +1672,9 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 		}
 	}
 	jobSize := func(one *given) int {
-		return 4*4 + len(one.entry.Definition.EvalID) + len(one.entry.Definition.writer()) + 2*8
+		return 4*4 + len(one.entry.Definition.EvalID) + len(one.entry.Definition.writer()) + 2*8 + cutsBytes(one)
 	}
-	for chunk := range statementChunks(jobNamed, paramBytes(4, scope.project), jobSize) {
+	for chunk := range statementChunks(jobNamed, paramBytes(6, scope.project), jobSize) {
 		if err := readRows(chunk, foldGroupsQuery(jobRowsOf("d"), "d.samples")); err != nil {
 			return nil, err
 		}
@@ -1745,7 +1785,8 @@ func (g *figureGroup) sharedDayFigure(day time.Time) ([]byte, int64, bool) {
 // with the samples samples selects of them: for each key the project $1 reads
 // (eval_project_owners) and each eval's days ($2 to $5), of the eval of the same slug under that
 // key, of its writer and days, one range of the index of those rows (eval_days_stamps over the
-// listed rows, eval_days_job_rows over the job rows), each row in the cut cutOf names.
+// listed rows, eval_days_job_rows over the job rows), each row in the cut cutOf names, of the
+// pairs (eval, cut repository) $6 and $7 name.
 func foldGroupsQuery(rows, samples string) string {
 	return `
 			select given.eval_id, d.deploy_repo, cut.repo, d.series, d.day, d.n, d.sum, d.num, d.den, d.max,
@@ -1763,6 +1804,7 @@ func foldGroupsQuery(rows, samples string) string {
 			) d
 			cross join lateral (select ` + cutOf("d", "$1") + ` as repo) cut
 			where o.project_key = $1 and cut.repo is not null
+				and (given.eval_id, cut.repo) in (select * from unnest($6::text[], $7::text[]))
 		`
 }
 
@@ -2102,11 +2144,13 @@ func refoldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[
 }
 
 // figureTimes counts the statements that read day rows for a fold of stored figures and the
-// rows those reads return (readFoldGroups, readFigureGroups), and the jobs' cells the folds of a
-// refold's ranges fold (figureGroup.jobEntries), when the context carries a count.
+// rows those reads return (readFoldGroups, readFigureGroups), the jobs' cells the folds of a
+// refold's ranges fold (figureGroup.jobEntries), and the repository of each cut a write's read of
+// the day rows to fold read a row of (readFoldGroups), when the context carries a count.
 type figureTimes struct {
 	reads, rows int
 	cells       atomic.Int64
+	cuts        map[string]bool
 }
 
 type figureTimesKey struct{}

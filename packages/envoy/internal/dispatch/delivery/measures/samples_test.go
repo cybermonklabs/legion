@@ -1,6 +1,7 @@
 package measures
 
 import (
+	"cmp"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -271,6 +272,41 @@ func TestASelectionAllocatesOnce(t *testing.T) {
 	}
 	if allocations := testing.AllocsPerRun(100, func() { kth(lists, 20) }); allocations > 1 {
 		t.Errorf("a selection of two ranks across %d lists allocates %v times, want once", len(lists), allocations)
+	}
+}
+
+// TestTheWeightedMiddleIsTheSortsPivot: over thousands of sets of windows, their middle values
+// drawn from a few values so that equal middles run (infinities and negatives among them), of
+// weights from one value to hundreds, one window and up to 90, the pivot a round of a selection
+// takes (weightedMiddle) is the one an order of the windows by their middle values takes: the
+// middle value of the first window, in that order, at which the windows hold at least half of their
+// values (kth's rule before the selection; dispatch://INFRA-2918, T33). Equal middles in either
+// order give one value, so the pivot is the same however the windows stand.
+func TestTheWeightedMiddleIsTheSortsPivot(t *testing.T) {
+	random := rand.New(rand.NewPCG(2918, 33))
+	values := []float64{math.Inf(-1), -3, 0, 1, math.Nextafter(1, 2), 2.5, 7, 1e300, math.Inf(1)}
+	for set := range 5000 {
+		windows := make([]listWindow, 1+random.IntN(90))
+		pool := values[:1+random.IntN(len(values))]
+		total := 0
+		for index := range windows {
+			weight := 1 + random.IntN(1+random.IntN(300))
+			windows[index] = listWindow{list: index, hi: weight, middle: pool[random.IntN(len(pool))]}
+			total += weight
+		}
+		sorted := slices.Clone(windows)
+		slices.SortFunc(sorted, func(a, b listWindow) int { return cmp.Compare(a.middle, b.middle) })
+		want, seen := sorted[len(sorted)-1].middle, 0
+		for _, w := range sorted {
+			seen += w.hi - w.lo
+			if 2*seen >= total {
+				want = w.middle
+				break
+			}
+		}
+		if got := weightedMiddle(windows, (total+1)/2); !sameBits(got, want) {
+			t.Fatalf("set %d: the weighted middle of %d windows holding %d values is %v, the sort's pivot is %v", set, len(windows), total, got, want)
+		}
 	}
 }
 

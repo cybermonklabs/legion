@@ -1,10 +1,8 @@
 package measures
 
 import (
-	"cmp"
 	"math"
 	"slices"
-	"sort"
 )
 
 // SortedSamples is every sample of one series among a set of parts, in ascending order: the one
@@ -158,8 +156,8 @@ func SortableSamples(samples []float64) bool {
 // kth is the k-th and the (k+1)-th smallest values (from 0) of the union of lists, each sorted
 // ascending and non-empty, k+1 below their total length, exactly: each round counts every list's
 // values below and equal to a pivot, the weighted median of the lists' middle values (so a round
-// leaves at least a quarter of what remains behind), by binary search, and keeps the side that
-// holds rank k, until the pivot's values hold it.
+// leaves at least a quarter of what remains behind; weightedMiddle), by binary search, and keeps
+// the side that holds rank k, until the pivot's values hold it.
 //
 // That round answers rank k+1 too. The windows' values equal to the pivot hold their ranks less to
 // less+equal-1, so where k+1 < less+equal rank k+1 is the pivot again. Otherwise it is the smallest
@@ -172,17 +170,17 @@ func SortableSamples(samples []float64) bool {
 // round left only values below its pivot in the windows, this pivot among them. The value at rank
 // k+1 is the one the sort puts there, bit for bit, for the reason SortedSamples gives.
 func kth(lists [][]float64, k int) (float64, float64) {
-	// One allocation holds every list's window, which a round sorts by its middle value: a fold of
-	// a range's quantiles selects for each of them, and garbage collection was 13 % of the CPU of a
-	// pass that rewrites the stored figures (dispatch://INFRA-2916, phase H). A window names its
-	// list by index and holds no pointer, so the collector has nothing to scan in it and a sort
-	// moves it without a write barrier.
+	// One allocation holds every list's window, which a round orders by its middle value: a fold
+	// of a range's quantiles selects for each of them, and garbage collection was 13 % of the CPU
+	// of a pass that rewrites the stored figures (dispatch://INFRA-2916, phase H). A window names
+	// its list by index and holds no pointer, so the collector has nothing to scan in it and a
+	// swap moves it without a write barrier.
 	windows := make([]listWindow, len(lists))
 	for i, list := range lists {
 		windows[i] = listWindow{list: i, hi: len(list)}
 	}
 	for {
-		// The windows that hold values come first, in the order of their middle values.
+		// The windows that hold values come first.
 		live, total := 0, 0
 		for i := range windows {
 			if w := windows[i]; w.hi > w.lo {
@@ -191,23 +189,16 @@ func kth(lists [][]float64, k int) (float64, float64) {
 				live, total = live+1, total+w.hi-w.lo
 			}
 		}
-		slices.SortFunc(windows[:live], func(a, b listWindow) int { return cmp.Compare(a.middle, b.middle) })
-		pivot, seen := windows[live-1].middle, 0
-		for i := range live {
-			seen += windows[i].hi - windows[i].lo
-			if 2*seen >= total {
-				pivot = windows[i].middle
-				break
-			}
-		}
+		pivot := weightedMiddle(windows[:live], (total+1)/2)
 		less, equal := 0, 0
 		for i := range windows {
 			w := &windows[i]
 			values := lists[w.list][w.lo:w.hi]
-			w.below = w.lo + sort.SearchFloat64s(values, pivot)
-			w.through = w.lo + sort.Search(len(values), func(j int) bool { return values[j] > pivot })
-			less += w.below - w.lo
-			equal += w.through - w.below
+			below := firstAtLeast(values, pivot)
+			through := below + firstAbove(values[below:], pivot)
+			w.below, w.through = w.lo+below, w.lo+through
+			less += below
+			equal += through - below
 		}
 		switch {
 		case k < less:
@@ -231,6 +222,94 @@ func kth(lists [][]float64, k int) (float64, float64) {
 			}
 		}
 	}
+}
+
+// weightedMiddle is the smallest middle value m of windows (each holding values, at least one
+// window) whose windows with a middle value at most m hold at least need of their values: the
+// middle value at which the windows, ordered by it, first hold half of every value they hold, the
+// round's pivot (kth). It selects it as a quickselect does, in time linear in the windows on
+// average, where an order of every window took a sort each round: the ordering was most of a
+// stored figures' fold's CPU in a pass of a delivery settings change (dispatch://INFRA-2918, T33).
+// The value is one and the same whatever order windows are in, so each round's pivot, and with it
+// every rank kth answers, is the sort's. It reorders windows.
+func weightedMiddle(windows []listWindow, need int) float64 {
+	for {
+		if len(windows) == 1 {
+			return windows[0].middle
+		}
+		pivot := middleOfThree(windows)
+		// Three parts, in place: the middle values below the pivot, those equal to it, and those
+		// above it (windows[:lt], windows[lt:gt], windows[gt:]).
+		lt, i, gt := 0, 0, len(windows)
+		below, equal := 0, 0
+		for i < gt {
+			w := windows[i]
+			switch {
+			case w.middle < pivot:
+				windows[i], windows[lt] = windows[lt], w
+				below += w.hi - w.lo
+				lt, i = lt+1, i+1
+			case w.middle > pivot:
+				gt--
+				windows[i], windows[gt] = windows[gt], w
+			default:
+				equal += w.hi - w.lo
+				i++
+			}
+		}
+		switch {
+		case below >= need:
+			windows = windows[:lt]
+		case below+equal >= need:
+			return pivot
+		default:
+			need -= below + equal
+			windows = windows[gt:]
+		}
+	}
+}
+
+// middleOfThree is the median of the middle values of the first, the middle and the last of
+// windows: a quickselect's pivot that sorted or reversed windows do not drive to its worst case.
+func middleOfThree(windows []listWindow) float64 {
+	a, b, c := windows[0].middle, windows[len(windows)/2].middle, windows[len(windows)-1].middle
+	if a > b {
+		a, b = b, a
+	}
+	if b > c {
+		b = c
+	}
+	return max(a, b)
+}
+
+// firstAtLeast is the index of the first of values, which ascend, that is at least x, or
+// len(values) where none is: sort.SearchFloat64s, with no function call per probe.
+func firstAtLeast(values []float64, x float64) int {
+	lo, hi := 0, len(values)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if values[mid] < x {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+// firstAbove is the index of the first of values, which ascend, that is above x, or len(values)
+// where none is.
+func firstAbove(values []float64, x float64) int {
+	lo, hi := 0, len(values)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if values[mid] > x {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo
 }
 
 // listWindow is one list of a selection (kth), by its index among the lists: the values it still

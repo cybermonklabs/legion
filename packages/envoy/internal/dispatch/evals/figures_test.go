@@ -2177,7 +2177,7 @@ func TestPRCIsJobRowsAreReadThroughTheirIndexAlone(t *testing.T) {
 			return err
 		}, jobRows(probed, probed)},
 		{"the job rows of the ranges that hold the moved day (readFoldGroups)", func(tx *explaintest.RecordedTx) error {
-			_, err := readFoldGroups(ctx, tx, scope, entries, map[string]daySpan{evalID: {first: probed, last: probed}})
+			_, err := readFoldGroups(ctx, tx, scope, entries, map[string]daySpan{evalID: {first: probed, last: probed}}, map[string][]string{evalID: {"", "acme/main"}})
 			return err
 		}, jobRows(probed.AddDate(0, 0, 1-figureSpan), scope.through.AddDate(0, 0, -1))},
 		{"one cut's job rows (readCutJobRows)", func(tx *explaintest.RecordedTx) error {
@@ -4237,4 +4237,65 @@ func TestAPrecedingBuildsFiguresReadTheDayRowsOfTheUnionCutUntilItsReleaseFoldsI
 	r.settle(t)
 	expect("once the refresher folded ALPHA's union cut again", both(true))
 	expectTruth(t, "once the refresher folded ALPHA's union cut again", r.storedFigures(t), r.truthFigures(t))
+}
+
+// TestALegionFactsWriteReadsTheRowsOfTheCutsItMovedAlone (dispatch://INFRA-2918, T33): a Legion
+// eval's day rows are stored for the project's own cut and for each repository its issues resolve
+// to, and a change of one issue's facts moves its close day's rows of the own cut and of its
+// repository's cut alone. The fold in the write of that day reads the day rows of those two cuts
+// (counted through figureTimes, which records the cut of each row a write's fold reads) and none of
+// the other repository's, whose rows stand in the days its ranges span; and every stored row then
+// is the fold of every row (truthFigures), byte for byte. Red where the fold read the moved evals'
+// rows of every cut: a quarter of the rows, and half of the groups, of a facts write's fold on a
+// bench seed.
+func TestALegionFactsWriteReadsTheRowsOfTheCutsItMovedAlone(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	_, legion := r.seedHistories(t)
+	project := legion.Project
+	half := len(legion.Roots) / 2
+	r.exec(t, "give half of the trees acme/alpha", `update issues set repo = 'acme/alpha' where key = any($1)`, legion.Roots[:half])
+	r.exec(t, "give the other half acme/beta", `update issues set repo = 'acme/beta' where key = any($1)`, legion.Roots[half:])
+	facts, filings, err := legionfacts.ComputeProject(ctx, pool, project, deliveryseed.DefaultNow)
+	if err != nil {
+		t.Fatalf("compute the facts of %s: %v", project, err)
+	}
+	if _, err := legionfacts.WriteProject(ctx, pool, legionfacts.ProjectWrite{Project: project, Rows: facts, Whole: true}); err != nil {
+		t.Fatalf("write the facts of %s: %v", project, err)
+	}
+	if err := legionfacts.WriteFilings(ctx, pool, legionfacts.FilingsWrite{Project: project, Filings: filings, Whole: true}); err != nil {
+		t.Fatalf("write the filings of %s: %v", project, err)
+	}
+	r.settle(t)
+	expectTruth(t, "the first whole build", r.storedFigures(t), r.truthFigures(t))
+
+	var issue string
+	var closed time.Time
+	if err := pool.QueryRow(ctx, `
+		select f.issue_key, f.closed_at from issue_facts f join issues i on i.key = f.issue_key
+		where f.project_key = $1 and f.closed_at is not null and f.repo = 'acme/alpha'
+		order by f.closed_at desc, f.issue_key limit 1`, project).Scan(&issue, &closed); err != nil {
+		t.Fatalf("read a closed issue of %s in acme/alpha: %v", project, err)
+	}
+	day := measures.Midnight(closed)
+	if n := r.count(t, `select count(*) from eval_days where project_key = $1 and repo = 'acme/beta' and day >= $2 and day <= $3`,
+		project, day.AddDate(0, 0, 1-figureSpan), day.AddDate(0, 0, figureSpan-1)); n == 0 {
+		t.Fatalf("acme/beta holds no day row of %s within %d days of %s, and the check needs one its fold could read", project, figureSpan, day.Format(time.DateOnly))
+	}
+	before := r.storedFigures(t)
+	r.exec(t, "reopen "+issue, `update issue_facts set closed_at = null where project_key = $1 and issue_key = $2`, project, issue)
+	var times figureTimes
+	r.refreshIn(withFigureTimes(ctx, &times), t, nil)
+	after := r.storedFigures(t)
+	expectTruth(t, "after "+issue+" reopened", after, r.truthFigures(t))
+	if len(writtenFigures(before, after)) == 0 {
+		t.Fatalf("reopening %s, closed on %s, wrote no stored figure, and the check needs a fold", issue, day.Format(time.DateOnly))
+	}
+	if read := slices.Sorted(maps.Keys(times.cuts)); !slices.Equal(read, []string{"", "acme/alpha"}) {
+		t.Errorf("the fold of reopening %s, of acme/alpha, closed on %s, read the day rows of the cuts %q, want the project's own and acme/alpha's alone",
+			issue, day.Format(time.DateOnly), read)
+	}
+	t.Logf("reopening %s, closed on %s, wrote %d stored figures; its fold read %d day rows of the cuts %q in %d statements",
+		issue, day.Format(time.DateOnly), len(writtenFigures(before, after)), times.rows, slices.Sorted(maps.Keys(times.cuts)), times.reads)
 }
