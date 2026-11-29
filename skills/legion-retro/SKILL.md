@@ -1,6 +1,6 @@
 ---
 name: legion-retro
-description: "Use when the Legion daemon starts you, the implementer, on `Phase: retro` after the task's last step passed."
+description: "Use when Legion gives you a task's retro, as `Phase: retro` in your task or an `owner-step` notice of the retro, after the task's last step passed."
 ---
 
 # Legion retro
@@ -8,13 +8,12 @@ description: "Use when the Legion daemon starts you, the implementer, on `Phase:
 Retro runs between the task's last step and the merger's merge.
 The architect's acceptance precedes it only where the task names `acceptance:owner`.
 `<issue>` is your `LEGION_ISSUE`.
+The agent of the task's last implementation step does it, as that step's role.
+Where there is none, or it is the owner's, the owner does it, with `complete_step` `step: 0` where this skill says `handoff_complete`.
+Where the retro is yours, what this skill sends the architect is yours to act on.
 Run every step, even on a mechanical change.
 
-Retro commits nothing and pushes nothing of its own: the merger merges the branch's head, and a push would put a commit above the head the last worker step passed.
-A merge forward that the daemon's merge-forward message asks of you is no part of retro (`skill://legion-worker/references/conflicts-and-rewrites.md`, *The daemon's ask*).
-Outside a forward merge of the base, no Legion check compares the head that merges with a review's head.
-Where the task has a reviewer step, Legion asks the reviewer to read a merge forward it asked for.
-Whether another push after a review needs a new review is the repository's own rule.
+Push and review rules: `skill://legion-retro/references/pr-body-content.md`, "Merge and review".
 Never rebase the branch or make another branch or bookmark.
 Retro writes no handoff.
 In the workspace retro itself changes nothing.
@@ -80,7 +79,7 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
    **Key takeaways:**
    - <one to three reusable lessons>
 
-   **Results read:** implementer <check and result>, tester <check and result, where the task has a tester step>.
+   **Results read:** <each step that recorded one: its role, the check and the result>.
 
    **Declined threads:** <with no reviewer step, each bot thread step 1 declined, by node id with its reason, or none>
 
