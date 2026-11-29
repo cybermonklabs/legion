@@ -1,6 +1,6 @@
 /** A criterion the server writes into the issue's tree, a child's checks the parent's tree read
  *  answers, and the issue room the server admits each editor to. */
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Response } from "@playwright/test";
 
 import type { IssueTreeRead } from "../web/src/api/types";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
@@ -1031,11 +1031,11 @@ test("a reading stands under what it reads, and a child's check draws the standi
 // criterion written into the issue puts the caret at the start of each one's words, each through
 // its own fragment of the issue's one room: the spec's and `verification.md`'s artifact reads
 // answer the tree artifact as their room, the criterion's editor opens the tree artifact after one
-// artifact read of it, each Enter opens at most one socket, and what is typed in all three is in
-// the tree read after a reload. A comment and an ask take no caret, and a check of the child issue
-// says it is edited on its own issue; and an open editor survives a supertag migration of the
-// block schema, stays writable, stores further words with no reload notice, and restores the store
-// schema in finally. At 1440 px.
+// artifact read of it, each Enter opens at most one socket, no edit sends a request Dispatch
+// refuses, and what is typed in all three is in the tree read after a reload. A comment and an ask
+// take no caret, and a check of the child issue says it is edited on its own issue; and an open
+// editor survives a supertag migration of the block schema, stays writable, stores further words
+// with no reload notice, and restores the store schema in finally. At 1440 px.
 // SLOW(>=2s): the whole issue seeded with a decision, two readings, an approval and a child written
 // over it and waited on in the tree read, a criterion written and waited on too, then three
 // editors opened and typed in, a reload, the tree read polled for the stored words, and a live
@@ -1055,6 +1055,18 @@ test("a node is edited where it lives and an open editor survives a schema chang
     const traffic = watchApiRequests(page);
     await openOutline(page, seeded.key);
     expect((await treeAnswerOf(seeded.key)).converted, NOT_CONVERTED).toBe(true);
+
+    // Editing the converted issue's rows sends no request Dispatch refuses. The criterion's editor
+    // is the tree artifact's, whose blocks no route answers (`400 NOT_DOCUMENT`), so it reads none
+    // (`ProofDocument`'s `isDocument`), neither as it opens nor at the events its words make.
+    const refused: string[] = [];
+    const onRefused = (response: Response) => {
+      const url = new URL(response.url());
+      if (url.pathname.startsWith("/api/") && response.status() >= 400) {
+        refused.push(`${response.status()} ${response.request().method()} ${url.pathname}`);
+      }
+    };
+    page.on("response", onRefused);
 
     // (1) Statement 1, then check c1: the caret at the start of each, in its document's socket.
     for (const [node, artifact, word, what] of [
@@ -1108,6 +1120,11 @@ test("a node is edited where it lives and an open editor survives a schema chang
         message: "Escape does not take the caret out of the criterion",
       })
       .toBe(false);
+    await expectLoadSettled(traffic);
+    page.off("response", onRefused);
+    expect(refused, "editing the converted issue's rows sent a request Dispatch refused").toEqual(
+      []
+    );
 
     await page.reload();
     await issueRead(page);
