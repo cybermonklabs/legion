@@ -1559,9 +1559,8 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   in the message of either.
  * Each block names the call, the ledger's tool and time when the ledger holds it, its refusal text,
  * and the read or the missing fix. `unknown` holds one line per `dispatch` command of an `eval`
- * cell that no line of the cell's output can be attributed to (below), unless a later call
- * succeeded with no skill file read between, which settles it either way; specRow makes the
- * refusals score `unknown` for any. */
+ * cell that no line of the cell's output can be attributed to (below); no later call settles it,
+ * and specRow makes the refusals score `unknown` for any. */
 function refusalBlocks(
   runDir: string,
   entries: SessionEntry[],
@@ -1755,14 +1754,14 @@ function refusalBlocks(
     ...evalRefusals,
   ].sort((a, b) => a.at - b.at || (a.op ?? 0) - (b.op ?? 0));
 
-  type Read = Extract<Operation, { kind: "read" }>;
-  // The first later call the ledger logs as a success, and a skill file read between the two.
-  const settle = (refusal: Refusal) => {
+  const blocks: string[] = [];
+  for (const refusal of refusals) {
     const after = (call: Call) =>
       refusal.call === undefined ? call.start > refusal.at : call.step.index > refusal.call.seen;
     const fix = lines.find(
       (entry) => entry.line.error === undefined && entry.call !== undefined && after(entry.call)
     );
+    type Read = Extract<Operation, { kind: "read" }>;
     const between = (op: Operation, place: number): op is Read => {
       if (op.kind !== "read" || fix?.call === undefined) return false;
       const call = callOf(op.step);
@@ -1775,12 +1774,7 @@ function refusalBlocks(
           : call.step.index >= refusal.call.step.index;
       return from && call.step.index <= fix.call.step.index;
     };
-    return { fix, read: ops.find(between) };
-  };
-
-  const blocks: string[] = [];
-  for (const refusal of refusals) {
-    const { fix, read } = settle(refusal);
+    const read = ops.find(between);
     if (fix !== undefined && read === undefined) continue;
     blocks.push(
       [
@@ -1792,14 +1786,8 @@ function refusalBlocks(
       ].join("\n")
     );
   }
-  // A command whose refusal is unknown fails nothing when a later call succeeded with no skill
-  // file read between: refused, it was fixed; not refused, there was nothing to fix.
-  const unknown = uncertain.flatMap((refusal) => {
-    const { fix, read } = settle(refusal);
-    return fix !== undefined && read === undefined
-      ? []
-      : [`refusal unknown: ${refusal.where}: ${refusal.text}`];
-  });
+  // A later call that succeeded settles no unknown command: whether it was refused stays unknown.
+  const unknown = uncertain.map((refusal) => `refusal unknown: ${refusal.where}: ${refusal.text}`);
   return { blocks, unknown };
 }
 /** Whether a skill file read is skill `name` itself. */
@@ -2869,7 +2857,7 @@ const indented = (text: string, depth = 6) =>
  *     call the agent made before the refusal came back is no fix: it cannot show that the agent
  *     fixed the call from the refusal alone. Each failing refusal is printed with its text. Each
  *     `dispatch` command of an `eval` cell is judged from the lines of the cell's output
- *     attributable to it (refusalBlocks); one with none, that no later call settles, makes the
+ *     attributable to it (refusalBlocks); one with none, whatever a later call did, makes the
  *     score `unknown` when nothing is refused, is printed as `refusal unknown:`, and leaves the
  *     run neither passed nor failed (Row.unknown).
  *   - plan: the person approved the spec, the issue holds plan.md (capture-spec runs after the

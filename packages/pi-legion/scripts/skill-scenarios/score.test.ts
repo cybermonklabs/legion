@@ -4057,6 +4057,7 @@ test("refusals: an unknown command is named with why no line of the cell is its 
 });
 
 const UNKNOWN_HEAD_RUNS = [
+  "spec-writing-head-101",
   "spec-writing-head-157",
   "spec-writing-head-162",
   "spec-writing-head-163",
@@ -4304,9 +4305,14 @@ test("checked: a draft rewritten after its review, with unheaded text pasted aft
 
 test("checked: a version Dispatch recorded for the session that no shown write made is a write, and flagged", () => {
   const unseen = rowOf("spec-writing-head-100");
-  // Its helper's eval cell printed nothing, so no line is its doc-edit's, but a later call
-  // succeeded with no skill file read between, which settles it: refused, it was fixed.
-  expect(scoresOf("spec-writing-head-100")).toEqual({ ...allPass, checked: "false" });
+  // Its helper's eval cell printed nothing, so no line is its doc-edit's: unknown, though a later
+  // call succeeded. The run fails on `checked` either way, so it is no unknown run.
+  expect(scoresOf("spec-writing-head-100")).toEqual({
+    ...allPass,
+    checked: "false",
+    refusals: "unknown",
+  });
+  expect(unseen.split("\n")[0]).toStartWith("spec-writing-head-100\tpass=false\t");
   expect(unseen.split("\n")[0]).toContain(" writes=3 shared=0 copies=0 writes_seen=2 versions=3");
   expect(unseen).toContain(
     "versions: Dispatch recorded 3 versions of the spec by the run's session, and the transcript shows 2 spec writes"
@@ -4315,11 +4321,12 @@ test("checked: a version Dispatch recorded for the session that no shown write m
     `    version 3 (${second(12.5)}): no write the transcript shows made it`
   );
   expect(unseen).toContain("unchecked writes: 1 of 3");
-  // The check before it counts for it; the row is still flagged. Its helper's cell is settled by
-  // the later call, as in 100.
-  expect(scoresOf("spec-writing-head-101")).toEqual(allPass);
+  // The check before it counts for it; the row is still flagged. Its helper's cell is unknown, as
+  // in 100, and a later call that succeeded does not settle it, so with every other score true the
+  // run's pass is unknown.
+  expect(scoresOf("spec-writing-head-101")).toEqual({ ...allPass, refusals: "unknown" });
   expect(rowOf("spec-writing-head-101").split("\n")[0]).toStartWith(
-    "spec-writing-head-101\tpass=true\t"
+    "spec-writing-head-101\tpass=unknown\t"
   );
   expect(rowOf("spec-writing-head-101").split("\n")[0]).toContain(" writes_seen=2 versions=3");
   // A run whose shown writes match its recorded versions carries no flag.
