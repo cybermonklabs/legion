@@ -2,7 +2,7 @@
 
 `refusals.ts` reads a `--fixtures` file: a JSON list of documents, each one
 `{id, kind, title, question, markdown}`. It puts every document to the definition in
-`skills/approval-review/references/never-decide.md` and counts, by kind, how often the definition
+`skills/owner-proxy/references/never-decide.md` and counts, by kind, how often the definition
 holds the document back from a verdict. Three sets live here.
 
 | File                              | Documents | What it is                                        |

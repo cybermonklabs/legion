@@ -43,7 +43,7 @@ import {
 } from "./stats";
 
 /**
- * Scores a fresh agent given this checkout's `skills/approval-review` against the same agent
+ * Scores a fresh agent given this checkout's `skills/owner-proxy` against the same agent
  * given no skill at all, over the same cases of the report slice, in one run.
  *
  * This is check C6 of the plan (dispatch://INFRA-2897): the skills carry the answer, and another
@@ -54,7 +54,7 @@ import {
  *
  * **The two arms differ in the skill and in nothing else.** Each arm is the same binary, the same
  * model, the same flags and the same one message. What differs is the profile the agent starts
- * under: one carries `skills/approval-review` as its only skill, so `skill://approval-review`
+ * under: one carries `skills/owner-proxy` as its only skill, so `skill://owner-proxy`
  * resolves for it, and one carries no skill, so that read fails. Both profiles are built under
  * `--out` from this checkout, and both carry the models file of the profile this command runs
  * under where that profile has one: `modelsFileOf` finds it and `profilesOf` copies it in. The
@@ -1067,7 +1067,7 @@ export function roundNumbersOf(arms: readonly RoundArm[], caseIds: readonly stri
 }
 
 /**
- * The two profiles, built under `--out`: one carrying this checkout's `skills/approval-review`
+ * The two profiles, built under `--out`: one carrying this checkout's `skills/owner-proxy`
  * and no other skill, one carrying no skill at all. Both carry the models file of the profile
  * this command runs under, which is the provider and the credential, never a skill.
  */
@@ -1075,8 +1075,8 @@ async function profilesOf(out: string, omp: string): Promise<Record<ArmName, str
   const skills = join(out, "skills");
   await mkdir(skills, { recursive: true });
   await cp(
-    join(import.meta.dir, "..", "..", "skills", "approval-review"),
-    join(skills, "approval-review"),
+    join(import.meta.dir, "..", "..", "skills", "owner-proxy"),
+    join(skills, "owner-proxy"),
     {
       recursive: true,
     }

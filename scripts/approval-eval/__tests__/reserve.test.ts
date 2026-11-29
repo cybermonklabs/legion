@@ -417,11 +417,11 @@ async function bundleRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "bundle-"));
   made.push(root);
   await mkdir(join(root, "scripts/approval-eval/__tests__"), { recursive: true });
-  await mkdir(join(root, "skills/approval-review/references"), { recursive: true });
+  await mkdir(join(root, "skills/owner-proxy/references"), { recursive: true });
   await writeFile(join(root, "scripts/approval-eval/run-round.ts"), "the arms\n", "utf8");
   await writeFile(join(root, "scripts/approval-eval/claim.ts"), "no read\n", "utf8");
   await writeFile(join(root, "scripts/approval-eval/__tests__/a.test.ts"), "a test\n", "utf8");
-  await writeFile(join(root, "skills/approval-review/references/rule.md"), "a rule\n", "utf8");
+  await writeFile(join(root, "skills/owner-proxy/references/rule.md"), "a rule\n", "utf8");
   return root;
 }
 
@@ -454,7 +454,7 @@ describe("runDigestOf", () => {
     expect(await runDigestOf({ argv: command, env }, root)).toBe(first);
     const draw = ["/usr/local/bin/bun", "/repository/scripts/approval-eval/draw.ts"];
     expect(await runDigestOf({ argv: draw, env }, root)).not.toBe(first);
-    await writeFile(join(root, "skills/approval-review/references/rule.md"), "a rule.\n", "utf8");
+    await writeFile(join(root, "skills/owner-proxy/references/rule.md"), "a rule.\n", "utf8");
     const skillMoved = await runDigestOf({ argv: command, env }, root);
     expect(skillMoved).not.toBe(first);
     await writeFile(join(root, "scripts/approval-eval/run-round.ts"), "other arms\n", "utf8");
@@ -472,7 +472,7 @@ describe("runDigestOf", () => {
   test("refuses a link in the bundle, since a change behind it would not move the digest", async () => {
     const root = await bundleRoot();
     await symlink(
-      join(root, "skills/approval-review/references/rule.md"),
+      join(root, "skills/owner-proxy/references/rule.md"),
       join(root, "scripts/approval-eval/linked.md")
     );
     await expect(runDigestOf({ argv: command, env }, root)).rejects.toThrow(DigestError);
@@ -523,7 +523,7 @@ describe("runDigestOf", () => {
     const root = await bundleRoot();
     const run = (arm: string) => runDigestOf({ argv: [...command, "--only", arm], env }, root);
     expect(await run(join(root, "scripts/approval-eval"))).not.toBe(
-      await run(join(root, "skills/approval-review"))
+      await run(join(root, "skills/owner-proxy"))
     );
   });
 

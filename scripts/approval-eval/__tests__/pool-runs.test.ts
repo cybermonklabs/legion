@@ -97,12 +97,8 @@ async function runDirectory(
     );
   }
   if (options.skill !== undefined) {
-    await mkdir(join(directory, "skills", "approval-review"), { recursive: true });
-    await writeFile(
-      join(directory, "skills", "approval-review", "SKILL.md"),
-      options.skill,
-      "utf8"
-    );
+    await mkdir(join(directory, "skills", "owner-proxy"), { recursive: true });
+    await writeFile(join(directory, "skills", "owner-proxy", "SKILL.md"), options.skill, "utf8");
   }
   return directory;
 }

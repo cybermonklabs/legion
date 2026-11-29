@@ -85,9 +85,9 @@ export interface Corpus {
   directory: string;
   snapshot: CorpusSnapshot;
   /**
-   * The sha256 of the bytes of `snapshot.json` and of `corpus.jsonl` this read parsed. A later
-   * stage of the claim run records them (`draw.ts`, `s10-inputs.ts`), so a stage reads only the
-   * build the stage before it read, and no other build can be put in its place between them.
+   * The sha256 of the bytes of `snapshot.json` and of `corpus.jsonl` this read parsed. The claim
+   * run's draw records them (`draw.ts`), so its record names the build it read, and no other
+   * build can be put in its place.
    */
   snapshotSha256: string;
   corpusSha256: string;
@@ -131,31 +131,6 @@ export function parsed(text: string, where: string): unknown {
   } catch {
     throw new CorpusError(`${where} is not JSON`);
   }
-}
-
-/** A count a file names: a whole number, not below zero. */
-export function countAt(value: unknown, where: string, field: string): number {
-  const count = numberOf(value);
-  if (count === null || !Number.isSafeInteger(count) || count < 0) {
-    throw new CorpusError(`${where} holds a ${field} that is no count`);
-  }
-  return count;
-}
-
-/** A text a file names, refused where it is none. */
-export function textAt(value: unknown, where: string, field: string): string {
-  const text = stringOf(value);
-  if (text === null) throw new CorpusError(`${where} holds a ${field} that is no text`);
-  return text;
-}
-
-/** A sha256 a file names, as 64 hexadecimal digits. */
-export function sha256At(value: unknown, where: string, field: string): string {
-  const sha256 = stringOf(value);
-  if (sha256 === null || !/^[0-9a-f]{64}$/.test(sha256)) {
-    throw new CorpusError(`${where} holds a ${field} that is no sha256`);
-  }
-  return sha256;
 }
 
 /** The options an ask offered, as an event's payload and the ask's own route both hold them. */

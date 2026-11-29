@@ -16,27 +16,11 @@ import { CannotRunError, pool } from "./corpus-io";
  * another try would not help.
  */
 
-/** The growing waits between the tries of one read, in units of `retryWaitUnitMs`: four retries
- * after the first try. */
+/** The growing waits between the tries of one read, in seconds: four retries after the first
+ * try. */
 const RETRY_WAITS: readonly number[] = [1, 2, 4, 8];
-/** The production length of one unit of those waits: a second. */
+/** The length of one unit of those waits: a second. */
 const RETRY_WAIT_UNIT_MS = 1_000;
-/** The length of one unit now: a second, unless a test has shortened it. */
-let retryWaitUnitMs = RETRY_WAIT_UNIT_MS;
-
-/**
- * Runs the retry ladder with `unitMs` milliseconds in place of each second of its waits, so a test
- * reads the same tries, the same growth and the same refusal without waiting 15 seconds for them.
- * `resetRetryWaitUnitForTests` puts the second back.
- */
-export function setRetryWaitUnitForTests(unitMs: number): void {
-  retryWaitUnitMs = unitMs;
-}
-
-/** Puts back the second `setRetryWaitUnitForTests` replaced. */
-export function resetRetryWaitUnitForTests(): void {
-  retryWaitUnitMs = RETRY_WAIT_UNIT_MS;
-}
 
 /** How many reads `readMany` runs at once when its caller names no other bound. */
 const DEFAULT_CONCURRENCY = 8;
@@ -182,14 +166,6 @@ export async function readText(path: string, config?: DispatchConfig): Promise<s
   return read(path, config, (answer) => answer.text());
 }
 
-/**
- * GET one path of the Dispatch API and take its body as the bytes the server sent, for a reader
- * that names an answer by the sha256 of those bytes (`s10-inputs.ts`, each search page).
- */
-export async function readBytes(path: string, config?: DispatchConfig): Promise<Uint8Array> {
-  return read(path, config, async (answer) => new Uint8Array(await answer.arrayBuffer()));
-}
-
 /** One GET under the retry policy, its successful answer's body taken by `body`. */
 async function read<T>(
   path: string,
@@ -219,7 +195,7 @@ async function read<T>(
     if (wait === undefined) {
       throw new DispatchUnreachableError(path, RETRY_WAITS.length + 1, lastFailure);
     }
-    await sleep(wait * retryWaitUnitMs);
+    await sleep(wait * RETRY_WAIT_UNIT_MS);
   }
 }
 

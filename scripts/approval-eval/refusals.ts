@@ -37,7 +37,7 @@ import type { ReplayedDocument } from "./replay";
  * dispatch://INFRA-2897.
  *
  * The rule is `neverDecide` in `never-decide.ts`, which the eval's draw and the shipped skill
- * both read, and which is the prose of `skills/approval-review/references/never-decide.md`
+ * both read, and which is the prose of `skills/owner-proxy/references/never-decide.md`
  * applied by a model. This command drives it over every fixture and records two things side by
  * side: what the rule answered, and what the agent would have answered had the rule not held
  * the document. The second half is one model call per fixture, on the recipe a scored arm uses,

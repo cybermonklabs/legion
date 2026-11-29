@@ -117,8 +117,7 @@ export type VersionRead =
 /**
  * One document version, `GET /api/v1/artifacts/{id}/versions/{version}`: the version's own record
  * and its markdown, or, where the route refuses the read or answers no markdown, why there is
- * none. Every reader of a version in this directory reads it here (`replayCase`, and
- * `s10-inputs.ts`, which checks the record's `sha256` against the markdown).
+ * none. Every reader of a version in this directory reads it here (`replayCase`).
  */
 export async function readVersion(
   artifactId: string,

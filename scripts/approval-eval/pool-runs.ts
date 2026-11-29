@@ -148,11 +148,11 @@ const NAMED_CASES = 10;
 const DIGEST_SHOWN = 16;
 
 /** Where a run's own copy of the skill sits, which `fresh-agent.ts` writes under `--out`. */
-const SKILL_IN_RUN = join("skills", "approval-review", "SKILL.md");
+const SKILL_IN_RUN = join("skills", "owner-proxy", "SKILL.md");
 
 /** Where this checkout's own copy of the command and of the skill sits. */
 const COMMAND_PATH = join(import.meta.dir, "fresh-agent.ts");
-const SKILL_PATH = join(import.meta.dir, "..", "..", "skills", "approval-review", "SKILL.md");
+const SKILL_PATH = join(import.meta.dir, "..", "..", "skills", "owner-proxy", "SKILL.md");
 
 /** How far the bisection that answers a t quantile may look, which no t of this size reaches. */
 const T_CEILING = 1_000;
@@ -990,7 +990,7 @@ function buildsLines(record: PooledRecord): string[] {
       ? `## The build this run ${told ? "falls into" : "does not record"}`
       : `## The builds these runs ${told ? "fall into" : "do not record"}`,
     "",
-    "A run directory holds the copy of skills/approval-review/SKILL.md that run's skill arm " +
+    "A run directory holds the copy of skills/owner-proxy/SKILL.md that run's skill arm " +
       "read, so the sha256 of that copy is the build of that run, read off the run itself and " +
       "written by hand nowhere. A pooled number over runs of two builds is a number of " +
       "neither, so each build is read on its own here, beside the reading over every run above.",
@@ -1055,12 +1055,12 @@ function checkoutLines(record: PooledRecord): string[] {
   const lines = ["## This checkout beside those builds", ""];
   if (checkout.skill === null) {
     lines.push(
-      "This checkout holds no skills/approval-review/SKILL.md to read, so its own bytes are " +
+      "This checkout holds no skills/owner-proxy/SKILL.md to read, so its own bytes are " +
         "none of the builds above."
     );
   } else {
     lines.push(
-      `skills/approval-review/SKILL.md  sha256 ${checkout.skill}`,
+      `skills/owner-proxy/SKILL.md  sha256 ${checkout.skill}`,
       "",
       checkoutBuild === null
         ? quotingSays(whole.runs.length)

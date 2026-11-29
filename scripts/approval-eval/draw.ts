@@ -115,15 +115,15 @@ import {
  * the run (the claim's point 9): it reads no backlog roots and puts no case to the rule, so no
  * case is held and none is left out as `rule-unreadable`; no case of an eligible tree is left out
  * as a question no arm can be scored on either, so every eligible tree goes to report whole with
- * every case it holds, and S10's fact check and judges decide never-decide, as they do live.
- * `draw.json` records that the rule was not applied (`neverDecideApplied`), and the claim run and
- * the sha256 of each of the three files of the build it read, `snapshot.json`, `corpus.jsonl` and
- * `trees.json` (`claimRun`), so the next stage of the run (`s10-inputs.ts`) takes only this draw
- * of that build's bytes. Such a draw refuses an `--out` holding another draw's record, one of
- * another claim run or another build, or files and no record (`claimOutRefusal`); into its own
- * claim run's directory over the same build it writes the same files again, the draw being
- * determined by the corpus and the seed. A draw that reads no reserve groups by issue as before,
- * and `draw.json` records that its report slice is no final test.
+ * every case it holds, and the claim's bundle, with its fact check and judges, decides
+ * never-decide, as it does live. `draw.json` records that the rule was not applied
+ * (`neverDecideApplied`), and the claim run and the sha256 of each of the three files of the build
+ * it read, `snapshot.json`, `corpus.jsonl` and `trees.json` (`claimRun`), so the record names the
+ * bytes of the build it was drawn from. Such a draw refuses an `--out` holding another draw's
+ * record, one of another claim run or another build, or files and no record (`claimOutRefusal`);
+ * into its own claim run's directory over the same build it writes the same files again, the draw
+ * being determined by the corpus and the seed. A draw that reads no reserve groups by issue as
+ * before, and `draw.json` records that its report slice is no final test.
  *
  * What is pinned and what is live. The cases are the corpus's, and each document is read at the
  * version the corpus pins, so those are the same bytes on every run. The one live reading is
@@ -444,7 +444,7 @@ const DEVELOPMENT_ORDER: readonly SliceName[] = SLICES.filter((slice) => slice !
  * case of an eligible tree is left out as a question no arm can be scored on, so every case of
  * an eligible tree is drawn. An `eligible` group goes to report whole, whatever report's targets:
  * the final test is every eligible tree, which item 8 lets only never-decide and the run's own
- * (c) and (d) narrow, never-decide being S10's own to decide in the claim, and the reserve is
+ * (c) and (d) narrow, never-decide being the claim's bundle's own to decide, and the reserve is
  * read once, so a tree sent elsewhere for want of room would be lost to it. Every other group
  * skips report, and its questions no arm can be scored on are left out as outside a read. The
  * reserved cases that went to another slice are named in `finalTest.heldOutsideReport`, each
@@ -1079,8 +1079,8 @@ async function claimModeOf(
   );
   const left = new Set(beforeCut.map((row) => row.caseId));
   console.log(
-    "the rule          not applied: under a registered read, S10's fact check and judges " +
-      "decide never-decide"
+    "the rule          not applied: under a registered read, the claim's bundle, with its " +
+      "fact check and judges, decides never-decide"
   );
   return {
     kind: "claim",
@@ -1250,8 +1250,9 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
   // Only a registered read opens the reserve (`readCorpus`), so a corpus read under one is the
   // claim's: it groups by tree joined over near-duplicate evidence, its report slice is the final
   // test item 6 allows, and it applies no never-decide rule (the claim's point 9), which reads
-  // Dispatch as it stands at the run: S10's fact check and judges decide never-decide over the
-  // final test, as they decide it live, so it reads no backlog roots and asks no model.
+  // Dispatch as it stands at the run: the claim's bundle, with its fact check and judges, decides
+  // never-decide over the final test, as it decides it live, so it reads no backlog roots and asks
+  // no model.
   const readUnder = corpus.reserve.readUnder;
   const mode =
     readUnder === null
