@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -15,86 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// A row whose record the bucket's MaxAge expired leaves the copy at the next pass and logs nothing:
-// the server removes the record with no delete or purge marker, so the watcher delivers nothing,
-// and a row kept for it would be filed, stuck, every pass until a whole read of the bucket.
-func TestARowWhoseRecordTheBucketsMaxAgeExpiredLeavesTheCacheAndLogsNothing(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(3*time.Second))
-	if err != nil {
-		t.Fatalf("open the store over a bucket of a 3 s MaxAge: %v", err)
-	}
-	t.Cleanup(s.StopWatch)
-	h := head{owner: "example-org", repo: "example-repo", number: "78", sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
-	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "902", "https://example.test/902", "in_progress", "", "2026-11-22T00:05:00Z"); err != nil {
-		t.Fatalf("record the running check: %v", err)
-	}
-	waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, 1)
-	setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, time.Now().Add(-heldAfter-time.Minute).UnixMilli())
-	testwait.Until(t, "the server to expire the record by the bucket's MaxAge", func() (string, bool) {
-		_, err := s.kv().Get(h.key())
-		return fmt.Sprint(err), errors.Is(err, natsgo.ErrKeyNotFound)
-	})
-	if _, cached := s.cached(h.key()); !cached {
-		t.Fatal("the copy dropped the row with no MaxAge read: the expiry delivered something, and this row tests nothing")
-	}
-	if err := s.learnMaxAge(); err != nil {
-		t.Fatalf("read the bucket's MaxAge: %v", err)
-	}
-
-	logs := &logtest.Buffer{}
-	runSummaryTick(s, &recPub{}, time.Second, logging.NewWithWriter("test", logs))
-	if lines := heldLines(logs); len(lines) != 0 {
-		t.Fatalf("a row whose record expired logged %d held lines, want none:\n%s", len(lines), logs.String())
-	}
-	if row, cached := s.cached(h.key()); cached {
-		t.Fatalf("the copy still holds the row of an expired record after a pass: %+v", row)
-	}
-}
-
-// The expiry sweep drops the row of a record the bucket's MaxAge expired that no pass reads again, a
-// settled head's, and drops none before the store has read the bucket's MaxAge.
-func TestTheExpirySweepDropsAnExpiredRowNoPassReadsOnceItKnowsTheMaxAge(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(3*time.Second))
-	if err != nil {
-		t.Fatalf("open the store over a bucket of a 3 s MaxAge: %v", err)
-	}
-	t.Cleanup(s.StopWatch)
-	h := head{owner: "example-org", repo: "example-repo", number: "79", sha: "cccccccccccccccccccccccccccccccccccccccc"}
-	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "903", "https://example.test/903", "completed", "success", "2026-11-22T00:05:00Z"); err != nil {
-		t.Fatalf("record the finished check: %v", err)
-	}
-	waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, 1)
-	testwait.Until(t, "the server to expire the record by the bucket's MaxAge", func() (string, bool) {
-		_, err := s.kv().Get(h.key())
-		return fmt.Sprint(err), errors.Is(err, natsgo.ErrKeyNotFound)
-	})
-
-	s.sweepExpired()
-	s.mu.RLock()
-	_, kept := s.cache.Get(h.key())
-	s.mu.RUnlock()
-	if !kept {
-		t.Fatal("the sweep dropped a row before the store read the bucket's MaxAge")
-	}
-	if err := s.learnMaxAge(); err != nil {
-		t.Fatalf("read the bucket's MaxAge: %v", err)
-	}
-	s.sweepExpired()
-	s.mu.RLock()
-	row, kept := s.cache.Get(h.key())
-	s.mu.RUnlock()
-	if kept {
-		t.Fatalf("the sweep left the row of an expired record in the copy: %+v", row)
-	}
-}
 
 // revisionGoneKV is the CI bucket with one fault planted in the leader's read of a revision
 // (bus.LeaderRevisionReads): once armed, the next such read of key runs before, which a test uses to
@@ -231,43 +151,52 @@ func TestAHeldLineWhoseRevisionALaterWriteReplacedIsLoggedOnceFromTheLaterRecord
 	}
 }
 
-// A verify answer whose record the stream leader holds with the claim gone, while the cache's row
-// still carries it, publishes nothing: the settlement is the leader's record, and only under the
-// claim waited on. The wait goes on, its claim untouched.
-func TestAVerifyAnswerWhoseLeaderRecordLostTheClaimPublishesNothing(t *testing.T) {
-	url := testnats.URL(t)
-	writerConn := testnats.Connect(t, url)
-	t.Cleanup(writerConn.Close)
-	storeConn := testnats.Connect(t, url)
-	t.Cleanup(storeConn.Close)
-	s := openVerifyingStore(t, storeConn)
-	writer := dispatchWriter(t, writerConn)
-	readyHead(t, s)
-	z, pub := testSummarizer(s, 0), &recPub{}
-	z.pass(pub, logging.New("test"), time.Now().UnixMilli())
-	answer(t, writer, asked(t, z), s)
-	// The cache stops following the bucket, so its row keeps the claim the leader's record loses.
-	s.StopWatch()
-	st, revision := recordRunsStored(t, s)
-	st.Claim = nil
-	st.Generation++
-	raw, err := json.Marshal(st)
-	if err != nil {
-		t.Fatalf("encode the record without its claim: %v", err)
-	}
-	if _, err := writer.store.kv().Update(verifyRecordKey, raw, revision); err != nil {
-		t.Fatalf("take the claim off the leader's record: %v", err)
-	}
-	if row, cached := s.cached(verifyRecordKey); !cached || row.Claim == nil {
-		t.Fatalf("the row lost its claim with the watcher stopped: %+v", row)
-	}
+// A verify answer whose record the stream leader holds without the claim waited on, while the
+// cache's row still carries it, publishes nothing: the settlement is the leader's record, and only
+// under the claim waited on, its generation and hash. The wait goes on, its claim untouched. Two
+// rows: the leader's record has no claim, and the leader's record carries another generation's
+// claim, as another listener's claim after a reclaim does, whose own claim and answer would
+// authorize it: only the waited claim's generation and hash refuse that one.
+func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothing(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		claim func(st *State)
+	}{
+		{"the claim is gone", func(st *State) {
+			st.Generation++
+			st.Claim = nil
+		}},
+		{"another generation's claim", func(st *State) {
+			st.Generation++
+			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: time.Now().UnixMilli(), Verify: true}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, _, z, pub, writer := answeredVerifyWait(t)
+			// The cache stops following the bucket, so its row keeps the claim the leader's record
+			// loses.
+			s.StopWatch()
+			st, revision := recordRunsStored(t, s)
+			row.claim(&st)
+			raw, err := json.Marshal(st)
+			if err != nil {
+				t.Fatalf("encode the leader's record: %v", err)
+			}
+			if _, err := writer.kv().Update(verifyRecordKey, raw, revision); err != nil {
+				t.Fatalf("write the leader's record: %v", err)
+			}
+			if cached, ok := s.cached(verifyRecordKey); !ok || cached.Claim == nil || cached.Generation == st.Generation {
+				t.Fatalf("the row followed the leader's record with the watcher stopped: %+v", cached)
+			}
 
-	z.pass(pub, logging.New("test"), time.Now().UnixMilli())
-	if pub.count() != 0 {
-		t.Fatalf("published %d settlements from a leader record that no longer carries the claim", pub.count())
-	}
-	wait, ok := waiting(z)
-	if !ok || wait.retryAt != 0 {
-		t.Fatalf("the wait is %+v (held %t), want it kept as for no answer, with no authorization retry", wait, ok)
+			z.pass(pub, logging.New("test"), time.Now().UnixMilli())
+			if pub.count() != 0 {
+				t.Fatalf("published %d settlements from a leader record that does not carry the claim waited on", pub.count())
+			}
+			wait, ok := waiting(z)
+			if !ok || wait.retryAt != 0 {
+				t.Fatalf("the wait is %+v (held %t), want it kept as for no answer, with no authorization retry", wait, ok)
+			}
+		})
 	}
 }

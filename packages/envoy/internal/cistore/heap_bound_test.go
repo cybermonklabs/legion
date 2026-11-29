@@ -1,6 +1,6 @@
 //go:build memory
 
-package cistore_test
+package cistore
 
 import (
 	"bufio"
@@ -25,7 +25,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -85,7 +84,7 @@ const heapServerLine = "cistore-heap-server "
 // The listener's CI store holds its live heap and its resident memory under their lines at a
 // bucket of today's 53,232 records of today's shape and at twice that, and neither grows with the
 // records by more than its growth line. At each count the store is opened as the listener opens
-// it (cistore.Open with its replicas and its seven-day TTL), its cache read whole, and the summary
+// it (Open with its replicas and its seven-day TTL), its cache read whole, and the summary
 // loop run over it until a pass has looked at every record; then two collections and
 // debug.FreeOSMemory, and only then the reads: runtime.MemStats.HeapAlloc and VmRSS of
 // /proc/self/status. The bucket is on a NATS server in another process, which also fills it, so
@@ -147,8 +146,8 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	defer conn.Close()
 	logs := &logtest.Buffer{}
 	opened := time.Now()
-	store, err := cistore.Open(context.Background(), conn, logging.NewWithWriter("cistore-heap", logs),
-		cistore.WithReplicas(1), cistore.WithTTL(7*24*time.Hour))
+	store, err := Open(context.Background(), conn, logging.NewWithWriter("cistore-heap", logs),
+		WithReplicas(1), WithTTL(7*24*time.Hour))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
@@ -172,7 +171,7 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	registry := metrics.New()
 	held := registry.NewGauge(heapLegacyHeldGauge, "the records of a head-gated listener the summary loop's last pass held back")
 	publisher := &countingPublisher{}
-	cistore.StartSummaryLoop(loop, store, publisher, 5*time.Second, time.Second, held, logging.NewWithWriter("cistore-heap", logs))
+	StartSummaryLoop(loop, store, publisher, 5*time.Second, time.Second, held, logging.NewWithWriter("cistore-heap", logs))
 	fills := records / heapRecords
 	testwait.Until(t, "a summary pass that held back the head-gated record of each fill", func() (int64, bool) {
 		value := gaugeValue(t, registry)
@@ -430,7 +429,7 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	if err != nil {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
-	// The bucket as the listener's store makes it (cistore.Open, WithReplicas(1), WithTTL of seven
+	// The bucket as the listener's store makes it (Open, WithReplicas(1), WithTTL of seven
 	// days), so the store's open finds it as it is.
 	create, cancel := context.WithTimeout(context.Background(), time.Minute)
 	_, err = bus.EnsureKeyValue(create, conn, js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
@@ -484,15 +483,15 @@ type heapShape struct {
 	fewestChecks, fewestSuites               int
 }
 
-func (s *heapShape) add(checks map[string]heapCheck, suites int) {
-	if s.records == 0 || len(checks) < s.fewestChecks {
-		s.fewestChecks = len(checks)
+func (s *heapShape) add(st State) {
+	if s.records == 0 || len(st.Checks) < s.fewestChecks {
+		s.fewestChecks = len(st.Checks)
 	}
-	if s.records == 0 || suites < s.fewestSuites {
-		s.fewestSuites = suites
+	if s.records == 0 || len(st.Suites) < s.fewestSuites {
+		s.fewestSuites = len(st.Suites)
 	}
 	s.records++
-	for _, check := range checks {
+	for _, check := range st.Checks {
 		s.checkRuns++
 		s.nameBytes += int64(len(check.Name))
 		s.linkBytes += int64(len(check.URL))
@@ -506,58 +505,24 @@ func (s *heapShape) suites() int        { return s.fewestSuites }
 func (s *heapShape) nameChars() float64 { return float64(s.nameBytes) / float64(max(s.checkRuns, 1)) }
 func (s *heapShape) linkChars() float64 { return float64(s.linkBytes) / float64(max(s.checkRuns, 1)) }
 
-// heapCheck, heapSuite and heapState are a CI record as the listener writes it (cistore.State).
-type heapCheck struct {
-	Name       string `json:"name"`
-	CheckRunID uint64 `json:"check_run_id"`
-	URL        string `json:"url"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	ObservedAt string `json:"observed_at"`
-}
-
-type heapSuite struct {
-	ID         string `json:"id"`
-	AppID      string `json:"app_id"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	ObservedAt string `json:"observed_at"`
-}
-
-type heapState struct {
-	Owner          string               `json:"owner"`
-	Repo           string               `json:"repo"`
-	Number         string               `json:"number"`
-	SHA            string               `json:"sha"`
-	Checks         map[string]heapCheck `json:"checks"`
-	Suites         map[string]heapSuite `json:"suites"`
-	LastEventAt    int64                `json:"last_event_at"`
-	Generation     uint64               `json:"generation"`
-	EmittedCount   uint64               `json:"emitted_count"`
-	SettledEmitted bool                 `json:"settled_emitted"`
-	Schema         int                  `json:"schema,omitempty"`
-}
-
-// heapRecord is the i-th record of the bucket, under the key the listener's store files it by. A
-// settled head of today's shape, or, where legacy is set, the same head as a head-gated listener
-// left it: no schema, unsettled and an hour quiet, which the summary loop holds back.
+// heapRecord is the i-th record of the bucket, a State as this listener writes it (encodeRecord),
+// under the key the store files it by: a settled head of today's shape, or, where legacy is set,
+// the same head as a head-gated listener left it: no schema, unsettled and an hour quiet, which the
+// summary loop holds back. The fill counts its shape from the State it encodes, so the bytes stored
+// are the type the store decodes, whatever its JSON tags say.
 func heapRecord(i int, legacy bool, shape *heapShape) (string, []byte) {
 	sum := sha1.Sum([]byte(strconv.Itoa(i)))
-	st := heapState{
+	st := State{
 		Owner:          heapOwner,
 		Repo:           heapRepos[i%len(heapRepos)],
 		Number:         strconv.Itoa(1000 + i%6000),
 		SHA:            hex.EncodeToString(sum[:]),
-		Checks:         make(map[string]heapCheck, heapChecks),
-		Suites:         make(map[string]heapSuite, heapSuites),
+		Checks:         make(map[string]Check, heapChecks),
+		Suites:         make(map[string]Suite, heapSuites),
 		LastEventAt:    time.Now().Add(-time.Hour).UnixMilli(),
 		Generation:     1,
 		EmittedCount:   1,
 		SettledEmitted: true,
-		Schema:         1,
-	}
-	if legacy {
-		st.EmittedCount, st.SettledEmitted, st.Schema = 0, false, 0
 	}
 	run := 45_500_000_000 + uint64(i)
 	for c := range heapChecks {
@@ -568,9 +533,9 @@ func heapRecord(i int, legacy bool, shape *heapShape) (string, []byte) {
 		}
 		name := fmt.Sprintf("%s-%03d (%s)", stage, c, platform)
 		job := 13_890_000_000 + uint64(i*heapChecks+c)
-		st.Checks[name] = heapCheck{
+		st.Checks[name] = Check{
 			Name:       name,
-			CheckRunID: job,
+			CheckRunID: checkRunID(job),
 			URL:        fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d", st.Owner, st.Repo, run, job),
 			Status:     "completed",
 			Conclusion: [...]string{"success", "success", "success", "skipped", "failure"}[c%5],
@@ -579,12 +544,19 @@ func heapRecord(i int, legacy bool, shape *heapShape) (string, []byte) {
 	}
 	for s := range heapSuites {
 		id := strconv.FormatUint(12_319_000_000+uint64(i*heapSuites+s), 10)
-		st.Suites[id] = heapSuite{ID: id, AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-24T12:34:56Z"}
+		st.Suites[id] = Suite{ID: id, AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-24T12:34:56Z"}
 	}
-	shape.add(st.Checks, len(st.Suites))
-	value, err := json.Marshal(st)
+	shape.add(st)
+	var value []byte
+	var err error
+	if legacy {
+		st.EmittedCount, st.SettledEmitted = 0, false
+		value, err = json.Marshal(st)
+	} else {
+		value, err = encodeRecord(&st)
+	}
 	if err != nil {
 		panic("cistore heap test: encode a record: " + err.Error())
 	}
-	return cistore.Key(st.Owner, st.Repo, st.Number, st.SHA), value
+	return Key(st.Owner, st.Repo, st.Number, st.SHA), value
 }

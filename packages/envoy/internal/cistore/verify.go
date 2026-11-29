@@ -414,11 +414,11 @@ func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHe
 // claimMargin of it (claimLive), whether or not a replica has reclaimed it yet: an answer reaches
 // only a claim that is live, and the record's next claim asks again. A wait whose request is not
 // written yet writes it. A wait the cached row answers -- VerifiedRev at or past its request, the
-// record still ready on what the answer merged -- publishes the record read whole from the stream
-// leader, while that read still carries the claim (publish, which reads the record fresh once more:
-// ClaimStillHeld); one whose read of the record, authorization read or publication failed looks
-// again after authorizationRetry with its claim held, and one the fresh read refuses waits on as for
-// no answer. A wait unanswered for verifyTimeout refreshes its claim and writes its request again,
+// record still ready on what the answer merged -- publishes (publish): the settlement is the record
+// the stream leader holds, read once, while it carries the claim waited on, its generation and
+// hash (ClaimStillHeld). One whose read of the record or publication failed looks again after
+// authorizationRetry with its claim held, and one the fresh read refuses waits on as for no
+// answer. A wait unanswered for verifyTimeout refreshes its claim and writes its request again,
 // with a WARN, until it has written verifyMaxAsks of them; then the episode is given up (giveUp),
 // and the head is claimed again once the give-up's backoff runs out. A dropped wait deletes its own
 // request (dropWait).
@@ -445,14 +445,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 	if st.VerifiedRev >= wait.requested {
 		// The row keeps none of the runs a settlement names, so the settlement is the record's as
 		// the stream leader holds it, and only while that record carries the claim waited on.
-		outcome := publishUnread
-		if state, err := z.store.leaderState(key); err != nil {
-			logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
-		} else if !claimHeldFor(cachedOf(state, 0), wait) {
-			outcome = publishRefused
-		} else {
-			outcome = z.publish(pub, logger, key, state, wait.requested, now)
-		}
+		outcome := z.publish(pub, logger, key, st.SHA, wait.generation, wait.hash, wait.requested, now)
 		switch outcome {
 		case publishEnded:
 			z.dropWait(key, wait)

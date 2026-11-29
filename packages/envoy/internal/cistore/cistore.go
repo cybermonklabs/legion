@@ -365,11 +365,9 @@ func statusContexts(statuses map[string]Status) []string {
 
 type Store struct {
 	mu sync.RWMutex
-	// cache is the copy of the bucket: a row of each record (cachedRecord, decodeRecord), its
-	// revision fence, marks and read epoch (kvwatch.Copy), which every write site reaches
-	// through. A row is the same size whatever its record holds, so the copy grows with the
-	// bucket's heads and not with their runs. A record it removes is a change for the summary loop
-	// (removedLocked).
+	// cache is the copy of the bucket: a row of each record (cachedRecord), its revision fence,
+	// marks and read epoch (kvwatch.Copy), which every write site reaches through. A record it
+	// removes is a change for the summary loop (removedLocked).
 	cache kvwatch.Copy[cachedRecord]
 	// watcher feeds the cache and holds the handle the store writes through. Every watcher it
 	// installs reads the whole bucket again (ciCache): the cache keeps every record through the
@@ -832,7 +830,7 @@ func (s *Store) cached(key string) (cachedRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if current, still := s.cache.Get(key); still && current.Revision == row.Revision {
-		s.dropExpiredLocked(key, row.Revision)
+		s.dropExpiredLocked(key)
 	}
 	return cachedRecord{}, false
 }
@@ -846,13 +844,13 @@ func (s *Store) expired(r cachedRecord) bool {
 	return age > 0 && r.stored != 0 && r.stored <= time.Now().UnixMilli()-age
 }
 
-// dropExpiredLocked takes key's row, the record at revision, out of the copy for its record's
-// expiry, with the key's fence entry (Copy.Expire): the server has removed that revision and every
-// earlier one, so no result the fence would drop is still on its way, and a kept entry would grow
-// the fence by one key for each record the bucket expires until a completed read of the bucket.
-// It marks the key a change for the summary loop. Callers hold s.mu.
-func (s *Store) dropExpiredLocked(key string, revision uint64) {
-	s.cache.Expire(key, revision)
+// dropExpiredLocked takes key's row out of the copy for its record's expiry, with the key's fence
+// entry (Copy.Forget): the server has removed that record and every earlier revision of the key, so
+// no result the fence would drop is still on its way, and a kept entry would grow the fence by one
+// key for each record the bucket expires until a completed read of the bucket. It marks the key a
+// change for the summary loop. Callers hold s.mu.
+func (s *Store) dropExpiredLocked(key string) {
+	s.cache.Forget(key)
 	s.markChangedLocked(key)
 }
 
@@ -883,7 +881,7 @@ func (s *Store) sweepExpired() {
 	defer s.mu.Unlock()
 	for key, row := range s.cache.All() {
 		if s.expired(row) {
-			s.dropExpiredLocked(key, row.Revision)
+			s.dropExpiredLocked(key)
 		}
 	}
 }
@@ -898,22 +896,6 @@ func (s *Store) storedAt(key string, revision uint64) (State, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), recordWait)
 	defer cancel()
 	entry, err := s.kv().GetRevisionFromLeader(ctx, key, revision)
-	if err != nil {
-		return State{}, err
-	}
-	var st State
-	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		return State{}, err
-	}
-	return st, nil
-}
-
-// leaderState reads key's record whole from the stream leader (bus.KeyValue.GetFromLeader), which
-// holds every write the bucket took, as casState's decline does.
-func (s *Store) leaderState(key string) (State, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), recordWait)
-	defer cancel()
-	entry, err := s.kv().GetFromLeader(ctx, key)
 	if err != nil {
 		return State{}, err
 	}
@@ -1284,10 +1266,14 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // loop publishes one (publish), and the one it makes on a fresh read of the durable record rather
 // than on the cache. It answers whether this exact snapshot still holds the settlement right: the
 // claim of generation is on the record with the snapshot hash, the record still hashes to it, and
-// no settlement of it has been marked. The read is the stream leader's (bus.KeyValue.GetFromLeader):
-// a copy of a replicated bucket that has not applied a reclaim, or a re-arm that replaced the
-// claimed snapshot, would answer that the claim still holds, and the listener would publish a
-// snapshot it no longer has the right to.
+// no settlement of it has been marked; and it answers the record it read, which is the record the
+// settlement is built from, so what is published is what the check authorized. The read is the
+// stream leader's (bus.KeyValue.GetFromLeader): a copy of a replicated bucket that has not applied
+// a reclaim, or a re-arm that replaced the claimed snapshot, would answer that the claim still
+// holds, and the listener would publish a snapshot it no longer has the right to. generation and
+// hash are the claim's, as the claim's holder knows them, never the read record's own: a record
+// another listener claimed again under a later generation holds a claim of its own, which this
+// holder has no right to publish.
 //
 // requested is the revision of the verify request the claim's holder wrote for this claim
 // (verify.go), and zero where it wrote none, which is a listener with ENVOY_CI_VERIFY off: that
@@ -1304,15 +1290,15 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // GitHub creates after it, come after the settlement, as a run created after a settlement always
 // did: their observation re-arms the record when it lands, and the head settles again,
 // superseding this one.
-func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, requested uint64, now int64, debounce time.Duration) (bool, error) {
+func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, requested uint64, now int64, debounce time.Duration) (State, bool, error) {
 	kv := s.kv()
 	entry, err := kv.GetFromLeader(context.Background(), key)
 	if err != nil {
-		return false, err
+		return State{}, false, err
 	}
 	var state State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		return false, err
+		return State{}, false, err
 	}
 	held := !state.SettledEmitted &&
 		state.Generation == generation &&
@@ -1320,19 +1306,19 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, reque
 		state.Claim.Generation == generation &&
 		state.Claim.Hash == hash &&
 		state.Hash() == hash
-	if requested == 0 {
-		return held, nil
+	if requested == 0 || !held {
+		return state, held, nil
 	}
-	if !held || !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() || !settlementReady(state) {
-		return false, nil
+	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() || !settlementReady(state) {
+		return state, false, nil
 	}
 	read, cancel := context.WithTimeout(context.Background(), recordWait)
 	defer cancel()
 	stream, err := streamIdentity(read, kv)
 	if err != nil {
-		return false, err
+		return State{}, false, err
 	}
-	return state.VerifiedStream == stream, nil
+	return state, state.VerifiedStream == stream, nil
 }
 
 // ReclaimSettlement releases a claim from a replica that died before publish.

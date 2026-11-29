@@ -79,8 +79,7 @@ func (c *Copy[V]) Len() int {
 	return len(c.entries)
 }
 
-// All yields every entry the copy holds, in no order. The loop may Remove or Expire the entry it is
-// handed.
+// All yields every entry the copy holds, in no order. The loop may Remove the entry it is handed.
 func (c *Copy[V]) All() iter.Seq2[string, V] {
 	return maps.All(c.entries)
 }
@@ -93,37 +92,22 @@ func (c *Copy[V]) Remove(key string) {
 	delete(c.entries, key)
 }
 
-// Forget takes key out of the copy and out of its fence, for a key the bucket writes once and then
-// deletes, and never writes again: internal/kvchunk's chunks, each under a generation no other
-// write names. Nothing can reach the copy for such a key after its delete that the fence would
-// have to drop - no write follows the delete, and a watcher delivers the delete after the put - so
-// the fence entry a delete leaves (evict) guards nothing, and keeping it would hold one entry for
-// every chunk a rewrite ever replaced, until a completed read of the bucket swept them. Like
-// Remove, it does not call Rows.Removed.
+// Forget takes key out of the copy and out of its fence, for a key nothing can reach the copy for
+// again that the fence would have to drop. Two kinds: a key the bucket writes once and then
+// deletes, and never writes again - internal/kvchunk's chunks, each under a generation no other
+// write names: no write follows the delete, and a watcher delivers the delete after the put - and
+// a key whose record the bucket's MaxAge expired, for which the cache drops the entry it holds: the
+// server removed that record and every earlier revision of the key with it, so no older result is
+// still on its way. The fence entry guards nothing for either, and keeping it would hold one entry
+// for every such key until a completed read of the bucket swept them. Like Remove, it does not
+// call Rows.Removed.
 func (c *Copy[V]) Forget(key string) {
 	delete(c.entries, key)
 	delete(c.revisions, key)
 }
 
-// Expire takes key out of the copy and out of its fence for a record the bucket's MaxAge expired
-// at revision, where the copy holds key at revision or earlier; a key the copy took at a later
-// revision stays as it is, entry and fence. The server removes a record MaxAge after storing it,
-// with no marker, and stored every earlier revision of the key before it, so it has removed those
-// too: a result for the key at or below revision could reach the copy only from a call in flight
-// for MaxAge, and the fence keeps no entry to drop one. Keeping it would hold an entry for every
-// record the bucket ever expired, until a completed read of the bucket swept them. A read whose
-// scan found the record before the server removed it can still deliver it; the copy takes it as
-// any record, and the cache expires it again. Like Remove, it does not call Rows.Removed.
-func (c *Copy[V]) Expire(key string, revision uint64) {
-	if c.revisions[key] > revision {
-		return
-	}
-	delete(c.entries, key)
-	delete(c.revisions, key)
-}
-
 // FenceLen is how many keys the fence holds a revision for: each key the copy holds, and each key a
-// delete removed, until a completed read of the bucket sweeps it or Forget or Expire drops it.
+// delete removed, until a completed read of the bucket sweeps it or Forget drops it.
 func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 
 // BeginRead starts a read of the bucket (Cache.BeginRead): a fresh set of marks, the read's epoch

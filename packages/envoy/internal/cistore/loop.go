@@ -129,8 +129,13 @@ func (s *Store) keepExpiry(ctx context.Context) {
 		case <-timer.C:
 		}
 		if err := s.learnMaxAge(); err != nil {
-			s.logger.Warn("cistore did not read the CI bucket's MaxAge; it drops no expired row until a read answers",
-				slog.String("error", err.Error()))
+			if s.maxAge.Load() == 0 {
+				s.logger.Warn("cistore did not read the CI bucket's MaxAge; it drops no expired row until a read answers",
+					slog.String("error", err.Error()))
+			} else {
+				s.logger.Warn("cistore did not read the CI bucket's MaxAge again; it keeps the MaxAge it read before",
+					slog.Int64("max_age_ms", s.maxAge.Load()), slog.String("error", err.Error()))
+			}
 		}
 		if s.maxAge.Load() == 0 {
 			timer.Reset(expiryRetry)
@@ -582,7 +587,7 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 	for _, line := range owed {
 		st, err := z.store.storedAt(line.key, line.row.Revision)
 		if err == nil {
-			logHeld(logger, st, line.mark)
+			logHeld(logger, line, st)
 			continue
 		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -593,31 +598,36 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 			z.mu.Unlock()
 			continue
 		}
-		logger.Warn("checks held a head",
-			slog.String("owner", line.row.Owner),
-			slog.String("repo", line.row.Repo),
-			slog.String("number", line.row.Number),
-			slog.String("sha", line.row.SHA),
-			slog.Uint64("generation", line.row.Generation),
-			slog.Bool("overflowed", line.row.Overflowed),
-			slog.Bool("legacy", line.mark.legacy),
-			slog.Bool("claimed", line.mark.claimed),
-			slog.String("record_unread", err.Error()),
-		)
+		logger.Warn("checks held a head", append(line.headFields(), slog.String("record_unread", err.Error()))...)
 	}
 }
 
-// logHeld logs `checks held a head`, the line that names what holds st, a record the cache holds
-// a row of, owed for mark, from the record itself: the head, its generation and its check count;
-// each check that is not terminal as name:status (sorted, the first heldRunningNamed, and
-// running_count); each suite that holds it (suiteHolds) as `<id> app=<app id> status=<status>`
-// (sorted by id); whether no check has a run id (no_run_id); and the hold Hash does not take:
-// overflowed, no schema (a head-gated listener's leftover, legacy), and a claim held. It is WARN
-// where the record holds a check and every one is terminal (every_check_finished, as terminal reads
-// it), and INFO otherwise, which a long job and a lost completion both give.
-func logHeld(logger *logging.Logger, st State, mark heldMark) {
-	noRunID := !hasCheckRunID(st)
+// headFields are the fields of `checks held a head` that name the head and its holds, from the row
+// the line was owed for and its mark: every such line carries them, whether it read the record
+// whole (logHeld) or not (logOwed's record_unread). The record read at the row's revision is the
+// one the row was made from, so its head, generation and overflow are the row's.
+func (line owedLine) headFields() []slog.Attr {
+	return []slog.Attr{
+		slog.String("owner", line.row.Owner),
+		slog.String("repo", line.row.Repo),
+		slog.String("number", line.row.Number),
+		slog.String("sha", line.row.SHA),
+		slog.Uint64("generation", line.row.Generation),
+		slog.Bool("overflowed", line.row.Overflowed),
+		slog.Bool("legacy", line.mark.legacy),
+		slog.Bool("claimed", line.mark.claimed),
+	}
+}
 
+// logHeld logs `checks held a head`, the line that names what holds a head, owed as line, from st,
+// the record line's row was made from: the head and its holds (headFields: overflowed, no schema --
+// a head-gated listener's leftover, legacy -- and a claim held, the holds Hash does not take); the
+// check count; each check that is not terminal as name:status (sorted, the first heldRunningNamed,
+// and running_count); each suite that holds it (suiteHolds) as `<id> app=<app id> status=<status>`
+// (sorted by id); and whether no check has a run id (no_run_id). It is WARN where the record holds a
+// check and every one is terminal (every_check_finished, as terminal reads it), and INFO otherwise,
+// which a long job and a lost completion both give.
+func logHeld(logger *logging.Logger, line owedLine, st State) {
 	running := make([]string, 0)
 	for name, check := range st.Checks {
 		switch classify(check) {
@@ -650,22 +660,14 @@ func logHeld(logger *logging.Logger, st State, mark heldMark) {
 	if everyCheckFinished {
 		level = slog.LevelWarn
 	}
-	logger.LogEvent(level, "checks held a head",
-		slog.String("owner", st.Owner),
-		slog.String("repo", st.Repo),
-		slog.String("number", st.Number),
-		slog.String("sha", st.SHA),
-		slog.Uint64("generation", st.Generation),
+	logger.LogEvent(level, "checks held a head", append(line.headFields(),
 		slog.Int("checks", len(st.Checks)),
 		slog.Bool("every_check_finished", everyCheckFinished),
 		slog.Any("running", running),
 		slog.Int("running_count", runningCount),
 		slog.Any("suites", suites),
-		slog.Bool("overflowed", st.Overflowed),
-		slog.Bool("no_run_id", noRunID),
-		slog.Bool("legacy", mark.legacy),
-		slog.Bool("claimed", mark.claimed),
-	)
+		slog.Bool("no_run_id", !hasCheckRunID(st)),
+	)...)
 }
 
 // settle tries to settle the record cached under key at now, whose row is cached: it reclaims a
@@ -699,7 +701,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 		z.ask(logger, key, state.head(), now, verifyWait{generation: state.Generation, hash: state.Hash(), since: now})
 		return
 	}
-	z.publish(pub, logger, key, state, 0, now)
+	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), 0, now)
 }
 
 // publishOutcome is how a publication ended (publish): it ended for good -- published, or refused
@@ -714,19 +716,28 @@ const (
 	publishRefused
 )
 
-// publish publishes the settlement of state, whose claim this loop holds, and marks it, releasing
-// the claim when the publication fails, and answers how it ended. requested is the revision of
-// the claim's verify request, zero where verify is off; the authorization point (ClaimStillHeld)
-// reads the record fresh and refuses unless it still holds the claim and, for a request, its
-// answer. A publication that succeeded logs `checks settlement published`, one INFO line naming
-// the head, the generation and snapshot it settled, whether it superseded an earlier settlement of
-// the record, and the verify request it was published on, so a settlement that never became a role
-// message is shown to have left the listener; a publication refused or failed logs no such line.
-// A mark that did not apply (MarkSettled, whose decline the stream leader's read confirmed) logs
-// `checks settlement not marked` at WARN: the claim it marks is gone, so another pass may publish
-// the head again.
-func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key string, state State, requested uint64, now int64) publishOutcome {
+// publish publishes the settlement of key's record under the claim this loop holds, of generation
+// and the snapshot hash, and marks it, releasing the claim when the publication fails, and answers
+// how it ended. requested is the revision of the claim's verify request, zero where verify is off.
+// The settlement is built from the record the authorization point (ClaimStillHeld) read fresh from
+// the stream's leader and authorized, which refuses unless that record still holds the claim and,
+// for a request, its answer; sha names the head in the line a failed read logs. A publication that
+// succeeded logs `checks settlement published`, one INFO line naming the head, the generation and
+// snapshot it settled, whether it superseded an earlier settlement of the record, and the verify
+// request it was published on, so a settlement that never became a role message is shown to have
+// left the listener; a publication refused or failed logs no such line. A mark that did not apply
+// (MarkSettled, whose decline the stream leader's read confirmed) logs `checks settlement not
+// marked` at WARN: the claim it marks is gone, so another pass may publish the head again.
+func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, requested uint64, now int64) publishOutcome {
 	store := z.store
+	state, held, err := store.ClaimStillHeld(key, generation, snapshot, requested, now, z.debounce)
+	if err != nil {
+		logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
+		return publishUnread
+	}
+	if !held {
+		return publishRefused
+	}
 	env, err := settlementEnvelope(state, contracts.NowMillis())
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
@@ -738,15 +749,6 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key string, 
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
 		return publishEnded
-	}
-	snapshot := state.Hash()
-	held, err := store.ClaimStillHeld(key, state.Generation, snapshot, requested, now, z.debounce)
-	if err != nil {
-		logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
-		return publishUnread
-	}
-	if !held {
-		return publishRefused
 	}
 	if err := pub.Publish(env); err != nil {
 		if errors.Is(err, bus.ErrRefused) {
