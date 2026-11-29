@@ -217,6 +217,7 @@ func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T)
 		holdRoleInCopy(t, rig.deps.registry, role, holder)
 		requireDrift(t, rig.deps.registry, role, holder, "")
 	}
+	time.Sleep(2 * time.Second) // PLANTED: the late record lands after the drift is checked
 	late := store.RoleClaimRepairBound + time.Second
 	rig.clock.Advance(settled.CompletedAt.Add(late).Sub(rig.clock.Now()))
 	repairErr := rig.deps.registry.RoleClaimRepair().Err()
@@ -289,6 +290,7 @@ func TestARoleCopyLostClaimIsBackInTheSessionsRowsAndTheRegistryWithinTheBound(t
 	if listed, entry := rolesNamed("with the claim lost from the copy"); len(listed) != 0 || len(entry) != 0 {
 		t.Fatalf("with the claim lost from the copy the routes give %s the roles %v and %v, want none: the copy still holds the claim", holder, listed, entry)
 	}
+	time.Sleep(2 * time.Second) // PLANTED: the late record lands after the drift is checked
 
 	wait := rig.scheduled(t)
 	if wait.Delay() > store.RoleClaimRepairBound {
