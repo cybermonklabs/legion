@@ -128,7 +128,7 @@ test("the editor reads but never offers a typed block, attribute or value it can
       expect(handle.insertTypedBlock("callout")).toBe(true);
       const callout = blockOfType(view.state.doc, "callout");
       expect(callout.attrs.kind).toBe("note");
-      expect(callout.attrs.tone).toBeUndefined();
+      expect(callout.attrs.tone).toBeNull();
       expect(() => handle.setBlockAttributes(callout.attrs.blockId, { tone: "loud" })).toThrow();
 
       expect(handle.insertTypedBlock("ask")).toBe(true);
