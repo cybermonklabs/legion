@@ -38,7 +38,10 @@ import (
 // One comparison deliberately does not read it: delivery's headAttribution holds a pull request's
 // head to the repository the same event or GitHub answer names the pull request in, both as given.
 // A fork whose name is a pair's old name would otherwise be the repository's own head, and after
-// an owner-to-owner transfer the former owner's fork has exactly that name.
+// an owner-to-owner transfer the former owner's fork has exactly that name. An event whose own
+// repository is the old name is held to it only while GitHub answers the old name with the renamed
+// repository's id (delivery's oldNameReads), since a new repository at the old name sends both
+// names under it too.
 //
 // Every write of a stored repository name or GitHub URL puts it through the same rule first
 // (Canonical, CanonicalURL), so no write stores an old name: an issue's own repository and its
@@ -50,9 +53,10 @@ import (
 //
 // One step is enough: the route that wrote the pairs refused a pair pointing at a repository
 // that is itself renamed, and refused renaming a repository another pair already points at, so
-// no chain and no cycle exists to walk. Dispatch never asks GitHub to resolve a name. For a
-// repository renamed away, GitHub answers 404 for its installation, so the old name cannot be
-// read at all and the pair is declared, never discovered.
+// no chain and no cycle exists to walk. For a repository renamed away, GitHub answers 404 for its
+// installation, so no token for the old name exists and the pair is declared, never discovered.
+// The one read of an old name, delivery's oldNameReads, uses the canonical repository's token and
+// asks only whether GitHub still answers the old name with the renamed repository.
 
 // Renames is the rename pairs this process read at boot, which every reader of a repository
 // name is given. It is immutable: NewRenames copies the pairs, and nothing changes them after.

@@ -23,8 +23,7 @@ func TestTheBasePushIndexIsOnTheLowerCaseRepository(t *testing.T) {
 		Scan(&definition); err != nil {
 		t.Fatalf("read pull_requests_open_on_base after 20261129053411: %v", err)
 	}
-	if !strings.Contains(definition, "lower(repo)") || !strings.Contains(definition, "base") ||
-		!strings.Contains(definition, "WHERE (state = 'open'::text)") {
-		t.Fatalf("pull_requests_open_on_base after 20261129053411 is %q; want it on lower(repo) and base, of the open rows", definition)
+	if !strings.Contains(definition, "(lower(repo), base)") || !strings.Contains(definition, "WHERE (state = 'open'::text)") {
+		t.Fatalf("pull_requests_open_on_base after 20261129053411 is %q; want it on (lower(repo), base), of the open rows", definition)
 	}
 }

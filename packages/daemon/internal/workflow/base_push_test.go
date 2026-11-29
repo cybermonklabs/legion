@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -131,13 +133,14 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 // them: their rows keep the name they opened under (sjawhar/legion) until the daemon's rename
 // pass, which leaves an issue whose pod may be live under the old name, while every push after the
 // transfer names cybermonklabs/legion and a pull request opened after it is recorded under that
-// name. So one base can carry rows under both names, and the push reads both names of the
-// configured pair, each without case (openPullRequestsOnBase). Read under the push's name alone,
-// it found no row of the old name, recorded no moved base and asked for no merge-state read; read
-// through ghrepo.Under, which stops at the first name that finds a row, it would leave the old
-// name's rows unmarked whenever one pull request of the base was already under the new name; and
-// read with case, a pair legion.yaml spells with capitals would find no row stored in lower case.
-// The push is driven the ways
+// name. So one base can carry rows under both names, and while the pair's two names are one
+// repository the push reads both, each without case (openPullRequestsOnBase): a read through
+// ghrepo.Under, which stops at the first name that finds a row, would leave the old name's rows
+// unmarked whenever one pull request of the base was already under the new name, and a read with
+// case would find no row stored in lower case under a pair legion.yaml spells with capitals.
+// Once both role Apps serve both names, somebody made a repository at the old location and the two
+// names are two repositories (ghrepo.Renames.Serving): a push of either marks its own name's rows
+// alone. The push is driven the ways
 // TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo drives its facts:
 // under the pair, where it applies, and under no pair against the name the rows moved to, the
 // negative control, where it changes nothing. Under no pair against the name the rows keep, it is
@@ -145,26 +148,34 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 func TestABasePushNamingTheRepositoryItsPullRequestsMovedToMarksThem(t *testing.T) {
 	t.Parallel()
 	const moved = "main-moved"
+	oneRepository := []string{"cybermonklabs/legion"}
+	twoRepositories := []string{"cybermonklabs/legion", "sjawhar/legion"}
 	for _, tc := range []struct {
 		name    string
 		renames ghrepo.Renames
-		repo    string
+		// served is every name both role Apps serve, which the rename rule reads (Config.Serving).
+		served []string
+		repo   string
 		// openedAfter is whether LEGION-209's pull request opened after the transfer, and so is
 		// recorded under cybermonklabs/legion while LEGION-208's keeps sjawhar/legion.
 		openedAfter bool
 		want        map[string]string
 	}{
-		{"the pair configured, the push naming the repository they moved to", renamedLegion, "cybermonklabs/legion", false,
+		{"the pair configured, the push naming the repository they moved to", renamedLegion, oneRepository, "cybermonklabs/legion", false,
 			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
-		{"the pair configured, the push naming the repository they moved to, one row under each name", renamedLegion, "cybermonklabs/legion", true,
+		{"the pair configured, the push naming the repository they moved to, one row under each name", renamedLegion, oneRepository, "cybermonklabs/legion", true,
 			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
-		{"the pair configured, the push naming the repository they moved from, one row under each name", renamedLegion, "sjawhar/legion", true,
+		{"the pair configured, the push naming the repository they moved from, one row under each name", renamedLegion, oneRepository, "sjawhar/legion", true,
 			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
-		{"the pair configured in capitals the rows do not carry, the push naming the repository they moved to", renamedLegionInCapitals, "cybermonklabs/legion", false,
+		{"the pair configured in capitals the rows do not carry, the push naming the repository they moved to", renamedLegionInCapitals, oneRepository, "cybermonklabs/legion", false,
 			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
-		{"no pair configured, the push naming the repository they moved to", ghrepo.Renames{}, "cybermonklabs/legion", false,
+		{"the pair's two names two repositories, a push of the old name", renamedLegion, twoRepositories, "sjawhar/legion", true,
+			map[string]string{"LEGION-208": moved, "LEGION-209": ""}},
+		{"the pair's two names two repositories, a push of the new name", renamedLegion, twoRepositories, "cybermonklabs/legion", true,
+			map[string]string{"LEGION-208": "", "LEGION-209": moved}},
+		{"no pair configured, the push naming the repository they moved to", ghrepo.Renames{}, nil, "cybermonklabs/legion", false,
 			map[string]string{"LEGION-208": "", "LEGION-209": ""}},
-		{"no pair configured, the push naming the repository they moved to, one row under each name", ghrepo.Renames{}, "cybermonklabs/legion", true,
+		{"no pair configured, the push naming the repository they moved to, one row under each name", ghrepo.Renames{}, nil, "cybermonklabs/legion", true,
 			map[string]string{"LEGION-208": "", "LEGION-209": ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -176,9 +187,13 @@ func TestABasePushNamingTheRepositoryItsPullRequestsMovedToMarksThem(t *testing.
 					t.Fatalf("record LEGION-209's pull request under cybermonklabs/legion: %v", err)
 				}
 			}
+			engine := renamedEngine(tc.renames)
+			served := func(repo ghrepo.Repository) bool {
+				return slices.ContainsFunc(tc.served, func(name string) bool { return strings.EqualFold(name, repo.String()) })
+			}
+			engine.cfg.Serving = func(recorded ghrepo.Repository) ghrepo.Repository { return tc.renames.Serving(recorded, served) }
 
-			applyRefusingNothing(t, pool, renamedEngine(tc.renames),
-				intake.BasePush{Repo: tc.repo, Branch: "main", After: moved})
+			applyRefusingNothing(t, pool, engine, intake.BasePush{Repo: tc.repo, Branch: "main", After: moved})
 
 			assertBasesMoved(t, pool, map[string]string{"LEGION-208": tc.want["LEGION-208"], "LEGION-209": tc.want["LEGION-209"], "LEGION-210": "", "LEGION-211": ""})
 			assertPhasesLeftAsThey(t, pool)

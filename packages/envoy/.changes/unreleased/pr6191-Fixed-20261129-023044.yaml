@@ -18,7 +18,11 @@ body: |-
   in lower case. A pull request's head is held to the repository the same event names the pull
   request in, both as GitHub sent them, so a pull request from a fork whose name is the old name,
   which the former owner's fork has by default after a transfer, is still a fork's and is credited
-  to nobody. A head row already stored as a fork's this way is not judged again by this change.
+  to nobody. An event that names the old name as its repository is held to it only while GitHub
+  still answers the old name with the renamed repository's id: a new repository created under the
+  old name ends GitHub's redirect, and its pull requests' heads are then a fork's, credited to
+  nobody. Each answer GitHub gives for an old name is kept for one minute. A head row already
+  stored as a fork's this way is not judged again by this change.
 time: 2026-11-29T02:30:44Z
 custom:
-    Issue: INFRA-6466
+    Issue: pr6191

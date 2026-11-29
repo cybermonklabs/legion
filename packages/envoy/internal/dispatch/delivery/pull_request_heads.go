@@ -1828,6 +1828,14 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // both under the old name and its head is this repository's, while a pull request from a fork
 // whose name is the old name names `repo` under the new name and stays a fork's.
 //
+// A new repository created under the old name sends both names under the old name too. So an
+// event whose `repo` is an old name holds its head to that name only while GitHub still answers
+// the old name with the canonical repository (oldNameReads.stillRenamed): the redirect ends when a
+// new repository takes the name. Otherwise the head is held to the canonical name, so an old-name
+// head is a fork's, credited to nobody. Where the read fails, the write is incomplete as well: it
+// deletes no attribution the row holds and leaves the row unstamped, for the reconcile's read of
+// GitHub under the canonical name.
+//
 // The split, the attribution and the write can fail here, and each failure is marked, or left
 // bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
 // ErrHeadNotStored). The attribution is a read of Postgres before any row is written, so its
@@ -1845,14 +1853,28 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		return nil, err
 	}
 	url := in.attributor.canonicalURL(payload["url"])
+	heldTo, oldNameUnread := given, false
+	if !strings.EqualFold(given, repoFull) {
+		renamed, readErr := in.oldNames.stillRenamed(ctx, in.github, given, repoFull)
+		if readErr != nil {
+			in.tuning.log.Warn("dispatch delivery: an event names a repository's old name and GitHub's answer for that name was not read; its head is held to the new name",
+				"repo", given, "canonical", repoFull, "number", number, "error", readErr)
+		}
+		if !renamed {
+			heldTo, oldNameUnread = repoFull, readErr != nil
+		}
+	}
 	attributed, err := in.attributor.attributeHead(ctx, in.tuning.log, in.pool, in.github,
 		func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
 		attributionFacts{
 			Repo: repoFull, URL: url, Title: payload["title"], Body: payload["body"],
 			HeadRef: payload["head_ref"],
-		}, given, payload["head_repo"], number)
+		}, heldTo, payload["head_repo"], number)
 	if err != nil {
 		return nil, markHeadNotStored(err)
+	}
+	if oldNameUnread {
+		attributed.complete = false
 	}
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the
 	// reconcile does not spend three GitHub calls re-reading what the event just delivered —

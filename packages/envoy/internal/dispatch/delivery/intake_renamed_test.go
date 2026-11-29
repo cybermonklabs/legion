@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,8 +52,7 @@ func runRepos(t *testing.T, ctx context.Context, pool *store.Pool, runID int64) 
 // envelope by the name its repository was renamed away from — GitHub names the repository as it
 // was called when it sent the event, so a run event sent before the rename and handled after it
 // does — while the boot's rename pass has moved the settings' deploy repository to the new name.
-// Compared by the envelope's own name, routeWorkflowEnvelope dropped such a run before any GitHub
-// call. It now matches the run under the repository's canonical name and hands that name to
+// The route matches the run under the repository's canonical name and hands that name to
 // handleWorkflowEnvelope, which reads and stores the run under it, for either configured workflow.
 func TestAWorkflowRunUnderARenamedRepositorysOldNameIsRecorded(t *testing.T) {
 	t.Parallel()
@@ -105,10 +106,8 @@ func TestAWorkflowRunUnderARenamedRepositorysOldNameIsRecorded(t *testing.T) {
 
 // TestAJobUnderARenamedRepositorysOldNameReadsItsRun is the job intake's half of the same rule: a
 // job event keyed by the name its repository was renamed away from, of a deploy run Dispatch
-// tracks under the new name, reads that run's jobs once its burst goes quiet. Compared by the
-// event's own name, JobIntake.receive dropped it against the settings' deploy repository, so the
-// deploy showed only once the run ended. It now compares, looks up and keys the run under the
-// repository's canonical name.
+// tracks under the new name, reads that run's jobs once its burst goes quiet: the job intake
+// compares, looks up and keys the run under the repository's canonical name.
 func TestAJobUnderARenamedRepositorysOldNameReadsItsRun(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -137,38 +136,79 @@ func TestAJobUnderARenamedRepositorysOldNameReadsItsRun(t *testing.T) {
 	}
 }
 
+// The ids GitHub answers for gadgetsRepo and for a new repository created under gadgetsOldRepo.
+const (
+	gadgetsRepoID  = 4242
+	squatterRepoID = 9191
+)
+
+// repositoryAnswer answers a read of a repository as GitHub does, with its id and full name; an
+// id of 0 leaves the id out of the answer.
+func repositoryAnswer(t *testing.T, id int64, fullName string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		answer := map[string]any{"full_name": fullName}
+		if id != 0 {
+			answer["id"] = id
+		}
+		mustEncode(t, w, answer)
+	}
+}
+
+// answerRepositoryReads makes fake answer a read of gadgetsRepo with canonical and a read of
+// gadgetsOldRepo with oldName, and answers how many reads of the old name it has taken.
+func answerRepositoryReads(fake *fakeGitHub, canonical, oldName http.HandlerFunc) *atomic.Int64 {
+	reads := &atomic.Int64{}
+	fake.handle("GET /repos/acme/gadgets", canonical)
+	fake.handle("GET /repos/oldco/gadgets", func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		oldName(w, r)
+	})
+	return reads
+}
+
+// oldNameHeadEvent is the `opened` event of pull request number of a repository GitHub named
+// gadgetsOldRepo, with its head in that same repository and its title naming issue.
+func oldNameHeadEvent(issue string, number int) map[string]string {
+	return map[string]string{
+		"kind": "pr", "action": "opened", "repo": gadgetsOldRepo, "number": strconv.Itoa(number), "state": "open",
+		"title": issue + ": the work", "head_sha": fmt.Sprintf("%040d", number), "head_ref": "legion/work",
+		"head_repo": gadgetsOldRepo, "base_ref": "main", "url": fmt.Sprintf("https://github.com/oldco/gadgets/pull/%d", number),
+	}
+}
+
 // TestAHeadUnderARenamedRepositorysOldNameIsItsOwnRepositorysHead: GitHub names a pull request's
 // repository, its head's repository and its URL in one payload, so a `pull_request` envelope sent
-// before a rename and handled after it names all three under the old name. recordPullRequestHead
-// canonicalised the first, compared the second with it as GitHub sent it (headInOwnRepository),
-// so every such pull request read as a fork's and was credited to nobody
-// (dispatch://INFRA-6466), and stored the third as it came, an old name on a row of the new one.
-// The head's repository is now compared with the envelope's own `repo`, both as the envelope
-// gives them, so the pull request is its own repository's and is credited to the issue its title
-// names, and the URL is stored under the new name (refs.Renames.CanonicalURL).
+// before a rename and handled after it names all three under the old name. While GitHub answers
+// the old name with a redirect to the renamed repository, the head is compared with the envelope's
+// own `repo`, both as the envelope gives them, so the pull request is its own repository's and is
+// credited to the issue its title names, and the URL is stored under the new name
+// (refs.Renames.CanonicalURL). A second event within oldNameAnswerLife reads the old name no
+// second time.
 func TestAHeadUnderARenamedRepositorysOldNameIsItsOwnRepositorysHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedGadgetsIssue(t, ctx, pool, 30)
 	seedRenamedGadgets(t, ctx, pool)
-	in := newIntake(tuningFor(t), nil, pool, nil, renamedGadgetsFake(t).newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
+	fake := renamedGadgetsFake(t)
+	reads := answerRepositoryReads(fake, repositoryAnswer(t, gadgetsRepoID, gadgetsRepo), func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, fmt.Sprintf("/repositories/%d", gadgetsRepoID), http.StatusMovedPermanently)
+	})
+	fake.handle(fmt.Sprintf("GET /repositories/%d", gadgetsRepoID), repositoryAnswer(t, gadgetsRepoID, gadgetsRepo))
+	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
 
-	const head = "3030303030303030303030303030303030303030"
-	if _, err := in.recordPullRequestHead(ctx, map[string]string{
-		"kind": "pr", "action": "opened", "repo": gadgetsOldRepo, "number": "530", "state": "open",
-		"title": issue + ": the work", "head_sha": head, "head_ref": "legion/work", "head_repo": gadgetsOldRepo,
-		"base_ref": "main", "url": "https://github.com/oldco/gadgets/pull/530",
-	}, 530); err != nil {
-		t.Fatalf("record the head of #530 from an envelope under %s: %v", gadgetsOldRepo, err)
+	for range 2 {
+		if _, err := in.recordPullRequestHead(ctx, oldNameHeadEvent(issue, 530), 530); err != nil {
+			t.Fatalf("record the head of #530 from an envelope under %s: %v", gadgetsOldRepo, err)
+		}
 	}
 
 	if repos := headRepos(t, ctx, pool, 530); len(repos) != 1 || repos[0] != gadgetsRepo {
 		t.Fatalf("#530 is stored under %v, want one row under %s alone", repos, gadgetsRepo)
 	}
 	row := readHead(t, ctx, pool, gadgetsRepo, 530)
-	if row.IssueKey == nil || *row.IssueKey != issue || row.AttributionSource != "title_body" {
-		t.Fatalf("#530, whose head GitHub names %s as it names the pull request's repository, = %+v; want %s from its title, not a fork's head credited to nobody",
-			gadgetsOldRepo, row, issue)
+	if row.IssueKey == nil || *row.IssueKey != issue || row.AttributionSource != "title_body" || row.CheckedAt == nil {
+		t.Fatalf("#530, whose head GitHub names %s as it names the pull request's repository, a name GitHub still answers with %s, = %+v; want %s from its title, stamped read",
+			gadgetsOldRepo, gadgetsRepo, row, issue)
 	}
 	var url string
 	if err := pool.QueryRow(ctx, `select url from pull_request_heads where repo = $1 and number = 530`, gadgetsRepo).Scan(&url); err != nil {
@@ -176,6 +216,77 @@ func TestAHeadUnderARenamedRepositorysOldNameIsItsOwnRepositorysHead(t *testing.
 	}
 	if want := "https://github.com/acme/gadgets/pull/530"; url != want {
 		t.Fatalf("#530's stored URL = %q, want %q: a URL GitHub sent under %s is stored under %s", url, want, gadgetsOldRepo, gadgetsRepo)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("two events under %s read the old name %d times, want once: the answer stands for %s", gadgetsOldRepo, got, oldNameAnswerLife)
+	}
+}
+
+// TestAHeadUnderAnOldNameAnotherRepositoryTookIsAFork: GitHub stops redirecting a renamed
+// repository's old name once a new repository is created under it, and the new repository's
+// pull request events name `repo` and `head_repo` both under the old name, as an event the renamed
+// repository sent before its rename does. Where GitHub answers the old name with another
+// repository, or answers it unreadable, which a redirect to the renamed repository would not be,
+// the head is held to the canonical name, so it is a fork's and its title credits nobody. Where
+// GitHub's answers cannot be read, or name no repository id, nothing says which repository the
+// event is: the head is credited to nobody and the write is incomplete, so it deletes no stored
+// attribution and leaves the row unstamped for the reconcile's read.
+func TestAHeadUnderAnOldNameAnotherRepositoryTookIsAFork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		number         int
+		canonical, old func(t *testing.T) http.HandlerFunc
+		// stamped is whether the write stamps the row read, which it does only when GitHub's
+		// answers decided which repository the event is.
+		stamped bool
+	}{
+		{"a new repository under the old name", 541,
+			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, gadgetsRepoID, gadgetsRepo) },
+			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, squatterRepoID, gadgetsOldRepo) },
+			true},
+		{"a new repository under the old name that the token cannot read", 542,
+			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, gadgetsRepoID, gadgetsRepo) },
+			func(*testing.T) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+				}
+			},
+			true},
+		{"answers that name no repository id", 543,
+			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, 0, gadgetsRepo) },
+			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, 0, gadgetsRepo) },
+			false},
+		{"an answer for the old name that does not decode", 544,
+			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, gadgetsRepoID, gadgetsRepo) },
+			func(*testing.T) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "not a repository") }
+			},
+			false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedGadgetsIssue(t, ctx, pool, tc.number)
+			seedRenamedGadgets(t, ctx, pool)
+			fake := renamedGadgetsFake(t)
+			reads := answerRepositoryReads(fake, tc.canonical(t), tc.old(t))
+			in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
+
+			if _, err := in.recordPullRequestHead(ctx, oldNameHeadEvent(issue, tc.number), tc.number); err != nil {
+				t.Fatalf("record the head of #%d from an envelope under %s: %v", tc.number, gadgetsOldRepo, err)
+			}
+
+			row := readHead(t, ctx, pool, gadgetsRepo, tc.number)
+			if row.IssueKey != nil || row.AttributionSource != string(sourceNone) || (row.CheckedAt != nil) != tc.stamped {
+				t.Fatalf("#%d, under %s, which GitHub no longer answers with %s, = %+v; want a fork's head credited to nobody, stamped read %t",
+					tc.number, gadgetsOldRepo, gadgetsRepo, row, tc.stamped)
+			}
+			if tc.stamped && reads.Load() != 1 {
+				t.Fatalf("the old name was read %d times, want once: the answer is what decides", reads.Load())
+			}
+		})
 	}
 }
 
@@ -237,32 +348,24 @@ func TestAForkNamedAfterARenamedRepositorysOldNameStaysAFork(t *testing.T) {
 
 // TestAnEnvelopeUnderARenamedRepositorysOldNameRunsUnderItsNewNamesKey: an envelope GitHub sent
 // before a rename names the old name in its subject and its payload alike, so intakeKey wants it,
-// and one sent after names the new name, in GitHub's own capitals in the payload. Keyed by the
-// names they carry, one pull request's, one push's or one workflow run's envelopes from either
-// side of the rename ran under two keys, and keyedRunner ran two handlers at once on one row,
-// which is what intakeKey drops the listener's copy to prevent. Each is now keyed by the
-// repository's canonical name, without case, so all of them run under one key, in turn.
+// and one sent after names the new name, in GitHub's own capitals in the payload. Each is keyed by
+// the repository's canonical name, without case, so all of them run under one key, in turn.
 func TestAnEnvelopeUnderARenamedRepositorysOldNameRunsUnderItsNewNamesKey(t *testing.T) {
 	t.Parallel()
 	keyOf := intakeKey(refs.NewRenames([]store.RepoRename{{From: gadgetsOldRepo, To: gadgetsRepo}}))
-	for _, tc := range []struct{ name, kind, payload string }{
-		{"a pull request", "pr.42", `{"kind":"pr","action":"synchronize","repo":%q,"number":"42"}`},
-		{"a workflow run", "workflow.deploy_yml.completed", `{"kind":"workflow","action":"completed","repo":%q,"run_id":"77"}`},
-		{"a push of a branch", "push.branch.main", `{"kind":"push","repo":%q,"ref":"refs/heads/main"}`},
+	for _, tc := range []struct{ name, kind, payload, key string }{
+		{"a pull request", "pr.42", `{"kind":"pr","action":"synchronize","repo":%q,"number":"42"}`, "pr acme/gadgets#42"},
+		{"a workflow run", "workflow.deploy_yml.completed", `{"kind":"workflow","action":"completed","repo":%q,"run_id":"77"}`, "workflow acme/gadgets#77"},
+		{"a push of a branch", "push.branch.main", `{"kind":"push","repo":%q,"ref":"refs/heads/main"}`, "push acme/gadgets"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			keys := map[string][]string{}
 			for _, repo := range []string{gadgetsOldRepo, gadgetsRepo, "Acme/Gadgets"} {
 				subject := "notifications.github." + strings.ReplaceAll(strings.ToLower(repo), "/", ".") + "." + tc.kind
 				key, _, wanted := keyOf(&natsgo.Msg{Subject: subject, Data: githubEnvelopeData(t, subject, fmt.Sprintf(tc.payload, repo))})
-				if !wanted {
-					t.Fatalf("intakeKey(%s) with a payload naming %s is not wanted, want it wanted", subject, repo)
+				if !wanted || key != tc.key {
+					t.Fatalf("intakeKey(%s) with a payload naming %s = key %q, wanted %t; want key %q, wanted", subject, repo, key, wanted, tc.key)
 				}
-				keys[key] = append(keys[key], repo)
-			}
-			if len(keys) != 1 {
-				t.Fatalf("%s's envelopes key as %v, want one key for %s under each of its names", tc.name, keys, gadgetsRepo)
 			}
 		})
 	}

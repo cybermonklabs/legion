@@ -100,6 +100,12 @@ type Config struct {
 	// transfer moved to while the records keep the name they were written under. The zero value,
 	// which answers exactly as a comparison without case does, while none is configured.
 	RepositoryRenames ghrepo.Renames
+	// Serving is the repository GitHub holds a recorded name under now, by the daemon's rename
+	// rule over the repositories both role Apps serve (ghrepo.Renames.Serving, the daemon's
+	// repositories.serving). A base push reads the other name of a configured pair only while the
+	// pair's two names are one repository, which is when Serving answers the pair's `from` with its
+	// `to` (openPullRequestsOnBase). Nil answers every name unchanged, so no pair is one repository.
+	Serving func(recorded ghrepo.Repository) ghrepo.Repository
 	// NoteUnread is told, inside the fact's transaction, of each issue the workflow did not record
 	// because its repository resolved Unread (left out for now, GitHub not answering its
 	// installation read, or its read of the repository's name and default branch): the daemon

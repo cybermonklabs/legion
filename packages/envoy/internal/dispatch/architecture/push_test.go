@@ -637,7 +637,7 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 	// GitHub names a push's repository as it was called when it sent the event, so a push sent
 	// before a rename and handled after it names the former name, while the source is stored under
 	// the new one: the boot's rename pass (store.RewriteRenamedRepositories) and every source write
-	// store it so. Handed to the importer under the push's own name, it matched no source.
+	// store it so.
 	t.Run("a push under the repository's former name imports it once", func(t *testing.T) {
 		fake := &fakeSource{t: t, files: validFiles()}
 		importer, database := newImporterFixture(t, fake)

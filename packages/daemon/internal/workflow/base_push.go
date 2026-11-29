@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -101,21 +103,45 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 }
 
 // openPullRequestsOnBase is every open pull request recorded on base of repo, by issue: those
-// recorded under the name the fact carries and, where a configured pair names repo, those recorded
-// under the pair's other name, each in any case, in one lookup (record.Store.OpenPullRequestsOnBase).
-// A record keeps the repository it was written under, in the spelling the fact that wrote it
-// carried, until the daemon's rename pass writes the pair's `to` over it, and the pass leaves an
-// issue whose pod may still be live under the old name, while a pull request opened after the
-// transfer is recorded under the new one, so one base can carry pull requests under both names at
-// once. Both names are therefore read, not the second only when the first finds none as
-// ghrepo.Under reads one pull request (pullRequestUnder): a push that found one name's rows and
-// stopped would leave the other name's pull requests unmarked. And a pair is compared without
-// case, since legion.yaml spells it as its writer did. A deployment that configures no rename,
-// and a name no pair holds, look up the one name.
+// recorded under the name the fact carries and, where a configured pair names repo and its two
+// names are one repository (pairIsOneRepository), those recorded under the pair's other name, each
+// in any case, in one lookup (record.Store.OpenPullRequestsOnBase). A record keeps the repository
+// it was written under, in the spelling the fact that wrote it carried, until the daemon's rename
+// pass writes the pair's `to` over it, and the pass leaves an issue whose pod may still be live
+// under the old name, while a pull request opened after the transfer is recorded under the new
+// one, so one base can carry pull requests under both names at once. Both names are therefore
+// read, not the second only when the first finds none as ghrepo.Under reads one pull request
+// (pullRequestUnder): a push that found one name's rows and stopped would leave the other name's
+// pull requests unmarked. And a pair is compared without case, since legion.yaml spells it as its
+// writer did. A deployment that configures no rename, a name no pair holds, and a pair whose two
+// names are two repositories look up the one name.
 func (e *Engine) openPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]record.PullRequest, error) {
 	names := []string{repo}
-	if partner, paired := e.cfg.RepositoryRenames.Partner(repo); paired {
+	if partner, paired := e.cfg.RepositoryRenames.Partner(repo); paired && e.pairIsOneRepository(repo, partner) {
 		names = append(names, partner.String())
 	}
 	return e.store.OpenPullRequestsOnBase(ctx, tx, names, base)
+}
+
+// pairIsOneRepository is whether repo and partner, the two names of a configured pair, are one
+// repository on GitHub: whether the rename rule answers the pair's `from` with its `to`
+// (Config.Serving). It answers so while the `to` is served and the `from` is not. When both are
+// served, somebody made a repository at the old location, which ends GitHub's redirect, so each
+// name is a repository of its own, and a push of one says nothing of the other's pull requests:
+// marking the other's rows would have their merge state read from the repository the push came
+// from (queueBaseMergeStates reads under Serving's answer for the pushed name). A nil Serving
+// answers no pair one repository.
+func (e *Engine) pairIsOneRepository(repo string, partner ghrepo.Repository) bool {
+	if e.cfg.Serving == nil {
+		return false
+	}
+	pushed, err := ghrepo.Parse("the pushed repository", repo)
+	if err != nil {
+		return false
+	}
+	from, to := partner, pushed
+	if moved, isFrom := e.cfg.RepositoryRenames.MovedTo(pushed); isFrom {
+		from, to = pushed, moved
+	}
+	return strings.EqualFold(e.cfg.Serving(from).String(), to.String())
 }

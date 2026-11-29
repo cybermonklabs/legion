@@ -1229,9 +1229,12 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 // it, the pair's other name - and a row keeps whatever spelling the fact that wrote it carried. It
 // is one indexed lookup (pull_requests_open_on_base, a partial index of the open rows by
 // lower(repo) and base), so a push onto a branch no open pull request sits on - the common case
-// for a repository other automation pushes to many times a minute - reads one index and no row. A
-// base recorded as "" is every pull request written before the daemon kept the base at all, so it
-// matches none: the caller never asks for one, and the next GitHub read fills those rows. It reads
+// for a repository other automation pushes to many times a minute - reads one index and no row.
+// The statement writes `state = 'open'` as the index's predicate does, never as a parameter:
+// PostgreSQL proves a partial index's predicate when it plans, so a generic plan of a parameter
+// could not use the index. A base recorded as "" is every pull request written before the daemon
+// kept the base at all, so it matches none: the caller never asks for one, and the next GitHub
+// read fills those rows. It reads
 // none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repos []string, base string) ([]PullRequest, error) {
 	if base == "" || len(repos) == 0 {
@@ -1242,8 +1245,8 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repos 
 		lowered[i] = strings.ToLower(repo)
 	}
 	describe := fmt.Sprintf("list the open pull requests of %s on %s", strings.Join(repos, " or "), base)
-	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where lower(repo) = any($1) and base = $2 and state = $3 order by issue",
-		lowered, base, PullRequestOpen)
+	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where lower(repo) = any($1) and base = $2 and state = 'open' order by issue",
+		lowered, base)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}

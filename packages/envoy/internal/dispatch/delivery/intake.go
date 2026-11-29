@@ -67,6 +67,10 @@ type Intake struct {
 	// attributor attributes each pull request an envelope reports and keys its head row, by the
 	// rename pairs the process read at boot.
 	attributor *Attributor
+	// oldNames is what GitHub last answered for each name a rename pair renames away, which an
+	// event under that name is held to only while it is still the renamed repository
+	// (recordPullRequestHead).
+	oldNames *oldNameReads
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
 	heldDurable
@@ -77,7 +81,7 @@ type Intake struct {
 // settings, and attributing each pull request by attributor, timed by tuning (intakeTuning):
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
+	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, oldNames: newOldNameReads()}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, intakeKey(attributor.renames), in.deliver)
 	return in
 }
