@@ -243,7 +243,9 @@ jobs:
         run: |
           groups=$(bash scripts/daemon-release-gate.test.sh --groups)
           [ -n "$groups" ]
-          DAEMON_RELEASE_GATE_TEST_REAL_NPM=$(bash scripts/daemon-release-gate.test.sh --real-npm)
+          # Print this timing because no pool entry counts the CPU of --real-npm.
+          TIMEFORMAT='daemon-release-gate.test.sh --real-npm: %R s of wall, %U s user and %S s system CPU'
+          time DAEMON_RELEASE_GATE_TEST_REAL_NPM=$(bash scripts/daemon-release-gate.test.sh --real-npm)
           export DAEMON_RELEASE_GATE_TEST_REAL_NPM
           for group in $groups; do
             ../../.github/scripts/harness-pool.sh start "scripts/daemon-release-gate.test.sh $group" bash scripts/daemon-release-gate.test.sh "$group"

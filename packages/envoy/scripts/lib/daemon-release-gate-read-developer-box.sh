@@ -204,10 +204,9 @@ dotfiles_clients() {
   # still takes non-ASCII text as an argument. A HOME, dotfiles directory or CLAUDE_CONFIG_DIR
   # whose name is no UTF-8 is still UNKNOWN by name, and plugin_trees still refuses such a profile,
   # as when the gate handed every path to its programs as arguments, so the gate's output for such
-  # a box is unchanged. The gate's temporary directory is not refused by name: under a TMPDIR whose
-  # name is no UTF-8, jq fails on "$work/marketplace.json" and the gate prints UNKNOWN with jq's
-  # error. jq took that path as an argument before the path reader came in, so that line is
-  # unchanged too.
+  # a box is unchanged. Under that launcher with a TMPDIR whose name is no UTF-8, python3 cannot
+  # open its reader program, "$work/gate-reader.py". No question gets an answer. Each is UNKNOWN
+  # naming the reader, and python3's own error goes to the gate's stderr.
   for name in HOME "the dotfiles directory" CLAUDE_CONFIG_DIR; do
     case "$name" in
       HOME) path=$HOME ;;

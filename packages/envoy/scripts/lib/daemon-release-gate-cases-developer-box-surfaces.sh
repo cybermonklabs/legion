@@ -240,3 +240,48 @@ check "refuses UNKNOWN naming the reader that did not answer, never a name that 
 check "prints python3's own error on stderr" \
   "$(grep -qxF 'LookupError: unknown encoding: no-such-codec' "$err" && echo true || echo false)"
 check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
+
+# The gate waits for its python3 reader even when the launcher takes longer to exit.
+waiting_bin="${temporary_dir}/waiting-python"
+mkdir -p "$waiting_bin"
+fake "$waiting_bin/python3" <<'EOF'
+if [[ ${1-} == *-reader.py ]]; then
+  printf '%s\n' "$$" >>"${FAKE_ROOT}/reader-pids"
+  status=0
+  "$REAL_PYTHON" "$@" || status=$?
+  /usr/bin/sleep 1
+  exit "$status"
+fi
+exec "$REAL_PYTHON" "$@"
+EOF
+echo "case: --clients, the gate's python3 reader has ended when the gate exits"
+box_case box-reader-waited
+reader_pids="${case_root}/reader-pids"
+run_gate "PATH=${waiting_bin}:${temporary_dir}/bin:${PATH}" "REAL_PYTHON=${real_python}" -- --clients "$commit"
+readers_ended=true
+if [ -s "$reader_pids" ]; then
+  while IFS= read -r pid; do
+    if kill -0 "$pid" 2>/dev/null; then
+      readers_ended=false
+    fi
+  done <"$reader_pids"
+fi
+check "exits 0" "$(is "$status" 0)"
+check "control: the python3 shim recorded a reader pid" \
+  "$([ -s "$reader_pids" ] && echo true || echo false)"
+check "no recorded reader pid is alive after the gate exits" "$readers_ended"
+check "the verdict is GATE OPEN" "$(last_line_is "GATE OPEN")"
+
+echo "case: --clients, a TMPDIR whose name is no UTF-8, under a python3 that changes such an argument"
+box_case box-tmpdir-not-utf8
+box_tmpdir="${case_root}/$(printf 'tmp\377')"
+mkdir -p "$box_tmpdir"
+run_gate --unset PYTHONIOENCODING LC_ALL=C.UTF-8 \
+  "PATH=${mangling_bin}:${temporary_dir}/bin:${PATH}" "TMPDIR=${box_tmpdir}" -- --clients "$commit"
+check "exits 3" "$(is "$status" 3)"
+check "refuses UNKNOWN naming the python3 reader that did not answer" \
+  "$(has_line "UNKNOWN: cannot read example-org/deployment legion/Pulumi.yaml: the gate's python3 reader did not answer")"
+check "prints no traceback header on stdout" "$(lacks 'Traceback (most recent call last):' "$out")"
+check "prints python3's own error opening gate-reader.py on stderr" \
+  "$(grep -q "can't open file .*gate-reader\.py" "$err" && echo true || echo false)"
+check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
