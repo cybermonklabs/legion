@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -788,4 +790,117 @@ func (r *stepRecordsRig) stepRowsOf(role claim.Role) []string {
 	r.t.Helper()
 	return r.storeRows(fmt.Sprintf(`select concat_ws(' ', step_task, step_place, claim) from phases where issue = '%s' and role = '%s'
 		order by step_task, step_place`, r.key, role))
+}
+
+// A look of the production check is the check's role's, whichever claim its start reaches (R3).
+// Under `production_check: tester` the owner gives `implementer:a tester:a reviewer:a`: key a's
+// agent, `…-implementer`, works the three steps and then the retro, the implementer's, so it holds
+// the implementer's role at the merge. The merge opens the check, whose look 1 is a start of the
+// tester that reaches that claim, since the tester's row still names it (record.WorkerClaim). The
+// start gives the claim the tester's role as the start of a step of another role does, with the
+// same wait for the credential: while the issue pod's launcher of the claim's slot makes no
+// credential wait, the start waits on its row (the outbox's reroleWaitsForCredential), and the
+// claim keeps the implementer's role and is launched no more; once that launcher waits, the claim
+// is relaunched as the tester, resuming its one session, and told the look. Its report is then the
+// check's role's: the owed route counts the look its turn works, and the check route takes its
+// report, which ends the check with the issue done.
+func TestAKeyedAgentTakesTheChecksRoleForItsLook(t *testing.T) {
+	t.Parallel()
+	waits := &atomic.Bool{}
+	waits.Store(true)
+	r := newOwnerStepsRigOver(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
+		config.Project{ProductionCheck: claim.RoleTester}, func(rt *fake.Runtime) runtime.Runtime {
+			return launcherWaitRuntime{Runtime: rt, waits: waits}
+		})
+	r.givePlan("implementer:a", "tester:a", "reviewer:a")
+	r.openGate(phase.Implementing)
+	r.github.open("legion/"+r.key, r.number)
+	agent := r.worker(claim.RoleImplementer)
+	launched := len(launchSpecsOf(r.rt, agent.token))
+	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Testing)
+	r.relaunchedAs(agent, launched, claim.RoleTester)
+	launched++
+	agent.takeTask()
+	r.finish(agent, "test", testCompletion, phase.Reviewing)
+	r.relaunchedAs(agent, launched, claim.RoleReviewer)
+	launched++
+	agent.take()
+	agent.endTurn()
+	r.approve(agent, r.number)
+	r.waitPhase(phase.Retro)
+	r.relaunchedAs(agent, launched, claim.RoleImplementer)
+	launched++
+	r.retro()
+
+	waits.Store(false)
+	r.merge()
+	r.lookWaitsForTheCredential(agent, launched)
+	waits.Store(true)
+	r.relaunchedAs(agent, launched, claim.RoleTester)
+	opened := r.lookOpens(agent)
+	if owed := r.owed(agent); !owed.Owes || owed.Work != "the production check of "+r.key {
+		t.Fatalf("the owed route answers %s's agent %+v at its look, want the production check of %s owed", r.key, owed, r.key)
+	}
+	r.reportLook(agent, opened)
+}
+
+// launcherPod is the uid of the issue pod launcherWaitRuntime answers for.
+const launcherPod = "pod-1"
+
+// launcherWaitRuntime is the whole daemon's fake runtime with an issue pod that holds every slot
+// and every role (runtime.IssuePodRoles), whose launchers wait for a start's credential while waits
+// holds, and make no such wait otherwise, as a launcher of an image before that wait makes none.
+type launcherWaitRuntime struct {
+	*fake.Runtime
+	waits *atomic.Bool
+}
+
+func (launcherWaitRuntime) PodLacksRole(string, claim.Role) (string, bool) { return "", false }
+
+func (r launcherWaitRuntime) SlotWaitsForCredential(string, claim.Agent) (string, bool, error) {
+	if r.waits.Load() {
+		return "", true, nil
+	}
+	return launcherPod, false, nil
+}
+
+// lookWaitsForTheCredential waits for the start of look 1 of the walk's issue's production check to
+// wait on its row for the credential (the outbox's reroleWaitsForCredential), the pod's launcher of
+// c's slot making no credential wait, with c's claim launched no more than its launched launches
+// and holding the implementer's role still. A launch of c's claim meanwhile is the look's start
+// bringing it back in the role it held, which fails the test naming that role.
+func (r *ownerStepsRig) lookWaitsForTheCredential(c *stepClaimant, launched int) {
+	t := r.t
+	t.Helper()
+	want := "tester of " + r.key + ": the pod " + launcherPod + " was built before its launchers waited for a new role's credential"
+	var last string
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the start of "+r.key+"'s look to wait for the tester's credential", func() bool {
+		if launches := launchSpecsOf(r.rt, c.token); len(launches) > launched {
+			t.Fatalf("the start of %s's look launched %s as the %s, want it to wait while its slot's launcher makes no credential wait, as the start of a role it does not hold does; its row's last error is %q",
+				r.key, c.token, launches[len(launches)-1].Role, last)
+		}
+		if err := r.st.Pool().QueryRow(context.Background(), `select coalesce((select last_error from outbox where issue = $1
+			and kind = 'supervise' and payload->>'op' = 'start' and payload->>'checkLook' = '1' limit 1), '')`, r.key).Scan(&last); err != nil {
+			t.Fatalf("read the start of %s's look: %v", r.key, err)
+		}
+		return strings.HasPrefix(last, pods.StartWaitsForPodPrefix) && strings.Contains(last, want)
+	})
+	if held := r.d.claim(c.token); held.Role != claim.RoleImplementer {
+		t.Fatalf("%s holds the role %s while the start of the look waits for the credential, want the implementer's still", c.token, held.Role)
+	}
+}
+
+// owed is what c's own session is told its claim owes now (POST /legion/v1/claims/owed).
+func (r *ownerStepsRig) owed(c *stepClaimant) api.OwedResponse {
+	t := r.t
+	t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/owed", api.OwedRequest{ClaimToken: c.token, SessionID: c.session, Secret: c.secret}, false)
+	if status != http.StatusOK {
+		t.Fatalf("ask what %s owes = %d %s, want 200", c.token, status, body)
+	}
+	var owed api.OwedResponse
+	if err := json.Unmarshal(body, &owed); err != nil {
+		t.Fatalf("decode what %s owes: %v", c.token, err)
+	}
+	return owed
 }

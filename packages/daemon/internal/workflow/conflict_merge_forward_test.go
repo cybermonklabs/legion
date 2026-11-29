@@ -167,9 +167,11 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 // step at the new head, and the review asks the reviewer to approve that head or request changes,
 // with no completion. Neither covers the other, so the one claim of key a gets both, the review
 // naming the head the merge left, and the record of the pull request keeps that the review was
-// asked (ReviewAsked), which holds the merger's merge to the reviewer's approval. The control is
-// the plan `implementer reviewer tester`, whose tester's claim gets the landed and whose
-// reviewer's claim gets the review.
+// asked (ReviewAsked), which holds the merger's merge to the reviewer's approval. The review tells
+// the architect alone what the reviewer decided: the tester's step is key a's own, so a tell to the
+// tester would go to the agent's own topic, and the row marks that (OneAgent). The control is the
+// plan `implementer reviewer tester`, whose tester's claim gets the landed and whose reviewer's
+// claim gets the review, which tells the tester beside the architect.
 func TestTheAgentOfAKeyIsAskedToReviewAMergeThatLandsWhileItTests(t *testing.T) {
 	t.Parallel()
 	keyA := seededClaim(t, claim.RoleReviewer)
@@ -177,11 +179,14 @@ func TestTheAgentOfAKeyIsAskedToReviewAMergeThatLandsWhileItTests(t *testing.T) 
 		name             string
 		steps            []string
 		reviewer, tester claim.Token
+		// tells is the worker the review tells what the reviewer decided beside the architect
+		// (record.MergeForwardMessage.Tells).
+		tells claim.Role
 	}{
 		{name: "key a's agent on the reviewer's and the tester's steps", steps: []string{"implementer", "reviewer:a", "tester:a"},
 			reviewer: keyA, tester: keyA},
 		{name: "control: the reviewer and the tester on steps of no key", steps: []string{"implementer", "reviewer", "tester"},
-			reviewer: seededClaim(t, claim.RoleReviewer), tester: seededClaim(t, claim.RoleTester)},
+			reviewer: seededClaim(t, claim.RoleReviewer), tester: seededClaim(t, claim.RoleTester), tells: claim.RoleTester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
@@ -195,12 +200,17 @@ func TestTheAgentOfAKeyIsAskedToReviewAMergeThatLandsWhileItTests(t *testing.T) 
 				return record.MergeForwardMessage{Role: role, Claim: token, Step: step, Head: conflictHead, Landed: forwardHead, Base: "main",
 					Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
 			}
-			want := []record.MergeForwardMessage{landing(claim.RoleTester, tc.tester, record.MergeForwardLanded),
-				landing(claim.RoleReviewer, tc.reviewer, record.MergeForwardReview)}
+			review := landing(claim.RoleReviewer, tc.reviewer, record.MergeForwardReview)
+			review.OneAgent = tc.reviewer == tc.tester
+			want := []record.MergeForwardMessage{landing(claim.RoleTester, tc.tester, record.MergeForwardLanded), review}
 			mf := recordedPR(t, pool, "LEGION-208").MergeForward
-			if got := mergeForwardMessages(t, pool)[asked:]; !reflect.DeepEqual(got, want) {
+			got := mergeForwardMessages(t, pool)[asked:]
+			if !reflect.DeepEqual(got, want) {
 				t.Errorf("the landing queued %+v while the record's merge forward is %+v, want %+v: the tester's claim told the head that landed and the reviewer's claim asked to review it",
 					got, mf, want)
+			}
+			if len(got) == 2 && got[1].Tells() != tc.tells {
+				t.Errorf("the review tells %q beside the architect, want %q", got[1].Tells(), tc.tells)
 			}
 			if mf == nil || mf.Landed != forwardHead || !mf.ReviewAsked {
 				t.Errorf("the record's merge forward = %+v, want it landed at %s with the review asked", mf, forwardHead)
@@ -251,6 +261,71 @@ func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testi
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 2})
 			if got := mergeForwardMessages(t, pool)[before:]; !reflect.DeepEqual(got, tc.again) {
 				t.Errorf("the ready of launch 2 of the tester's step's claim queued %+v, want %+v", got, tc.again)
+			}
+		})
+	}
+}
+
+// Two claims of one issue can hold one role: the agent of a key on a step of that role, and the
+// role's own claim of an earlier version of the plan, still stored (dispatch://INFRA-4112 R5). The
+// ready of the role's own claim names that claim (intake.ClaimReady.Claim), and it is no launch of
+// the step's agent. In the plan `implementer:a tester:a` key a's agent, `…-implementer`, is asked
+// the merge and told it at its launch 1; the ready of `…-tester`'s launch 5 queues no ask, and the
+// record's ask still names launch 1 (record.MergeForward.SentLaunch), so the ready of the agent's
+// own launch 2 is asked again. An ask queued at launch 5 would go to the agent, carrying launch 5,
+// whose delivery would record it, and the agent's launches up to 5 would never be told the merge
+// they owe. In the plan `implementer reviewer:a tester:a` key a's agent, `…-reviewer`, works the
+// tester's step and is held while the implementer merges; the ready of `…-tester` holds nobody, and
+// the ready of the agent's launch 2 holds it again. A ready that names no claim keeps the role's
+// rule (TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld).
+func TestTheReadyOfAnotherClaimOfARoleAsksAndHoldsNothing(t *testing.T) {
+	t.Parallel()
+	why := record.ConflictCheckNotGreen
+	implementer, reviewer := seededClaim(t, claim.RoleImplementer), seededClaim(t, claim.RoleReviewer)
+	holdOf := func(token claim.Token) record.MergeForwardMessage {
+		held := heldIn(t, claim.RoleTester, phase.Testing, why)
+		held.Claim = token
+		return held
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []string
+		// rows are the phases rows of key a's steps; agent is the claim of key a's agent, which works
+		// the tester's step.
+		rows  []record.PhaseRow
+		agent claim.Token
+		// again is what the ready of launch 2 of key a's agent queues.
+		again []record.MergeForwardMessage
+	}{
+		{name: "key a's agent asked to merge", steps: []string{"implementer:a", "tester:a"}, agent: implementer,
+			rows: []record.PhaseRow{{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 1},
+				{Issue: "LEGION-208", Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 2, Entry: 1}},
+			again: []record.MergeForwardMessage{sentAgain(implementerAsked(t, phase.Testing, why), 2)}},
+		{name: "key a's agent held while the implementer merges", steps: []string{"implementer", "reviewer:a", "tester:a"}, agent: reviewer,
+			rows: []record.PhaseRow{{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, StepTask: "a", StepPlace: 2, Entry: 1},
+				{Issue: "LEGION-208", Role: claim.RoleTester, Claim: reviewer, StepTask: "a", StepPlace: 3, Entry: 1}},
+			again: []record.MergeForwardMessage{holdOf(reviewer)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
+			for _, row := range tc.rows {
+				seedPhase(t, pool, row)
+			}
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			asksDelivered(t, pool, 1)
+			before := len(mergeForwardMessages(t, pool))
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute),
+				intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Launch: 5})
+			if got := mergeForwardMessages(t, pool)[before:]; len(got) != 0 {
+				t.Fatalf("the ready of launch 5 of the tester's own claim queued %+v, want nothing: it is no launch of key a's agent", got)
+			}
+			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 1 {
+				t.Fatalf("after the ready of the tester's own claim the record's ask is %+v, want it still told launch 1", mf)
+			}
+			applyRefusingNothing(t, pool, readsAfter(3*time.Minute),
+				intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tc.agent, Launch: 2})
+			if got := mergeForwardMessages(t, pool)[before:]; !reflect.DeepEqual(got, tc.again) {
+				t.Errorf("the ready of launch 2 of key a's agent queued %+v, want %+v", got, tc.again)
 			}
 		})
 	}

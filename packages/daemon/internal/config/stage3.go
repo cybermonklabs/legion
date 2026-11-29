@@ -124,6 +124,17 @@ type Project struct {
 	// DefaultSteps is `default_steps` as the file names it, nil when it names none. Every reader
 	// asks RunsByDefault, which resolves the unset field.
 	DefaultSteps []plan.Step
+	// place is the project's place among `projects` in the file's order, `[n]`, where its key holds
+	// a token's run in any case (tokenShapedInAnyCase), since the project key's grammar takes
+	// capitals and a key such as DEADBEEF fits it; "" where a refusal names the project by its key.
+	// readProjects sets it, and every refusal names the project through projectField.
+	place string
+}
+
+// projectField is the path a refusal names the project of key by (memberField): `projects.<KEY>`,
+// or `projects[n]` for a project readProjects read whose key holds a token's run in any case.
+func projectField(key string, project Project) string {
+	return memberField("projects", key, project.place)
 }
 
 // defaultStepWords is `default_steps` for a project that names none, as the file would write it:
@@ -216,15 +227,22 @@ func CheckProjectKey(project string) error {
 
 // readProjects is `projects`, and the warnings its projects raise (Config.Warnings), in file
 // order: a key a project still sets that the daemon no longer reads is warned about, never
-// refused.
+// refused. A project whose key holds a token's run in any case (tokenShapedInAnyCase) is named by
+// its place among the projects (`projects[1]`, Project.place) in every refusal and warning of it,
+// and so is a channel two projects name that holds one, by the two entries' places.
 func readProjects(value *yaml.Node, key string) (map[string]Project, []string, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
 		return nil, nil, fmt.Errorf("%s must be a mapping", key)
 	}
 	projects := make(map[string]Project, len(value.Content)/2)
 	var warnings []string
-	// channelOwner is the project whose slack_channels named a channel first, in file order.
-	channelOwner := map[string]string{}
+	// channelOwner is the entry of the project whose slack_channels named a channel first, in
+	// file order: that project's path and the channel's index in its list.
+	type channelEntry struct {
+		field string
+		index int
+	}
+	channelOwner := map[string]channelEntry{}
 	for index := 0; index+1 < len(value.Content); index += 2 {
 		keyNode, entryNode := value.Content[index], value.Content[index+1]
 		name := keyNode.Value
@@ -234,20 +252,34 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 			}
 			return nil, nil, fmt.Errorf(`%s key %q must match %s`, key, name, claim.ProjectKeyPattern)
 		}
-		if _, exists := projects[name]; exists {
+		place := ""
+		if tokenShapedInAnyCase(name) {
+			place = fmt.Sprintf("[%d]", index/2)
+		}
+		if earlier, exists := projects[name]; exists {
+			if place != "" {
+				return nil, nil, fmt.Errorf("%s%s names the project %s%s names: a project's key is written once", key, place, key, earlier.place)
+			}
 			return nil, nil, fmt.Errorf("%s names %s twice", key, name)
 		}
-		project, raised, err := readProject(entryNode, key+"."+name)
+		field := memberField(key, name, place)
+		project, raised, err := readProject(entryNode, field)
 		if err != nil {
 			return nil, nil, err
 		}
+		project.place = place
 		warnings = append(warnings, raised...)
-		for _, channel := range project.SlackChannels {
-			if owner, taken := channelOwner[channel]; taken {
-				return nil, nil, fmt.Errorf("%s.%s.slack_channels names %q, which %s.%s.slack_channels already names: a channel's mentions reach one project's controller",
-					key, name, channel, key, owner)
+		for entry, channel := range project.SlackChannels {
+			owner, taken := channelOwner[channel]
+			switch {
+			case taken && tokenShapedInAnyCase(channel):
+				return nil, nil, fmt.Errorf("%s.slack_channels entry %d names the channel %s.slack_channels entry %d names: a channel's mentions reach one project's controller",
+					field, entry+1, owner.field, owner.index+1)
+			case taken:
+				return nil, nil, fmt.Errorf("%s.slack_channels names %q, which %s.slack_channels already names: a channel's mentions reach one project's controller",
+					field, channel, owner.field)
 			}
-			channelOwner[channel] = name
+			channelOwner[channel] = channelEntry{field: field, index: entry}
 		}
 		projects[name] = project
 	}
@@ -355,14 +387,16 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar (plan.ParseSteps), a role or role:key. It refuses an empty list, and an entry
-// whose role or key is no word of the role grammar (roleWordShape) by its place alone
-// (roleEntryAt): a token pasted where a step goes is no word of the grammar, and plan.ParseSteps'
-// own refusal quotes the word, so the entry is never handed to it. An entry whose role and key
-// fit the grammar holds no white space and fits the plan's word for each (plan's nameWord), so it
-// is the one step it names. It judges nothing else of the steps: the roles and types they may name
-// are the deployment's (`roles`, `role_types`), read in any order beside this key, so
-// checkDeploymentRoleKeys judges them once the whole file is read.
+// plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
+// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
+// of it (`"implementer "` is the step implementer). It refuses an empty list, and by its place
+// alone (roleEntryAt) an entry that holds no step or more than one, or whose role or key is no
+// word of the role grammar (roleWordShape): a token pasted where a step goes is no word of the
+// grammar, and plan.ParseSteps' own refusal quotes the word, so the entry is never handed to it.
+// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
+// the entry is the one step it names. It judges nothing else of the steps: the roles and types
+// they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
+// so checkDeploymentRoleKeys judges them once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -373,7 +407,11 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	}
 	steps := make([]plan.Step, 0, len(words))
 	for index, word := range words {
-		role, stepKey, keyed := strings.Cut(word, ":")
+		fields := strings.Fields(word)
+		if len(fields) != 1 {
+			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+		}
+		role, stepKey, keyed := strings.Cut(fields[0], ":")
 		if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
 			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
 		}
@@ -394,7 +432,10 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 		if !slackChannelPattern.MatchString(channel) {
 			return nil, fmt.Errorf("%s is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)", entryNamed(key, index, channel))
 		}
-		if slices.Contains(channels[:index], channel) {
+		if earlier := slices.Index(channels[:index], channel); earlier >= 0 {
+			if tokenShapedInAnyCase(channel) {
+				return nil, fmt.Errorf("%s entry %d names the channel entry %d names: a channel is named once", key, index+1, earlier+1)
+			}
 			return nil, fmt.Errorf("%s names %q twice", key, channel)
 		}
 	}
@@ -960,6 +1001,9 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 		case len(cfg.NatsURLs) == 0:
 			return errors.New("nats_urls is required when dispatch_url is configured: the workflow's intake reads Envoy's notification stream")
 		case !ok:
+			if tokenShapedInAnyCase(cfg.Project) {
+				return errors.New("projects must configure the project the key project names, the daemon's own")
+			}
 			return fmt.Errorf("projects must configure %s, the daemon's own project", cfg.Project)
 		}
 	}
