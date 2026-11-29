@@ -169,30 +169,27 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   };
 }
 
-/** Whether the point (`x`, `y`) stands past the end of `atom`'s last line: right of the greatest
- *  right of its boxes on that line. The view draws every statement left to right - nothing in it
- *  sets `dir` or `direction` - and Chromium draws an atom in one box for each run of one direction
- *  and gives the boxes of one line left to right on the screen, so the line's end need not be the
- *  last box's. A box is on the last line where its middle stands at or below the last box's top; a
- *  padded atom's boxes can be taller than its line and overlap the line above, as a link under
- *  `.prose` is, so no edge tells the two lines apart. An atom's box is as tall as its font, not as
- *  its line, so `y` only tells the last line from the one before it, the last box above the last
- *  line: the two lines meet half way between that box's foot and the last box's top, and a point
- *  at or above that is on no last line. An atom whose boxes all stand on one line has no line
- *  before its last. Read only for a place the browser answered inside an atom, so no other press
- *  lays the words out. */
+/** Whether the point (`x`, `y`) stands past the end of `atom`'s last line: right of its last box.
+ *  The last box is the rightmost of that line: the view draws every statement left to right -
+ *  nothing in it sets `dir` or `direction` - and Chromium gives the boxes of one line left to right
+ *  on the screen. A box is on the last line where its middle stands at or below the last box's
+ *  top; a padded atom's boxes can be taller than its line and overlap the line above, as a link
+ *  under `.prose` is, so no edge tells the two lines apart. An atom's box is as tall as its font,
+ *  not as its line, so `y` only tells the last line from the one before it, the last box above the
+ *  last line: the two lines meet half way between that box's foot and the last box's top, and a
+ *  point at or above that is on no last line. An atom whose boxes all stand on one line has no
+ *  line before its last. Read only for a place the browser answered inside an atom, so no other
+ *  press lays the words out. */
 function pastAtomEnd(atom: Element, x: number, y: number): boolean {
   const boxes = atom.getClientRects();
   const last = boxes[boxes.length - 1];
   if (last === undefined) return false;
   let earlier: DOMRect | undefined;
-  let { right } = last;
   for (const box of boxes) {
     if (box.top + box.bottom < 2 * last.top) earlier = box;
-    else right = Math.max(right, box.right);
   }
   if (earlier !== undefined && y <= (earlier.bottom + last.top) / 2) return false;
-  return x > right;
+  return x > last.right;
 }
 
 /** A character that is no space a line's end collapses: the view draws its words with CSS's
