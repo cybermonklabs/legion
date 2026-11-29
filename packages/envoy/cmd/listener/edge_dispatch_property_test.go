@@ -27,11 +27,13 @@ const dispatchPropertyFixture = "../../../contracts/fixtures/dispatch-frame-prop
 
 // dispatchPropertyFrames is how many frames generatedDispatchFrames writes, and
 // dispatchWithheldSample how many of those the edge withholds the fixture records, in order.
-// dispatchPropertyShards is how many parallel subtests the frames' verdicts are split among.
+// dispatchPropertyShards is how many parallel subtests the frames' verdicts are split among: 32, so
+// that each shard's 3,125 verdicts take about half a second under -race on CI's runner, where a
+// shard of 12,500 took 1.4 to 2.2 s.
 const (
 	dispatchPropertyFrames = 100_000
 	dispatchWithheldSample = 200
-	dispatchPropertyShards = 8
+	dispatchPropertyShards = 32
 )
 
 // dispatchPropertyRecord is the fixture: the generated frames the edge passes on the session's own
