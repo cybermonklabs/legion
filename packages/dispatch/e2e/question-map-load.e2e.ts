@@ -45,11 +45,17 @@
  * that breaks a bound prints its counts too. The bounds are the one above for each event; for a
  * hidden page, no request while it is hidden and one read of A's spec once it shows; and for the
  * entry chunk, `br`, with a `Vary` that names `Accept-Encoding`.
+ *
+ * The separate compatibility row keeps real clocks running for eight future-type events at a
+ * 7.5-second cadence. It counts every GET in each event's refresh window, synchronizing with the
+ * app's own credential-poll interval so independent polling stays between those windows. It
+ * prints the real event ids and each window's reads before checking their exact scope.
  */
 
 import { setTimeout as delay } from "node:timers/promises";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import {
   answerAsk,
   createAsk,
@@ -689,6 +695,16 @@ test("unknown event types refresh only their issue over eight events per minute"
   const shape = SHAPES[shapeName];
   if (shape === undefined) throw new Error(`Unknown question-map shape: ${shapeName}`);
   test.setTimeout(shape.timeoutMs ?? 120_000);
+  const cadenceMs = 7_500;
+  const pollPhaseMs = cadenceMs / 2;
+  expect(
+    CREDENTIAL_POLL_INTERVAL_MS >= cadenceMs &&
+      CREDENTIAL_POLL_INTERVAL_MS % cadenceMs === 0 &&
+      pollPhaseMs > SETTLE_MS,
+    `Credential polling (${CREDENTIAL_POLL_INTERVAL_MS} ms) must be a positive multiple of ` +
+      `the event cadence (${cadenceMs} ms), with half that cadence longer than the ` +
+      `${SETTLE_MS} ms refresh window; rephase this row if either interval changes.`
+  ).toBe(true);
   await createProject({ key: "CORE", name: "Core" });
   const shown = await createIssue({
     project: "CORE",
@@ -811,12 +827,25 @@ test("unknown event types refresh only their issue over eight events per minute"
       referenceReads.length,
       "the control must load an unrelated reference list"
     ).toBeGreaterThan(0);
+    // Synchronize with the real independent broker poll, not a guessed delay from navigation.
+    const credentialPoll = await page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === "/api/v1/credential-requests" &&
+        new URL(response.url()).searchParams.get("approver") === "me"
+    );
+    expect(credentialPoll.ok(), "the independent credential poll must complete normally").toBe(
+      true
+    );
+    // Place each event midway between real polling ticks while every client timer keeps running.
+    await delay(pollPhaseMs);
+    await expect.poll(() => inFlight.size).toBe(0);
     gets.length = 0;
     const rows: { event: number; at: number; reads: string[] }[] = [];
     const started = performance.now();
     for (let index = 0; index < 8; index += 1) {
       // Schedule real server writes seven and a half seconds apart; the client refresh timers must keep running between them.
-      await delay(Math.max(0, started + index * 7_500 - performance.now()));
+      await delay(Math.max(0, started + index * cadenceMs - performance.now()));
       const start = gets.length;
       const at = performance.now();
       await patchIssue(changed.key, { title: `Changed reference ${index}` }, BOB);
@@ -829,8 +858,8 @@ test("unknown event types refresh only their issue over eight events per minute"
     }
     console.log(JSON.stringify({ compatibility: shapeName, events: rewritten, rows }));
     for (let index = 1; index < rows.length; index += 1) {
-      expect(rows[index].at - rows[index - 1].at).toBeGreaterThanOrEqual(7_000);
-      expect(rows[index].at - rows[index - 1].at).toBeLessThan(9_000);
+      expect(rows[index].at - rows[index - 1].at).toBeGreaterThanOrEqual(cadenceMs - 500);
+      expect(rows[index].at - rows[index - 1].at).toBeLessThan(cadenceMs + 1_500);
     }
     const unrelatedReads = gets.filter(
       (path) => path.includes(unrelated.key) || path.includes(ask.id) || path.includes(comment.id)
