@@ -70,16 +70,15 @@ const (
 // however long the row takes (heldSessionHarness says why). A row that needs a registration of
 // another age sets that clock back for it and moves it on again.
 //
-// A row makes each pass of the listeners' kept-lane sweeps itself (sweep, startPass,
-// sweepTogether), each the next pass of its listener's one loop (hourListener.sweep), and a pass
-// returns once every handover it started has ended, so what a row reads after a pass is what the
-// passes did, and nothing it reads moves after it. Two rows start a sweep loop of their own
-// (startKeptRoleSweep) instead: row v of TestAKeptRoleCopyIsForwardedOrReturned, at
-// roleWakeInterval on the fake clock its listener's bounds and pauses run on (driveClock), and
-// TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore, at hourSweepInterval on the
-// real clock. The handovers the routes and the role lane start themselves (claim, kept, the role
-// lane's keep, register) run on goroutines of their own, as in the listener, and a row waits for
-// them by the role's guards (settle, awaitKeptHandoversIdle) or by what they write.
+// A row makes the passes of the listeners' kept-lane sweeps itself. The rig's own passes (sweep,
+// startPass, sweepTogether) are each the next pass of its listener's one loop (hourListener.sweep),
+// and no two passes on that state run at once. A row that needs a pass outside its listener's loop
+// (startKeptRoleSweep, sweepAgain, sweepOnce) uses a state of its own. A pass returns once every
+// handover it started has ended, so what a row reads after a pass is what the passes did, and
+// nothing it reads moves after it. The handovers the routes and the role lane start themselves
+// (claim, kept, the role lane's keep, register) run on goroutines of their own, as in the listener,
+// and a row waits for them by the role's guards (settle, awaitKeptHandoversIdle) or by what they
+// write.
 type hourRig struct {
 	t   *testing.T
 	uri string
@@ -107,10 +106,10 @@ type hourListener struct {
 	lane natsgo.MsgHandler
 	// clock is the fake clock cfg runs on (driveClock), nil while cfg runs on the real one.
 	clock *clocktest.Fake
-	// sweep is the state of the listener's one sweep loop (newKeptRoleSweep), which every pass a
-	// row makes (sweep, startPass, sweepTogether) carries on, as main.go's loop carries its own
-	// across its passes (startKeptRoleSweep): a pass after the first walks on from where the last
-	// completed pass left off (keptRoleSweep.from). A row makes one pass of a listener at a time.
+	// sweep is the state of the listener's one sweep loop (newKeptRoleSweep), which the rig's own
+	// passes (sweep, startPass, sweepTogether) carry on, as main.go's loop carries its own across
+	// its passes (startKeptRoleSweep): a pass after the first walks on from where the last completed
+	// pass left off (keptRoleSweep.from). No two passes on it run at once.
 	sweep *keptRoleSweep
 }
 
@@ -238,12 +237,13 @@ func (r *hourRig) startPass(i int) <-chan error {
 // sweepTogether makes one pass of each listener's kept-lane sweep at once, for a row about both
 // listeners walking one lane, and returns once both passes have ended with every handover each
 // started. Two walks of a lane at once race for its cursor, and the walk whose write loses ends as
-// one that found the lane busy: its handover waits bus.KeptRoleClaimWindow on its listener's clock
-// before it walks the lane again (handOverKeptRole). Both listeners run on fake clocks for that
-// (driveClocks): once a listener's handover has armed that wait (endedOrPaused), this moves its
-// clock past it, and the handover walks the lane again, as it would a minute later, from where the
-// other walk left it. A row that sweeps together walks one lane, so nothing else is armed on a
-// listener's clock while its one handover waits there.
+// one that found the lane busy: its handover waits bus.KeptRoleClaimWindow on the clock its
+// listener's bounds and pauses run on (cfg.clock) before it walks the lane again
+// (handOverKeptRole). Both listeners run on fake clocks for that (driveClocks): once a listener's
+// handover has armed that wait (endedOrPaused), this moves its fake past it, and the handover walks
+// the lane again, as it would a minute later, from where the other walk left it. A row that sweeps
+// together walks one lane, so nothing else is armed on a listener's fake while its one handover
+// waits there.
 func (r *hourRig) sweepTogether() {
 	r.t.Helper()
 	for i, l := range r.listeners {
@@ -1085,7 +1085,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		)
 		held := rig.keep(role, listenerCopy(role, sender, "a copy whose dead letter fails once"))
 		// The first publish of the dead letter fails, which earns the first listener's handover
-		// its retry pause (roleKeepDrainRetryPause) on that listener's clock, which the row moves.
+		// its retry pause (roleKeepDrainRetryPause) on the fake clock that listener's bounds and
+		// pauses run on (driveClock), which the row moves.
 		clk := rig.listeners[0].driveClock(t)
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() { close(failed) })
@@ -1241,9 +1242,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			sender = "ses_hour_late_letter_sender"
 		)
 		held := rig.keep(role, listenerCopy(role, sender, "a copy whose dead letter fails until two hours on"))
-		// The first publish of the dead letter fails and moves the clock two hours on past the
-		// copy's store, and earns the first listener's handover its retry pause
-		// (roleKeepDrainRetryPause) on that listener's clock, which the row moves.
+		// The first publish of the dead letter fails and moves the rig's clock two hours on past
+		// the copy's store, and earns the first listener's handover its retry pause
+		// (roleKeepDrainRetryPause) on the fake clock that listener's bounds and pauses run on
+		// (driveClock), which the row moves.
 		clk := rig.listeners[0].driveClock(t)
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() {
@@ -1534,8 +1536,9 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 		// The first listener's walk takes the forward's claim over, and the first publish of its
 		// dead letter fails, which earns its handover the retry pause (roleKeepDrainRetryPause) on
-		// that listener's clock; the row moves the clock past it, and the handover's next walk
-		// takes the dead letter's claim over and sends it again.
+		// the fake clock that listener's bounds and pauses run on (driveClock); the row moves that
+		// fake past it, and the handover's next walk takes the dead letter's claim over and sends
+		// it again.
 		clk := rig.listeners[0].driveClock(t)
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() { close(failed) })
@@ -1594,8 +1597,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("write the forward's claim: %v", err)
 		}
 		// The first publish of the dead letter fails, which earns the claim's handover on the
-		// second listener its retry pause (roleKeepDrainRetryPause) on that listener's clock,
-		// which the row moves.
+		// second listener its retry pause (roleKeepDrainRetryPause) on the fake clock that
+		// listener's bounds and pauses run on (driveClock), which the row moves.
 		clk := rig.listeners[1].driveClock(t)
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() { close(failed) })
@@ -1651,10 +1654,11 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 	})
 
-	// The rows above make each pass of the sweeps themselves (sweepOnce). This one runs the sweep's
-	// loop as main.go starts it (startKeptRoleSweep): one pool of slots across its passes, and a
-	// pass at each instant of its phase in each interval, read and waited for on the listener's
-	// clock, a fake the row moves (driveClock). The row moves the fake to each instant only once
+	// The rows above make each pass of the sweeps themselves (sweep, startPass, sweepTogether), on
+	// each listener's one loop state. This one runs the sweep's loop as main.go starts it
+	// (startKeptRoleSweep), and adds the loop's own timing: a pass at each instant of its phase in
+	// each interval, read and waited for on the fake clock its listener's bounds and pauses run on
+	// (driveClock), which the row moves. The row moves the fake to each instant only once
 	// the loop has armed it, and waits for that pass's effect before it moves on: the first pass,
 	// inside the copy's hour, walks the lane, leaves the copy on it and raises the role's wake
 	// report; the second, after the rig's clock has crossed the hour, drops the copy with its dead
