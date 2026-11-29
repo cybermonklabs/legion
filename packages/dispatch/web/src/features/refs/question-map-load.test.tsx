@@ -466,3 +466,27 @@ test("a text that mounts again over a held map reads none", async () => {
     page.close();
   }
 });
+
+// R4's remount clause, past the app's 30 s staleness (`appClient`): the row above remounts within
+// 200 ms, where the base's 30 s `staleTime` holds the read too, so it passes at the base and cannot
+// fail for the reason R4 names. This row remounts the text 31 s after its map was read.
+test("a text that mounts again 31 s after its map was read reads none", async () => {
+  const page = await openPage();
+  try {
+    page.view.rerender(<PageView client={page.client} without="c-0" />);
+    await tick(100, 10);
+    expect(linksBySource(page.view.container)["c-0"]).toBeUndefined();
+    await tick(31_000);
+    page.view.rerender(<PageView client={page.client} />);
+    await tick(100, 10);
+    expect(linksBySource(page.view.container)["c-0"]).toEqual([
+      `/issues/CORE-1/asks/${SOURCE_ASK}`,
+    ]);
+    // The row's control: the ask the remounted link reads keeps the app's staleness, so the
+    // remount, 31 s past its read, read it again. The question maps beside it are held.
+    expect(page.getAsk, "the remount reached the page's stale reads").toHaveBeenCalled();
+    expectCalls(page, []);
+  } finally {
+    page.close();
+  }
+});
