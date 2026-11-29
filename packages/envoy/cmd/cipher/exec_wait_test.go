@@ -495,7 +495,6 @@ func TestPollBackoffSleepsWhatItIsAsked(t *testing.T) {
 // held-read latency rows above retain their real broker holds and release-time bounds.
 func TestExecBacksOffAgainstABrokerThatIgnoresWait(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:356).
-	t.Fatal("INFRA-6669 planted changed-test failure")
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, false, false, 9*time.Second, clocktest.New(time.Now()))
 	runWaiting(t, b, key)
