@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/architecture/notes/notes_test.go
++++ b/packages/envoy/internal/dispatch/architecture/notes/notes_test.go
+@@ -66,6 +66,7 @@ func TestFileKindAndIsNote(t *testing.T) {
+ 
+ func TestKindString(t *testing.T) {
+ 	t.Parallel()
++	t.Fatal("planted probe failure for probe-ci-results-kind-string")
+ 	for kind, want := range map[Kind]string{
+ 		KindFile:      "file",
+ 		KindSymlink:   "symbolic link",

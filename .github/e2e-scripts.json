@@ -490,6 +490,10 @@
       "needs": "a deployed Dispatch and the operator's own credential: the dispatch command on PATH, run in the operator's own shell with its session (DISPATCH_HOST and DISPATCH_SESSION_ID) and the deployed Dispatch and token its envoy.json or DISPATCH_URL and DISPATCH_TOKEN name, a project key, and the key of one issue of that project a deployed Legion ran to done after the release that rates each plan; it reads the project's finished issues and starts nothing, and needs no checkout of this repository, only lib/dispatch-read.sh beside it"
     },
     {
+      "script": "ci-results-push.sh",
+      "needs": "the operator's own gh, which pushes, reruns, cancels and deletes probe branches of cybermonklabs/legion and reads their runs and log archives, and the operator's own Dispatch session for the checkout's bun packages/envoy-client/bin/dispatch.ts; a file outside the checkout holding the nine-member CI_RESULTS_CONFIG object (--config), the secret ci-results.yaml reads set on the repository, the secrets broker's result entries and the tailnet grant those runs need, and git, jq, bun, unzip and python3; issue-route also needs a probe issue key (--probe-issue)"
+    },
+    {
       "script": "share-volumes-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, an NFS server in that cluster, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },

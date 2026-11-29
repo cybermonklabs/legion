@@ -1,0 +1,51 @@
+---
+type: requirement
+id: probe-ci-results-notes-pass
+kind: behavior
+text:
+  - The notes reader classifies entries and formats entry kinds as documented.
+---
+type: check
+id: probe-ci-results-git-kind
+serves: probe-ci-results-notes-pass
+subject: code
+procedure: program
+test:
+  runner: go
+  selector: github.com/sjawhar/envoy/internal/dispatch/architecture/notes TestGitKindAndIsNote
+  job: go-checks
+claim: Git entry classification accepts only regular markdown blobs directly inside the notes directory.
+procedure_text:
+  - Run the notes git entry classification test against sample tree entries and modes.
+failing_example:
+  - A nested markdown path or symbolic link is accepted as a note.
+---
+type: check
+id: probe-ci-results-file-kind
+serves: probe-ci-results-notes-pass
+subject: code
+procedure: program
+test:
+  runner: go
+  selector: github.com/sjawhar/envoy/internal/dispatch/architecture/notes TestFileKindAndIsNote
+  job: go-checks
+claim: Checkout entry classification accepts only regular markdown files.
+procedure_text:
+  - Run the notes file mode classification test against regular files, links, directories, and pipes.
+failing_example:
+  - A directory or symbolic link is accepted as a note.
+---
+type: check
+id: probe-ci-results-kind-string
+serves: probe-ci-results-notes-pass
+subject: code
+procedure: program
+test:
+  runner: go
+  selector: github.com/sjawhar/envoy/internal/dispatch/architecture/notes TestKindString
+  job: go-checks
+claim: Each entry kind formats to its documented label.
+procedure_text:
+  - Run the notes kind formatting test across every defined entry kind.
+failing_example:
+  - The file kind formats to an unexpected label.

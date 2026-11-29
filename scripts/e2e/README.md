@@ -356,6 +356,14 @@ Each item below names a script, then what it proves.
   It keeps every other value of a text flag byte for byte.
   Run against a base binary (`DISPATCH_BIN`) or against the command of another tree (`VERIFICATION_RESULTS_E2E_DISPATCH_CLI`), it is the change's negative control
 
+- `ci-results-push.sh`
+
+  live push driver for `.github/workflows/ci-results.yaml`: pushes a temporary two-segment probe branch (`probe/ci-results-<UTC stamp>`) to `cybermonklabs/legion` with `.dispatch/spec/probe-ci-results.yaml` and a scenario patch, watches the run, reads results back from Dispatch under the operator's own session (`bun packages/envoy-client/bin/dispatch.ts results`), checks both the run log and its downloaded archive recursively for any private form of `CI_RESULTS_CONFIG` or tailnet leak, and deletes the temporary branch on exit.
+  Scenarios: `leak-planted` (control, run first), `pass`, `bypass`, `fail-one`, `skip-one`, `delete-one`, `two-legs-b-fails`, `rerun-failed`, `cancel`, `other-commit`, `issue-route` (requires `--probe-issue <KEY>`), `secret-unset`, `debug-rerun`, `model-fail`, `deep-fail`, and `deep-pass`.
+  Requires `--config <file>` outside the checkout holding the nine-member `CI_RESULTS_CONFIG` JSON object checked by `.github/scripts/ci-results-private-forms.sh --check`, the operator's own `gh` login and Dispatch session credential, and optionally `--broker-logs '<command>'`.
+  It pushes temporary branches to GitHub and deletes them on exit;
+  results are recorded under `scripts/e2e/ci-results-push/RESULTS.md`
+
 - `child-adoption.sh`
 
   a labelled root still queued in admission, which a person then makes a child of a live tree, joins that tree and runs there, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own:
@@ -4824,6 +4832,27 @@ DATABASE_URL=… [DISPATCH_BIN=<envoy-dispatch>] \
 #   exit 1
 git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 ```
+
+## ci-results-push.sh
+
+```sh
+scripts/e2e/ci-results-push.sh --config <file> [--probe-issue <KEY>] [--broker-logs '<command>'] <scenario>
+```
+
+Drives `.github/workflows/ci-results.yaml` on GitHub Actions by pushing a temporary two-segment probe branch (`probe/ci-results-<UTC stamp>`) from a clean detached worktree at `HEAD`, waiting for the push run (`gh run list` then `gh run watch`), reading results back from Dispatch through `bun packages/envoy-client/bin/dispatch.ts`, checking the run's log and unpacked log archive recursively for any private form of `CI_RESULTS_CONFIG`, `.ts.net` name, or `tailscale status` key, and deleting the temporary probe branch on exit.
+
+Required operator inputs:
+
+- `--config <file>` — path outside the checkout holding the nine-member `CI_RESULTS_CONFIG` JSON object validated by `.github/scripts/ci-results-private-forms.sh --check`; the script exits 2 before doing anything if the file is missing, lies inside the checkout, or fails `--check`.
+
+- The operator's own `gh` authentication (push access, Actions log/archive read, rerun, cancel) and Dispatch session credential for `bun packages/envoy-client/bin/dispatch.ts results`.
+
+- `--probe-issue <KEY>` — required only for `issue-route`; must match `<project>-<digits>` for the config's `project`.
+
+- `--broker-logs '<command>'` — optional shell command printing the broker's log lines of the last hour on stdout; when omitted, each run prints `proxy line: UNKNOWN: the broker's log could not be read (no --broker-logs command was given)`.
+
+Scenarios: `leak-planted` (control, run first: must hit 3 of 3 planted markers in both the log and its archive), `pass` (also prints `check_run_id claim type: <type>`), `bypass`, `fail-one`, `skip-one`, `delete-one`, `two-legs-b-fails`, `rerun-failed`, `cancel`, `other-commit`, `issue-route`, `secret-unset`, `debug-rerun`, `model-fail`, `deep-fail`, and `deep-pass` (pushes a second commit on the same branch to verify Go fuzz corpus restore).
+Exit status: 0 scenario and log check passed; 1 scenario failed, log check found a leak, or a required observation was `UNKNOWN`; 2 usage error, refused config, invalid flag, or absent `tests/models/manifest.json` for model scenarios.
 
 ## child-adoption.sh
 

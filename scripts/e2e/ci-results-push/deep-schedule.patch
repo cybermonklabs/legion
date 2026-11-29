@@ -1,0 +1,47 @@
+--- a/.github/workflows/ci-results.yaml
++++ b/.github/workflows/ci-results.yaml
+@@ -212,12 +212,12 @@ jobs:
+     # again when the manifest's models or their bounds at that depth change, or when a run takes
+     # more than half its timeout: step tests writes the time the command took beside the timeout,
+     # JOB_TIMEOUT_MINUTES, which is the same expression.
+-    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 30 }}
++    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 90 || 30 }}
+     permissions:
+       contents: read
+       id-token: write
+     env:
+-      JOB_TIMEOUT_MINUTES: ${{ github.event_name == 'schedule' && 90 || 30 }}
++      JOB_TIMEOUT_MINUTES: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 90 || 30 }}
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+         with:
+@@ -252,9 +252,9 @@ jobs:
+       # restored before any step runs go.
+       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+       - id: fuzz-cache
+-        if: github.event_name == 'schedule'
++        if: github.event_name == 'schedule' || github.event_name == 'push'
+         run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+-      - if: github.event_name == 'schedule'
++      - if: github.event_name == 'schedule' || github.event_name == 'push'
+         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+         with:
+           path: ${{ steps.fuzz-cache.outputs.path }}
+@@ -283,7 +283,7 @@ jobs:
+           MODELS_JAVA: '1'
+         run: |
+           mkdir -p "$RUNNER_TEMP/spec-report"
+-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
++          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = push ]; then
+             args=(--all --depth deep)
+           else
+             mapfile -t models < <(jq -r 'map(select(.runner == "models") | .selector | split(" ")[0]) | unique | .[]' "$RUNNER_TEMP/checks.json")
+@@ -313,7 +313,7 @@ jobs:
+       # step holds a value of the secret, under a key of its own run that the restore above takes
+       # by its prefix.
+       - id: corpus-save
+-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
++        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+         with:
+           path: ${{ steps.fuzz-cache.outputs.path }}

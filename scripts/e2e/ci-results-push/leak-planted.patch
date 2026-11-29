@@ -1,0 +1,14 @@
+--- a/.github/workflows/ci-results.yaml
++++ b/.github/workflows/ci-results.yaml
+@@ -170,6 +170,11 @@ jobs:
+         run: |
+           .github/scripts/ci-results-private-forms.sh --masks
+           .github/scripts/ci-results-private-forms.sh --outputs >> "$GITHUB_OUTPUT"
++      - id: leak-planted
++        if: ${{ !cancelled() && steps.mask.outcome == 'success' }}
++        run: |
++          echo "__PLANTED_VALUE__ https://example-tailnet.ts.net/"
++          echo '{"MagicDNSSuffix":"example-tailnet.ts.net"}'
+       # The runner reaches the broker only through the tailnet, whose subnet routers the action's
+       # `tailscale up --accept-routes` takes. A scheduled run joins with the schedule's identity and
+       # a push run with the push's. log-mode quiet keeps each command the action runs, and its
