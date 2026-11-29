@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -314,10 +315,11 @@ const (
 // It owns the three things its callers would otherwise each repeat (refollow, registerSession,
 // narrowFormerHolder): the listener that holds no session-consumer connection, which only a test
 // builds and which writes nothing; the consumer-call budget (sessionConsumerCallTimeout) inside
-// any earlier deadline ctx carries, which here covers the whole loop and the wait for the
-// session's lock before it, as it covers a relay restart's calls and the corrections after them;
-// and the session's lock, which orders these writes against the registrations', the relay's
-// restart and the delete a reaper or a stop makes of the same session. A registration holds that
+// any earlier deadline ctx carries, armed on the session delivery's clock (sessionDelivery.clk),
+// which here covers the whole loop and the wait for the session's lock before it, as it covers a
+// relay restart's calls and the corrections after them; and the session's lock, which orders
+// these writes against the registrations', the relay's restart and the delete a reaper or a stop
+// makes of the same session. A registration holds that
 // lock across its consumer call and its writes, so a write that found the lock taken for the whole
 // budget gives up rather than wait on: the budget would be spent by then, and its own calls would
 // fail. A route whose client waits for the write passes its request's ctx, bounded by
@@ -340,7 +342,7 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	if m == nil || m.consumers == nil {
 		return errNoSessionConsumers
 	}
-	ctx, cancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	unlock, err := m.locks.lockWithin(ctx, sessionID)
 	if err != nil {

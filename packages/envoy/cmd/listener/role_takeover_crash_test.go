@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -362,8 +361,10 @@ func crashReapedBeforeAnyPass(t *testing.T) {
 			rig.t.Fatalf("role %s's claim names %q after %s deregistered; want %s, for the reaper to delete", role, claimed, holder, holder)
 		}
 		ageRoleClaim(rig.t, rig.deps, role, 2*session.LiveWindow)
+		// The reaper's read of the holder's record is bounded on the rig's held clock, as
+		// main's reaper bounds it on the real one, so a loaded machine does not end it.
 		isAlive := func(sessionID string) bool {
-			return roleHolderMayBeLive(rig.harness.config.logger, clock.Real(), rig.harness.sessions, sessionID)
+			return roleHolderMayBeLive(rig.harness.config.logger, rig.harness.config.clk(), rig.harness.sessions, sessionID)
 		}
 		if sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, isAlive, rig.harness.sessions.TTL(), session.LiveWindow); err != nil || sweep.Reaped != 1 {
 			rig.t.Fatalf("reap the role claims = %+v, %v; want role %s's claim deleted", sweep, err, role)
