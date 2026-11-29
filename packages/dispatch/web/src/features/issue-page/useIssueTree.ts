@@ -7,11 +7,20 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { primarySpec } from "../../api/issue-cache";
 import {
   issueAskThreadsQuery,
   issueCoverageQuery,
@@ -21,27 +30,43 @@ import {
   type TreeFilter,
   whoAmIQuery,
 } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import type { DisplayTree, IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { buildDispatchReference, parseNodeReference } from "../refs/routes";
-import { askForTask } from "./drawn-in-slices";
+import { parseIssuePath } from "../refs/routes";
+import {
+  askForTask,
+  holdRowsToCome,
+  SLICE_LIMIT_MS,
+  SLICE_MS,
+  type TaskPriority,
+} from "./drawn-in-slices";
+import { issueAddress } from "./issue-address";
 import {
   buildIssueTree,
   type IssueTreeReads,
   issueRoot,
-  nodeWords,
+  type OutlinePlan,
+  outlinePlan,
   type TreeAsk,
   type TreeNode,
   type TreeViews,
   targetNaming,
 } from "./issue-tree";
-import { citedReferences } from "./row-references";
-import { askState } from "./tree-drafts";
+import {
+  FIRST_SCREEN_PUBLICATION,
+  type FirstScreenBuild,
+  type FirstScreenOutline,
+  firstScreenBuild,
+  firstScreenRows,
+  referenceWalk,
+} from "./outline-first-screen";
+import { isFilter } from "./presets";
 import { holdsPlanTask } from "./tree-read/tree-nodes";
 import { type TreeAnswer, type TreeRead, useTreeRead, viewQuery } from "./tree-read/tree-read";
 import { useLineRefusals } from "./useLineRefusals";
+import { useViewPress } from "./view-press";
 
 /** The issue's tree, and how far the tree read it is built from has got (`TreeRead`): `root` is
  *  built from what that read holds, and keeps standing on it through a refetch that fails. */
@@ -49,6 +74,15 @@ export interface IssueTreeView
   extends Pick<TreeRead, "blocksHeld" | "blocksOf" | "blocksRead" | "failed" | "pending"> {
   /** The outline still needs a build from its latest non-name inputs. */
   readonly building: boolean;
+  /** The first screen's prefix of the outline's tree while the rest of it is still being built
+   *  (`outline-first-screen.ts`, this part's load cut 4): during the load, on
+   *  Conversation or on Graph's own read, at an address that names no node, item, comment or
+   *  zoom, while no whole tree of these reads is held. The outline's body alone draws it
+   *  (`slots/body.tsx`, through `OutlineReads.firstScreen`); every other reader reads `root`,
+   *  `pending` and `building` as before, and `root` holds no prefix, so nothing decided on the
+   *  whole tree - an absence, a fallback, a landing, the first focus - is decided on it.
+   *  Undefined once the whole tree is published, and wherever there is no prefix. */
+  readonly firstScreen?: TreeNode;
   /** The answer for the view opened by the address is held, but its rows are not built yet. */
   readonly openingViewPending: boolean;
   /** The names line's state while the names stand failed (`useLineRefusals`), and none while
@@ -128,26 +162,9 @@ export interface NamesFailure {
  * the server stores a decline as a `resolved` ask whose resolution is of kind `declined`.
  */
 function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[] {
-  const refs = new Set<string>();
-  const add = (reference: string): void => {
-    refs.add(reference);
-    const route = parseNodeReference(reference);
-    if (route?.kind === "spec" && route.block === undefined) {
-      refs.add(buildDispatchReference({ key: route.key, kind: "issue" }));
-    }
-  };
-  const walk = (node: TreeNode): void => {
-    for (const chip of [...node.chips, ...node.alsoUnder]) add(chip.ref);
-    for (const reference of citedReferences(nodeWords(node))) add(reference);
-    for (const reference of citedReferences(node.answer?.text ?? "")) add(reference);
-    for (const child of node.children) walk(child);
-  };
-  walk(root);
-  for (const ask of asks) {
-    if (askState(ask) !== "declined") continue;
-    for (const reference of citedReferences(ask.resolution?.reason ?? "")) add(reference);
-  }
-  return [...refs];
+  const walk = referenceWalk();
+  walk.tree(root);
+  return walk.refs(asks);
 }
 
 /** What the page publishes of the batched name read until it answers: no target read, and the
@@ -253,10 +270,11 @@ function cachedOutlineReferences(reads: IssueTreeReads): readonly string[] | und
 
 /** Builds the tree of `reads` (`builtTree`) and notes the addresses it cites where a tree built
  *  from the same reads but the names has noted them already. Answers whether they are noted: where
- *  they are not, the name walk is still to run (`noteOutlineReferences`). */
-function buildOutline(reads: IssueTreeReads): boolean {
+ *  they are not, the name walk is still to run (`noteOutlineReferences`). `plan` is the plan of
+ *  these reads the first-screen build made, where it made one (`buildIssueTree`). */
+function buildOutline(reads: IssueTreeReads, plan?: OutlinePlan): boolean {
   const known = cachedOutlineReferences(reads);
-  const root = builtTree(reads);
+  const root = builtTree(reads, plan);
   if (known !== undefined) outlineReferences.set(root, known);
   return known !== undefined;
 }
@@ -327,17 +345,101 @@ function walkedTree(reads: IssueTreeReads): TreeNode | undefined {
  * Every read keeps its answer's object until it answers anew, so a slot the stage mounts again
  * on the same reads - the outline drawn again as a view is pressed off - builds nothing, and a
  * read that changed builds a tree of its own. The trees are held by the answer, so they go with
- * it.
+ * it. A tree is built from `plan` where one is given (`buildIssueTree`).
  */
-function builtTree(reads: IssueTreeReads): TreeNode {
+function builtTree(reads: IssueTreeReads, plan?: OutlinePlan): TreeNode {
   const answer = reads.tree;
   if (answer === undefined) return emptyTree(reads.issue);
   const found = cachedBuiltTree(reads);
   if (found !== undefined) return found;
-  const held = builtTrees.get(answer) ?? [];
-  const root = buildIssueTree(reads);
-  builtTrees.set(answer, [...held.slice(1 - TREES_PER_ANSWER), { reads, root }]);
+  const root = buildIssueTree(reads, plan);
+  holdTree(answer, reads, root);
   return root;
+}
+
+/** Holds `root` as the tree built for `reads`, of the tree read's answer `answer`
+ *  (`builtTrees`). */
+function holdTree(answer: TreeAnswer, reads: IssueTreeReads, root: TreeNode): void {
+  const held = builtTrees.get(answer) ?? [];
+  builtTrees.set(answer, [...held.slice(1 - TREES_PER_ANSWER), { reads, root }]);
+}
+
+/** The first screens' builds of each answer of the tree read, each with the reads it is built
+ *  from (`outline-first-screen.ts`): a build called off - a press on Graph, which reads another
+ *  answer - is taken up where it stood by the next for the same reads, its placement pass and
+ *  the subtrees it built held, as a press back to Conversation takes it up. */
+const firstScreens = new WeakMap<
+  TreeAnswer,
+  readonly { readonly build: FirstScreenBuild; readonly reads: IssueTreeReads }[]
+>();
+
+/** Whether `one` and `other` are the same reads: the same answer of the tree read and the same
+ *  other reads, each the same object (`cachedBuiltTree`). */
+function sameReads(one: IssueTreeReads, other: IssueTreeReads): boolean {
+  return one.tree === other.tree && TREE_INPUT_NAMES.every((input) => one[input] === other[input]);
+}
+
+/** The first screen's build of `reads` begun already, where one is (`firstScreens`). */
+function heldFirstScreen(reads: IssueTreeReads): FirstScreenBuild | undefined {
+  if (reads.tree === undefined) return undefined;
+  return firstScreens.get(reads.tree)?.find((one) => sameReads(one.reads, reads))?.build;
+}
+
+/**
+ * The first screen's build of `reads` drawn as `outline` (`firstScreenBuild`): the one begun
+ * already where there is one, and else a new one, whose prefix is built and walked here - the
+ * prefix's first task, which replaces the build's task (the design's Task A). Where it finds no
+ * prefix, it answers the plan it made (`outlinePlan`), which the whole tree is built from
+ * (`buildOutline`).
+ */
+function startFirstScreen(
+  reads: IssueTreeReads,
+  answer: TreeAnswer,
+  outline: FirstScreenOutline
+): FirstScreenBuild | OutlinePlan {
+  const held = heldFirstScreen(reads);
+  if (held !== undefined) return held;
+  const plan = outlinePlan(reads, answer);
+  const build = firstScreenBuild(reads, plan, outline, firstScreenRows());
+  if (build === undefined) return plan;
+  firstScreens.set(answer, [
+    ...(firstScreens.get(answer) ?? []).slice(1 - TREES_PER_ANSWER),
+    { build, reads },
+  ]);
+  prefixBuilds.set(build.root, build);
+  return build;
+}
+
+/** Each first screen's build, by its prefix (`IssueTreeView.firstScreen`). */
+const prefixBuilds = new WeakMap<TreeNode, FirstScreenBuild>();
+
+/** What the tree's owner reads, while the prefix `firstScreen` stands, the words of the node a
+ *  chip of it names by: the placement pass's index of the whole answer
+ *  (`FirstScreenBuild.readingOf`), so a chip naming a block outside the prefix holds its place
+ *  with that block's line from the first drawing (`held-chip-lines.tsx`). Undefined for a tree
+ *  that is no first screen's prefix. */
+export function firstScreenReadings(
+  firstScreen: TreeNode
+): ((reference: string) => DisplayTree | undefined) | undefined {
+  return prefixBuilds.get(firstScreen)?.readingOf;
+}
+
+/** The reads a build task builds from (`useBuiltTree`): the latest the cache holds, with the
+ *  names the hook last drew, where it drew any; undefined while the tree read holds no answer.
+ *  Reading the cache also works when React has not committed an update. */
+function latestOf(rendered: IssueTreeReads, latest: IssueTreeReads): IssueTreeReads | undefined {
+  if (latest.tree === undefined) return undefined;
+  return rendered.targets === undefined ? latest : { ...latest, targets: rendered.targets };
+}
+
+/** What the tree's owner asks of its build (`useBuiltTree`): the outline the stage draws where
+ *  its first screen's prefix may be built first (`outline-first-screen.ts`), and the priority
+ *  the rest of the tree is built at after it, read as each chunk is asked for - the
+ *  background's, but while a filter's view, which draws from the whole tree, is on the stage or a
+ *  press waits to draw it, at once after input and paint (`user-visible`). */
+interface FirstScreenAsk {
+  readonly outline: FirstScreenOutline | undefined;
+  readonly priority: () => TaskPriority;
 }
 
 /** Build from the latest cache inputs in a task of its own, walk the built tree for the addresses
@@ -345,6 +447,18 @@ function builtTree(reads: IssueTreeReads): TreeNode {
  *  sharing a task with the build or the walk, and no one task holds both. A cache hit draws
  *  without waiting, including when the reader returns to Conversation. While replacing the tree,
  *  keep the last result for this outline.
+ *
+ *  Where the owner asks for the outline's first screen (`ask`, the outline's first-screen build of
+ *  `outline-first-screen.ts`) and no whole tree of these keys is held, the build's task builds and
+ *  walks only the first screen's prefix (`startFirstScreen`), the next publishes it
+ *  (`firstScreen`), and the rest of the tree is built and walked after it in slices, each ending
+ *  once `SLICE_MS` is spent and starting no step that would pass `SLICE_LIMIT_MS`, at the priority
+ *  `ask` names as each is asked for; the whole tree is published last in a task of its own, which
+ *  the page measures (`FIRST_SCREEN_PUBLICATION`). While the prefix stands, the load's end waits
+ *  for the rows still to come (`holdRowsToCome`). A read that changes what the tree is built from
+ *  calls the slices off, and the build starts again from the prefix's task; the keys changing - a
+ *  press on Graph, which reads Graph's answer - calls them off too, and the build begun stays
+ *  held, to be taken up where it stood (`firstScreens`).
  *
  *  A standalone slot (`standalone`, no tree owner above it) builds in its layout effect instead,
  *  in the commit that receives a read: from its mount where it mounted on an answer already held
@@ -358,9 +472,12 @@ function useBuiltTree(
   keys: ReadonlySet<string>,
   latestReads: () => IssueTreeReads,
   prepareWarm: boolean,
-  standalone: boolean
+  standalone: boolean,
+  ask: RefObject<FirstScreenAsk>
 ): {
+  readonly asked: readonly string[] | undefined;
   readonly building: boolean;
+  readonly firstScreen: TreeNode | undefined;
   readonly layoutBuilds: boolean;
   readonly root: TreeNode;
   readonly source: TreeAnswer | undefined;
@@ -377,6 +494,13 @@ function useBuiltTree(
   const renderedCached = useRef<TreeNode | undefined>(undefined);
   renderedCached.current = cached;
   if (cached !== undefined) last.current = { keys, root: cached, source: reads.tree };
+  const held = last.current?.keys === keys ? last.current : undefined;
+  // The first screen's prefix is built only while no whole tree of these keys is held, but the
+  // empty tree of a read that has not answered (`emptyTree`): during the load, and on the first
+  // drawing of another outline's read.
+  const wholeHeld = held?.source !== undefined;
+  const firstScreenOf = useRef<FirstScreenOutline | undefined>(undefined);
+  firstScreenOf.current = wholeHeld ? undefined : ask.current.outline;
   const [layoutBuilds, setLayoutBuilds] = useState(prepareWarm);
   if (standalone && !layoutBuilds && cached !== undefined && reads.tree !== undefined) {
     setLayoutBuilds(true);
@@ -394,26 +518,82 @@ function useBuiltTree(
     if (layoutBuilds) return;
     let cancelBuild: (() => void) | undefined;
     let cancelPublish: (() => void) | undefined;
+    // The rest of a first screen's tree, built in slices, and the reads it is built from.
+    let slicing: { cancel: () => void; readonly reads: IssueTreeReads } | undefined;
+    // What holds the load's end back while a first screen's prefix stands (`holdRowsToCome`).
+    const holder = {};
     // A state update can draw at the checkpoint of the task that asks for it, so the publication
-    // is a task of its own.
-    const publish = () => {
+    // is a task of its own. A publication of a whole tree lets the rows still to come go
+    // (`whole`); a first screen's prefix holds them back.
+    const publish = (whole = true) => {
       cancelPublish?.();
-      cancelPublish = askForTask(() => flushSync(() => setPublished((count) => count + 1)));
+      cancelPublish = askForTask(() => {
+        flushSync(() => setPublished((count) => count + 1));
+        if (whole) holdRowsToCome(holder, false);
+      });
+    };
+    // The whole tree's publication after a first screen's prefix: its build is held as the tree
+    // of `target` with the addresses it cites, and published, in one task, the page's one
+    // measure around it (`FIRST_SCREEN_PUBLICATION`).
+    const publishWhole = (target: IssueTreeReads, built: FirstScreenBuild) => {
+      cancelPublish?.();
+      cancelPublish = askForTask(() => {
+        const start = performance.now();
+        const whole = built.whole();
+        const root = cachedBuiltTree(target) ?? whole.root;
+        if (root === whole.root && target.tree !== undefined) {
+          holdTree(target.tree, target, root);
+        }
+        if (!outlineReferences.has(root)) outlineReferences.set(root, whole.refs);
+        flushSync(() => setPublished((count) => count + 1));
+        performance.measure(FIRST_SCREEN_PUBLICATION, { end: performance.now(), start });
+        holdRowsToCome(holder, false);
+      });
+    };
+    // The rest of the tree after a first screen's prefix, in chunks, each a task of its own
+    // (`FirstScreenBuild.next`): each ends once `SLICE_MS` is spent, and starts no step that would
+    // take it past `SLICE_LIMIT_MS` by what its costliest step took, as the rows' slices do
+    // (`drawn-in-slices.ts`' `drawSlice`), and the next is asked for at the priority the owner
+    // asks for then.
+    const sliceRest = (target: IssueTreeReads, built: FirstScreenBuild) => {
+      const chunk = () => {
+        const started = performance.now();
+        let costliest = 0;
+        let left = true;
+        while (left) {
+          const began = performance.now();
+          left = built.next();
+          const now = performance.now();
+          costliest = Math.max(costliest, now - began);
+          const spent = now - started;
+          if (spent >= SLICE_MS || spent + costliest > SLICE_LIMIT_MS) break;
+        }
+        if (left) {
+          slicing = { cancel: askForTask(chunk, ask.current.priority()), reads: target };
+          return;
+        }
+        slicing = undefined;
+        publishWhole(target, built);
+      };
+      slicing = { cancel: askForTask(chunk, ask.current.priority()), reads: target };
     };
     const build = () => {
+      if (slicing !== undefined) {
+        // A render, or a read that answers with what the tree is built from unchanged, leaves the
+        // rest of a first screen's tree to its slices; a read that changed it calls them off,
+        // and the build starts again from the prefix's task.
+        const now = latestOf(renderedReads.current, latestReads());
+        if (now !== undefined && sameReads(now, slicing.reads)) return;
+        slicing.cancel();
+        slicing = undefined;
+      }
       if (cancelBuild !== undefined) return;
       cancelBuild = askForTask(() => {
         cancelBuild = undefined;
         // Two reads that answer before this task runs need just one tree, from the latest
-        // inputs of both. Reading the cache also works when React has not committed an update.
+        // inputs of both.
         const rendered = renderedReads.current;
-        const latest = latestReads();
-        const candidate =
-          latest.tree === undefined
-            ? undefined
-            : rendered.targets === undefined
-              ? latest
-              : { ...latest, targets: rendered.targets };
+        const candidate = latestOf(rendered, latestReads());
         // If the rendered reads differ from the cache (for example a disabled query or a held
         // answer), build the rendered reads themselves so `cachedBuiltTree(rendered)` hits.
         const target =
@@ -437,7 +617,22 @@ function useBuiltTree(
           if (walkedTree(rendered) !== renderedCached.current) publish();
           return;
         }
-        if (buildOutline(target)) {
+        // The first screen's prefix, built and walked in this task, published in the next, and
+        // the rest in slices after it; a tree a walk is not needed for is built whole.
+        const outline = firstScreenOf.current;
+        const first =
+          outline === undefined ||
+          target.tree === undefined ||
+          cachedOutlineReferences(target) !== undefined
+            ? undefined
+            : startFirstScreen(target, target.tree, outline);
+        if (first !== undefined && "next" in first) {
+          holdRowsToCome(holder, true);
+          publish(false);
+          sliceRest(target, first);
+          return;
+        }
+        if (buildOutline(target, first)) {
           publish();
           return;
         }
@@ -464,16 +659,23 @@ function useBuiltTree(
       schedule.current = undefined;
       cancelBuild?.();
       cancelPublish?.();
+      slicing?.cancel();
+      holdRowsToCome(holder, false);
     };
-  }, [client, keys, latestReads, layoutBuilds]);
+  }, [ask, client, keys, latestReads, layoutBuilds]);
   // Building, or built and not yet walked (`walkedTree`), which the next task does.
   const building = cached === undefined;
   useEffect(() => {
     if (building && !layoutBuilds) schedule.current?.();
   });
-  const held = last.current?.keys === keys ? last.current : undefined;
+  // The first screen's prefix of these reads, while no whole tree of them or of these keys is
+  // held.
+  const first =
+    cached === undefined && !wholeHeld && !layoutBuilds ? heldFirstScreen(reads) : undefined;
   return {
+    asked: first?.asked,
     building,
+    firstScreen: first?.root,
     layoutBuilds,
     root: cached ?? held?.root ?? fallback,
     source: held?.source,
@@ -522,7 +724,42 @@ function useBuiltTree(
 export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeView {
   const key = issue.key;
   const read = useTreeRead(issue);
-  const { key: entry } = useLocation();
+  const { hash, key: entry, pathname, search } = useLocation();
+  // The outline whose first screen's prefix the owner builds first (`useBuiltTree`,
+  // `outline-first-screen.ts`): the outline the stage draws - Conversation, or Graph on Graph's
+  // own read - at an address that names no node, item, comment or zoom, opens no document and
+  // narrows nothing by words, where the first screen's rows are the outline's own first rows; and
+  // none for a slot drawn with no owner above it (`warmMount`). The rest is built at the
+  // background's priority, but at once after input and paint while a filter's view, which waits
+  // for the whole tree, is on the stage or a press on the view row waits to draw it
+  // (`view-press.tsx`' `ViewPress.pending`, read as each chunk is asked for).
+  const route = parseIssuePath(pathname, search);
+  const address =
+    route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const press = useViewPress();
+  const filterOn = address !== undefined && isFilter(address.preset);
+  const firstScreenAsk = useRef<FirstScreenAsk>({
+    outline: undefined,
+    priority: () => "background",
+  });
+  firstScreenAsk.current = {
+    outline:
+      !warmMount &&
+      address !== undefined &&
+      address.target === undefined &&
+      address.zoom === undefined &&
+      address.document === undefined &&
+      address.filter === "" &&
+      (address.preset === "conversation" || address.preset === "graph")
+        ? address.preset
+        : undefined,
+    priority: () => {
+      const pressed = press?.pending();
+      return filterOn || (pressed !== undefined && isFilter(pressed))
+        ? "user-visible"
+        : "background";
+    },
+  };
   const opening = useRef(entry);
   const prepareWarm = useRef(warmMount && read.answer !== undefined).current;
   const client = useQueryClient();
@@ -754,15 +991,6 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
         : targetNaming({ issue, targets: named, tree: read.answer }),
     [issue, named, read.answer]
   );
-  // The tree is read anew whenever any of its reads answers, and so is each set of references
-  // published from it; the store hands readers the set it already holds where a new one holds
-  // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
-  // again.
-  const published = useMemo<PublishedReferences>(
-    () => ({ ...naming, asked: new Set(refs) }),
-    [naming, refs]
-  );
-  usePublishReferenceNames(published);
   const withNames = useMemo(
     () => (named?.length ? { ...reads, targets: named } : reads),
     [named, reads]
@@ -774,8 +1002,25 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
     inputHashes,
     latestReads,
     prepareWarm,
-    warmMount
+    warmMount,
+    firstScreenAsk
   );
+  // The tree is read anew whenever any of its reads answers, and so is each set of references
+  // published from it; the store hands readers the set it already holds where a new one holds
+  // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
+  // again. While a first screen's prefix stands, the addresses it cites are published as asked
+  // for too, so a drawn row's link waits for the page's names rather than reading its own
+  // target; the names read is not asked for them (`askedFor`), and is asked once, with the whole
+  // tree's.
+  const firstAsked = built.asked;
+  const published = useMemo<PublishedReferences>(
+    () => ({
+      ...naming,
+      asked: new Set(firstAsked === undefined ? refs : [...refs, ...firstAsked]),
+    }),
+    [firstAsked, naming, refs]
+  );
+  usePublishReferenceNames(published);
   const openingFilter = opening.current === entry ? read.filter : undefined;
   const openingAnswer = openingFilter === undefined ? undefined : views?.[openingFilter];
   const openingView = useOpeningViewTree(
@@ -874,6 +1119,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
     },
     [heldRead, openingFilter, openingViewPending, outlineReady, read]
   );
+  const firstScreen = built.firstScreen;
   return useMemo(
     () => ({
       blocksHeld,
@@ -881,6 +1127,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
       blocksRead,
       building,
       failed: read.failed,
+      ...(firstScreen === undefined ? {} : { firstScreen }),
       namesFailure,
       namesHeld,
       openingViewPending,
@@ -895,6 +1142,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
       blocksRead,
       building,
       read.failed,
+      firstScreen,
       namesFailure,
       openingViewPending,
       namesHeld,

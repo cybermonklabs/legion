@@ -45,7 +45,6 @@ import {
 import { titleReading } from "../statement-rules";
 import { storedReading } from "../stored-reading";
 import {
-  addDocumentChips,
   answerOf,
   askState,
   blank,
@@ -56,6 +55,7 @@ import {
   deciderOf,
   decisionState,
   deletedPostLine,
+  documentChipsOf,
   markChangeUnread,
   markKeptAndUnsure,
   requirementGaps,
@@ -187,14 +187,30 @@ export interface TreeDraftContext extends TreeWords {
   readonly tuplesTo: (readId: string) => readonly TreeTuple[];
 }
 
-/** One kind's step: the draft of `node` where it is of a kind the step draws, else undefined,
- *  and the next step of `treeDraftSteps` is asked. A draft whose `parents` the step leaves empty
- *  is placed where the read places the node (`treeDraftsFrom`). */
-export type TreeDraftStep = (
-  node: TreeAnswerNode,
-  answer: TreeAnswer,
-  context: TreeDraftContext
-) => Draft | undefined;
+/**
+ * One kind's step: `kind` says, from the node and the page's other reads alone, with no text
+ * work, whether the step drafts `node` and as which type, and else undefined, and the next step
+ * of `treeDraftSteps` is asked; `place` sets on a draft what places it beyond where the read
+ * places its node, with no text work - the statements a check or a plan task stands under again,
+ * whether a callout of the spec is the issue's memo, whether an open question waits on the
+ * reader; and `fill` writes the rest on the draft `draftOf` began: what the page's other reads
+ * say of the node, and the chips its tuples name. A draft whose `parents` the step leaves empty
+ * is placed where the read places the node (`treeDraftsFrom`).
+ *
+ * The placement pass (`treePlacementsFrom`) runs `kind` and `place` alone, over every node, and
+ * a draft's `fill` runs only once the draft is asked for, so the pass and the drafts cannot
+ * disagree on where a node stands: both are these functions.
+ */
+export interface TreeDraftStep {
+  readonly fill?: (
+    draft: Draft,
+    node: TreeAnswerNode,
+    answer: TreeAnswer,
+    context: TreeDraftContext
+  ) => void;
+  readonly kind: (node: TreeAnswerNode, context: TreeDraftContext) => NodeType | undefined;
+  readonly place?: (draft: Draft, node: TreeAnswerNode, context: TreeDraftContext) => void;
+}
 
 /** A member added to a draft another step made, run on every draft once every node has been
  *  offered to the steps, so it can read any other node's draft (`TreeDraftContext.lineOf`). */
@@ -214,16 +230,43 @@ export type TreeDraftMark = (
  * (`isPlainBlock`), a reading, and a child issue.
  */
 export const treeDraftSteps: readonly TreeDraftStep[] = [
-  draftRequirement,
-  draftServing,
-  draftResult,
-  draftDecision,
-  draftAsk,
-  draftTurn,
-  draftBlock,
-  draftProse,
-  draftReading,
-  draftChild,
+  {
+    fill: draftRequirement,
+    kind: (node) => (node.supertag === "requirement" ? "requirement" : undefined),
+  },
+  { fill: draftServing, kind: servingKind, place: placeServing },
+  {
+    fill: draftResult,
+    kind: (node, context) =>
+      node.supertag === "result" && !isForeign(node, context.key) ? "result" : undefined,
+  },
+  { fill: draftDecision, kind: (node) => (node.supertag === "decision" ? "decision" : undefined) },
+  { fill: draftAsk, kind: askKind, place: placeAsk },
+  {
+    fill: draftTurn,
+    kind: (node, context) =>
+      (node.supertag === "comment" || node.supertag === "message") && !onNodeText(node, context)
+        ? node.supertag
+        : undefined,
+  },
+  {
+    kind: (node) =>
+      node.supertag === "callout" || node.supertag === "image" ? node.supertag : undefined,
+    place: placeBlock,
+  },
+  { kind: proseKind },
+  // A reading: an agent's reading of the ask or the decision it reads, never of the issue, drawn
+  // as the outline drew one, by its kind and its words and nothing more. It stands under the
+  // parent the read gives it, the ask or the decision its `part_of` reaches, as every draft whose
+  // step names no parent does (`placeOf`), and nowhere else.
+  { kind: (node) => (node.supertag === "reading" ? "reading" : undefined) },
+  {
+    fill: draftChild,
+    kind: (node, context) =>
+      node.supertag === "issue" && context.treeIdOfNode(node) !== context.key
+        ? "child_issue"
+        : undefined,
+  },
 ];
 
 /** The marks run on every draft, each in turn, once every node has been offered to the steps.
@@ -244,13 +287,47 @@ export const treeDraftMarks: readonly TreeDraftMark[] = [
  * Once every node has been offered, a draft whose step set no `parents` is placed where the read
  * places its node (`placeOf`), each draft gains a chip for each whole document its words cite
  * (`addDocumentChips`), as the outline's drafts do, and then each of `treeDraftMarks` is run on
- * every draft.
+ * it. Each draft is the placement pass's (`treePlacementsFrom`), filled.
  */
 export function treeDraftsFrom(
   answer: TreeAnswer,
   reads: IssueTreeReads,
   context: TreeWords
 ): Map<string, Draft> {
+  const placements = treePlacementsFrom(answer, reads, context);
+  return new Map([...placements.drafts.keys()].map((id) => [id, placements.fill(id)]));
+}
+
+/**
+ * Where every node of the answer stands in the tree, read with no text work: the placement pass
+ * of the outline's first-screen build (`outline-first-screen.ts`), which the tree's build
+ * runs over the whole answer and fills only the drafts it is asked for (`issue-tree.ts`'
+ * `outlinePlan`), so the first screen's subtrees are built, and the rest after them.
+ */
+export interface TreePlacements {
+  /** Each draft's place, by its tree id, in the walk's order (`treeDraftsFrom`), with no words:
+   *  its id, its type, its order, the read's id of its node and its parents, and what a step
+   *  places it by beside them (`TreeDraftStep.place`). A placement made after the pass - an
+   *  agent's decision no node holds, its Change moved under it (`tree-drafts.ts`'
+   *  `addDecisions`) - is written here. */
+  readonly drafts: Map<string, Draft>;
+  /** The draft of `id` as `treeDraftsFrom` answers it, with its parents as `drafts` holds them:
+   *  made by its step the first time it is asked for (`TreeDraftStep.fill`), with its chips of
+   *  whole documents and its marks, and the same object after. */
+  readonly fill: (id: string) => Draft;
+  /** The address of the draft `id` (`referenceOf`), read with no words, which a chip naming a
+   *  parent of a node is drawn by (`issue-tree.ts`' `assemble`). */
+  readonly referenceOf: (id: string) => string | undefined;
+}
+
+/** The placement pass (`TreePlacements`): each node offered to the steps' `kind` in the walk's
+ *  order, as `treeDraftsFrom` offers it, and placed by their `place` and the read's place of it
+ *  (`placeOf`), with no draft's words read. */
+export function treePlacementsFrom(
+  answer: TreeAnswer,
+  reads: IssueTreeReads,
+  context: TreeWords
+): TreePlacements {
   const nodes = firstOfEachId(answer.nodes ?? []);
   const tuples = new Map<string, TreeTuple[]>();
   const ending = new Map<string, TreeTuple[]>();
@@ -267,15 +344,28 @@ export function treeDraftsFrom(
   const walk = walkOf(answer, reads.issue.key);
   const parents = parentsIn(walk, nodes);
   const drafts = new Map<string, Draft>();
+  /** Each placement's node and step, its draft as the pass made it, and the asks of the same id
+   *  the walk reached after it, whose chips its row names too. */
+  const made = new Map<
+    string,
+    {
+      readonly draft: Draft;
+      readonly merged: { readonly node: TreeAnswerNode; readonly step: TreeDraftStep }[];
+      readonly node: TreeAnswerNode;
+      readonly step: TreeDraftStep;
+    }
+  >();
+  const bases = new Map<string, Draft>();
+  const filled = new Map<string, Draft>();
   let offered = false;
   const drafting: TreeDraftContext = {
     ...context,
     changes: decisionNodeChanges(answer, idOfNode, deletedPostIds(treeComments(answer))),
-    drafted: (readId) => drafts.has(idOf(readId)),
+    drafted: (readId) => made.has(idOf(readId)),
     kept: keptReads(reads, context, answer, idOfNode),
     lineOf: (readId) => {
-      const draft = offered ? drafts.get(idOf(readId)) : undefined;
-      return draft === undefined ? undefined : context.lineWords(draft);
+      const id = idOf(readId);
+      return offered && made.has(id) ? context.lineWords(base(id)) : undefined;
     },
     nodeOf: (readId) => nodes.get(readId),
     nodeByTreeId: (id) => {
@@ -299,7 +389,7 @@ export function treeDraftsFrom(
       ) {
         passed.add(above);
         const id = idOfNode(above);
-        if (drafts.has(id)) return [id];
+        if (made.has(id)) return [id];
       }
       return [];
     },
@@ -308,34 +398,71 @@ export function treeDraftsFrom(
     tuplesFrom: (readId) => tuples.get(readId) ?? [],
     tuplesTo: (readId) => ending.get(readId) ?? [],
   };
-  const made: [Draft, TreeAnswerNode][] = [];
   for (const [order, node] of walk.entries()) {
-    const draft = firstDraft(node, answer, drafting);
-    if (draft === undefined) continue;
-    const held = drafts.get(draft.id);
+    const found = stepOf(node, drafting);
+    if (found === undefined) continue;
+    const id = idOfNode(node);
+    const held = made.get(id);
     if (held !== undefined) {
       // An ask the asks read indexed from a block is drawn in that block's row, so what the ask
       // shaped is named on that row as well as what the block shaped.
-      if (held.type === "ask" && draft.type === "ask") {
-        const named = new Set(held.chips.map((chip) => chip.ref));
-        held.chips = [...held.chips, ...draft.chips.filter((chip) => !named.has(chip.ref))];
+      if (held.draft.type === "ask" && found.type === "ask") {
+        held.merged.push({ node, step: found.step });
       }
       continue;
     }
-    draft.order = order;
+    const draft = blank(id, found.type, order);
     draft.readId = node.id;
-    drafts.set(draft.id, draft);
-    made.push([draft, node]);
+    found.step.place?.(draft, node, drafting);
+    drafts.set(id, draft);
+    made.set(id, { draft, merged: [], node, step: found.step });
   }
   offered = true;
-  for (const [draft, node] of made) {
+  for (const { draft, node } of made.values()) {
     if (draft.parents.length === 0) draft.parents = drafting.placeOf(node);
   }
-  addDocumentChips(drafts, reads, drafting);
-  for (const mark of treeDraftMarks) {
-    for (const [draft, node] of made) mark(draft, node, answer, drafting);
-  }
-  return drafts;
+  /** The draft of `id` as its step makes it (`TreeDraftStep.fill`), placed as the pass placed
+   *  it, with what each ask of the same id the walk reached after it shaped. */
+  const base = (id: string): Draft => {
+    const known = bases.get(id);
+    if (known !== undefined) return known;
+    const held = made.get(id);
+    if (held === undefined) throw new Error(`the answer drafts no node of id ${id}`);
+    const draft = draftOf(held.node, held.draft.type, drafting);
+    held.step.fill?.(draft, held.node, answer, drafting);
+    draft.order = held.draft.order;
+    draft.readId = held.node.id;
+    draft.parents = held.draft.parents;
+    if (held.draft.memo !== undefined) draft.memo = held.draft.memo;
+    for (const later of held.merged) {
+      const other = draftOf(later.node, "ask", drafting);
+      later.step.fill?.(other, later.node, answer, drafting);
+      const named = new Set(draft.chips.map((chip) => chip.ref));
+      draft.chips = [...draft.chips, ...other.chips.filter((chip) => !named.has(chip.ref))];
+    }
+    bases.set(id, draft);
+    return draft;
+  };
+  const chipsOf = documentChipsOf(reads, drafting);
+  return {
+    drafts,
+    fill: (id) => {
+      const known = filled.get(id);
+      if (known !== undefined) return known;
+      const draft = base(id);
+      chipsOf(draft);
+      const node = made.get(id)?.node;
+      if (node !== undefined) {
+        for (const mark of treeDraftMarks) mark(draft, node, answer, drafting);
+      }
+      filled.set(id, draft);
+      return draft;
+    },
+    referenceOf: (id) => {
+      const node = made.get(id)?.node;
+      return node === undefined ? undefined : referenceOf(node, drafting);
+    },
+  };
 }
 
 /** Adds `value` to the list `groups` holds under `key`, which it starts where there is none. */
@@ -345,21 +472,20 @@ function pushInto<Value>(groups: Map<string, Value[]>, key: string, value: Value
   else group.push(value);
 }
 
-/** The first draft a step of `treeDraftSteps` answers for `node`, in the list's order. A node the
- *  read answers `gone` makes none: the read's walk leaves out a node gone at its cut, and says
- *  nothing of how one it answers all the same - another issue's check whose `serves` still
- *  stands, a context node - is drawn, so it is kept as a node of a kind no step drafts is, whole
- *  in the answer and drawn by no row, what the read hangs under it standing under its nearest
- *  drawn ancestor (`placeOf`). */
-function firstDraft(
+/** The first step of `treeDraftSteps` that drafts `node`, in the list's order, and the type it
+ *  drafts it as (`TreeDraftStep.kind`). A node the read answers `gone` makes none: the read's
+ *  walk leaves out a node gone at its cut, and says nothing of how one it answers all the same -
+ *  another issue's check whose `serves` still stands, a context node - is drawn, so it is kept as
+ *  a node of a kind no step drafts is, whole in the answer and drawn by no row, what the read
+ *  hangs under it standing under its nearest drawn ancestor (`placeOf`). */
+function stepOf(
   node: TreeAnswerNode,
-  answer: TreeAnswer,
   context: TreeDraftContext
-): Draft | undefined {
+): { readonly step: TreeDraftStep; readonly type: NodeType } | undefined {
   if (node.state === "gone") return undefined;
   for (const step of treeDraftSteps) {
-    const draft = step(node, answer, context);
-    if (draft !== undefined) return draft;
+    const type = step.kind(node, context);
+    if (type !== undefined) return { step, type };
   }
   return undefined;
 }
@@ -477,12 +603,11 @@ function walkOf(answer: TreeAnswer, key: string): TreeAnswerNode[] {
  *  them while the answer names no document that owes its block index, and a plan task where that
  *  read counts none serving it once the Plan view holds a plan task (`KeptReads.planned`). */
 function draftRequirement(
+  draft: Draft,
   node: TreeAnswerNode,
   answer: TreeAnswer,
   context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "requirement") return undefined;
-  const draft = draftOf(node, "requirement", context);
+): void {
   const coverage = context.kept.requirements.get(draft.id);
   if (isStatementNode(node, context)) draft.statement = true;
   if (coverage !== undefined) {
@@ -517,7 +642,6 @@ function draftRequirement(
   // A proposed statement is a question still open and an overtaken one is closed: neither owes
   // any work, so neither draws a gap, whatever the counts say.
   if (node.state === "proposed" || node.state === "overtaken") draft.gaps = [];
-  return draft;
 }
 
 /**
@@ -545,45 +669,13 @@ function draftRequirement(
  * hold has no result, and a check block of any other document draws no state.
  */
 function draftServing(
+  draft: Draft,
   node: TreeAnswerNode,
   answer: TreeAnswer,
   context: TreeDraftContext
-): Draft | undefined {
-  // A plan task of an issue under this one is drafted where the read answers its place in the
-  // plan (`plan`), which only the Plan view's read does: that view draws it as a step, marked
-  // with its issue (`presets.ts`' `heldFilterView`). Every other node of another issue makes no
-  // draft here.
+): void {
   const foreign = isForeign(node, context.key);
-  if (
-    (node.supertag !== "check" && node.supertag !== "plan_task") ||
-    (foreign && (node.supertag !== "plan_task" || node.plan === undefined))
-  ) {
-    return undefined;
-  }
-  const draft = draftOf(node, node.supertag, context);
-  const served = context.tuplesFrom(node.id).flatMap((tuple) => {
-    const target = tuple.kind === "serves" ? context.nodeOf(tuple.to.id) : undefined;
-    return target === undefined || isForeign(target, context.key) ? [] : [target];
-  });
-  // The Plan read omits a tuple whose statement is outside its answer. When the outline
-  // supplies that statement as context, read the step's authored pointer to it.
-  if (node.supertag === "plan_task" && node.role === "query") {
-    for (const pointer of pointersOf(node, "serves")) {
-      const id = context.nodeIdOf(pointer);
-      const target = id === undefined ? undefined : context.nodeByTreeId(id);
-      if (
-        target !== undefined &&
-        !isForeign(target, context.key) &&
-        isStatementNode(target, context)
-      ) {
-        served.push(target);
-      }
-    }
-  }
-  const requirements = served.flatMap((target) =>
-    isStatementNode(target, context) ? [context.treeIdOf(target.id)] : []
-  );
-  draft.parents = [...new Set([...context.placeOf(node), ...requirements])];
+  const served = servedBy(node, context);
   // A pointer of this issue's own whose target the answer holds no node of, in a document whose
   // blocks the answer holds.
   const namesNothingHeld = (pointer: string): boolean => {
@@ -630,7 +722,52 @@ function draftServing(
   ) {
     draft.gaps.push("serves_nothing");
   }
-  return draft;
+}
+
+/** Whether `draftServing` drafts `node`, and as which type: a check or a plan task of this issue.
+ *  A plan task of an issue under this one is drafted where the read answers its place in the
+ *  plan (`plan`), which only the Plan view's read does: that view draws it as a step, marked with
+ *  its issue (`presets.ts`' `heldFilterView`). Every other node of another issue makes no draft
+ *  here. */
+function servingKind(node: TreeAnswerNode, context: TreeDraftContext): NodeType | undefined {
+  if (node.supertag !== "check" && node.supertag !== "plan_task") return undefined;
+  const foreign = isForeign(node, context.key);
+  return foreign && (node.supertag !== "plan_task" || node.plan === undefined)
+    ? undefined
+    : node.supertag;
+}
+
+/** Where a check or a plan task stands (`draftServing`): under the parent the read answers, and
+ *  again under each statement of this issue it serves (`servedBy`). */
+function placeServing(draft: Draft, node: TreeAnswerNode, context: TreeDraftContext): void {
+  const requirements = servedBy(node, context).flatMap((target) =>
+    isStatementNode(target, context) ? [context.treeIdOf(target.id)] : []
+  );
+  draft.parents = [...new Set([...context.placeOf(node), ...requirements])];
+}
+
+/** The nodes of this issue a check or a plan task serves: those its `serves` tuples name, and, for
+ *  a step of the Plan read, each statement its authored pointer names that the outline supplies
+ *  as context, since that read omits a tuple whose statement is outside its answer. */
+function servedBy(node: TreeAnswerNode, context: TreeDraftContext): TreeAnswerNode[] {
+  const served = context.tuplesFrom(node.id).flatMap((tuple) => {
+    const target = tuple.kind === "serves" ? context.nodeOf(tuple.to.id) : undefined;
+    return target === undefined || isForeign(target, context.key) ? [] : [target];
+  });
+  if (node.supertag === "plan_task" && node.role === "query") {
+    for (const pointer of pointersOf(node, "serves")) {
+      const id = context.nodeIdOf(pointer);
+      const target = id === undefined ? undefined : context.nodeByTreeId(id);
+      if (
+        target !== undefined &&
+        !isForeign(target, context.key) &&
+        isStatementNode(target, context)
+      ) {
+        served.push(target);
+      }
+    }
+  }
+  return served;
 }
 
 /** Whether `node` is a statement: a `requirement` block of the issue's spec (`isSpecBlock`),
@@ -654,16 +791,14 @@ function isSpecBlock(node: TreeAnswerNode, context: TreeDraftContext): boolean {
  *  results read. A result of an issue under this one stands with its check, out of this part's
  *  scope. */
 function draftResult(
+  draft: Draft,
   node: TreeAnswerNode,
   _answer: TreeAnswer,
   context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "result" || isForeign(node, context.key)) return undefined;
-  const draft = draftOf(node, "result", context);
+): void {
   madeBy(draft, node);
   const result = context.kept.results.get(node.id);
   if (result !== undefined) draft.facts = resultFacts(result);
-  return draft;
 }
 
 /**
@@ -687,12 +822,11 @@ function draftResult(
  * `buildIssueTree` (`tree-drafts.ts`'s `addDecisions`).
  */
 function draftDecision(
+  draft: Draft,
   node: TreeAnswerNode,
   answer: TreeAnswer,
   context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "decision") return undefined;
-  const draft = draftOf(node, "decision", context);
+): void {
   const decision: Partial<Decision> = node.decision ?? {};
   const kept = context.kept.decisions.get(draft.id);
   const changedAt = kept === undefined ? decision.changed_at : kept.changed_at;
@@ -724,7 +858,6 @@ function draftDecision(
       changed,
       draft.changeUnread === true
     );
-  return draft;
 }
 
 /**
@@ -741,14 +874,12 @@ function draftDecision(
  * whole content, whose options the asks read holds apart and the row's body draws apart.
  */
 function draftAsk(
+  draft: Draft,
   node: TreeAnswerNode,
   _answer: TreeAnswer,
   context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "ask") return undefined;
-  const draft = draftOf(node, "ask", context);
+): void {
   const ask = context.kept.asks.get(draft.id);
-  if (ask !== undefined && ask.kind !== "question") return undefined;
   madeBy(draft, node);
   draft.chips = tupleChips(node, "shaped", context);
   const askId = askIdOf(node, context);
@@ -757,7 +888,7 @@ function draftAsk(
   }
   if (ask === undefined) {
     draft.state = "open";
-    return draft;
+    return;
   }
   draft.state = askState(ask);
   if (node.document !== undefined) {
@@ -783,12 +914,32 @@ function draftAsk(
   if (ask.multiple) draft.multiple = true;
   // An open question is what the fold unfolds the path to, whatever its depth (R6).
   draft.question = ask.state === "open";
-  draft.waiting =
+  draft.waiting = waitsOnViewer(ask, context);
+}
+
+/** Whether `draftAsk` drafts `node`: an ask, unless the asks read holds it as an approval
+ *  request, which belongs to the document it reviews. */
+function askKind(node: TreeAnswerNode, context: TreeDraftContext): NodeType | undefined {
+  if (node.supertag !== "ask") return undefined;
+  const ask = context.kept.asks.get(context.treeIdOfNode(node));
+  return ask !== undefined && ask.kind !== "question" ? undefined : "ask";
+}
+
+/** Whether an open question waits on the reader (`draftAsk`), which the outline's opening reads
+ *  of the whole tree (`IssueTree`'s `waitingId`), so the placement pass places it too. */
+function placeAsk(draft: Draft, _node: TreeAnswerNode, context: TreeDraftContext): void {
+  draft.waiting = waitsOnViewer(context.kept.asks.get(draft.id), context);
+}
+
+/** Whether `ask` is open and waits on the reader: a person's turn, and that person the reader. */
+function waitsOnViewer(ask: TreeAsk | undefined, context: TreeDraftContext): boolean {
+  return (
+    ask !== undefined &&
     ask.state === "open" &&
     ask.waiting_on === "human" &&
     context.viewer !== undefined &&
-    ask.waiting_on_person === context.viewer;
-  return draft;
+    ask.waiting_on_person === context.viewer
+  );
 }
 
 /** A turn of the conversation, a comment or a message: who wrote it and when, and the record
@@ -805,13 +956,11 @@ function draftAsk(
  * the margin beside that node draws it (root R41). A post on the issue, a comment tied to no
  * text, is a row, with its replies under it. */
 function draftTurn(
+  draft: Draft,
   node: TreeAnswerNode,
   _answer: TreeAnswer,
   context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "comment" && node.supertag !== "message") return undefined;
-  if (onNodeText(node, context)) return undefined;
-  const draft = draftOf(node, node.supertag, context);
+): void {
   madeBy(draft, node);
   const marks = context.kept.posts.get(node.id);
   if (marks?.deleted != null) {
@@ -825,8 +974,9 @@ function draftTurn(
   } else if (marks?.editedAt != null) {
     draft.editedAt = marks.editedAt;
   }
-  draft.source = stableSourceOf(draft.tree ?? node, node.supertag, node.id, context.key);
-  return draft;
+  // The step drafts a comment or a message as its own supertag (`treeDraftSteps`).
+  const kind = draft.type === "message" ? "message" : "comment";
+  draft.source = stableSourceOf(draft.tree ?? node, kind, node.id, context.key);
 }
 
 /**
@@ -867,34 +1017,22 @@ function onNodeText(
  * block of the spec holds in it (`document.position`), so a callout after a paragraph - a block
  * of the spec the read leaves out (`issue_tree_read.go`'s `excluded`) - is no memo.
  */
-function draftBlock(
-  node: TreeAnswerNode,
-  _answer: TreeAnswer,
-  context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "callout" && node.supertag !== "image") return undefined;
-  const draft = draftOf(node, node.supertag, context);
+function placeBlock(draft: Draft, node: TreeAnswerNode, context: TreeDraftContext): void {
   if (node.supertag === "callout" && isSpecBlock(node, context)) {
     draft.memo = node.document?.position === 0;
   }
-  return draft;
 }
 
-/** A prose node: a block of a document's text that opens no typed block - a paragraph, a list, a
- *  heading - drawn by its kind and its words and nothing more, whether the read names it by the
- *  supertag `prose` or answers it as a plain block of this issue (`isPlainBlock`): a plain block
- *  the read marks as another issue's is a block of that issue's text, which the conversation of
- *  this issue never wrote. It stands under the parent the read gives it, as every draft whose
- *  step names no parent does (`placeOf`). */
-function draftProse(
-  node: TreeAnswerNode,
-  _answer: TreeAnswer,
-  context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "prose" && !(isPlainBlock(node) && !isForeign(node, context.key))) {
-    return undefined;
-  }
-  return draftOf(node, "prose", context);
+/** Whether a node is drafted as a prose node: a block of a document's text that opens no typed
+ *  block - a paragraph, a list, a heading - drawn by its kind and its words and nothing more,
+ *  whether the read names it by the supertag `prose` or answers it as a plain block of this issue
+ *  (`isPlainBlock`): a plain block the read marks as another issue's is a block of that issue's
+ *  text, which the conversation of this issue never wrote. It stands under the parent the read
+ *  gives it, as every draft whose step names no parent does (`placeOf`). */
+function proseKind(node: TreeAnswerNode, context: TreeDraftContext): NodeType | undefined {
+  return node.supertag === "prose" || (isPlainBlock(node) && !isForeign(node, context.key))
+    ? "prose"
+    : undefined;
 }
 
 /**
@@ -914,31 +1052,16 @@ function isPlainBlock(node: TreeAnswerNode): boolean {
   return node.kind === "block" && node.supertag === "block" && !node.id.startsWith("lens/");
 }
 
-/** A reading: an agent's reading of the ask or the decision it reads, never of the issue, drawn
- *  as the outline drew one, by its kind and its words and nothing more. It stands under the
- *  parent the read gives it, the ask or the decision its `part_of` reaches, as every draft whose
- *  step names no parent does (`placeOf`), and nowhere else. */
-function draftReading(
-  node: TreeAnswerNode,
-  _answer: TreeAnswer,
-  context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "reading") return undefined;
-  return draftOf(node, "reading", context);
-}
-
 /** A child issue, with its row as the issue read carries it (`TreeNode.child`). The issue itself
  *  is the outline's root, which `assemble` makes, and no draft. */
 function draftChild(
+  draft: Draft,
   node: TreeAnswerNode,
   _answer: TreeAnswer,
   context: TreeDraftContext
-): Draft | undefined {
-  if (node.supertag !== "issue" || context.treeIdOfNode(node) === context.key) return undefined;
-  const draft = draftOf(node, "child_issue", context);
+): void {
   const child = context.kept.children.get(node.id);
   if (child !== undefined) draft.child = child;
-  return draft;
 }
 
 /** A draft of `node` as every kind starts one: its tree id, its words and their reading

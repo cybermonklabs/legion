@@ -62,6 +62,8 @@ import {
   actReading,
   BOX_GROUPS,
   boxesMoved,
+  FIRST_SCREEN_PUBLICATION,
+  FIRST_SCREEN_PUBLICATION_MS,
   firstScreenOf,
   firstScreenPaint,
   groupsUndrawn,
@@ -70,11 +72,14 @@ import {
   largestContentfulPaint,
   layoutShift,
   longestTaskAfterViewRow,
+  measuresOf,
   moveLine,
   NAMED_GROUP,
   namedRowAt,
   pageShape,
+  publicationTask,
   type ResourceEntry,
+  readingLine,
   recordOf,
   underHeader,
   waitForLoadEnd,
@@ -404,11 +409,18 @@ for (const view of LOAD_VIEWS) {
       browser,
       rate,
       { address: presetPath(seeded.key, view.view as Preset), boxes: "all" },
-      async (load) => ({
-        ...(await ended(load)),
-        screen: await firstScreenOf(load.page),
-        shape: view.view === "conversation" ? await pageShape(load.page) : null,
-      })
+      async (load) => {
+        const done = await ended(load);
+        return {
+          ...done,
+          publication: publicationTask(
+            await measuresOf(load.page, FIRST_SCREEN_PUBLICATION),
+            done.record.longtask
+          ),
+          screen: await firstScreenOf(load.page),
+          shape: view.view === "conversation" ? await pageShape(load.page) : null,
+        };
+      }
     );
     const prefix = `first-screen.${view.view}`;
     const paints = loads.map((load) => firstScreenPaint(load.screen));
@@ -437,6 +449,17 @@ for (const view of LOAD_VIEWS) {
       readings: loads.map((load) => layoutShift(load.record.cls)),
     });
     printShifts(`${prefix}.layout-shift`, loads);
+    // The longest task of the outline's whole tree's publication after its first screen's prefix
+    // (load cut 4 of `t13`), read beside the bounds and held to none: `n/a` for a load that built
+    // no prefix.
+    printReading(
+      readingLine({
+        bound: `${FIRST_SCREEN_PUBLICATION}.${view.view}.longest-task-ms`,
+        limit: FIRST_SCREEN_PUBLICATION_MS,
+        rate,
+        readings: loads.map((load) => load.publication),
+      })
+    );
     // Whether the typeface landed before the first screen was painted: a swap after it moves
     // the rows it wraps again.
     // Beside it, the font file's request and the new page's lazy chunk, each `start-end`, and the

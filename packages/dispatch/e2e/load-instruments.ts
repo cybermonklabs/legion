@@ -397,6 +397,57 @@ export function longestTaskAfterViewRow(
   return viewRow === null ? null : longestTaskAfter(record.longtask, viewRow.at);
 }
 
+/** The `performance.measure` the new page makes around the task that publishes the outline's
+ *  whole tree after its first screen's prefix (`web/src/features/issue-page/useIssueTree.ts`, the
+ *  outline's first-screen build, `outline-first-screen.ts`). */
+export const FIRST_SCREEN_PUBLICATION = "first-screen-publication";
+
+/** The limit Row 1 reads that publication's task against (`publicationTask`), beside its bounds
+ *  and held to by none: a slice's, `SLICE_LIMIT_MS` of `drawn-in-slices.ts`. */
+export const FIRST_SCREEN_PUBLICATION_MS = 100;
+
+/** One `performance.measure` the page made: when it started, and how long it ran. */
+export interface MeasureEntry {
+  readonly duration: number;
+  readonly startTime: number;
+}
+
+/** The measures `page` made under `name`, in the order it made them. */
+export async function measuresOf(page: Page, name: string): Promise<MeasureEntry[]> {
+  return await page.evaluate(
+    (measureName) =>
+      performance
+        .getEntriesByName(measureName, "measure")
+        .map(({ duration, startTime }) => ({ duration, startTime })),
+    name
+  );
+}
+
+/**
+ * The longest task of a load's publication of the outline's whole tree after its first screen's
+ * prefix (`FIRST_SCREEN_PUBLICATION`): for each of the load's measures of it, the longest long task
+ * that runs over the measure, or the measure's own length where none reached the 50 ms the Long
+ * Tasks API reports from, and the longest of those; `NOT_APPLICABLE` for a load that published no
+ * prefix - a filter's address, or a tree that fits its first screen.
+ */
+export function publicationTask(
+  measures: readonly MeasureEntry[],
+  tasks: readonly TaskEntry[]
+): Reading {
+  if (measures.length === 0) return NOT_APPLICABLE;
+  let longest = 0;
+  for (const measure of measures) {
+    const end = measure.startTime + measure.duration;
+    longest = Math.max(longest, measure.duration);
+    for (const task of tasks) {
+      if (task.startTime <= end && task.startTime + task.duration >= measure.startTime) {
+        longest = Math.max(longest, task.duration);
+      }
+    }
+  }
+  return longest;
+}
+
 /** The longest Event Timing entry, 0 where none reached the 16 ms the observer reads from. */
 export function longestEvent(events: readonly EventEntry[]): number {
   let longest = 0;

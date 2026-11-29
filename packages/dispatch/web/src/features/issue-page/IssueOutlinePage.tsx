@@ -157,15 +157,17 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // The tree's owner stands around the slots, inside the page's providers, so the issue's tree is
   // built once for the page and every slot that draws from it reads that one
   // (`issue-tree-owner.tsx`); a press on a view mounts no reader that builds it again. A press on
-  // the view row waits on the view's reads before it draws the view (`view-press.tsx`).
+  // the view row waits on the view's reads before it draws the view (`view-press.tsx`); it stands
+  // around the owner, which reads the view a waiting press turned on, so the rest of a first
+  // screen's tree is built at the priority that view asks for (`useIssueTree.ts`).
   const props: SlotProps = { issue: issue.data, route };
   return (
     <HeldIssueTitles.Provider value={titles}>
       <HeldReferenceNames held={heldNames}>
         <ProvidersSlot {...props}>
-          <IssueTreeOwnerProvider issue={issue.data}>
-            <IssueBlockRoom issue={issue.data}>
-              <ViewPressProvider>
+          <ViewPressProvider>
+            <IssueTreeOwnerProvider issue={issue.data}>
+              <IssueBlockRoom issue={issue.data}>
                 <HeaderSlot {...props} />
                 <ViewRowSlot {...props} />
                 <div className="flex min-w-0 items-start">
@@ -180,9 +182,9 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
                   </div>
                 </div>
                 <DetailsSlot {...props} />
-              </ViewPressProvider>
-            </IssueBlockRoom>
-          </IssueTreeOwnerProvider>
+              </IssueBlockRoom>
+            </IssueTreeOwnerProvider>
+          </ViewPressProvider>
         </ProvidersSlot>
       </HeldReferenceNames>
     </HeldIssueTitles.Provider>

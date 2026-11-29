@@ -119,7 +119,7 @@ export function IssueTree({
   holdsEscape,
   isClosed,
   landingReport,
-  more,
+  more: givenMore,
   older,
   onEditing,
   placesSettled = true,
@@ -130,6 +130,7 @@ export function IssueTree({
   reveal,
   root,
   rootRow,
+  rowsToCome = false,
   zoomAt,
 }: {
   /** The reader's acts since they followed the address (`addressKey`): a controller the page
@@ -236,11 +237,21 @@ export function IssueTree({
    *  page draws no row and no line of - an id it dropped, or a message Conversation draws no row
    *  of - where the page opens with the focus on no row (`slots/body.tsx`, decision 553 (1)). */
   rootRow: boolean;
+  /** Whether the rows are the first screen's prefix of the tree, the rest of it still to come
+   *  (`slots/body.tsx`, `outline-first-screen.ts`): a key that moves past the last of them - `j`
+   *  or Down on it, End, `q` or `w` with nothing ahead in them - waits for the whole tree's commit,
+   *  and moves then, as a key waits for the rows drawn in slices (`RowSlices.whenDrawnUpTo`); and
+   *  the control after the last row, which reads the read's next page, waits for that commit
+   *  too, since the last row is not the tree's. None unless the page says so. */
+  rowsToCome?: boolean;
   /** The node an address roots the tree at, as a zoom the reader made, by its id: Graph's
    *  address `/graph/<node id>` (R10). The tree is zoomed to it as it is drawn and as the address
    *  names another; the reader's zooms after that are theirs. Absent on every other address. */
   zoomAt?: string;
 }): ReactNode {
+  // The read's next page is read after the tree's last row, which a first screen's prefix does
+  // not hold (`rowsToCome`).
+  const more = rowsToCome ? undefined : givenMore;
   // What the reader folded, and the pages of children they drew, each by the row's place
   // (`tree-fold.ts`).
   const [opened, setOpened] = useState<OpenedBranches>(NOTHING_OPENED);
@@ -833,6 +844,7 @@ export function IssueTree({
     readsHeld,
     rows,
     root,
+    rowsToCome,
     writer,
     // The node the rows are drawn from, not the zoom asked for (undefined for the issue where the
     // whole tree is drawn): a filter that leaves the zoomed node out, or a read that drops it,

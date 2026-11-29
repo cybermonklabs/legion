@@ -84,9 +84,17 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // messages - are not waited on, and a statement's row holds the place of the coverage's counts
   // until they answer (`coverageOut`). The page's first focus waits for every read the rows come
   // from (`readsSettled`), and for a row to land on.
+  //
+  // While the outline's first screen's prefix stands and the rest of the tree is still built
+  // (`firstScreen`, `outline-first-screen.ts`), the outline draws its rows from the prefix: they
+  // are the whole tree's first rows, so the rest comes in below them and moves none. Everything
+  // else here reads the whole tree (`root`), which holds no prefix and is pending meanwhile, so
+  // no absence, fallback, landing or first focus is decided on the prefix, and a key, an address
+  // or a Contents entry that needs a row past it waits for the whole tree (`rowsToCome`).
   const {
     coverageOut,
     failed,
+    firstScreen,
     namesHeld,
     placesSettled,
     published,
@@ -96,6 +104,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     root,
     treePending,
   } = useOutlineReads(issue);
+  const rowsToCome = treePending && firstScreen !== undefined;
+  const drawnRoot = rowsToCome ? firstScreen : root;
   const key = issue.key;
   // The address's own node is resolved against the whole tree and then kept by the view, so an
   // address that names a node the words filter would not have matched still draws it. An item
@@ -154,13 +164,13 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // The memo the outline leaves out is the one its own tree holds: the view prunes only a node of
   // that tree (`presets.ts`' `conversationView`), so a memo only the Spec view's tree holds would
   // prune nothing, and the render builds no Spec view's tree to look for one (`summaryIn`).
-  const memo = useMemo(() => summaryIn(root, specSlug ?? "")?.id, [root, specSlug]);
+  const memo = useMemo(() => summaryIn(drawnRoot, specSlug ?? "")?.id, [drawnRoot, specSlug]);
   // Graph draws the outline from Graph's read whole (`slots/view-graph.tsx`); every other
   // address draws Conversation, the page with no filter on.
   const outline = address.preset === "graph" ? "graph" : "conversation";
   const view = useMemo(
-    () => presetView(root, outline, address.filter, named, memo),
-    [address.filter, memo, named, outline, root]
+    () => presetView(drawnRoot, outline, address.filter, named, memo),
+    [address.filter, drawnRoot, memo, named, outline]
   );
   // The older comments of the outline read, whose control stands above the outline's first row
   // under the issue while they remain, and its next page, whose control follows the outline's last
@@ -338,6 +348,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
               ancestor ?? (address.target?.kind === "children" ? undefined : addressed.reveal)
             }
             root={view.root}
+            rowsToCome={rowsToCome}
             // Graph's first focus is the stage's, on its tree's tab-stop row, as every view's is
             // (`slots/stage.tsx`'s `ViewStage`), and the stage takes it before the opening's
             // frame: the outline drawn for Graph opens on no question that waits on the reader,

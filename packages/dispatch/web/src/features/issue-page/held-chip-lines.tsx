@@ -21,8 +21,17 @@ import { nodesInOrder } from "./tree-keys";
  * above it, as an existing case draws one, holds none and draws its chips as before. It holds none
  * either while the names read stands refused, which names no chip: a chip drawn invisible then
  * would stay so with the load ended, where the page draws nothing.
+ *
+ * While the outline's first screen's prefix stands without the rest of the tree
+ * (`outline-first-screen.ts`), a chip of the prefix may name a block outside it: the line of such
+ * a block is read from the answer, by its address, through the placement pass's index of the
+ * whole answer (`readingOf`), so the chip holds its place from the first drawing as it would
+ * under the whole tree.
  */
-const HeldChipLines = createContext<ReadonlyMap<string, DisplayTree> | undefined>(undefined);
+const HeldChipLines = createContext<HeldLines | undefined>(undefined);
+
+/** The line held for each block by its address (`HeldChipLines`). */
+type HeldLines = Pick<ReadonlyMap<string, DisplayTree>, "get">;
 
 /** No block held: the one empty map, for a tree that holds none. */
 const NO_LINES: ReadonlyMap<string, DisplayTree> = new Map();
@@ -53,16 +62,19 @@ function sameLines(
   return true;
 }
 
-/** Holds the line of each block `root` holds for every chip under it (`HeldChipLines`), while the
- *  names read stands unrefused (`namesFailed`). One map for as long as the lines stay the same,
- *  so a read that changes no block's words draws no chip again. */
+/** Holds the line of each block `root` holds for every chip under it (`HeldChipLines`), and of
+ *  each block `readingOf` reads the words of where `root` holds none, while the names read stands
+ *  unrefused (`namesFailed`). One map for as long as the lines stay the same, so a read that
+ *  changes no block's words draws no chip again. */
 export function HeldChipLinesProvider({
   children,
   namesFailed,
+  readingOf,
   root,
 }: {
   readonly children: ReactNode;
   readonly namesFailed: boolean;
+  readonly readingOf?: ((reference: string) => DisplayTree | undefined) | undefined;
   readonly root: TreeNode;
 }): ReactNode {
   const built = useMemo(() => {
@@ -78,8 +90,22 @@ export function HeldChipLinesProvider({
   }, [root]);
   const held = useRef(built);
   if (!sameLines(held.current, built)) held.current = built;
+  const lines = held.current;
+  const value = useMemo(
+    (): HeldLines =>
+      readingOf === undefined
+        ? lines
+        : {
+            get: (reference) => {
+              if (lines.has(reference)) return lines.get(reference);
+              const reading = readingOf(reference);
+              return reading === undefined ? undefined : lineOf(reading);
+            },
+          },
+    [lines, readingOf]
+  );
   return (
-    <HeldChipLines.Provider value={namesFailed ? undefined : held.current}>
+    <HeldChipLines.Provider value={namesFailed ? undefined : value}>
       {children}
     </HeldChipLines.Provider>
   );

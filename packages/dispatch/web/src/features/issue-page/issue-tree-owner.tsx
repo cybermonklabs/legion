@@ -17,7 +17,7 @@ import { createAgentTitleSelector } from "../refs/agent-registry";
 import { AgentTitleScope } from "../refs/agent-title-scope";
 import { askForTask } from "./drawn-in-slices";
 import { HeldChipLinesProvider } from "./held-chip-lines";
-import { type IssueTreeView, useIssueTree } from "./useIssueTree";
+import { firstScreenReadings, type IssueTreeView, useIssueTree } from "./useIssueTree";
 
 /** The tree the page's owner holds (`IssueTreeOwnerProvider`), with the key of the issue it is
  *  the tree of. */
@@ -46,7 +46,10 @@ const IssuePageTree = createContext<OwnedTree | undefined>(undefined);
  * builds are those one reader made before.
  *
  * It holds for every chip under it the line the tree holds for each block it names, so a chip
- * holds its place before the names read names it (`held-chip-lines.tsx`).
+ * holds its place before the names read names it (`held-chip-lines.tsx`): while the outline's
+ * first screen's prefix stands (`IssueTreeView.firstScreen`), the prefix's lines, and the line of
+ * a block outside it read from the answer through the placement pass's index
+ * (`firstScreenReadings`).
  *
  * The stage's readers - the view the address draws, and what stands above its rows - read the
  * tree in the commit that receives it, so a read that answers draws the view's first screen in
@@ -70,11 +73,16 @@ export function IssueTreeOwnerProvider({
   const published = usePublishedLater(owned);
   useViewTreesBuilt(tree);
   const [agentTitles] = useState(createAgentTitleSelector);
+  const { firstScreen } = tree;
   return (
     <IssueTreeOwner.Provider value={owned}>
       <IssuePageTree.Provider value={published}>
         <AgentTitleScope select={agentTitles}>
-          <HeldChipLinesProvider namesFailed={tree.namesFailure !== undefined} root={tree.root}>
+          <HeldChipLinesProvider
+            namesFailed={tree.namesFailure !== undefined}
+            readingOf={firstScreen === undefined ? undefined : firstScreenReadings(firstScreen)}
+            root={firstScreen ?? tree.root}
+          >
             {children}
           </HeldChipLinesProvider>
         </AgentTitleScope>

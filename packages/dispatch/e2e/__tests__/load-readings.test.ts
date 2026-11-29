@@ -36,6 +36,8 @@ import {
   type BoxEntry,
   boundHolds,
   boxesMoved,
+  FIRST_SCREEN_PUBLICATION,
+  FIRST_SCREEN_PUBLICATION_MS,
   type FrameEntry,
   firstDrawing,
   firstScreenPaint,
@@ -55,6 +57,7 @@ import {
   NOT_APPLICABLE,
   namedRowAt,
   type PageConfig,
+  publicationTask,
   type RequestSpan,
   type ResourceEntry,
   ROWS_GROUP,
@@ -233,6 +236,35 @@ test("a reading line names the rate, the five readings, the limit and the fourth
   // The bound is one word, so a reader of the line splits it on spaces.
   expect(() => readingLine({ ...holding, bound: "first screen" })).toThrow(/one word/);
   expect(() => readingLine({ ...holding, readings: [1, 2] })).toThrow(/five readings/);
+});
+
+// The outline's first-screen build (this part's load cut 4): Row 1 prints the longest
+// task of the whole tree's publication after the prefix, read from the page's measure of it, under
+// `first-screen-publication`, and holds it to nothing.
+test("the publication's task is the longest long task over its measure, else the measure, and n/a with none", () => {
+  const measure = { duration: 42, startTime: 1000 };
+  expect(FIRST_SCREEN_PUBLICATION).toBe("first-screen-publication");
+  expect(publicationTask([], [{ duration: 300, startTime: 900 }])).toBe(NOT_APPLICABLE);
+  expect(publicationTask([measure], [])).toBe(42);
+  expect(
+    publicationTask(
+      [measure],
+      [
+        { duration: 80, startTime: 990 },
+        { duration: 300, startTime: 500 },
+        { duration: 400, startTime: 1100 },
+      ]
+    )
+  ).toBe(80);
+  const line = readingLine({
+    bound: `${FIRST_SCREEN_PUBLICATION}.conversation.longest-task-ms`,
+    limit: FIRST_SCREEN_PUBLICATION_MS,
+    rate: 4,
+    readings: [62, 80, 71, NOT_APPLICABLE, 95],
+  });
+  expect(line).toBe(
+    "first-screen-publication.conversation.longest-task-ms rate=4 readings=62,80,71,n/a,95 limit=100 fourth=80 pass"
+  );
 });
 
 test("the first drawings are the first frame that holds the view row's controls and the first that holds a row", () => {

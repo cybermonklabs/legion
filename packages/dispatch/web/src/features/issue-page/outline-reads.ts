@@ -75,6 +75,10 @@ export interface OutlineReads {
    *  them last (`useIssueTree`). A tree read refused before it first answered draws a line of
    *  its own (`tree-read/view-read.tsx`'s `TreeReadFailed`). Empty while no line stands. */
   readonly failed: readonly FailedRead[];
+  /** The first screen's prefix of the outline's tree while the rest of it is still being built
+   *  (`IssueTreeView.firstScreen`, `outline-first-screen.ts`), which the outline's body draws
+   *  while the tree is pending (`slots/body.tsx`); every other reader reads `root`. */
+  readonly firstScreen?: TreeNode;
   /** The names' line alone while it stands (`IssueTreeView.namesFailure`), the last of `failed`:
    *  one line in the outline's words with its Retry, which a view the stage draws in the
    *  outline's place draws over its own lines, and the one empty list (`NO_FAILED_READS`) while
@@ -98,7 +102,9 @@ export interface OutlineReads {
    *  (`coverageOut`); the results a check's state, which a check of the Verification document
    *  draws as `no-result` until they answer; and the messages what an author did to a message,
    *  since the tree read answers every message as a node (`useIssueTree`). A failed read
-   *  answers too, where `readsHeld` would wait for ever. */
+   *  answers too, where `readsHeld` would wait for ever. It holds for a first screen's prefix
+   *  (`firstScreen`) while the rest of the tree is still built: the prefix is built from the same
+   *  reads, and its rows stand where the whole tree's first rows stand. */
   readonly placesSettled: boolean;
   /** What the page publishes of its batched names read (`IssueTreeView.published`), which the
    *  outline hands its rows in the render that draws them (`IssueTree`'s `published`). */
@@ -290,6 +296,7 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     blocksOf,
     building,
     failed: treeFailed,
+    firstScreen,
     namesFailure,
     namesHeld,
     openingViewPending,
@@ -353,10 +360,11 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     blocksOf,
     coverageOut: rowReads.current.coverageOut,
     failed,
+    ...(firstScreen === undefined ? {} : { firstScreen }),
     names,
     namesHeld,
     openingViewPending,
-    placesSettled: own.placed && !pending && !viewerOut,
+    placesSettled: own.placed && (!pending || firstScreen !== undefined) && !viewerOut,
     published,
     reads: own.reads,
     readsHeld: own.reads.held && blocksHeld && !openingViewPending,

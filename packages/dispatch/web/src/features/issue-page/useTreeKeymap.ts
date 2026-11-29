@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
 import { inputMethodKey } from "../../lib/input-method-key";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
@@ -112,6 +112,12 @@ export interface TreeKeyboard {
   readonly rows: readonly DrawnRow[];
   /** The tree the preset left, which the keys that look past the drawn rows walk. */
   readonly root: TreeNode;
+  /** Whether the rows are the first screen's prefix of the tree, the rest of it still to come
+   *  (`IssueTree`'s `rowsToCome`): a key that moves past the last of them - `j` and Down on it,
+   *  End, `q` and `w` with nothing ahead in them - is held, and made once the whole tree's
+   *  commit has drawn the rows after it, by the keys as they stand then. Absent, every row the
+   *  tree holds is given. */
+  readonly rowsToCome?: boolean;
   /** The node the rows are drawn from where that is not the issue, and undefined where the
    *  whole tree is drawn from the issue. */
   readonly zoom: string | undefined;
@@ -131,6 +137,10 @@ export type TreeSearch =
  *  no node and takes no focus: `j` and Down on the row above it press it (`tree-next`,
  *  `tree-arrows`). */
 type NodeRow = Extract<DrawnRow, { kind: "node" }>;
+
+/** A move a key makes past the last row a first screen's prefix holds, which waits for the whole
+ *  tree (`TreeKeyboard.rowsToCome`): `j` and Down, End, `q` and `w`. */
+type HeldMove = "decision" | "last" | "next" | "question";
 
 /** The node rows as the browser holds them, and the rows as the fold drew them that are drawn,
  *  each in order, so the nth element is the nth row (`useTreeKeymap`'s `readRows`). */
@@ -239,6 +249,25 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     window.addEventListener("keydown", note, true);
     return () => window.removeEventListener("keydown", note, true);
   }, []);
+  // A move held while the rows are a first screen's prefix (`rowsToCome`), made once the whole
+  // tree's commit has drawn the rows after them, by the keys as that commit's render made them
+  // (`moves`), after that commit's own work, so a row still to draw is drawn first (`drawUpTo`).
+  const heldMove = useRef<HeldMove | undefined>(undefined);
+  const moves = useRef<Readonly<Record<HeldMove, () => void>> | undefined>(undefined);
+  useLayoutEffect(() => {
+    const move = heldMove.current;
+    if (tree.rowsToCome === true || move === undefined) return;
+    heldMove.current = undefined;
+    queueMicrotask(() => moves.current?.[move]());
+  });
+  /** Holds `move` for the whole tree where the rows are a first screen's prefix, and answers
+   *  whether it did. */
+  const holds = (move: HeldMove): boolean => {
+    if (tree.rowsToCome !== true) return false;
+    heldMove.current = move;
+    tree.onReport("");
+    return true;
+  };
   /** Whether the key being pressed now is one the browser scrolls by, pressed on a block that
    *  keeps its tab stop or inside one (`KEPT_SCROLLER`): the browser scrolls the block, or the
    *  page, so the tree takes none of it, and the keymap prevents nothing. A key the event has
@@ -415,6 +444,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       tree.onPage(after);
       return;
     }
+    // The last row of a first screen's prefix is no last row: the move waits for the rows after
+    // it (`rowsToCome`).
+    if (here !== undefined && here === all.at(-1) && holds("next")) return;
     // The control after the last row reads the read's next page from it: its rows are drawn
     // where the read's order puts them, and the focus goes to the first row it drew.
     if (here !== undefined && here === all.at(-1) && tree.onMore !== undefined) {
@@ -446,6 +478,47 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       KEY_REPORTS.first_row
     );
   };
+  /** What End does in the tree: the last row, which the tree draws first where it is still to
+   *  draw it, and which a first screen's prefix does not hold (`rowsToCome`). */
+  const last = (): void => {
+    if (holds("last")) return;
+    moveToNode(nodeRows().at(-1), KEY_REPORTS.last_row);
+  };
+  /** What `q` does: the next open question, read past the pages loaded where none is ahead in
+   *  them and the read names a next page (`onSearch`), and past a first screen's prefix once the
+   *  whole tree is drawn (`rowsToCome`). */
+  const question = (): void => {
+    const from = focusedRow()?.node.id;
+    const found = nextQuestion(tree.root, from);
+    if (found !== undefined) {
+      goTo(found.id);
+      return;
+    }
+    if (holds("question")) return;
+    if (tree.onSearch !== undefined) {
+      tree.onReport("");
+      tree.onSearch({ from, kind: "question" });
+      return;
+    }
+    tree.onReport(tree.readsHeld ? KEY_REPORTS.no_next_question : "");
+  };
+  /** What `w` does: the decision behind the focused row, read as `q` reads its question. */
+  const decision = (): void => {
+    const node = focusedRow()?.node;
+    const found = node === undefined ? undefined : decisionBehind(tree.root, node.id);
+    if (found !== undefined) {
+      goTo(found.id);
+      return;
+    }
+    if (node !== undefined && holds("decision")) return;
+    if (node !== undefined && tree.onSearch !== undefined) {
+      tree.onReport("");
+      tree.onSearch({ from: node.id, kind: "decision" });
+      return;
+    }
+    tree.onReport(tree.readsHeld ? KEY_REPORTS.no_decision : "");
+  };
+  moves.current = { decision, last, next, question };
 
   const bindings: KeyBinding[] = [
     // The tree is one tab stop, which Tab from the page itself enters (`treeEnterKey`).
@@ -493,7 +566,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "End",
       label: "Move to the last row",
       palette: false,
-      run: () => moveToNode(nodeRows().at(-1), KEY_REPORTS.last_row),
+      run: last,
       when: () => inTheTree() && !scrollsABlock(),
     },
     {
@@ -693,40 +766,14 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       id: "tree-question",
       keys: "q",
       label: "Move to the next open question",
-      run: () => {
-        const from = focusedRow()?.node.id;
-        const question = nextQuestion(tree.root, from);
-        if (question === undefined) {
-          if (tree.onSearch !== undefined) {
-            tree.onReport("");
-            tree.onSearch({ from, kind: "question" });
-            return;
-          }
-          tree.onReport(tree.readsHeld ? KEY_REPORTS.no_next_question : "");
-          return;
-        }
-        goTo(question.id);
-      },
+      run: question,
       when: reading,
     },
     {
       id: "tree-decision",
       keys: "w",
       label: "Move into the decision behind the focused row",
-      run: () => {
-        const node = focusedRow()?.node;
-        const decision = node === undefined ? undefined : decisionBehind(tree.root, node.id);
-        if (decision === undefined) {
-          if (node !== undefined && tree.onSearch !== undefined) {
-            tree.onReport("");
-            tree.onSearch({ from: node.id, kind: "decision" });
-            return;
-          }
-          tree.onReport(tree.readsHeld ? KEY_REPORTS.no_decision : "");
-          return;
-        }
-        goTo(decision.id);
-      },
+      run: decision,
       when: reading,
     },
     {

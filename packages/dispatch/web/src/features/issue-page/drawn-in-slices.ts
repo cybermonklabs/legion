@@ -383,13 +383,15 @@ export function holdSlices(hold: boolean): void {
   heldSlices.clear();
   for (const resume of waiting) resume();
 }
-/** The ledgers of the mounted views that still hold a row back, and who to tell as that set
+/** The ledgers of the mounted views that still hold a row back, and the trees whose first
+ *  screen's prefix stands without the rest (`holdRowsToCome`), and who to tell as that set
  *  empties or fills: the page's end of the load waits for every row of the drawn pages to be in
  *  the document (`load-end.ts`). */
-const viewsHolding = new Set<Ledger>();
+const viewsHolding = new Set<object>();
 const viewsHoldingListeners = new Set<() => void>();
 
-/** Whether every row of every mounted view is in the document: no view's slices are left. */
+/** Whether every row of every mounted view is in the document: no view's slices are left, and
+ *  no tree's rows are still to come after its first screen's prefix. */
 export function everyRowDrawn(): boolean {
   return viewsHolding.size === 0;
 }
@@ -404,10 +406,18 @@ export function onRowsDrawnChange(listener: () => void): () => void {
  *  commit (`mounted`) or as its view leaves the page, and tells the listeners where that changed
  *  the set. */
 function noteHeld(ledger: Ledger, mounted: boolean): void {
-  const holds = mounted && ledger.held.size > 0;
-  if (holds === viewsHolding.has(ledger)) return;
-  if (holds) viewsHolding.add(ledger);
-  else viewsHolding.delete(ledger);
+  holdRowsToCome(ledger, mounted && ledger.held.size > 0);
+}
+
+/** Holds `everyRowDrawn` back for `holder`, or lets it go, and tells the listeners where that
+ *  changed it: a tree's owner holds it while its first screen's prefix stands without the rest
+ *  of the tree (`useIssueTree.ts`, the outline's first-screen build, `outline-first-screen.ts`),
+ *  whose rows are still to come, so the load's end (`load-end.ts`) is not read on the
+ *  prefix. */
+export function holdRowsToCome(holder: object, holds: boolean): void {
+  if (holds === viewsHolding.has(holder)) return;
+  if (holds) viewsHolding.add(holder);
+  else viewsHolding.delete(holder);
   for (const listener of viewsHoldingListeners) listener();
 }
 
@@ -792,7 +802,7 @@ function nextHeld(ledger: Ledger, count: number): string[] {
 
 /** The priority `askForTask` asks `scheduler.postTask` for: `background` yields to user input,
  *  the browser's paint and `MessageChannel` tasks, and runs at once while none of those waits. */
-type TaskPriority = "background" | "user-visible";
+export type TaskPriority = "background" | "user-visible";
 
 /** The browser's `scheduler`, where it has one, by the one call the slices make of it. */
 interface TaskScheduler {
