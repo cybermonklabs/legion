@@ -107,11 +107,11 @@ type keptTelling struct {
 	// telling write failed (keptForgetStore.tellingFailed): the publish reached the architect and
 	// its told mark did not commit (toldKept), its retry cleared its claim, and a drop of the
 	// root's catch-ups deleted the untold row before it ran again, so the decision stood kept and
-	// a fresh catch-up named it again (seed 41's state). A failed forget no longer leads here: the
+	// a fresh catch-up named it again (seed 41's state). A failed forget does not lead here: the
 	// told mark commits before it, and the drop keeps a told row. The architect ruled that second
-	// telling acceptable (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410):
-	// a failed write may tell a decision twice, never lose it. tell sets it, and held counts it as
-	// it counts a retold task.
+	// telling acceptable (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410): a
+	// failed write may tell a decision twice, never lose it. tell sets it, and held counts it as it
+	// counts a retold task.
 	afterFailedWrite bool
 	// named is the generation the telling itself names, and root the generation its root stood at
 	// when the daemon decided to send it — read where the catch-up's publish began, not once it
@@ -820,10 +820,9 @@ type keptRun struct {
 	// the window stays open until the hand-over is enabled. The model claims rows as a lane does,
 	// one lifecycle row of an issue at a time (outboxLaneFree), and a crash's lease holds its row
 	// until the run lapses it (lapseCrashes), which delays the root's start: claiming that way
-	// without the steering, the seeds missed the hand-over in 4 of 45 runs (dispatch://INFRA-2836,
-	// told-twice-cause-md section 8). The seeds that test that window then reach it on every
-	// schedule that reaches a held task naming kept decisions while the root lingers
-	// (TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild).
+	// without the steering, the seeds missed the hand-over in 4 of 45 runs. The seeds that test
+	// that window then reach it on every schedule that reaches a held task naming kept decisions
+	// while the root lingers (TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild).
 	seekHeldHandOver bool
 	// crashed is the lease each crash the run simulated left on a row, by row (noteCrash), as it
 	// stands now: live until the run lapses it, and lapsed from then on (lapseCrashes). Its token

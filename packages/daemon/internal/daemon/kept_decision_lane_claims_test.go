@@ -216,9 +216,9 @@ func (s *keptAuditedSites) counts() string {
 // the rows it may run (record.Store.DueRows, under the rule record's outboxClaimable states) and
 // claims each by id before it runs it (ClaimRow). A model that runs a row no lane would claim
 // drives a schedule the daemon never makes, and a decision the model then tells twice is the
-// model's fault, not the daemon's (dispatch://INFRA-2836, told-twice-cause-md section 8). The
-// audit (keptLaneAudit) reads the rule just before each place of the model takes a row's lease or
-// claim, and fails the step that then runs a row the rule refuses, naming the place and the rule.
+// model's fault, not the daemon's. The audit (keptLaneAudit) reads the rule just before each place
+// of the model takes a row's lease or claim, and fails the step that then runs a row the rule
+// refuses, naming the place and the rule.
 //
 // Three rows hold the three ways the model departed from a lane. Each builds a small state on
 // newKeptRun with the model's own steps and drives the one step that meets it: a step that runs
@@ -273,8 +273,8 @@ func TestTheKeptModelRunsOnlyRowsALaneWouldClaim(t *testing.T) {
 // and ClaimRow refuses the second, since the first's claim holds the root's lifecycle lane
 // (outboxLaneFree): the step runs the one row and traces the other not claimed, as a lane holds it
 // back while the first's claim is live. The case can fail only on a model that takes both rows, in
-// whichever order its shuffle puts them, as the model before cybermonklabs/legion#5874 (main at
-// 8868205a) did: it leased each row with leaseOutboxRow and did not claim it.
+// whichever order its shuffle puts them: one that leases each row with leaseOutboxRow and does not
+// claim it.
 func keptAuditTwoLifecycleRows(t *testing.T, sites *keptAuditedSites) {
 	run := newKeptRun(t, 1, 1)
 	run.audit = sites.audit(run)
@@ -297,8 +297,8 @@ func keptAuditTwoLifecycleRows(t *testing.T, sites *keptAuditedSites) {
 // the crash's lease holds the root's lifecycle lane. The fourth step's runRow picks
 // from claimable, and record.Store.DueRows leaves out the start under its live crash lease, so the
 // step runs the catch-up, as a lane leaves the start until its lease lapses. The case can fail only
-// on a model that picks among every due row, the crashed start and the catch-up, as the model
-// before cybermonklabs/legion#5874 (main at 8868205a) did, and there seed 1 picks the start.
+// on a model that picks among every due row, the crashed start and the catch-up, and there seed 1
+// picks the start.
 func keptAuditCrashedRow(t *testing.T, sites *keptAuditedSites) {
 	run := newKeptRun(t, 1, 4)
 	run.audit = sites.audit(run)

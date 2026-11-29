@@ -1152,8 +1152,7 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 // once. The fresh catch-up is of the launch the architect stands at, as CatchUpTheTreesOwed writes
 // one, so nothing supersedes the row and the re-hold queues its copy rather than hand the
 // decisions over (catchUpSuperseded). A drop that deleted the row would release its claims to the
-// fresh catch-up and leave the copy the text without them, and both would tell the decision: the
-// re-hold door of cybermonklabs/legion#2743's section "Named, not done".
+// fresh catch-up and leave the copy the text without them, and both would tell the decision.
 func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
