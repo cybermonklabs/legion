@@ -184,10 +184,9 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 // and the merge forward it asks, a retro's completion that moves the issue into merging, the
 // synchronize that lands that merge, a hold, a move out of the workflow and a close — then asks
 // claims/owed, then posts that claim's completion and holds the route's answer to it: taken, or
-// the named refusal. Four shapes are an ask this release's workflow does not write, which the
-// record is given directly (recordMergeForward): one a daemon before cybermonklabs/legion#4979
-// wrote with no asked role, one of a head the pull request no longer stands at, one made in
-// implementing that stands unwithdrawn in testing, and one made in testing and withdrawn there.
+// the named refusal. Some cases seed an earlier merge request directly: an older record with
+// no asked role, a request at another head, a request carried from another phase, or a
+// withdrawn request.
 // An answer of nothing owed does not say the route refuses: the route also records a completion of
 // a phase the daemon moved the issue out of (workflow's leftItsPhase), and that phase is not
 // reminded (R8). An answer of work owed does say the route takes the completion at the head the

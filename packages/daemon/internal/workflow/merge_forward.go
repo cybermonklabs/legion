@@ -154,7 +154,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 		return e.holdStartedWorker(ctx, tx, issue, pr)
 	}
 	if classify.ConflictRound(*pr) && (open || record.StandsIn(issue, phase.Merging)) {
-		if why := classify.ConflictNeedsMerge(issue, w.Line, nil, nil); why != "" {
+		if why := classify.ConflictNeedsMerge(issue, w.Line, pr, nil, nil, nil); why != "" {
 			if err := e.mergeForward(ctx, tx, issue, w.Line, pr, why); err != nil {
 				return err
 			}
@@ -433,12 +433,22 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	return pr != nil, err
 }
 
-// recordAskEnd records on the record's ask of issue key the launch a delivered row of ask reached,
-// where that ask is the row's own - of its head, naming its role, not landed (MergeForwardAskEnded):
-// the latest of the launch the ask names, told, and the launch the row was sent at. A row that
-// ends undelivered, and a delivery that names no later launch, write nothing.
+// launchReached is the shared accounting rule for a merge request and a conflict notice.
+// If the listener named no holder, use the launch the row targeted. A first row targets
+// no launch, so it leaves the current launch eligible for replay. An undelivered row never
+// credits a launch.
+func launchReached(delivered bool, told, targeted uint64) uint64 {
+	if !delivered {
+		return 0
+	}
+	return max(told, targeted)
+}
+
+// recordAskEnd records the launch a delivered row reached if the request is still for the
+// same head and role (MergeForwardAskEnded).
 func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string, ask record.MergeForwardMessage, delivered bool, told uint64) error {
-	if !delivered || max(told, ask.SentLaunch) == 0 {
+	reached := launchReached(delivered, told, ask.SentLaunch)
+	if reached == 0 {
 		return nil
 	}
 	pr, err := store.PullRequest(ctx, tx, key)
@@ -449,11 +459,10 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 	if own.Head != ask.Head || own.Landed != "" || own.Asked() != ask.Role {
 		return nil
 	}
-	sent := max(own.SentLaunch, told, ask.SentLaunch)
-	if sent == own.SentLaunch {
+	if reached <= own.SentLaunch {
 		return nil
 	}
-	own.SentLaunch = sent
+	own.SentLaunch = reached
 	pr.MergeForward = &own
 	return store.PutPullRequest(ctx, tx, *pr)
 }

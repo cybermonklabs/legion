@@ -119,3 +119,71 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 		t.Fatalf("conflict notice topics = %v, want one to the new phase owner", topics)
 	}
 }
+
+func TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	publisher := &holderPublisher{}
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	token := launchedClaim(t, sup, key, key, claim.RoleTester)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		t.Fatal("the tester has no claim")
+	}
+	calls := 0
+	publisher.holdBy(func() string {
+		calls++
+		if calls == 1 {
+			return ""
+		}
+		return machine.Claim().Session
+	})
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	drainAt(t, runner, 4*time.Minute, "the first publish named no holder")
+	drainAt(t, runner, 8*time.Minute, "the current launch received the replay")
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 2 || delivered[0].holder != "" || delivered[1].holder != machine.Claim().Session ||
+		delivered[0].topic != notify.RoleTopicPrefix+string(token) || delivered[1].topic != delivered[0].topic {
+		t.Fatalf("publishes = %+v, want an unnamed holder followed by one delivery to the current tester", delivered)
+	}
+}
+
+func TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	publisher := &holderPublisher{}
+	runner, _, pool, _ := mergeForwardRunner(t, publisher, nil)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	first := time.Now().Add(-5 * time.Minute)
+	for i, step := range []struct {
+		id        string
+		mergeable record.Mergeability
+		state     record.MergeState
+	}{
+		{"first-read", record.MergeabilityConflicting, record.MergeStateDirty},
+		{"confirmed", record.MergeabilityConflicting, record.MergeStateDirty},
+		{"cleared", record.MergeabilityMergeable, record.MergeStateClean},
+		{"conflicting-again", record.MergeabilityConflicting, record.MergeStateDirty},
+		{"confirmed-again", record.MergeabilityConflicting, record.MergeStateDirty},
+	} {
+		applyFact(t, pool, "github", step.id, intake.PullRequestMergeability{
+			Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1", ReadAt: first.Add(time.Duration(i) * time.Minute),
+			Mergeable: step.mergeable, MergeState: step.state, Rules: &record.BaseRules{},
+		}, engine)
+		if step.id == "cleared" {
+			drainAt(t, runner, 4*time.Minute, "the head no longer conflicts")
+			if rows := roleMessageRows(t, pool, key); len(rows) != 0 {
+				t.Fatalf("messages after conflict cleared = %+v, want none", rows)
+			}
+		}
+	}
+	if rows := roleMessageRows(t, pool, key); len(rows) != 1 {
+		t.Fatalf("messages after conflict returned = %+v, want one", rows)
+	}
+}

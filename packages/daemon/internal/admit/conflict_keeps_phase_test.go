@@ -22,13 +22,13 @@ import (
 // issue in testing keeps the slot it already held (record.KeepsSlot). The conflict is read through
 // the workflow engine as the daemon reads it, two CONFLICTING reads of the head a minute apart,
 // against a base that requires a check the head has not passed and requires a current head
-// (rules.Strict) for every issue here. Only merging asks for the merge forward, of the merger
-// (cybermonklabs/legion#4979). Testing asks nobody and holds nobody whatever the base's rules: the
-// tester's round goes on in the slot it held. In accepting and retro of these default steps the
-// daemon asks nobody either, because the conflict waits for merging. The cap has room for every
-// issue here, so a merge forward that owed a worker a start would put the issue in the waiting
-// line and the pass would grant it a slot. None does. The active set in projection.Project's
-// Admission.Active agrees with the slot rows.
+// (rules.Strict) for every issue here. Only merging asks for the merge forward, of the merger.
+// Testing asks nobody and holds nobody whatever the base's rules: the tester's round goes on in
+// the slot it held. In accepting and retro of these default steps the daemon asks nobody either,
+// because the conflict waits for merging. The cap has room for every issue here, so a merge
+// forward that owed a worker a start would put the issue in the waiting line and the pass would
+// grant it a slot. None does. The active set in projection.Project's Admission.Active agrees with
+// the slot rows.
 func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()

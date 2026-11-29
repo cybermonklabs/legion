@@ -234,22 +234,20 @@ func answerIncomplete(fact intake.PullRequestMergeability) bool {
 		ReviewsRequested: fact.ReviewsRequested, HeadChecks: fact.HeadChecks})
 }
 
-// readFailed applies intake.PullRequestMergeStateUnread for pr, the record as a read that failed
-// found it, when that record holds a run of null `mergeable` reads its last read wrote
-// (classify.NullMergeableStanding): a read that fails answers nothing, so without the fact a
-// persistent null whose every read fails would never reach the architect, and the round is told
-// once classify.NullMergeableTellAfter has passed since the first null read, whatever the count
-// (workflow's mergeStateUnread). Any other record has nothing a failed read would change, and no
-// fact is applied. A fact that fails is logged: the next failed read applies one again.
+// A failed read can end a review's wait for a technical handoff decision or let a persistent
+// null-mergeability hold reach its deadline. Apply the unread fact for those heads. The workflow
+// decides whether any notice is due.
+//
+// If applying the fact fails, the next failed read can apply it again.
 func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest) {
-	if !classify.NullMergeableStanding(pr) || ctx.Err() != nil {
+	if ctx.Err() != nil || !classify.NullMergeableStanding(pr) && !classify.ConflictRound(pr) {
 		return
 	}
 	at := time.Now().UTC()
 	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
 		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...); err != nil && ctx.Err() == nil {
-		w.log.Warn("github: ask the review round again after a failed read of a head GitHub answers mergeable null for; the next failed read asks again",
+		w.log.Warn("github: ask the review round again after a failed merge-state read; the next failed read asks again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA, "error", err)
 	}
 }

@@ -1865,8 +1865,9 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // exception is a row a project's pause held for a role a pause stopped: without the pause the role
 // would have had the message, so the row is published to the role after the resume, and that
 // publish wakes it (internal/daemon's outbox.roleMessage, R4 of dispatch://INFRA-3759).
-// A conflict notice describes an ongoing conflict, not a past event. Its row waits for
-// the recipient's session and is checked against the current issue and pull request.
+// A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
+// for the recipient's session, wakes a released role, and is checked against the current issue,
+// pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
 type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`
@@ -1875,13 +1876,19 @@ type RoleMessage struct {
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 
-// ConflictDelivery identifies the conflict and phase a role message still applies to.
+// ConflictDelivery identifies the conflict and phase a conflict notice's row still applies to:
+// the issue generation, the phase the issue stood at when the notice was assigned, and the pull
+// request and head of the conflict. SentLaunch is the launch of the owner's claim the workflow
+// sent the row again at (workflow's tellConflictAgain), 0 for the first row, as
+// MergeForwardMessage.SentLaunch is for a merge-forward ask. A queued row is matched by these
+// fields by name, SentLaunch aside (Store.QueuedConflictNotice).
 type ConflictDelivery struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	Repo       string      `json:"repo"`
 	Number     int         `json:"number"`
 	Head       string      `json:"head"`
+	SentLaunch uint64      `json:"sentLaunch,omitempty"`
 }
 
 // GatedStepsPublish is the design-gate steps the deployment gates, written onto the Dispatch

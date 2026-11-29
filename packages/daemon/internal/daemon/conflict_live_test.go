@@ -3,17 +3,16 @@
 // The harness the two live proofs of a head that conflicts with its base share:
 // conflict_no_takeover_live_test.go's, a conflict in testing that keeps the tester's round, asks
 // no merge forward and tells the tester once (dispatch://INFRA-4374), and
-// conflict_merger_live_test.go's, a conflict past the review that the merger merges forward
-// (cybermonklabs/legion#4979). Each driver embeds conflictLive, liveIssueProof
-// (live_issue_proof_test.go) grown for a conflict: the daemon booted with its own log kept in
-// memory as it is written, which the steps read the daemon's decisions of a conflicting head from,
-// and with the listener stand-in refusing a publish to a role no session holds, as the real
-// listener does; what the listener stand-in took on each role topic of an issue since a step's
-// baseline; the notices the issue's architect took since then; the merge-forward messages the
-// daemon logged; the wait for the outbox to have published every message of an issue; the read of
-// a role's connection that must stay silent; the pull request's record of its conflict and its
-// merge forward; and what GitHub answers of the base branch for a head it answers conflicting.
-// What one proof alone drives stays in its driver.
+// conflict_merger_live_test.go's, a conflict past the review that the merger merges forward. Each
+// driver embeds conflictLive, liveIssueProof (live_issue_proof_test.go) grown for a conflict:
+// the daemon booted with its own log kept in memory as it is written, which the steps read the
+// daemon's decisions of a conflicting head from, and with the listener stand-in refusing a publish
+// to a role no session holds, as the real listener does; what the listener stand-in took on each
+// role topic of an issue since a step's baseline; the notices the issue's architect took since
+// then; the merge-forward messages the daemon logged; the wait for the outbox to have published
+// every message of an issue; the read of a role's connection that must stay silent; the pull
+// request's record of its conflict and its merge forward; and what GitHub answers of the base
+// branch for a head it answers conflicting. What one proof alone drives stays in its driver.
 package daemon
 
 import (

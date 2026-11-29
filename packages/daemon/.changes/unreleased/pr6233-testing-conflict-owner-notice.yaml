@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
     A confirmed base conflict no longer interrupts active testing or review, even if rules are
-    strict or unreadable. Entry to either phase withdraws an earlier merge request. If required
+    strict or unreadable. Entry to either phase withdraws the implementer's earlier request. If required
     CI cannot run on the conflicting head, the daemon can request a merge after the reviewer
     records its technical review. The new head still needs its own approval and required checks.
     A base push reads every active pull request on that base in GraphQL batches. A head change
@@ -9,6 +9,10 @@ body: |-
     the notice until the phase owner can receive it. It tells each launch once for that head
     and drops the notice when the conflict no longer applies. An undelivered notice moves
     to the next phase owner if the conflict still stands.
+    If the daemon does not request a merge after a technical handoff, it tells the architect
+    that the reviewer completed without an approval or request for changes.
+    A backward move counts and can fire `work_back` hooks unless an open merge request
+    for the head has not been withdrawn. The review-round cap uses the same exception.
 time: 2026-11-29T07:16:31Z
 custom:
     Issue: pr6233

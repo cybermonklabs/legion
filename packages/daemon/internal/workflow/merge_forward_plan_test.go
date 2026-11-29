@@ -556,6 +556,9 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after the move into testing the merge-forward messages are %+v, want %+v", got, want)
 		}
+		if ask := recordedPR(t, pool, "LEGION-208").MergeForward; ask == nil || !ask.Withdrawn {
+			t.Fatalf("the earlier merge request = %+v, want the implementing request marked withdrawn", ask)
+		}
 		if got := capNotices(t, pool, "checks-red"); got != 0 {
 			t.Fatalf("after the move into testing the architect has %d checks-red notices, want none", got)
 		}

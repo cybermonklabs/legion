@@ -821,14 +821,10 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		t.Run(move.name, func(t *testing.T) { pwHoldsMove(t, move) })
 	}
 
-	// The one move back whose counts differ: a move made while the record holds the pull request's
-	// own head conflicting with its base, and an open merge forward of that head, counts the
-	// implementer's pass and no pair, and fires no hook (workflow's recordPass,
-	// classify.ConflictRound), whether a child holds its start or not (internal/workflow's
-	// TestEveryBackwardMoveIsCountedByItsPair reads the move with no child). The open merge forward
-	// is the implementer's, asked in testing as an older daemon asked it, since the daemon asks none
-	// during a tester's round now. The tester's fail stands for the move, under the deployment's
-	// hook on every move back.
+	// A move with an open merge-forward request counts the implementer's pass, but no
+	// phase pair or hook (workflow's recordPass). A child holding the next phase does not
+	// change the count. Seed a request a released daemon could have written during testing,
+	// then fail the tester with a hook configured for every backward move.
 	t.Run("the tester's fail at a head conflicting with its base, its merge forward open, counts the pass, no pair and no hook", func(t *testing.T) {
 		conflictAsked := func(t *testing.T, pool *pgxpool.Pool) {
 			pwConflicting(t, pool)

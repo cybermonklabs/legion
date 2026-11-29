@@ -190,8 +190,8 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 // starts the tester: each move enters a round of the tester or the reviewer, which withdraws the
 // ask, tells the implementer so once, and holds nobody. The tester's move back into planning, which
 // on the default steps stands before the implementer, starts the planner, which is held while the
-// ask stays owed. This daemon asks nothing in testing or reviewing, so each case starts from the
-// ask a daemon before it made there (legacyRoundAsk).
+// ask stays owed. These cases start with an earlier ask already on record.
+// An active round does not make a new ask before its handoff.
 func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -539,9 +539,8 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 // accepting. Each row is the recipients a confirmed conflict and the landing of its merge queue,
 // written out. The planner is held and told wherever its step follows the implementer; every other
 // recipient, and how many messages each gets, is as before.
-// This daemon asks nothing in testing or reviewing (classify.ConflictDefersForRound), so the rows
-// of those phases start from the ask a daemon before it made there (legacyRoundAsk), whose hold and
-// landing still go to the recipients listed.
+// The testing and reviewing cases seed earlier requests. Testing does not request a merge,
+// and reviewing can request one only after the reviewer records its technical handoff.
 func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

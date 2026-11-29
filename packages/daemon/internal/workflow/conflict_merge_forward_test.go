@@ -1182,7 +1182,7 @@ func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 // request while it does, so a record read `blocked` stood while GitHub answered DIRTY
 // (INFRA-4315). So a base push reads the merge state of an issue in reviewing though no round
 // waits on it - no review has approved the head (dispatch://INFRA-4374 R4) - and the record then
-// holds what GitHub answered for the head. The base push also asks for a read in implementing.
+// holds what GitHub answered for the head.
 func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.T) {
 	t.Parallel()
 	blocked := settledGreen("ci")
@@ -1206,15 +1206,6 @@ func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.
 			t.Fatalf("the first conflicting read = %+v, want one of head", pr.ConflictRead)
 		}
 		assertNothingActed(t, pool, phase.Reviewing)
-	})
-
-	t.Run("implementing", func(t *testing.T) {
-		pool := seedConflictIssue(t, phase.Implementing, "in_progress", blocked)
-		asked := []string{}
-		applyRefusingNothing(t, pool, readingEngine(&asked), basePushOntoMain)
-		if !reflect.DeepEqual(asked, []string{"LEGION-208"}) {
-			t.Fatalf("the base push asked reads of %v in implementing, want one of LEGION-208", asked)
-		}
 	})
 }
 

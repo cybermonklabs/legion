@@ -16,7 +16,7 @@ import (
 // before merging (MergeComesNext) - retro, or accepting where no step of the task follows the
 // acceptance, which on the default steps is every accepting, or held from one of them - nothing is
 // acted on, whatever the rules: the conflict waits for merging, where the merger merges the base
-// forward. Testing and reviewing do not request a merge for any rule. A
+// forward. Testing and active review do not request a merge for any rule. A
 // required context is green by a check run on the head that succeeded, or by a success status the
 // record keeps for the head once a settlement stands for it; a failed run, a run or a status of
 // another head, and a status kept while no settlement stands for the head are not green. Each
@@ -91,7 +91,7 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 		{"implementing, a plan with no rulesets: nothing is required", issueIn(phase.Implementing), phase.Order, settled(nil), &record.BaseRules{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ConflictNeedsMerge(tc.issue, tc.line, tc.rules, GreenContexts(tc.pr))
+			got := ConflictNeedsMerge(tc.issue, tc.line, &tc.pr, nil, tc.rules, GreenContexts(tc.pr))
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
@@ -103,6 +103,35 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 				Phase: at, PullRequest: 42, Why: got}
 			if _, err := record.NewOutboxRow(tc.issue.Key, ask, time.Date(2026, 11, 19, 1, 0, 0, 0, time.UTC)); err != nil {
 				t.Fatalf("the merge forward's ask with why %q cannot be queued: %v", got, err)
+			}
+		})
+	}
+}
+
+func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing.T) {
+	const head = "h2"
+	issue := record.Issue{Phase: phase.Reviewing}
+	reviewer := record.PhaseRow{HandoffRecord: "review", HandoffCommit: head}
+	requiresCI := &record.BaseRules{Required: []string{"ci"}, Strict: true}
+	for _, tc := range []struct {
+		name   string
+		checks record.HeadChecks
+		runs   []record.AttemptRun
+		rules  *record.BaseRules
+		want   record.ConflictWhy
+	}{
+		{name: "required check missing", rules: requiresCI, want: record.ConflictCheckNotGreen},
+		{name: "other check running", checks: record.HeadChecksRunning, rules: requiresCI},
+		{name: "required check failed", runs: []record.AttemptRun{{Name: "ci", Head: head, Conclusion: record.RunFailed}}, rules: requiresCI},
+		{name: "required check ran on old head", runs: []record.AttemptRun{{Name: "ci", Head: "h1"}}, rules: requiresCI, want: record.ConflictCheckNotGreen},
+		{name: "rules unread", want: record.ConflictRulesUnread},
+		{name: "strict rules alone", rules: &record.BaseRules{Strict: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head,
+				HeadChecks: tc.checks, CheckRuns: tc.runs}
+			if got := ConflictNeedsMerge(issue, phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
+				t.Errorf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
 		})
 	}

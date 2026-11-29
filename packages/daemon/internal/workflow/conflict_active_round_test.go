@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -111,27 +112,6 @@ func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
 	}
 }
 
-func TestTestingWithdrawsTheImplementersMergeRequest(t *testing.T) {
-	t.Parallel()
-	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	askedOnce(t, pool, phase.Implementing, "in_progress", record.ConflictCheckNotGreen, "")
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "implemented", Commit: conflictHead,
-		HandoffRecord: "implement-1", HandoffVersion: 1})
-	if got := issuePhase(t, pool); got != phase.Testing {
-		t.Fatalf("phase after implementation = %s, want testing", got)
-	}
-	forward := recordedPR(t, pool, "LEGION-208").MergeForward
-	if forward == nil || !forward.Withdrawn {
-		t.Errorf("merge request = %+v, want the original request marked withdrawn", forward)
-	}
-	messages := mergeForwardMessages(t, pool)
-	if len(messages) != 2 || messages[1].Role != claim.RoleImplementer || messages[1].Step != record.MergeForwardWithdrawn {
-		t.Errorf("merge-forward messages = %+v, want only the implementer's ask and its withdrawal", messages)
-	}
-}
-
 func TestTesterFailureAtARecordedConflictCountsAsWorkBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -152,5 +132,93 @@ func TestTesterFailureAtARecordedConflictCountsAsWorkBack(t *testing.T) {
 	}
 	if got := hookPrompts(t, pool); len(got) != 1 || got[0].Hook != "work-back" || got[0].Count != 1 {
 		t.Errorf("hook prompts = %+v, want one work-back prompt at count 1", got)
+	}
+}
+
+func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	conflictWithCI := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
+	running := conflictWithCI
+	running.HeadChecks = record.HeadChecksRunning
+	mergeable := conflictWithCI
+	mergeable.Mergeable, mergeable.MergeState = record.MergeabilityMergeable, record.MergeStateClean
+	unknown := conflictWithCI
+	unknown.Mergeable, unknown.MergeState = record.MergeabilityUnknown, record.MergeStateUnknown
+	for _, tc := range []struct {
+		name      string
+		read      intake.Fact
+		withoutCI bool
+		comment   bool
+	}{
+		{name: "the required check ran", read: conflictWithCI, comment: true},
+		{name: "checks still running", read: running, withoutCI: true},
+		{name: "no required check", read: conflictingRead(&record.BaseRules{Strict: true})},
+		{name: "the read cleared the conflict", read: mergeable},
+		{name: "the read had no mergeability answer", read: unknown},
+		{name: "the read failed", read: intake.PullRequestMergeStateUnread{Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, HeadSHA: conflictHead}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := settledGreen("ci")
+			if tc.withoutCI {
+				pr = settledGreen()
+			}
+			pr.ConflictingHead = conflictHead
+			pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
+			engine := readsAfter(time.Minute)
+			var reads []string
+			engine.cfg.ReadMergeState = func(key string) { reads = append(reads, key) }
+			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+				Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
+				HandoffRecord: "review-1", HandoffVersion: 1})
+			if !slices.Equal(reads, []string{key}) || capNotices(t, pool, "review-stuck") != 0 {
+				t.Fatalf("the technical handoff must ask for one read before telling the architect; reads = %v", reads)
+			}
+			for _, elapsed := range []time.Duration{2 * time.Minute, 3 * time.Minute} {
+				applyRefusingNothing(t, pool, readsAfter(elapsed), tc.read)
+			}
+			if got := issuePhase(t, pool); got != phase.Reviewing {
+				t.Errorf("phase after the reads = %s, want reviewing", got)
+			}
+			if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
+				t.Errorf("merge-forward messages = %+v, want none", messages)
+			}
+			if got := capNotices(t, pool, "review-stuck"); got != 1 {
+				t.Errorf("review-stuck notices after two reads = %d, want one", got)
+			}
+			if tc.comment {
+				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestReview{
+					Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, State: "commented",
+					CommitID: conflictHead, Author: testReviewApp, Body: reviewBody("I cannot approve", conflictHead),
+					SubmittedAt: firstConflictRead.Add(4 * time.Minute),
+				})
+				if got := reviewStuckNotices(t, pool); len(got) != 2 || got[1].Summary != byAnswer {
+					t.Errorf("review-stuck notices after the reviewer's answer = %+v, want the read and the answer", got)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestChangesAtARecordedConflictCountsAgainstTheCap(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := workBackEngine(1)
+	seedWorkBackIssue(t, pool, headOne)
+	marksConflicting(t, pool, engine, headOne)
+	pr := recordedPR(t, pool, "LEGION-208")
+	if pr.ConflictingHead != headOne || pr.MergeForward != nil {
+		t.Fatalf("fixture must hold a conflict without a merge request: %+v", pr)
+	}
+	reviewerRequestsChanges(t, pool, engine, "conflicting-head", headOne)
+	if got := issuePhase(t, pool); got != phase.Implementing {
+		t.Fatalf("phase after the request for changes = %s, want implementing", got)
+	}
+	if got := implementerConflictRounds(t, pool); got != 0 {
+		t.Errorf("excused review rounds = %d, want none", got)
+	}
+	if got := capNotices(t, pool, "pr-blocked"); got != 1 {
+		t.Errorf("pr-blocked notices = %d, want one at the cap of one", got)
 	}
 }

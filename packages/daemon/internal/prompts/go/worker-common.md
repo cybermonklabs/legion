@@ -24,7 +24,7 @@ A red check does not move the issue, and GitHub enforces its base branch's rules
 
 The daemon confirms a conflict with two GitHub reads at least a minute apart.
 A confirmed conflict does not stop an active testing or review round, even if the base rules are strict or unreadable.
-Entry to either phase withdraws any earlier merge request.
+Entry to either phase withdraws the implementer's earlier merge request.
 If no merge request covers the conflict, the daemon waits for the phase owner's session and tells it once for that head.
 A later launch receives the notice if the same conflict still applies to its phase.
 If the phase changes before delivery, the new owner receives the notice if the conflict still applies.
