@@ -214,6 +214,20 @@ type Claim struct {
 	// before this one is gone whatever happens next. A claim that has abandoned none records a
 	// session of "".
 	Abandoned AbandonedSession
+	// CyberPolicySessions is every session of this claim whose content OpenAI refused under its
+	// cyber policy, oldest first and each once: the session the claim recorded when it failed
+	// under CauseCyberPolicy, or when it forgot a session while still held for such a failure, or,
+	// for a held claim that records no session, the session it left behind since the failure
+	// (holdCyberPolicySession). Nothing clears it, a retry least of all. The retry that
+	// launches a held claim's agent again forgets that session and clears the failure
+	// (freshSession, retry), so the claim is held no more (HeldForCyberPolicy), but the session's
+	// conversation stays in the daemon's history under the same token, and the answer loop can be
+	// asked to answer from it: a person's reply to an ask that session opened, or a role message
+	// sent before the new session registers. So the loop calls no model for a session this lists
+	// (SessionHeldForCyberPolicy, the daemon's answerGate). The claim store writes it as the union
+	// of the stored list and this one (internal/store's upsertClaim), so no write of an older copy
+	// of the claim drops a session.
+	CyberPolicySessions []string
 	// SessionRun is what the record says of the recorded session since it last finished a turn:
 	// how many of its launches ended in one of the three ways counted (SessionRun's doc), how the
 	// last of them ended, and whether the session has finished a turn at all (dispatch://INFRA-2045
@@ -1212,6 +1226,13 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
+	// Registered is told of every registration the claim persisted, a first one (register) and the
+	// recorded session registering again (reregister), with the claim as written: the daemon's record
+	// of the conversations its agents have had (agent_conversations), which no close, suspension or
+	// retirement takes back. It is called while the machine decides, so its context ends at the
+	// claim-write bound (Machine.bounded), as every store write of a decision does: it is called once,
+	// and what it could not write by then is the next boot's backfill to record. nil tells no one.
+	Registered func(ctx context.Context, c Claim)
 	// IssueInTurn names a claim of issue other than except whose agent is in a turn now, or is
 	// about to be, and reports whether there is one. The roles of an issue work one jj workspace,
 	// so the adoption a phase task makes of its working copy is not a private act: one run while
@@ -4235,7 +4256,8 @@ const (
 	// wayFile is a Resume of the session file the claim records.
 	wayFile resumeWay = "file"
 	// wayID is a Resume of the session the claim records, by its id alone, which the pod's
-	// launcher found in its session table or the tmux runtime in the pane's sessions directory.
+	// launcher found in its session table, and the tmux runtime in the pane's sessions directory
+	// or, under runtime.tmux.session_store postgres, in its session table.
 	wayID resumeWay = "id"
 	// wayAgentLookup is a Resume of that session through a pod launcher that cannot look a
 	// session up by its id, whose agent's own command resolves the id (runtime.SpawnSpec's
@@ -4262,8 +4284,10 @@ const (
 // A Resume the runtime answers with runtime.ErrSessionFileMissing found the recorded session
 // nowhere it could be resumed: no store holds it any more. Both runtimes answer that way for that
 // one fact, of a file and of an id — the tmux runtime when no folder it searched holds the
-// session, the Kubernetes launcher when the session table does not hold the row
-// (internal/shimwire's LauncherStartResult) — and neither has started anything when it does.
+// session, or, under its session database (runtime.tmux.session_store: postgres), when the table
+// holds no row of a session recorded by its id alone, and the Kubernetes launcher when the session
+// table does not hold the row (internal/shimwire's LauncherStartResult) — and neither has started
+// anything when it does.
 // Resuming would fail the same way on every try and wedge the claim until its launch budget ran
 // out, so the claim forgets the session and the same try spawns a fresh agent, which registers a
 // session of its own (startFresh, SessionLossGone). It is charged nothing: a store that lost a
@@ -4912,9 +4936,19 @@ func (m *Machine) sessionGone(ctx context.Context) {
 // all. The session's run of ended launches goes with it too (SessionRun): the new session has
 // ended no launch and finished no turn.
 //
+// A claim still held for OpenAI's cyber-policy refusal when its session is forgotten records that
+// session as refused first (holdCyberPolicySession): fail recorded it already where this release
+// failed the claim, and a claim a release that recorded none failed is recorded here, by the
+// decided retry that ends the hold or by the operator's forget-session. A held claim whose session
+// that release already forgot records none, and the retry records the session it left behind
+// instead.
+//
 // why is the sentence the abandoned session is recorded under, which can carry a runtime's or a
 // provider's text, so it is kept as a far side's error text is (storetext.FarSideError).
 func (m *Machine) forgetSession(why string) {
+	if m.claim.HeldForCyberPolicy() {
+		m.holdCyberPolicySession()
+	}
 	if m.claim.Session != "" {
 		// The kept cause goes only with a session dropped here (Machine.lostCause).
 		m.lostCause = ""
@@ -4940,6 +4974,30 @@ func (m *Machine) forgetSession(why string) {
 	m.freshRun()
 	m.claim.ProviderErrorRun = 0
 	m.claim.SessionRun = SessionRun{}
+}
+
+// holdCyberPolicySession records the claim's session, once, as one whose content OpenAI refused
+// for cyber policy (Claim.CyberPolicySessions), so it stays held after the retry that forgets it:
+// fail calls it in the write that fails the claim under CauseCyberPolicy, and forgetSession for a
+// claim still held. A held claim that records no session records the session it abandoned after
+// it failed instead (Claim.Abandoned, FailedAt): the release before this one, which records no
+// refused session, forgets a held claim's session with its forget-session, under the asker's
+// sentence (forgottenBy), and the claim stays held. The migration that adds the record writes such
+// a session of a claim held when it runs (20261129042006_claim_cyber_policy_sessions), and this is
+// the record of one that release forgot during a rollback after it. A session abandoned before the
+// failure was not the one refused, and one beside a failure whose moment the claim does not record
+// (a zero FailedAt, which the store reads a null failed_at as) is not known to be, since nothing
+// says it was abandoned after the failure: neither is recorded, as the migration records neither.
+// The list is clipped first, so the append never writes into an array a copy of the claim still
+// holds.
+func (m *Machine) holdCyberPolicySession() {
+	s := m.claim.Session
+	if a := m.claim.Abandoned; s == "" && !m.claim.FailedAt.IsZero() && a.At.After(m.claim.FailedAt) {
+		s = a.Session
+	}
+	if s != "" && !slices.Contains(m.claim.CyberPolicySessions, s) {
+		m.claim.CyberPolicySessions = append(slices.Clip(m.claim.CyberPolicySessions), s)
+	}
 }
 
 // fail puts the claim where nothing relaunches it: its timers stop, its locator goes, and the
@@ -4971,6 +5029,9 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 	m.claim.State, m.claim.Failure = StateFailed, why
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
 	m.claim.PendingCause = ""
+	if cause == CauseCyberPolicy {
+		m.holdCyberPolicySession()
+	}
 	m.log.Error("supervise: claim failed", "cause", string(cause), "why", why,
 		"launchFailures", m.claim.Budgets.LaunchFailures,
 		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
@@ -5646,6 +5707,19 @@ func (m *Machine) persist(ctx context.Context) error {
 	return m.owes(method, m.putClaim(ctx))
 }
 
+// registered tells Deps.Registered of the registration persist just wrote, under the claim-write
+// bound (bounded), so a database that has stopped answering does not hold the machine's lock for
+// the length of the outage. It is one call and no retry: Deps.Registered answers nothing, logs a
+// write it could not make, and the next boot's backfill records the conversation.
+func (m *Machine) registered(ctx context.Context) {
+	if m.deps.Registered == nil {
+		return
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	m.deps.Registered(writing, StoredClaim(m.claim))
+}
+
 // putStep writes the claim's step columns and nothing else (Store.PutClaimStep): what the
 // daemon last saw this claim's agent do. It is apart from persist because the record is no part
 // of the machine's state — a claim write carries whatever the machine's in-memory claim holds,
@@ -5942,6 +6016,7 @@ func copyClaim(c Claim) Claim {
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)
 	c.CapabilityHash = bytes.Clone(c.CapabilityHash)
 	c.TurnOutcomes = slices.Clone(c.TurnOutcomes)
+	c.CyberPolicySessions = slices.Clone(c.CyberPolicySessions)
 	c.EndedWork.Kinds = slices.Clone(c.EndedWork.Kinds)
 	c.SessionRun.Endings = slices.Clone(c.SessionRun.Endings)
 	return c

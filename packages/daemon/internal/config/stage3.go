@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -626,7 +628,7 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 	case app.PrivateKey != "", app.TokenCommand != "":
 		return app, nil
 	case app.PrivateKeyCommand != "":
-		key, err := executePrivateKeyCommand(app.PrivateKeyCommand, field+".private_key_command")
+		key, err := runKeyCommand(context.Background(), app.PrivateKeyCommand, field+".private_key_command")
 		if err != nil {
 			return GitHubApp{}, err
 		}
@@ -644,16 +646,23 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 	}
 }
 
-// executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
-// daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
-// prints while it waits for a person's grant (the request's id), and is kept for the failure's
-// message. Both print it by providerkeys.go's rule (keyCommandShown): a word of the command that
-// can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown, and a
-// line, or the whole stderr in the refusal, that still holds part of one, or a PEM block's first
-// line, is not printed, its length printed instead.
-func executePrivateKeyCommand(command, field string) (string, error) {
-	keyCommand := exec.Command("sh", "-c", command)
+// runKeyCommand runs command, a key command the operator wrote (`private_key_command`,
+// `api_key_command`), under sh with the daemon's environment less its NATS seeds, and answers what
+// it printed, trimmed; field names the key in every refusal, which carries the command's exit and
+// stderr and never what it printed. Its stderr also goes to the daemon's own stderr a line at a
+// time as it is written, so an operator sees what `agent-secrets` prints while it waits for a
+// person's grant (the request's id). Both print it by providerkeys.go's rule (keyCommandShown): a
+// word of the command that can be a secret's name, or the secret pasted in its place, stands as
+// keyCommandWordShown, and a line, or the whole stderr in the refusal, that still holds part of
+// one, or a PEM block's first line, is not printed, its length printed instead. ctx's end kills the
+// command, and once it has ended the call waits at most keyCommandWaitDelay for a child the shell
+// started to let go of its output.
+func runKeyCommand(ctx context.Context, command, field string) (string, error) {
+	keyCommand := exec.CommandContext(ctx, "sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
+	if ctx.Done() != nil {
+		keyCommand.WaitDelay = keyCommandWaitDelay
+	}
 	words := keyCommandWords(command)
 	var stderr strings.Builder
 	live := &keyCommandLines{out: os.Stderr, field: field, words: words}
@@ -661,6 +670,9 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 	result, err := keyCommand.Output()
 	live.flush()
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("%s did not finish: %w", field, ctx.Err())
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			exit.Stderr = []byte(keyCommandStderr(stderr.String(), words))
@@ -674,7 +686,12 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 	return key, nil
 }
 
-// keyCommandWordShown stands for a word of private_key_command in what its stderr prints.
+// keyCommandWaitDelay is how long a key command whose context ended may hold its output open: sh
+// killed, a child it started (`sleep`, a token helper) keeps the pipe until it exits.
+const keyCommandWaitDelay = 2 * time.Second
+
+// keyCommandWordShown stands for a word of a key command, `private_key_command` or
+// `api_key_command` (runKeyCommand), in what its stderr prints.
 const keyCommandWordShown = "[a word of the command]"
 
 // keyCommandWords are the words of command, the first included, of redact.HeldRun characters or
@@ -692,10 +709,11 @@ func keyCommandWords(command string) []redact.Word {
 	return words
 }
 
-// keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
-// redact.Withheld's rule over words, the rule stderrShown prints a `secrets` command's stderr by,
-// and ok false, nothing of it to be printed, when what is left still holds a run of a word or a PEM
-// block's first line, which is the private key itself.
+// keyCommandShown is text, the stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) or a line of it, as the daemon prints it: redact.Withheld's rule over
+// words, the rule stderrShown prints a `secrets` command's stderr by, and ok false, nothing of it
+// to be printed, when what is left still holds a run of a word or a PEM block's first line, which
+// is the private key itself.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
@@ -703,8 +721,9 @@ func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	return redact.Withheld(text, words)
 }
 
-// keyCommandStderr is private_key_command's whole stderr as its refusal quotes it
-// (keyCommandShown), or the words that say it is withheld.
+// keyCommandStderr is the whole stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) as its refusal quotes it (keyCommandShown), or the words that say it is
+// withheld.
 func keyCommandStderr(stderr string, words []redact.Word) string {
 	text := strings.TrimSpace(stderr)
 	if shown, ok := keyCommandShown(text, words); ok {
@@ -713,10 +732,11 @@ func keyCommandStderr(stderr string, words []redact.Word) string {
 	return fmt.Sprintf("its stderr (%d bytes) holds part of the command or a private key, so it is not printed", len(text))
 }
 
-// keyCommandLines writes private_key_command's stderr to out a line at a time, each line as
-// keyCommandShown prints it, or the words that say it is withheld; every line of a PEM block, its
-// first line to its last (`-----END`), is withheld, since only its first line says it is one. flush
-// writes what is left of a line the command did not end.
+// keyCommandLines writes the stderr of a key command (`private_key_command`'s or
+// `api_key_command`'s) to out a line at a time, each line as keyCommandShown prints it, or the
+// words that say it is withheld; every line of a PEM block, its first line to its last
+// (`-----END`), is withheld, since only its first line says it is one. flush writes what is left of
+// a line the command did not end.
 type keyCommandLines struct {
 	out     io.Writer
 	field   string

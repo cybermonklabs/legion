@@ -660,3 +660,70 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		t.Run(release.name, func(t *testing.T) { upgradeFrom(t, release) })
 	}
 }
+
+// A database main migrated to its newest migration, claim_left (20261127193428), holds the rows
+// main's daemon left: a queued outbox row of each kind main's kind check admits, read off that
+// check (the run retros' list of 20261126164240, retro_bound and the three state kinds among its
+// thirty-seven), and a claim whose retry forgot the session OpenAI refused for cyber policy, which
+// the claim still names as its abandoned session under the sentence classifyProviderError gives
+// the refusal. The upgrade applies the eight migrations numbered above main's newest,
+// 20261129042000 through 20261129042007: 20261129042005 rewrites the kind check over the queued
+// rows, and 20261129042006 adds claims.cyber_policy_sessions and backfills it from the abandoned
+// session. After the upgrade every seeded row stands, the outbox takes an agent_message row, and
+// the claim records the refused session among its cyber-policy sessions.
+//
+// The negative controls: 20261129042005's list without retro_bound, which main's daemon queues for
+// a retro after a close nobody reported, fails the upgrade on the seeded retro_bound row (SQLSTATE
+// 23514); its list without agent_message refuses the row queued after the upgrade; and
+// 20261129042006 without its update leaves the claim with no cyber-policy session.
+func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const (
+		token     = "legion-LEGION-208-implementer"
+		abandoned = `{"session":"ses_refused","why":"a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content (HTTP 400)","at":"2026-11-27T12:00:00Z"}`
+	)
+	var seeded []string
+	upgradeFrom(t, releaseDatabase{
+		name:   "main at b46f26ad862d",
+		newest: claimLeftVersion,
+		seed: func(t *testing.T, store *Store) {
+			var check string
+			if err := store.pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint
+				where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`).Scan(&check); err != nil {
+				t.Fatalf("read the kind check main's database stands on: %v", err)
+			}
+			for _, kind := range regexp.MustCompile(`'([a-z_]+)'::`).FindAllStringSubmatch(check, -1) {
+				if err := queueRowOfKind(store, kind[1]); err != nil {
+					t.Fatalf("queue the %s row main's kind check admits: %v", kind[1], err)
+				}
+				seeded = append(seeded, kind[1])
+			}
+			if !slices.Contains(seeded, "retro_bound") {
+				t.Fatalf("main's kind check admits %v, want retro_bound among them: the check is not the run retros' list", seeded)
+			}
+			// Main's daemon names these columns of the claim and leaves the rest to their defaults.
+			if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation,
+				session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
+				failure_cause, held_for, abandoned_session)
+				values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, '', '', 'launching', '', 0, 0, 0, 0, '', '', $2::jsonb)`,
+				token, abandoned); err != nil {
+				t.Fatalf("write the claim main's daemon left after the retry that forgot the refused session: %v", err)
+			}
+		},
+		check: func(t *testing.T, store *Store) {
+			kept := rowsAsText(t, store, `select kind from outbox`)
+			slices.Sort(kept)
+			if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
+				t.Errorf("the outbox after the upgrade holds %v, want the row of each kind main's daemon left queued, %v", kept, want)
+			}
+			if err := queueRowOfKind(store, "agent_message"); err != nil {
+				t.Errorf("queue an agent_message row after the upgrade: %v", err)
+			}
+			const recorded = `select row(token, cyber_policy_sessions)::text from claims order by token`
+			if got, want := rowsAsText(t, store, recorded), []string{"(" + token + ",{ses_refused})"}; !slices.Equal(got, want) {
+				t.Errorf("the claims after the upgrade (token, cyber_policy_sessions) = %v, want %v: the session main's retry forgot after the refusal", got, want)
+			}
+		},
+	})
+}
