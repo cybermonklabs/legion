@@ -1,0 +1,1 @@
+ind-step-environment||--init=inductiveInit --step=stepEnvironment --max-steps=1 --invariant=inductiveInvariant

@@ -81,6 +81,16 @@ module merge_window_deep {
   val someHeld = W::someHeld
   val someFreed = W::someFreed
   val someLanded = W::someLanded
+  // A state that no fair action leaves while a top ready request is outside the queue: evaluate, reconcile, every
+  // request's entry and the queue are all disabled. The behavior that stutters there is fair and violates
+  // topReachesQueue, so the simulator, which cannot check a temporal property, can find that violation as a
+  // violation of noStuckTop. It is not a property of the spec; it reads the same definitions as topReachesQueue.
+  val stuckTop = and {
+    W::PRS.exists(n => W::top(n) and not(W::state.facts.prs.get(n).queued)),
+    W::PRS.forall(n => not(W::admissible(n))), W::state.pending == Set(), W::state.queue == List(),
+    W::state.recorded == W::state.facts, W::readGitHub(W::state.facts) == W::state.facts,
+  }
+  val noStuckTop = not(stuckTop)
 
   // The queue's fairness: a nonempty queue eventually lands or ejects a request, as the full model's fair build,
   // result, merge and ejection give.

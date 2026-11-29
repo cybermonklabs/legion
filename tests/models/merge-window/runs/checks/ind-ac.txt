@@ -1,0 +1,2 @@
+ind-init||--init=init --max-steps=0 --invariant=inductiveInvariant
+ind-implies||--init=inductiveInit --max-steps=0 --invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues

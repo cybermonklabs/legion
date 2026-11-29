@@ -1,0 +1,1 @@
+temporal-k1||--step=stepWithin1 --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue,topReachesQueue

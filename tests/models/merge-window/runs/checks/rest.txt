@@ -1,0 +1,11 @@
+staleWithoutEvaluator||--temporal=staleWithoutEvaluator
+staleWithoutReconcile||--temporal=staleWithoutReconcile
+holderWithoutEvaluator||--temporal=holderWithoutEvaluator
+readyWithoutMerger||--temporal=readyWithoutMerger
+topWithoutMerger||--temporal=topWithoutMerger
+noRace||--invariant=noRace
+noRaceInTwoTransitions||--invariant=noRaceInTwoTransitions
+someEntered||--no-invariant --observation=someEntered
+someHeld||--no-invariant --observation=someHeld
+someFreed||--no-invariant --observation=someFreed
+someLanded||--no-invariant --observation=someLanded

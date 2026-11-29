@@ -1,0 +1,1 @@
+ind-step-stutter||--init=inductiveInit --step=stepStutter --max-steps=1 --invariant=inductiveInvariant

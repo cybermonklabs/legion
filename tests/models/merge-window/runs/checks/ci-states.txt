@@ -1,0 +1,5 @@
+ci-holds||--invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues noRaceInOneTransition
+ci-staleBecomesCurrent||--temporal=staleBecomesCurrent
+ci-holderEventuallyReleased||--temporal=holderEventuallyReleased
+ci-readyReachesQueue||--temporal=readyReachesQueue
+ci-topReachesQueue||--temporal=topReachesQueue

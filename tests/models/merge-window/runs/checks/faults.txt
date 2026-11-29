@@ -1,0 +1,6 @@
+fault-approval-only|approval-only|--invariant=holdersReady
+fault-window-dequeues|window-dequeues|--invariant=windowNeverDequeues
+fault-unread-as-none|unread-as-none|--invariant=entryRespectsCurrent
+fault-ignore-conflicts|ignore-conflicts|--invariant=holdersConflict
+fault-own-push-only|own-push-only|--temporal=staleBecomesCurrent
+fault-shared-head-per-member|shared-head-per-member|--temporal=topReachesQueue
