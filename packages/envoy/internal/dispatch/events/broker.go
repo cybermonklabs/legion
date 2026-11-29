@@ -309,8 +309,10 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 // the tie and the reached projects a broker-issued token is to record (access.TieSession,
 // access.RecordListedReach, which no code in this tree calls yet), and the writes later slices
 // add, of a session's tie to a person or a project it wrote in and of a stored listener answer. It
-// carries no payload. A later slice moves each process's document access epoch on it, so a
-// document socket asks its rule again before its next frame; a project's owner, visibility or
+// carries no payload. cmd/dispatch hears it, beside store.AccessChangedChannel, on the process's
+// shared listener: each open document socket reads its room again under its person's viewer, and
+// each live socket resolves its caller's viewer again; a live agent view also asks its session's
+// rule again before each batch of frames, whatever it heard. A project's owner, visibility or
 // access list and a group announce on store.AccessChangedChannel instead.
 const SessionAccessChannel = "dispatch_session_access_changed"
 

@@ -210,7 +210,8 @@ type LiveEnded struct {
 
 // liveEndedBehind is an ended frame's reason for a subscription that fell behind: an events
 // subscription the relay dropped, for a full buffer or a reset log, or one whose read failed; an
-// agent view whose buffer filled.
+// agent view whose buffer filled, or whose session its caller may no longer read; and every
+// subscription of a socket whose caller came to see otherwise (refreshSight).
 const liveEndedBehind = "behind"
 
 // liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a lost

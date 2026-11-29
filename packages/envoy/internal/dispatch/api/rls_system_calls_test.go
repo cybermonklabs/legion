@@ -70,7 +70,8 @@ var apiOwnWork = map[string]apiWorkSite{
 	"server.go NewDeps System#3":                                  {apiSystemWork, "NewDeps hands the system store on to Deps.System"},
 	"server.go NewDeps System#4":                                  {apiSystemWork, "the architecture importer, which architecture.Run and the delivery intakes also run on no request's viewer"},
 	"server.go register System#1":                                 {apiSystemWork, "register's refusal of a Deps whose Store is set with no system store beside it; it reads no row"},
-	"server.go server.withViewer System#1":                        {apiSystemWork, "access.Resolve of the request's caller, before any request-pool statement"},
+	"server.go server.withViewer System#1":                        {apiSystemWork, "whether there is a system store to resolve the request's caller and its viewer on (resolveViewer), before any request-pool statement"},
+	"server.go server.resolveViewer System#1":                     {apiSystemWork, "access.Resolve of a caller, before any request-pool statement: a request's (withViewer), and a live socket's again on each heartbeat, access notification, relayed access change and subscription start (refreshSight)"},
 	"agent_tokens.go server.personalTokenActor System#1":          {apiSystemWork, "credential resolution: the personal token's row, before the viewer is resolved"},
 	"agent_tokens.go server.personalTokenActor System#2":          {apiSystemWork, "credential resolution: the token's last use (update agent_tokens), before the viewer is resolved"},
 	"event_stream_relay.go eventStreamRelay.startLocked System#1": {apiSystemWork, "the relay's Listener dial"},
@@ -83,10 +84,14 @@ var apiOwnWork = map[string]apiWorkSite{
 	"test_hooks_fanout.go testHookFanout.dial System#1":           {apiSystemWork, "the test hooks' Listener dial"},
 	"search.go server.search System#1":                            {apiSystemWork, "the keyword table's reach at a search's cut (TextVersionsAt): the fill's row, the newest event and the open transactions, the deployment's machinery and no content of the caller's, which the request role reads under the caller's viewer and so computes no reach while the newest event is hidden from it"},
 	"session_sight.go server.sightPool System#1":                  {apiSystemWork, "a session's sight and a delivery's project, read as the server (D11, 403 SESSION_OUTSIDE_PROJECT): the session's ties, the listener record and the issue or document a send belongs to, which neither the writer's nor the sender's viewer may narrow"},
+	"live_events.go server.feedEvents System#1":                   {apiSystemWork, "the events view's read of the log's shape (eventSubscriptionCheck: max(id), the cursor row, and the gap of a viewer that sees every project): positions in the whole log, which a hidden newest event or cursor row would read as a reset under the viewer (row L11)"},
+	"live_events.go server.resumeAfterOverflow System#1":          {apiSystemWork, "the same read of the log's shape for an overflow's catch-up (row L11)"},
+	"events.go server.eventLogUnbrokenThrough System#1":           {apiSystemWork, "the ids unbroken from 1 of a log reset beneath the relay: an id is missing only where no event holds it, never where a viewer may not read the event that does"},
 
-	// The reads of D11 that run under a viewer on a context taken from a lifetime, and the one
-	// that stays system work until the step that gives it its viewer.
-	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: system work, as on main, until work step 7 (plan D11, delivery views) keys each view by its subscriber's sight and runs the recompute under that viewer behind store.RequireViewer (row V2)"},
+	// The reads of D11 on a context taken from a lifetime or a socket: the delivery hub's
+	// recompute, whose change position stays system work and whose body reads under its view's
+	// viewer, and a live subscription's start.
+	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: the change position and the open P0 issues, positions in the whole change log, are system work; a view keyed by a viewer that does not see every project reads its body under that viewer (deliveryLiveSpec.sighted, rows V1, V2), and a view of a viewer that sees every project reads it as system work, as on main"},
 	"live_subscriptions.go server.subscribeLive ForConcurrentRead#1": {apiViewerRead, "a live subscription's start, under the socket's viewer (row L1)"},
 
 	"agents.go server.agentRows lifetime#1":                                         {apiSystemWork, whyLifetimeEnded},
@@ -135,7 +140,9 @@ var apiOwnWork = map[string]apiWorkSite{
 	"issue_route_status.go server.readRouteRoster goReadWorker#1":                   {apiSystemWork, "the listener answer's fetch (fetchRouteRoster) on the server's lifetime, which stores route_roster: system work under the mark"},
 	"issue_route_status.go server.readRouteRoster lifetime#1":                       {apiSystemWork, "the listener answer's fetch (fetchRouteRoster) on the server's lifetime, which stores route_roster: system work under the mark"},
 	"live_socket.go server.serveLiveSocket go#1":                                    {apiRequestWork, "the socket's writer, on the upgrade request's context and the viewer the upgrade resolved"},
+	"live_socket.go server.serveLiveSocket go#2":                                    {apiRequestWork, "the socket's sight watcher (watchSight), on the socket's context: it reads only its caller's viewer, on the system store (resolveViewer)"},
 	"live_socket.go server.serveLiveSocket lifetime#1":                              {apiSystemWork, whyLifetimeEnded},
+	"live_socket.go server.watchSight ForConcurrentWorker#1":                        {apiRequestWork, "the sight watcher's own pool mark over the socket's context, beside its read loop and subscriptions"},
 	"live_subscriptions.go runSubscription go#1":                                    {apiRequestWork, "a subscription's run, on the socket's context and its viewer"},
 	"live_subscriptions.go server.endLive go#1":                                     {apiRequestWork, "the stop of one subscription's run, which reads nothing"},
 	"message_delivery.go server.retryMessageDelivery context.WithoutCancel#1":       {apiRequestWork, "a message delivery's send: " + whyRequestCopy},
@@ -163,7 +170,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"server.go backgroundWork.goDetached go#1":                                      {apiRequestWork, "the detached work a request leaves running: " + whyMarkedLoopOrRe},
 	"server.go detachedFrom context.WithoutCancel#1":                                {apiRequestWork, "the copy of a request's context that the work it leaves running takes (createBroadcast, sendOwedBroadcastRecipients, createGoingRequest, displayTreeReader.storeOf): " + whyRequestCopy},
 	"server.go server.goReadWorker go#1":                                            {apiRequestWork, "a read stage that can outlive its request: " + whyMarkedLoopOrRe},
-	"server.go server.whileCallerResolves go#1":                                     {apiSystemWork, "a socket's heartbeat, which resolves the admitting credential again: credential resolution, on the system store"},
+	"server.go server.whileCallerResolves go#1":                                     {apiSystemWork, "a socket's heartbeat, which resolves the admitting credential again, and for a document socket asks the document service whether its person still reads its room: credential resolution and access.Resolve on the system store, and the room's read on the request store under that person's viewer (docs.Service.StillReads)"},
 	"session_sight.go server.refreshSightRecord lifetime#1":                         {apiSystemWork, "the refresh of the stored listener record before a session's sight is judged by its lists, on a context of the server's lifetime that ends with its caller's: system work under the mark, which a request's viewer would otherwise win over"},
 	"suggestion_outcomes.go judgeSuggestionPageInTransaction context.Background#1":  {apiSystemWork, "the rollback of the suggestion outcome sweep's transaction, a background loop cmd/dispatch marks as system work"},
 	"suggestions.go server.decisionBlockChecks ForConcurrentRead#1":                 {apiRequestWork, whyRequestRead},

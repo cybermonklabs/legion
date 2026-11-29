@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -113,17 +114,25 @@ type liveSubscriptionStream struct {
 }
 
 // liveStreamFrame is one frame on a socket's stream queue, with the subscription that queued it.
+// One whose taken is set carries no frame: the writer closes taken as it reaches it, once every
+// frame queued before it has gone out to the page (Taken).
 type liveStreamFrame struct {
 	from  *liveSubscriptionStream
 	frame any
+	taken chan struct{}
 }
 
 func (stream *liveSubscriptionStream) SendWait(ctx context.Context, frame any) error {
+	return stream.queue(ctx, liveStreamFrame{from: stream, frame: frame})
+}
+
+// queue puts queued on the socket's stream queue, waiting for room, until ctx or the socket ends.
+func (stream *liveSubscriptionStream) queue(ctx context.Context, queued liveStreamFrame) error {
 	if err := stream.ended(ctx); err != nil {
 		return err
 	}
 	select {
-	case stream.socket.stream <- liveStreamFrame{from: stream, frame: frame}:
+	case stream.socket.stream <- queued:
 		return nil
 	case <-ctx.Done():
 	case <-stream.socket.closed:
@@ -142,7 +151,104 @@ func (stream *liveSubscriptionStream) ended(ctx context.Context) error {
 	}
 }
 
+// Taken returns once the page has been written every frame this stream queued before the call:
+// it queues a mark behind them, waiting for room as SendWait does, and waits for the writer to
+// reach it (liveStreamFrame.taken). It answers as SendWait does once ctx or the socket ends.
+func (stream *liveSubscriptionStream) Taken(ctx context.Context) error {
+	taken := make(chan struct{})
+	if err := stream.queue(ctx, liveStreamFrame{from: stream, taken: taken}); err != nil {
+		return err
+	}
+	select {
+	case <-taken:
+		return nil
+	case <-ctx.Done():
+	case <-stream.socket.closed:
+	}
+	return stream.ended(ctx)
+}
+
 func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.socket.holds(scope) }
+
+// liveSight is what one events or agent subscription reads under: the viewer its socket holds now,
+// which the socket resolves again as access changes (refreshSight), and moved, which closes once
+// the socket's sight moves past the one the subscription started on; the subscription then ends
+// (behind), and its page subscribes again under the sight the socket holds by then. A subscription
+// whose stream is no socket's reads under the viewer its context carries, and nothing moves it.
+type liveSight struct {
+	socket *liveSocket
+	stream *liveSubscriptionStream
+	moved  <-chan struct{}
+}
+
+// sightOf is the sight a subscription that writes through stream starts on.
+func sightOf(stream liveStreamer) liveSight {
+	socketStream, ok := stream.(*liveSubscriptionStream)
+	if !ok {
+		return liveSight{}
+	}
+	_, moved := socketStream.socket.currentSight()
+	return liveSight{socket: socketStream.socket, stream: socketStream, moved: moved}
+}
+
+// pageCaughtUp returns once the page has been written every frame the subscription queued
+// (liveSubscriptionStream.Taken), or at once for a subscription whose stream is no socket's; it
+// answers the socket's or ctx's end.
+func (sight liveSight) pageCaughtUp(ctx context.Context) error {
+	if sight.stream == nil {
+		return nil
+	}
+	return sight.stream.Taken(ctx)
+}
+
+// viewing is ctx under the viewer the subscription reads as now: its socket's, or the one ctx
+// carries.
+func (sight liveSight) viewing(ctx context.Context) context.Context {
+	if sight.socket == nil {
+		return ctx
+	}
+	viewer, _ := sight.socket.currentSight()
+	return store.WithViewer(ctx, viewer)
+}
+
+// seesEveryProject reports whether the viewer the subscription reads as now sees every project
+// (seesEveryProject), so nothing it is sent needs a read of what it may see.
+func (sight liveSight) seesEveryProject(ctx context.Context) bool {
+	viewer, ok := store.ViewerFrom(sight.viewing(ctx))
+	return ok && seesEveryProject(viewer)
+}
+
+// hasMoved reports whether the socket's sight has moved past the one the subscription started on.
+func (sight liveSight) hasMoved() bool {
+	select {
+	case <-sight.moved:
+		return true
+	default:
+		return false
+	}
+}
+
+// refreshAt resolves the socket's caller again (refreshSight) at event, one that can move what a
+// caller sees, or nil where nothing relayed asked, and reports whether the subscription goes on:
+// false once its sight has moved, or the read failed, which closed the socket. A subscription with
+// no socket goes on.
+func (s *server) refreshAt(ctx context.Context, sight liveSight, event *model.Event) bool {
+	if sight.socket == nil {
+		return true
+	}
+	return s.refreshSight(ctx, sight.socket, event) == nil && !sight.hasMoved()
+}
+
+// countedSince is since where the gap a resume stands behind is counted beside the log's shape, on
+// the system store, which counts every event of the gap (eventSubscriptionCheck): for a viewer that
+// sees every project. Any other viewer's gap is counted under that viewer (replayThrough), and
+// countedSince is nil.
+func (sight liveSight) countedSince(ctx context.Context, since *int64) *int64 {
+	if sight.seesEveryProject(ctx) {
+		return since
+	}
+	return nil
+}
 
 // subscribeLive answers one subscribe frame: it starts the subscription the frame's view's kind
 // names in place of any the socket holds under the frame's sub, or answers the error frame refusing
@@ -151,6 +257,11 @@ func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.s
 // first, so a refusal from the hub or the kind leaves the sub holding nothing; but a delivery view
 // in a delivery view's place is the hub's to replace, and the hub keeps the earlier one when it
 // refuses the new, as it always has.
+//
+// Every subscription starts on what the caller sees as it starts: the socket resolves its caller
+// again first (refreshSight), and a read that fails closes the socket and starts nothing. A
+// delivery view is keyed by that sight (deliverySubscription.Viewer), under the socket's lock on
+// its sight, so an access change resolved beside it ends the view only once the hub holds it.
 func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	sub := frame.Sub
 	if sub == "" {
@@ -185,6 +296,15 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	}
 	held := socket.subs[sub]
 	if held == nil && len(socket.subs) >= contracts.LiveSocketMaxSubscriptions {
+		// A delivery view the hub ended on its own (an access change, deliveryHub.End) holds no
+		// place, so the socket lets go of each before it counts.
+		for id, kept := range socket.subs {
+			if kept.streamed == nil && !s.deliveryHub.Holds(socket, id) {
+				delete(socket.subs, id)
+			}
+		}
+	}
+	if held == nil && len(socket.subs) >= contracts.LiveSocketMaxSubscriptions {
 		socket.Send(liveRefusal(sub, "TOO_MANY_SUBSCRIPTIONS", fmt.Sprintf(
 			"a socket holds at most %d subscriptions; unsubscribe one before subscribing another", contracts.LiveSocketMaxSubscriptions)))
 		return
@@ -194,7 +314,13 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		if held != nil && held.streamed != nil {
 			s.endLive(socket, sub, held)
 		}
-		if s.deliveryHub.Subscribe(socket, deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume}) {
+		socket.refreshing.Lock()
+		viewer, err := s.refreshSightLocked(socket.ctx, socket, nil)
+		subscribed := err == nil && s.deliveryHub.Subscribe(socket, deliverySubscription{
+			Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Viewer: &viewer,
+		})
+		socket.refreshing.Unlock()
+		if subscribed {
 			socket.subs[sub] = &liveSub{}
 		}
 		return
@@ -202,9 +328,15 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	if held != nil {
 		s.endLive(socket, sub, held)
 	}
-	// The subscription reads under the viewer the upgrade resolved, which the socket's context
-	// carries (withViewer); a socket that holds none is a bug, refused rather than read as the
-	// owner (plan D3).
+	if s.refreshSight(socket.ctx, socket, nil) != nil {
+		return
+	}
+	if held != nil {
+		s.endLive(socket, sub, held)
+	}
+	// The socket's context carries the viewer the upgrade resolved (withViewer), and a
+	// subscription reads under the one the socket holds now (liveSight.viewing); a socket that
+	// holds none is a bug, refused rather than read as the owner (plan D3).
 	if err := store.RequireViewer(socket.ctx); err != nil {
 		slog.Error("dispatch: live socket holds no viewer to start a subscription under", "error", err)
 		socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not start"))

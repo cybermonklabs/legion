@@ -414,6 +414,7 @@ Dispatch stops serving a read-only broker token at most ten seconds after the br
 The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
 The document socket's heartbeat re-checks the browser credential it was admitted with, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried (Identity, above), and nothing the request carries beside it (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
+The same heartbeat asks whether the person that credential names still reads the socket's room (`docs.Service.StillReads`, Stored documents below), as each access change this process hears does.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.
@@ -1220,6 +1221,11 @@ A browser that sees it runs the live socket as a stream of its HTTP/2 session in
 it prints the HTTP/2 SETTINGS the proxy sends as one JSON line, and exits 1 when they advertise extended CONNECT, 0 when they do not or the proxy negotiates no HTTP/2, and 2 when it gets no answer (`scripts/e2e/README.md`).
 Run it after any change to the proxy.
 
+The socket stays open across an access change.
+Each socket resolves what its caller sees at the upgrade, and again on every heartbeat, on each access change this process hears on its one shared listener connection (`dispatch_access_changed`, `dispatch_session_access_changed`; no connection of its own), at each relayed `project.access_changed`, `access_group.changed` and `project.created` event, and as each subscription starts.
+A change that moves what the caller sees ends each of the socket's subscriptions with an `ended` frame (reason `behind`), and the page subscribes each again on the same connection;
+only a failed read of what the caller sees closes the socket (`1011`), on which the page reconnects.
+
 ## Checking a deploy
 
 After a deploy, check through the front proxy that the live socket, the keyed write path and the two keyed sends work.
@@ -1755,6 +1761,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the close frame goes out once the message the server has in flight on that socket is out, which it waits at most a second for, so a peer too slow to take it in that second gets no close frame at all and reads the end as `1006`;
   the provider reconnects on either, the new socket is admitted again, and the reconnect's sync restores what was in flight, so the second is a bound on the close code a page reads and on nothing else.
   The same close ends a document socket whose upgrade's IAP assertion has expired (Identity, above), with the same reconnect.
+  A document socket reads its room under the viewer of the person its browser signed in as: the upgrade to the room of a document that person does not see is refused `404` `document not found`, the answer a room nobody holds gets, and one whose viewer cannot be read `503`.
+  While it is open, each access change this process hears (`dispatch_access_changed`, `dispatch_session_access_changed`, on its one shared listener connection) and each heartbeat read the room again under the person's viewer, and a socket whose person no longer reads its room closes with `4412` too, with the same reconnect, whose upgrade is then refused as above;
+  a recheck whose read fails closes the socket with no close frame, which the page reads as `1006` and reconnects on.
+  A person who sees every project (a full member while no project is private) reads every room, so the room is not read again.
   A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so the reader-first rule above has nothing to act on.
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
@@ -5965,6 +5975,13 @@ Each item below names a path with its method and identity, then its purpose.
 - `/ws/live` (GET; cookie, trusted header, or bearer)
 
   One WebSocket per browser tab, serving delivery, events, and agent subscriptions.
+  Each subscription is sent only what the socket's caller sees, under the viewer the socket resolves at the upgrade and again on each heartbeat, access notification, relayed `project.access_changed`, `access_group.changed` or `project.created` event and subscription start (The live socket behind a proxy, above).
+  An events subscription is sent each relayed event the caller may read: a caller who sees every project (a full member while no project is private) is sent every event with no further read, and any other caller's batches are each read once more under its viewer (`select id from events where id = any($1)`), as is every replay.
+  An agent view of a session whose conversation the caller may not read answers as a session nobody holds (`{"v":1,"responding":false}`, and nothing after it), and the session is never told the caller watches it: the session content rule (`access.SessionContentClause`), since the view relays the session's transcript, which holds whatever the session read, hides a session that acted in or reached a project the caller does not see, and one whose listener names no list unless every person tied to it sees no private project the caller does not;
+  the rule is asked again before the session's replay, before each batch of its frames and before each re-arm, and a session that turned hidden ends the view (`behind`).
+  A delivery view is shared only by subscribers who see the same projects, and is read under their viewer, so a pull request or an issue of a project the caller does not see is in none of its frames, and a view naming such a project or issue is refused as one naming a missing one (`PROJECT_NOT_FOUND`, `NOT_FOUND`).
+  Once what the caller sees moves (open, person, the projects it sees, or whether any project is private; a full member's sight of a public project as it is made does not move it), every subscription of the socket ends (`behind`), events, agent and delivery views alike, and the page subscribes each again under the new sight;
+  while any project is private, a delivery view ends so too when its caller comes to see a public project as it is made, since its key then names every project its caller sees.
   A `legion_issue` view, `{kind: "legion_issue", issue}`, names one issue and nothing else, and its snapshot and deltas carry the body of `GET /api/v1/issues/{key}/legion`, as a `legion` view's carry the body of its project's board.
   A frame that names a project, a window, an `at` or a `query` beside the issue, or names no issue, is `INVALID_FRAME`.
   The view moves when the Legion intake records a read or a batch of state events of the daemon of the issue's project, when `PUT` or `DELETE /api/v1/projects/{key}/legion/daemon` names or removes that daemon, and when a write of one of the issue's runs that stores something new commits (`dispatch_workflow_runs`).
@@ -5980,7 +5997,7 @@ Each item below names a path with its method and identity, then its purpose.
   the writer's 10 s write deadline (`liveSocketWriteWait`) ends the socket, which holds at most 16 of the hub's frames (`liveSocketQueue`) and 64 stream frames (`liveSocketStream`);
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
-  it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
+  it closes with 1012 on restart, 1008 when its caller stops resolving, 1013 when the hub queue fills, and 1011 when a read of what its caller sees fails.
 
 - `/api/v1/inbox?project=&assignee=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 

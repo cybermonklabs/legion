@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // parseDeliveryLiveView resolves a subscribed view as the matching GET route reads its query, or
@@ -38,6 +39,41 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError)
 		return deliveryLiveSpec{}, refusal
 	}
 	return spec, nil
+}
+
+// sighted is spec as its subscriber's viewer sees it: a viewer that does not see every project
+// (seesEveryProject) reads the view under itself, and the view's key holds its sight
+// (deliverySightKey), so a view is shared only by subscribers who see alike and each is sent only
+// what its viewer's sight passes. A viewer that sees every project, and a nil one, leave spec as
+// every such reader shares it, read as the server's own work: every policy passes every row to such
+// a viewer, so with no private project and no limited member every view is shared as before a
+// project could be private.
+func (spec deliveryLiveSpec) sighted(viewer *model.Viewer) deliveryLiveSpec {
+	if viewer == nil {
+		return spec
+	}
+	if sight := deliverySightKey(*viewer); sight != "" {
+		spec.viewer, spec.key = viewer, spec.key+"|"+sight
+	}
+	return spec
+}
+
+// deliverySightKey is the part of a delivery view's key that its subscriber's sight decides: what
+// the policies of the rows a view reads read of a viewer (dispatch_viewer): whether it is open, the
+// person of one that is not, its session, whether any project is private, and every project it
+// sees. It is empty for a viewer that sees every project, which every such viewer shares.
+func deliverySightKey(viewer model.Viewer) string {
+	if seesEveryProject(viewer) {
+		return ""
+	}
+	person := ""
+	if !viewer.Open {
+		person = viewer.Person
+	}
+	return "sight=" + url.Values{
+		"open": {strconv.FormatBool(viewer.Open)}, "person": {person}, "session": {viewer.Session},
+		"private": {strconv.FormatBool(viewer.AnyPrivate)}, "sees": {strings.Join(viewer.Sees, ",")},
+	}.Encode()
 }
 
 // invalidLiveView is the error frame refusing a subscribed view.

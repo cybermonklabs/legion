@@ -170,9 +170,10 @@ type Deps struct {
 	Logger *slog.Logger
 	// Request is the request store (api.Deps.Store), whose statements run as dispatch_app under the
 	// viewer the context carries: the document socket's admission reads its room on it under the
-	// person's viewer, and so does each recheck on an access change or a heartbeat (plan D1, D11).
-	// Store stays the system store.
-	// INFRA-6168 scaffold: work step 7 reads the socket's admission and recheck on it.
+	// viewer of the person its browser signed in as, and so does each recheck of an open socket, on
+	// an access notification (AccessChanged) or a heartbeat (StillReads) (plan D1, D11). Store
+	// stays the system store. Nil admits a socket by the room alone, read on Store, and rechecks
+	// nothing.
 	Request *store.Store
 }
 
@@ -229,6 +230,9 @@ type Service struct {
 	events      *events.Broker
 	identity    identity.Identity
 	origins     text.Origins
+	// request is the request store a document socket reads its room on, under its person's viewer
+	// (Deps.Request); nil admits by the room alone and rechecks nothing.
+	request *store.Store
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
 	formGate          atomic.Pointer[FormGate]
@@ -623,9 +627,10 @@ type Service struct {
 	roomSlots     roomSlots
 	residentRooms atomic.Int64
 	connections   atomic.Int64
-	// documentSockets holds the close of every document socket this process is serving, keyed by
-	// the record the socket holds (holdDocumentSocket): the schema switch closes them all
-	// (CloseDocumentSockets), and each socket forgets its own as it ends.
+	// documentSockets holds every document socket this process is serving, each keyed by its own
+	// record (holdDocumentSocket): the schema switch closes them all (CloseDocumentSockets), an
+	// access change asks each to read its room again (AccessChanged), and each socket forgets its
+	// own as it ends.
 	documentSockets sync.Map
 	// schemaSwitches counts the schema switches this process has run (CloseDocumentSockets). A
 	// socket's admission reads it before it reads the document and again once the socket is
@@ -1104,6 +1109,7 @@ func New(deps Deps) *Service {
 	}
 	service := &Service{
 		store:             deps.Store,
+		request:           deps.Request,
 		persistence:       persist,
 		processID:         processID,
 		events:            deps.Events,

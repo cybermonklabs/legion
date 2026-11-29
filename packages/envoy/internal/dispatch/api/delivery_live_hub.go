@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -31,11 +32,17 @@ type deliveryLiveConn interface {
 }
 
 // deliverySubscription is a subscribe frame for a delivery view as the socket hands it to the hub,
-// its resume decoded as a delivery view's.
+// its resume decoded as a delivery view's, with the viewer of the socket's caller as it subscribes.
+// The viewer keys the view, so a view is shared only by subscribers who see alike, and its
+// recompute reads under it, so the delivery tables' policies decide what it holds
+// (deliveryLiveSpec.sighted). A viewer that sees every project, and a subscription that names
+// none, which only the hub's own callers make, share the view every such reader shares and read it
+// as the server's own work, as every view was read before a project could be private.
 type deliverySubscription struct {
 	Sub    string
 	View   DeliveryLiveView
 	Resume *DeliveryLiveResume
+	Viewer *model.Viewer
 }
 
 // Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
@@ -56,6 +63,9 @@ type deliverySubscription struct {
 // and the settings' first save answers its snapshot. A sub id conn already holds is replaced. The
 // first sub of a hub with none starts a generation (deliveryHub); once the server's lifetime has
 // ended no generation starts and the frame is answered nothing, as the socket closes with 1012.
+// The view is the one subscribers of the frame's sight share (deliveryLiveSpec.sighted): a view
+// naming a project or an issue its viewer does not see answers as one naming a missing one, since
+// its read finds neither.
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
 	if refusal != nil {
@@ -63,6 +73,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
+	spec = spec.sighted(frame.Viewer)
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
@@ -141,6 +152,32 @@ func (h *deliveryHub) Close(conn deliveryLiveConn) {
 	for id := range h.generation.conns[conn] {
 		h.dropLocked(conn, id)
 	}
+}
+
+// End drops every sub conn holds and sends each its ended frame, for reason: the socket's caller
+// came to see otherwise (refreshSight), so each view it held was keyed and read by a sight it no
+// longer has. The page subscribes each again, and the subscribe keys it by the sight the socket
+// holds then. Nothing more of a view a sub held reaches conn: the hub sends under the lock this
+// takes.
+func (h *deliveryHub) End(conn deliveryLiveConn, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.generation == nil {
+		return
+	}
+	for id := range h.generation.conns[conn] {
+		h.dropLocked(conn, id)
+		conn.Send(liveEnded(id, reason))
+	}
+}
+
+// Holds reports whether conn holds sub, a delivery view's subscription. The hub ends one on its own
+// when the socket's caller comes to see otherwise (End), and the socket asks here before it counts
+// its subscriptions against the cap (subscribeLive).
+func (h *deliveryHub) Holds(conn deliveryLiveConn, sub string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.generation != nil && h.generation.conns[conn][sub] != nil
 }
 
 // dropLocked drops conn's sub id, the view it leaves without a sub, and conn once it holds none. The
@@ -383,7 +420,11 @@ type deliveryLiveSpec struct {
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
 	issue string
-	key   string
+	// viewer is the viewer the view's recompute reads under (deliveryHub.read), whose sight its key
+	// holds (sighted); nil for a view every reader that sees every project shares, which the hub
+	// reads as the server's own work.
+	viewer *model.Viewer
+	key    string
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's

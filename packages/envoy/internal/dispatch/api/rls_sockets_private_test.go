@@ -52,6 +52,17 @@ func (w *socketWorld) retitle(t *testing.T, project, title string) string {
 	return title
 }
 
+// tieSession records person as one the session acts for (session_owners), as a write or a
+// broker-issued token the session proved records it: the session content rule bounds a session
+// whose listener names no list by what the people tied to it see (access.SessionContentClause), so
+// a session tied to a person who sees only what the viewer sees is one the viewer may watch.
+func (w *socketWorld) tieSession(t *testing.T, session, person string) {
+	t.Helper()
+	if _, err := w.database.Pool.Exec(context.Background(), `insert into session_owners (session_id, login) values ($1, $2)`, session, person); err != nil {
+		t.Fatalf("tie %s to %s: %v", session, person, err)
+	}
+}
+
 // accessWrite runs write in one transaction of the system store with the server's broker, as an
 // owner's write of an access list or a group runs: the access package's writes append their
 // event (project.access_changed, access_group.changed) and announce store.AccessChangedChannel in
@@ -478,6 +489,7 @@ func socketRowL9(t *testing.T) {
 	w.listMover(t, rlsHush)
 	session := uuid.NewString()
 	w.sessionActsIn(t, session, rlsHush)
+	w.tieSession(t, session, rlsMover)
 	w.stream.SetReplay(session, agentstream.Frame(socketReplay))
 	client := w.dial(t, rlsMover)
 	requireAgentView(t, client, "a", session)
@@ -680,6 +692,7 @@ func socketRowA2(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
 	session := uuid.NewString()
 	w.sessionActsIn(t, session, rlsOpen)
+	w.tieSession(t, session, rlsMember)
 	w.stream.SetReplay(session, agentstream.Frame(socketReplay))
 	client := w.dial(t, rlsMember)
 	requireAgentView(t, client, "a", session)
@@ -696,6 +709,7 @@ func socketRowA4(t *testing.T) {
 	w.listMover(t, rlsHush)
 	session := uuid.NewString()
 	w.sessionActsIn(t, session, rlsHush)
+	w.tieSession(t, session, rlsMover)
 	w.stream.SetReplay(session, agentstream.Frame(socketReplay))
 	client := w.dial(t, rlsMover)
 	requireAgentView(t, client, "a", session)

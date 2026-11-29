@@ -1207,6 +1207,26 @@ func main() {
 	// documentService.Shutdown has drained the rooms.
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)
+	// An access change - a project's owner, visibility or access list, a group (the access
+	// package's writes, store.AccessChangedChannel), or what a session is tied to
+	// (events.SessionAccessChannel) - reaches every open document socket and every open live socket
+	// of this process through one handler on the hub's connection, so it opens none of its own:
+	// each document socket reads its room again under its person's viewer
+	// (docs.Service.AccessChanged), and each live socket resolves what its caller sees again
+	// (api.Background.AccessChanged, bound once the router has built the API server, below). It runs
+	// after each LISTEN too, since a change notified while the hub had no connection reached nobody.
+	// Each socket's heartbeat is the backstop for one this process missed all the same. Both only
+	// signal their sockets, so the hub's goroutine never waits on them.
+	var liveSocketsAccessChanged atomic.Pointer[func()]
+	accessChanged := func() {
+		documentService.AccessChanged()
+		if recheck := liveSocketsAccessChanged.Load(); recheck != nil {
+			(*recheck)()
+		}
+	}
+	listenerHub.Handle(store.AccessChangedChannel, func(string) { accessChanged() })
+	listenerHub.Handle(events.SessionAccessChannel, func(string) { accessChanged() })
+	listenerHub.OnConnected(accessChanged)
 	go listenerHub.Run(ctx)
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered below), and one
@@ -1447,6 +1467,7 @@ func main() {
 
 	routesHandler, background := routes.New(appCtx)
 	postSystemMessage.Store(&background.PostSystemMessage)
+	liveSocketsAccessChanged.Store(&background.AccessChanged)
 	listenerRefresh.Bind(background.RefreshListenerRecord)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken

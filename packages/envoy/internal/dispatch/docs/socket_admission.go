@@ -19,10 +19,12 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // admissionRendering is what a document socket's admission check made of the state it read: the
@@ -146,13 +148,12 @@ func (c schemaSwitchClose) CloseCode() (int, string) {
 	return documentSchemaCloseCode, contracts.DocumentSchemaCloseReason
 }
 
-// holdDocumentSocket records a live document socket, so the schema switch can close it, and
-// returns what the socket's end runs to forget it. The key is the record's own address, so two
-// sockets of one room are two records.
-func (s *Service) holdDocumentSocket(close context.CancelCauseFunc) (release func()) {
-	held := &close
-	s.documentSockets.Store(held, close)
-	return func() { s.documentSockets.Delete(held) }
+// holdDocumentSocket records a live document socket, so the schema switch can close it and an
+// access change can ask it to read its room again, and returns what the socket's end runs to forget
+// it. The key is the record itself, so two sockets of one room are two records.
+func (s *Service) holdDocumentSocket(socket *documentSocket) (release func()) {
+	s.documentSockets.Store(socket, struct{}{})
+	return func() { s.documentSockets.Delete(socket) }
 }
 
 // refuseSwitchedAdmission closes a socket whose admission a schema switch overtook: the switch
@@ -186,10 +187,10 @@ func (s *Service) CloseDocumentSockets() int {
 	s.schemaSwitches.Add(1)
 	reason := fmt.Sprintf("the installed block schema is version %d", pmdoc.SchemaVersion())
 	closed := 0
-	s.documentSockets.Range(func(_, value any) bool {
-		// holdDocumentSocket is the one writer of this map and stores a
-		// context.CancelCauseFunc every time, so the value is one.
-		value.(context.CancelCauseFunc)(schemaSwitchClose{reason: reason})
+	s.documentSockets.Range(func(key, _ any) bool {
+		// holdDocumentSocket is the one writer of this map and keys it by a *documentSocket every
+		// time.
+		key.(*documentSocket).close(schemaSwitchClose{reason: reason})
 		closed++
 		return true
 	})
@@ -216,6 +217,15 @@ func socketRoom(r *http.Request) string {
 // verdict is the one its update observer recorded (residentVerdict), so admitting a socket to a
 // warm room walks no rooms and renders nothing, and a cold one renders its document once
 // (admitDocument).
+//
+// The document's issue is read under the viewer of the person the caller signed in as, on the
+// request store (readAdmittedIssue), so row security decides: a document that person does not see
+// answers the 404 a room nobody holds answers, and a viewer that cannot be read is refused 503.
+// Once admitted, the socket goes on only while its person still reads its room: an access
+// notification (AccessChanged) and the API's heartbeat ask again (StillReads), and a room the
+// person no longer reads closes the socket with contracts.DocumentAdmissionRevokedCloseCode, on
+// which the provider reconnects and is judged again. A service with no request store admits by the
+// room alone and asks nothing again.
 //
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
@@ -268,7 +278,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
-	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
+	issue, err := s.readAdmittedIssue(r.Context(), actor.ID, room)
+	if errors.Is(err, errViewerUnread) {
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		http.Error(w, "document not found", http.StatusNotFound)
 		return
@@ -333,15 +347,20 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The schema switch ends every socket this process holds on a schema it no longer serves
 	// through the same context a re-check closes it by, with a cause of its own
-	// (CloseDocumentSockets). ygo closes the peer when this context ends, with the close code
-	// the cause names.
-	defer s.holdDocumentSocket(cancel)()
+	// (CloseDocumentSockets), and so does an access change that took the socket's room from its
+	// person (AccessChanged). ygo closes the peer when this context ends, with the close code the
+	// cause names.
+	socket := &documentSocket{room: room, person: actor.ID, close: cancel, recheck: make(chan struct{}, 1)}
+	defer s.holdDocumentSocket(socket)()
 	// A switch counted since the admission read the document was decided against a schema this
 	// process may no longer serve, and its close ran before this socket was held, or ran while
 	// it was being held: either way this socket is closed here, before ygo sends any of it.
 	if s.schemaSwitches.Load() != switches {
 		refuseSwitchedAdmission(s.logger, w, r, room)
 		return
+	}
+	if s.request != nil {
+		go s.recheckOnAccessChange(ctx, socket)
 	}
 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
 	// frames (awareness_limit.go).
@@ -578,4 +597,24 @@ func (s *Service) requestActor(r *http.Request) (model.Actor, error) {
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
 	return model.Actor{Kind: "user", ID: login, Proven: true}, nil
+}
+
+// errViewerUnread is readAdmittedIssue's answer when it could not read what the person sees, which
+// ServeHTTP refuses 503: the room may be one the person reads.
+var errViewerUnread = errors.New("read what the person sees")
+
+// readAdmittedIssue is a document socket's admission read of room's issue (readIssue). With a
+// request store it reads on that store under the viewer of person, a browser at its sign-in
+// (model.BrowserActor), resolved on the system store (access.Resolve), so a document person does not
+// see reads as no row, as a room nobody holds does; a viewer that cannot be read is
+// errViewerUnread. With none, it reads on the system store, as before projects could be private.
+func (s *Service) readAdmittedIssue(ctx context.Context, person, room string) (issueRead, error) {
+	if s.request == nil {
+		return s.readIssue(ctx, s.queryFrom(ctx), room)
+	}
+	viewer, err := access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
+	if err != nil {
+		return issueRead{}, fmt.Errorf("%w of %s: %w", errViewerUnread, person, err)
+	}
+	return s.readIssue(store.WithViewer(ctx, viewer), s.request.Pool, room)
 }
