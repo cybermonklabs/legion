@@ -1,3 +1,6 @@
+/** These rows need the real server to enforce project ownership across two signed-in people,
+ * persist group membership, and apply the configured administrator's member changes and refusals.
+ * A recording cannot show that those writes changed the database or that the refused write did not. */
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { createProject } from "./api";

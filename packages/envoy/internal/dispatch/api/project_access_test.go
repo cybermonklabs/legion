@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -64,6 +65,20 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		}
 		return decodeBody[model.AccessGroup](t, call(t, http.MethodPut, groups+"/"+name, body, login, http.StatusOK, ""))
 	}
+
+	t.Run("project_creation_requires_a_full_default_assignee", func(t *testing.T) {
+		const endpoint = "/api/v1/projects"
+		input := map[string]string{"key": "CREATE", "name": "Create", "default_assignee": limited}
+		refused := call(t, http.MethodPost, endpoint, input, owner, http.StatusBadRequest, "OWNER_NOT_ALLOWED")
+		if message := decodeBody[refusalAnswer](t, refused).Error; !strings.Contains(message, "default assignee becomes the project's owner") {
+			t.Fatalf("project creation refusal does not explain ownership: %q", message)
+		}
+		input["default_assignee"] = other
+		call(t, http.MethodPost, endpoint, input, owner, http.StatusCreated, "")
+		if got := readAccess(t, endpoint+"/CREATE/access", other); got.Owner != other {
+			t.Fatalf("project owner = %q, want the default assignee %q", got.Owner, other)
+		}
+	})
 
 	t.Run("owner_edits_access_and_person_removal_records_revocation", func(t *testing.T) {
 		path := project(t, "EDIT")

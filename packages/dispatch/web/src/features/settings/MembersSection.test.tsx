@@ -116,13 +116,14 @@ test("shows a server refusal without changing the displayed kind", async () => {
     const kind = await screen.findByRole("combobox", { name: `Member kind for ${bob.email}` });
     await user.selectOptions(kind, "full");
     expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(kind).toHaveValue("limited");
   } finally {
     page.dispose();
   }
 });
 
-test("shows the owner downgrade refusal and keeps the owner full", async () => {
+test("shows the owner downgrade refusal without Retry and keeps the owner full", async () => {
   const page = renderMembers();
   const user = userEvent.setup();
   const error =
@@ -132,7 +133,9 @@ test("shows the owner downgrade refusal and keeps the owner full", async () => {
     const kind = await screen.findByRole("combobox", { name: `Member kind for ${alice.email}` });
     await user.selectOptions(kind, "limited");
     expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(kind).toHaveValue("full");
+    expect(page.put).toHaveBeenCalledTimes(1);
     expect(page.put).toHaveBeenCalledWith(alice.email, { member_kind: "limited" }, keyedAttempt);
   } finally {
     page.dispose();

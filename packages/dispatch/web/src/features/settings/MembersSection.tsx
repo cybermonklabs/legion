@@ -4,6 +4,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import { membersQuery, whoAmIDetailsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
+import { StaticDataTable } from "../../components/DataTable";
 import { QueryError } from "../../components/QueryError";
 import {
   borderDefault,
@@ -12,6 +13,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/classes";
+import { isConflict } from "../writes/conflicts";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   settingsFieldLabel,
@@ -78,49 +80,31 @@ function MembersForAdmin(): ReactNode {
         />
       ) : null}
       {members.isSuccess ? (
-        <div className={settingsTableWrapper}>
-          <table className="w-full text-left text-sm">
-            <thead className={settingsTableHead}>
-              <tr>
-                <th className="p-3" scope="col">
-                  Email
-                </th>
-                <th className="p-3" scope="col">
-                  Kind
-                </th>
-                <th className="p-3" scope="col">
-                  Sign-in status
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {members.data.length === 0 ? (
-                <tr>
-                  <td className="p-3" colSpan={3}>
-                    No members yet.
-                  </td>
-                </tr>
-              ) : (
-                members.data.map((member) => (
-                  <tr className={settingsTableRow} key={member.email}>
-                    <th className="p-3 [overflow-wrap:anywhere]" scope="row">
-                      {member.email}
-                    </th>
-                    <td className="p-3">
-                      <MemberKindSelect
-                        disabled={save.isPending}
-                        label={`Member kind for ${member.email}`}
-                        onChange={(kind) => save.mutate({ email: member.email, kind })}
-                        value={member.member_kind}
-                      />
-                    </td>
-                    <td className="p-3">{member.signed_in ? "Signed in" : "Not signed in yet"}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <StaticDataTable
+          className={settingsTableWrapper}
+          columns={["Email", "Kind", "Sign-in status"]}
+          empty="No members yet."
+          getRowId={(member) => member.email}
+          headerClassName={settingsTableHead}
+          label="Member kinds"
+          renderRow={(member) => (
+            <tr className={settingsTableRow}>
+              <th className="p-3 [overflow-wrap:anywhere]" scope="row">
+                {member.email}
+              </th>
+              <td className="p-3">
+                <MemberKindSelect
+                  disabled={save.isPending}
+                  label={`Member kind for ${member.email}`}
+                  onChange={(kind) => save.mutate({ email: member.email, kind })}
+                  value={member.member_kind}
+                />
+              </td>
+              <td className="p-3">{member.signed_in ? "Signed in" : "Not signed in yet"}</td>
+            </tr>
+          )}
+          rows={members.data}
+        />
       ) : null}
       {save.isError ? (
         <QueryError
@@ -128,7 +112,7 @@ function MembersForAdmin(): ReactNode {
             stoppedNote(save, "the member change", "saved") ??
             apiErrorMessage(save.error, "Couldn't save the member change.")
           }
-          onRetry={save.retry}
+          onRetry={isConflict(save.error) ? undefined : save.retry}
           retrying={save.isPending}
         />
       ) : null}

@@ -358,6 +358,59 @@ export interface DataTableProps<Row> {
   readonly sortOnlyOnPhone?: string;
 }
 
+interface StaticDataTableProps<Row> {
+  readonly label: string;
+  readonly columns: readonly (string | { readonly visuallyHidden: string })[];
+  readonly rows: readonly Row[];
+  readonly getRowId: (row: Row) => string;
+  readonly renderRow: (row: Row) => ReactNode;
+  readonly empty: ReactNode;
+  readonly className: string;
+  readonly headerClassName: string;
+}
+
+/** Draws a table whose rows stay mounted while the reader edits them. */
+export function StaticDataTable<Row>({
+  className,
+  columns,
+  empty,
+  getRowId,
+  headerClassName,
+  label,
+  renderRow,
+  rows,
+}: StaticDataTableProps<Row>): ReactNode {
+  return (
+    <div className={className}>
+      <table aria-label={label} className="w-full text-left text-sm">
+        <thead className={headerClassName}>
+          <tr>
+            {columns.map((column) => {
+              const name = typeof column === "string" ? column : column.visuallyHidden;
+              return (
+                <th className="p-3" key={name} scope="col">
+                  {typeof column === "string" ? name : <span className="sr-only">{name}</span>}
+                </th>
+              );
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr>
+              <td className="p-3" colSpan={columns.length}>
+                {empty}
+              </td>
+            </tr>
+          ) : (
+            rows.map((row) => <Fragment key={getRowId(row)}>{renderRow(row)}</Fragment>)
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 /**
  * The table `useDataTable` describes: its scroll box, with the headers that sort, filter,
  * resize and reorder the columns, the virtual rows the caller draws, and the pager under it.

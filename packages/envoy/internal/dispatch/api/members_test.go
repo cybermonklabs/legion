@@ -124,11 +124,6 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireMember("limited", true)
-	projectInput := map[string]string{"key": "HIDDEN", "name": "Hidden", "default_assignee": target}
-	refusedCreate := call(http.MethodPost, "/api/v1/projects", projectInput, owner, http.StatusBadRequest, "OWNER_NOT_ALLOWED")
-	if !strings.Contains(refusedCreate.Body.String(), "default assignee becomes the project's owner") {
-		t.Fatalf("project creation refusal does not explain ownership: %s", refusedCreate.Body)
-	}
 	userListed(true)
 	if got := readAccess(); len(got.NotSignedIn) != 0 {
 		t.Fatalf("LISTED not_signed_in after sign-in = %v, want none", got.NotSignedIn)
@@ -156,18 +151,19 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 	call(http.MethodGet, open, nil, target, http.StatusOK, "")
 	requireMember("full", true)
 
-	// A refused create leaves the project key free. The same request works after promotion.
-	call(http.MethodPost, "/api/v1/projects", projectInput, owner, http.StatusCreated, "")
+	call(http.MethodPost, "/api/v1/projects", map[string]string{"key": "HIDDEN", "name": "Hidden", "default_assignee": target}, owner, http.StatusCreated, "")
 	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'HIDDEN'`); err != nil {
 		t.Fatal(err)
 	}
 	call(http.MethodPatch, open, map[string]string{"owner": target}, owner, http.StatusOK, "")
 	const memberGroup = "/api/v1/access-groups/member-crew"
 	call(http.MethodPut, memberGroup, map[string]any{"members": []string{}}, target, http.StatusOK, "")
+	const secondMemberGroup = "/api/v1/access-groups/release-crew"
+	call(http.MethodPut, secondMemberGroup, map[string]any{"members": []string{}}, target, http.StatusOK, "")
 	call(http.MethodGet, "/api/v1/projects/HIDDEN/access", nil, admin, http.StatusNotFound, "PROJECT_NOT_FOUND")
 	refused := call(http.MethodPut, memberPath, memberInput{MemberKind: "limited"}, admin, http.StatusConflict, "MEMBER_OWNS")
 	message := decodeBody[refusalAnswer](t, refused).Error
-	for _, want := range []string{"OPEN", "member-crew", "and 1 project you cannot see", "another full member"} {
+	for _, want := range []string{"OPEN", "member-crew", "release-crew", "and 1 project you cannot see", "another full member"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("owner downgrade refusal %q does not contain %q", message, want)
 		}
@@ -176,14 +172,28 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 		t.Errorf("owner downgrade refusal names a hidden project: %q", message)
 	}
 	requireMember("full", true)
+
+	call(http.MethodPut, members+"/"+admin, memberInput{MemberKind: "limited"}, admin, http.StatusOK, "")
+	call(http.MethodGet, open, nil, admin, http.StatusNotFound, "PROJECT_NOT_FOUND")
+	call(http.MethodGet, "/api/v1/access-groups", nil, admin, http.StatusForbidden, "FULL_MEMBER_REQUIRED")
+	refused = call(http.MethodPut, memberPath, memberInput{MemberKind: "limited"}, admin, http.StatusConflict, "MEMBER_OWNS")
+	message = decodeBody[refusalAnswer](t, refused).Error
+	if !strings.Contains(message, "2 projects you cannot see and 2 groups you cannot list") {
+		t.Errorf("limited admin's refusal does not count hidden ownership: %q", message)
+	}
+	for _, hidden := range []string{"HIDDEN", "OPEN", "member-crew", "release-crew"} {
+		if strings.Contains(message, hidden) {
+			t.Errorf("limited admin's refusal names %q: %q", hidden, message)
+		}
+	}
+	requireMember("full", true)
 	call(http.MethodPatch, open, map[string]string{"owner": owner}, target, http.StatusOK, "")
 	call(http.MethodPatch, "/api/v1/projects/HIDDEN/access", map[string]string{"owner": owner}, target, http.StatusOK, "")
 	call(http.MethodPut, memberGroup, map[string]any{"owner": owner, "members": []string{}}, target, http.StatusOK, "")
+	call(http.MethodPut, secondMemberGroup, map[string]any{"owner": owner, "members": []string{}}, target, http.StatusOK, "")
 
 	// The target's session keeps only the project the downgrade takes from it, even when the
 	// admin cannot see that project. The downgrade records a new machine-login revocation.
-	call(http.MethodPut, members+"/"+admin, memberInput{MemberKind: "limited"}, admin, http.StatusOK, "")
-	call(http.MethodGet, open, nil, admin, http.StatusNotFound, "PROJECT_NOT_FOUND")
 	if err := access.TieSession(t.Context(), database.Pool, "ses_recruit", target); err != nil {
 		t.Fatal(err)
 	}

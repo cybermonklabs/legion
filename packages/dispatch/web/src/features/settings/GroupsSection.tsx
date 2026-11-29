@@ -4,6 +4,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import { accessGroupsQuery, whoAmIDetailsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AccessGroup } from "../../api/types";
+import { StaticDataTable } from "../../components/DataTable";
 import { QueryError } from "../../components/QueryError";
 import {
   borderDefault,
@@ -142,39 +143,16 @@ function GroupsForFullMember({ login }: { login: string }): ReactNode {
         />
       ) : null}
       {groups.isSuccess ? (
-        <div className={settingsTableWrapper}>
-          <table className="w-full text-left text-sm">
-            <thead className={settingsTableHead}>
-              <tr>
-                <th className="p-3" scope="col">
-                  Name
-                </th>
-                <th className="p-3" scope="col">
-                  Owner
-                </th>
-                <th className="p-3" scope="col">
-                  Members
-                </th>
-                <th className="p-3" scope="col">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {groups.data.length === 0 ? (
-                <tr>
-                  <td className="p-3" colSpan={4}>
-                    No groups yet.
-                  </td>
-                </tr>
-              ) : (
-                groups.data.map((group) => (
-                  <GroupRow group={group} key={group.name} owned={group.owner === login} />
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <StaticDataTable
+          className={settingsTableWrapper}
+          columns={["Name", "Owner", "Members", { visuallyHidden: "Actions" }]}
+          empty="No groups yet."
+          getRowId={(group) => group.name}
+          headerClassName={settingsTableHead}
+          label="Access groups"
+          renderRow={(group) => <GroupRow group={group} owned={group.owner === login} />}
+          rows={groups.data}
+        />
       ) : null}
       <form className={`mt-6 space-y-3 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
         <label className={settingsFieldLabel}>

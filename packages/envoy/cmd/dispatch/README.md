@@ -6171,7 +6171,8 @@ Each item below names a path with its method and identity, then its purpose.
   Dispatch registers an unknown email without signing that person in.
   An invalid email, kind or malformed JSON body is `400 MEMBER_INPUT`.
   A request to make a project or group owner limited is `409 MEMBER_OWNS`.
-  The refusal names the groups and visible projects and counts projects the caller cannot see.
+  The refusal names visible projects and counts projects the caller cannot see.
+  It names groups for callers who can list them and counts the groups for other callers.
   Give each project and group to another full member before changing the member to limited.
   A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
 
