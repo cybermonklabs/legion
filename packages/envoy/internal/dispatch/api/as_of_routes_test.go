@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // thePlansAnswersRows is every row of kind asOfAnswers, written out from the plan's table
@@ -367,6 +368,27 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	}
 	past := databaseNow(t, database.Pool).Add(-time.Hour).UTC().Truncate(time.Second)
 	pastText := past.Format(time.RFC3339)
+	// send sends query through the row's chain, a fresh recorder its handler.
+	send := func(query string) (*httptest.ResponseRecorder, *cutRecorder) {
+		recorder := &cutRecorder{}
+		route.Handler = recorder.handler
+		response := httptest.NewRecorder()
+		served.routeHandler(route, keyedRoute{}).ServeHTTP(response, asOfProbe(route, query))
+		return response, recorder
+	}
+	// requireRefused holds the answer to query to 400 INVALID_AS_OF naming as_of, with no run of
+	// the handler.
+	requireRefused := func(t *testing.T, query string, response *httptest.ResponseRecorder, recorder *cutRecorder) {
+		t.Helper()
+		refusal := gateRefusalOf(response)
+		if len(recorder.runs) != 0 {
+			t.Errorf("the query %q ran the handler %d times, want none", query, len(recorder.runs))
+		}
+		if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchInvalidAsOf || !strings.Contains(refusal.Error, asOfParameter) {
+			t.Errorf("the query %q answered %d %s, want 400 %s naming as_of",
+				query, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchInvalidAsOf)
+		}
+	}
 	for _, row := range []struct {
 		name   string
 		values []string
@@ -374,8 +396,9 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		// url.Values.Encode would escape what makes it malformed.
 		query string
 		// future, when it is set, sends as_of one second after the database's now(), read just
-		// before the request: the gate compares as_of with a now it reads itself, so the second
-		// between the two reads covers this request alone, not the rows sent before it.
+		// before each attempt. The gate compares as_of with a now it reads itself, later, so an
+		// attempt it let through only once the database's clock had reached as_of proves
+		// nothing, and is sent again with a new as_of.
 		future  bool
 		wantCut string
 	}{
@@ -396,17 +419,30 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			recorder := &cutRecorder{}
-			route.Handler = recorder.handler
+			if row.future {
+				testwait.Until(t, "the gate to read an as_of one second after the database's now() while it is still later "+
+					"than its own now() (the last attempt)", func() (string, bool) {
+					sent := databaseNow(t, database.Pool).Add(time.Second)
+					query := url.Values{asOfParameter: {sent.UTC().Format(time.RFC3339Nano)}}.Encode()
+					response, recorder := send(query)
+					if len(recorder.runs) != 0 {
+						if now := databaseNow(t, database.Pool); !now.Before(sent) {
+							late := fmt.Sprintf("the query %q ran the handler, and the database's now() read after it, %s, is at or past it",
+								query, now.UTC().Format(time.RFC3339Nano))
+							t.Logf("%s: the attempt proves nothing; sending again", late)
+							return late, false
+						}
+					}
+					requireRefused(t, query, response, recorder)
+					return query, true
+				})
+				return
+			}
 			query := row.query
-			switch {
-			case row.future:
-				query = url.Values{asOfParameter: {databaseNow(t, database.Pool).Add(time.Second).UTC().Format(time.RFC3339Nano)}}.Encode()
-			case query == "":
+			if query == "" {
 				query = url.Values{asOfParameter: row.values}.Encode()
 			}
-			response := httptest.NewRecorder()
-			served.routeHandler(route, keyedRoute{}).ServeHTTP(response, asOfProbe(route, query))
+			response, recorder := send(query)
 			if row.wantCut != "" {
 				if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{row.wantCut}) {
 					t.Fatalf("the query %q answered %d %s with its handler's runs seeing the cuts %q, want one run under the cut %s",
@@ -414,14 +450,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 				}
 				return
 			}
-			refusal := gateRefusalOf(response)
-			if len(recorder.runs) != 0 {
-				t.Errorf("the query %q ran the handler %d times, want none", query, len(recorder.runs))
-			}
-			if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchInvalidAsOf || !strings.Contains(refusal.Error, asOfParameter) {
-				t.Errorf("the query %q answered %d %s, want 400 %s naming as_of",
-					query, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchInvalidAsOf)
-			}
+			requireRefused(t, query, response, recorder)
 		})
 	}
 }
