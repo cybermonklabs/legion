@@ -166,6 +166,24 @@ describe("no raw Tailwind color utilities outside theme/", () => {
     const source = `className="hover:${colors.join(" dark:")}/50! text-[22px] border-[1.5px] stroke-[3px] bg-[position:center_top] bg-[url(/logo.svg)] bg-[none]"`;
     expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
   });
+
+  // The Tailwind this package builds with (4.3.3, `tailwindcss/theme.css`) also draws a colour
+  // from a custom property written in parentheses, the shorthand of `[var(--…)]`, and has four
+  // colour families more than `COLOR_FAMILIES` names: mauve, mist, olive and taupe. Each class
+  // below compiles to a `color`, `background-color`, `border-color`, `fill` or `--tw-ring-color`.
+  test("a Tailwind 4 colour the bracketed row leaves out is refused outside theme/: a custom property in parentheses, and the mauve, mist, olive and taupe families", () => {
+    const colors = [
+      "bg-(--color-page-paper)",
+      "text-(--ink)",
+      "border-(color:--ink)",
+      "bg-mauve-500",
+      "text-mist-700",
+      "ring-olive-300",
+      "fill-taupe-900",
+    ];
+    const source = `className="${colors.join(" ")} bg-(image:--hero) text-(length:--size) bg-[length:var(--size)]"`;
+    expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
+  });
 });
 
 /**
