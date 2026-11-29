@@ -502,9 +502,9 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	client := setupPublishTestClient(t)
 	// The role set below lands, and a claim that lands hands its role over to its new holder
 	// (runTakenRoleDrain), so these deps carry the delivery configuration that handover runs on. A
-	// heartbeat asks for the session's own consumer, as every registration must since #2603
-	// (2af83d53fc) refused one without delivery.consumer (deliveryReasonNotRequested), so they
-	// carry the session consumers too.
+	// heartbeat asks for the session's own consumer, as every registration must, since the listener
+	// refuses one without delivery.consumer (deliveryReasonNotRequested), so they carry the session
+	// consumers too.
 	d := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
 	const sessionID = "ses_newer_build"
 	bucket := func(name string) nats.KeyValue {

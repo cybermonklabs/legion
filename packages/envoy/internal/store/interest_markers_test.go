@@ -251,9 +251,9 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 // revision its plan read (putInterestAt): a plan over a key that held no entry at all writes at 0,
 // which the bucket refuses while the key's newest message is the marker, and takes once the marker
 // is purged, storing again the row the delete removed. Here every live key is written after the
-// marker, so the floor alone would purge it at the first pass, as the collector did before it
-// held a purge age. Once the oldest live key's write is the purge age older than the newest, a
-// pass purges the marker after all, shown on an age the row can wait out.
+// marker, so the floor alone would purge it at the first pass. Once the oldest live key's write is
+// the purge age older than the newest, a pass purges the marker after all, shown on an age the row
+// can wait out.
 func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanThePurgeAge(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

@@ -432,8 +432,8 @@ func (kv *raceOnFirstUpdate) Update(key string, value []byte, last uint64) (uint
 // in between - a registration, or a relay's gap-mark write - the retry reads that record from the
 // leader (readEntryFromLeader) and carries its gap mark rather than clearing it, so the session is not
 // made to miss the one notice the mark owes. The record it answers is that retry's read, the pass
-// whose write landed, not the first pass's. Control (b785a2a6db): the retry clears the mark whatever
-// landed, and the record ends with none.
+// whose write landed, not the first pass's. Control: the retry clears the mark whatever landed, and
+// the record ends with none.
 func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
@@ -480,8 +480,8 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 // its capabilities. Keeping Delivery without
 // ConsumerStart would read as a consumer holding every stored message; clearing the instance or
 // capabilities would unprotect a live session's role and mode. It answers that record as it read
-// it, before its write: the client instance cmd/listener's roleSetHandler falls back to. Control
-// (ba7e0cc7aa): the fast cache path, or a keep of only the gap mark and Delivery, drops the rest.
+// it, before its write: the client instance cmd/listener's roleSetHandler falls back to. Control:
+// the fast cache path, or a keep of only the gap mark and Delivery, drops the rest.
 func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *testing.T) {
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
@@ -600,8 +600,8 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 // writer's record (consumer delivery) and its write loses a compare-and-swap to a RePublish that
 // lands in between; the second pass reads that RePublished record and clears. The written entry
 // carries no delivery from the first pass's record, and the answer is the second pass's: no record
-// of the session's own. Control (ba7e0cc7aa): the clearing arm mutates an entry that lives across
-// passes, so the second pass writes the first pass's delivery.
+// of the session's own. Control: the clearing arm mutates an entry that lives across passes, so the
+// second pass writes the first pass's delivery.
 func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)

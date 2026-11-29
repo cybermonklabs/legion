@@ -861,10 +861,12 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		return nil
 	}
 	now := s.now()
-	// The record a write replaces is this listener's copy of it (cachedKeeping), and the keys of it
-	// this build does not know - a newer build's fields (unknown) - are carried onto the write, so
-	// neither a registration's record nor a clean stop's drops them: they are the session's, not
-	// this write's. A record the copy does not hold yet carries none, as in the throttle below.
+	// The keys this write carries that this build does not know - a newer build's fields
+	// (unknown) - come from this listener's copy of the record (cachedKeeping), while the revision
+	// the write lands at is not the copy's: it is the admission's, or the one the bucket's leader
+	// answered. A copy behind another listener's write that added such keys carries none of them,
+	// and this write drops them. A record the copy does not hold yet carries none, as in the
+	// throttle below.
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
 	if admission == nil && holds {
 		record.Principal, record.PrincipalRecorded = held.Principal, held.PrincipalRecorded

@@ -2,11 +2,6 @@
 // that comes late, after another writer created the key and deleted it again, is refused over that
 // delete's marker, and the caller plans again over what the bucket holds now (putInterestAt,
 // SetRoleWithPrevious).
-//
-// Before those writes went out as an Update at the revision their plan read, a plan that found no
-// entry wrote through Create, and nats.go's Create, refused over a delete marker, reads the key
-// again and updates at that marker's revision (nats.go@v1.55.0 kv.go:729-739): the late write
-// landed over the delete and brought the record back.
 
 package store
 
@@ -250,9 +245,6 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 // POST /v1/roles/set answers a soft claim of a role no record holds with this text when it loses
 // that race twice, since it conditions such a claim on the revision it decided on, 0
 // (IfClaimRevision).
-//
-// Before, the text named the one revision twice: "role legion-tester's claim is at revision 0, not
-// the 0 this claim required".
 func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)

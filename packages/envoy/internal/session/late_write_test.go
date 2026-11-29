@@ -55,12 +55,8 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 // entry over the delete it then reads (write, readStored): each write lands only over the very
 // entry its own read found.
 //
-// Before the write went out as an Update at the revision its read answered, a read that found no
-// entry wrote through Create, and nats.go's Create, refused over the delete marker, reads the key
-// again and updates at that marker's revision (nats.go@v1.55.0 kv.go:729-739): the abandoned
-// write landed over the delete and brought back a registration that had ended after its caller
-// was told it was not written. A write its caller waits for cannot show that: refused, write
-// reads the delete and writes the same entry over it itself, the very writes Create makes.
+// The row's write is one its caller abandons: a write its caller waits for, once refused, reads the
+// delete and writes its entry over it itself (write), so it cannot show the refusal.
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
