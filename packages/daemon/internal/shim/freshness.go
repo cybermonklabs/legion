@@ -65,12 +65,14 @@ type freshness struct {
 // op abandon` and `jj util gc`: jj's error is "Could not read working copy's operation", its hint
 // `jj workspace update-stale`, and that update recovers the working copy with the edits kept on
 // disk (bringUpToDate), so the check reads it stale. So on an equal tree `jj op show <operation>
-// --no-op-diff -T id` reads whether the recorded operation loads: its id printed back is fresh,
-// and jj's refusal `No operation ID matching "<operation>"` (operationLost), and only that
-// refusal, is stale. That read runs only where it changes the reading: the head's operation
-// loads, and a tree other than @'s is stale whether its operation loads or not, so a fresh or a
-// stale working copy pays no command for it. The check reads no window of the head's history
-// (`jj op log -n <n>`), which is what telling a sibling from an ancestor would take.
+// --no-op-diff --no-graph -T id` reads whether the recorded operation loads: its id printed back
+// is fresh, and jj's refusal `No operation ID matching "<operation>"` (operationLost), and only
+// that refusal, is stale. That read runs only where it changes the reading: a working copy whose
+// recorded operation is the head, or whose tree is not @'s, pays no command for it, and one on an
+// equal tree, as at every check after an adoption's change that wrote an operation, pays this one
+// read, which loads the recorded operation and, like every command of the check, takes no
+// snapshot. The check reads no window of the head's history (`jj op log -n <n>`), which is what
+// telling a sibling from an ancestor would take.
 //
 // A command that fails, or prints what does not parse, leaves the working copy unread, neither
 // fresh nor stale: the check answers an error, the command's own (workspace.RunCommand) or one
