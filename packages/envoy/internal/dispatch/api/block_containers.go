@@ -371,13 +371,13 @@ func lineStart(text string, at int) int {
 // line (footnoteParse.Nested): containerPrefix of the lead of the first range whose bytes are
 // text, and found, whether one is. No range's bytes are text for a block at the document's top
 // level, nor for any block where nested holds none, as a parse that works out no ranges holds
-// none, and one whose rendering is not markdown byte for byte (footnoteParseOf). The reference
-// graph's read reads the containers of a pin so where the graph store states none at its version
-// (nestedPrefix), and calledFootnotes reads so the containers of each block whose placement in its
-// outermost container's text leaves them to its document's parse (blockPlacement): an ambiguous
-// block, whose bytes stand at two or more starts that container syntax allows in that text, where
-// two of those starts write different prefixes, and an unplaced one, whose placement passed the
-// request's placementWorkMax (containerIndex.place).
+// none, and one whose rendering is not markdown byte for byte (footnoteParseOf). calledFootnotes
+// reads so the containers of each block whose placement leaves them to its document's parse
+// (drawnText): an ambiguous block, whose bytes stand at two or more starts that container syntax
+// allows in its outermost container's text, where two of those starts write different prefixes,
+// and an unplaced one, whose placement passed the request's placementWorkMax
+// (containerIndex.place), or a pin's block at a version older than the graph store's parent
+// tuples, which state none of its containers then (readGraphPrefixes).
 func rangedPrefix(markdown string, nested [][2]int, text string) (prefix string, found bool) {
 	for _, span := range nested {
 		if markdown[span[0]:span[1]] == text {
@@ -388,21 +388,6 @@ func rangedPrefix(markdown string, nested [][2]int, text string) (prefix string,
 	return "", false
 }
 
-// nestedPrefix is what the containers of a document's block write before each of its lines after
-// the first, where text is the block's stored text at a version, markdown that version's markdown
-// and nested the byte ranges in it of the blocks that stand in a container and hold more than one
-// line (footnoteParse.Nested): the prefix of the first range whose bytes are text (rangedPrefix).
-// Where no range's bytes are text, as for a block at the document's top level and for every block
-// where nested holds none, the block is read as one whose containers the block index does not
-// record (documentBlockPrefix): a typed block takes the prefix its closing fence carries
-// (fencePrefix), and any other block reads as its text stands.
-func nestedPrefix(markdown string, nested [][2]int, text string) string {
-	if prefix, found := rangedPrefix(markdown, nested, text); found {
-		return prefix
-	}
-	return fencePrefix(text)
-}
-
 // fencePrefix is what the containers of a typed block write before each of its lines after the
 // first, read from whole, the block's stored text, alone: the run of spaces and `>` that the last
 // line of whole starts with, where the first line of whole opens a typed block, read as
@@ -411,10 +396,10 @@ func nestedPrefix(markdown string, nested [][2]int, text string) string {
 // fence after the prefix of the block's containers (`"\n" + prefix + fence`, pmdoc's
 // renderer.block), so the run is that prefix exactly. The coverage and the results reads take a
 // typed block's prefix from it (typedBlocksIn), and so does every read of a document's block
-// whose containers the block index does not record (documentBlockPrefix, nestedPrefix). It is ""
-// for a text of one line, for one whose last line is no such fence, and for one whose first line
-// opens no typed block, such as a list whose last item ends in a typed block, which then reads as
-// it stands.
+// whose containers the block index does not record (documentBlockPrefix, readGraphPrefixes). It
+// is "" for a text of one line, for one whose last line is no such fence, and for one whose first
+// line opens no typed block, such as a list whose last item ends in a typed block, which then
+// reads as it stands.
 func fencePrefix(whole string) string {
 	end := strings.LastIndexByte(whole, '\n')
 	if end < 0 {
@@ -540,9 +525,9 @@ func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, 
 
 // withoutPrefix is whole, the stored text of a document's block, with prefix, what the block's
 // containers write before each of its lines after the first (containerIndex.place, rangedPrefix,
-// nestedPrefix, fencePrefix), taken off each of those lines, from the outermost container in. The
-// text is the document's markdown from the block's first byte to its last, so its first line starts
-// past the containers' syntax and is kept as it stands. Read alone, the prefix changes the block: a
+// fencePrefix), taken off each of those lines, from the outermost container in. The text is the
+// document's markdown from the block's first byte to its last, so its first line starts past the
+// containers' syntax and is kept as it stands. Read alone, the prefix changes the block: a
 // fenced code block's or a typed block's closing fence four columns in, or after a `>`, closes
 // nothing, a paragraph's line in a quote that starts with `>` opens a quote of its own, and a list
 // item's line two columns in opens a list inside the item before it.

@@ -373,7 +373,7 @@ func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget
 // text as the index holds it, whether the block is a document's (the target kind "block") rather
 // than a comment's, a message's or an ask's, and prefix, what a document's block's containers
 // write before each of its lines after the first, which its read learned from the blocks that
-// hold it (containerIndex.place, rangedPrefix, nestedPrefix), or, in the coverage and the results
+// hold it (containerIndex.place, rangedPrefix), or, in the coverage and the results
 // reads and for a document's block whose containers the block index does not record, from the
 // typed block's closing fence (fencePrefix, documentBlockPrefix); an item's block, and a
 // document's block at the document's top level, passes "". A typed block's text opens with its

@@ -144,42 +144,31 @@ func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 const footnoteDocumentsMax = 16
 
 // footnoteDocuments is what one request reads of its documents for the trees of their blocks'
-// texts, over all of its calls of calledFootnotes and its read of a pin's containers
-// (readGraphPrefixes): read, how many documents those calls of calledFootnotes have read, for the
-// notes their texts call or the containers of their ambiguous and their unplaced texts, a document
-// whose read failed included; unread, how many they left unread once read reached
-// footnoteDocumentsMax; ambiguousUnread, how many ambiguous texts those unread documents hold,
-// texts two of whose starts in their outermost container's text write different prefixes
+// texts, over all of its calls of calledFootnotes: read, how many documents those calls have
+// read, for the notes their texts call or the containers of their ambiguous and their unplaced
+// texts, a document whose read failed included; unread, how many they left unread once read
+// reached footnoteDocumentsMax; ambiguousUnread, how many ambiguous texts those unread documents
+// hold, texts two of whose starts in their outermost container's text write different prefixes
 // (containerIndex.place), each of which keeps the prefix of the first start its read placed it at
-// (documentBlockPrefix); unplacedUnread, how many unplaced texts they hold, texts whose placement
-// passed what the request had left of placementWorkMax, each of which keeps the prefix of a text
-// whose containers the block index does not record; and pinned, by document and version, what the
-// request's read of each version a pin names answered (markdownAt).
+// (documentBlockPrefix); and unplacedUnread, how many unplaced texts they hold, texts whose prefix
+// their placement leaves to their document's parse with no answer of its own, because the
+// placement passed what the request had left of placementWorkMax, or, for a pin at a version
+// older than the graph store's parent tuples, because nothing records the block's containers at
+// that version (drawnText), each of which keeps the prefix of a text whose containers the block
+// index does not record.
 type footnoteDocuments struct {
 	read, unread, ambiguousUnread, unplacedUnread int
-	pinned                                        map[documentVersion]markdownRead
-}
-
-// documentVersion names one version of a document: the document's id and the version's number.
-type documentVersion struct {
-	artifactID string
-	version    int
-}
-
-// markdownRead is what one read of a version's markdown answered (documentMarkdownAt): the
-// markdown, or the error the read met.
-type markdownRead struct {
-	markdown string
-	err      error
 }
 
 // warnUnread logs one line for a request whose calls of calledFootnotes left a document unread,
 // naming route, the read the request is of, the count of documents it did not read, the count of
 // the ambiguous texts of those documents, two of whose starts write different prefixes, each left
-// at the first start its read placed it at, and the count of their unplaced texts, whose placement
-// passed what the request had left of placementWorkMax, each read as a text whose containers the
-// block index does not record; a request that read every document it named logs nothing. It is
-// called once, after the request's last call of calledFootnotes.
+// at the first start its read placed it at, and the count of their unplaced texts, whose prefix
+// their placement leaves to their document's parse, because the placement passed what the request
+// had left of placementWorkMax or, for a pin at a version older than the graph store's parent
+// tuples, because nothing records the block's containers at that version, each read as a text
+// whose containers the block index does not record; a request that read every document it named
+// logs nothing. It is called once, after the request's last call of calledFootnotes.
 func (d *footnoteDocuments) warnUnread(route string) {
 	if d.unread == 0 {
 		return
@@ -189,46 +178,22 @@ func (d *footnoteDocuments) warnUnread(route string) {
 		"footnote_documents_max", footnoteDocumentsMax)
 }
 
-// markdownAt is the markdown of version of the document artifactID (documentMarkdownAt). A
-// version a pin names is read once in the request: what its first read answered, the markdown or
-// the error, is kept in pinned and answers each later read of it. The reference graph's read
-// reads such a version for the containers of the block its pin names (readGraphPrefixes) and then
-// for the footnotes the pin's text calls (readGraphFootnotes), so the read of the footnotes takes
-// the markdown that the read of the containers read. The document as it stands, version 0, is
-// read on each call and not kept: the one call of calledFootnotes that reads it in a request reads
-// each document once, so a kept markdown would save no read and would hold every markdown the call
-// read until the request ends. It spends nothing of footnoteDocumentsMax: calledFootnotes spends
-// one place for each document it reads, whether the request read its markdown before or not.
-func (d *footnoteDocuments) markdownAt(ctx context.Context, s *server, artifactID string, version int) (string, error) {
-	if version == 0 {
-		return s.documentMarkdownAt(ctx, artifactID, version)
-	}
-	at := documentVersion{artifactID: artifactID, version: version}
-	if read, held := d.pinned[at]; held {
-		return read.markdown, read.err
-	}
-	markdown, err := s.documentMarkdownAt(ctx, artifactID, version)
-	if d.pinned == nil {
-		d.pinned = map[documentVersion]markdownRead{}
-	}
-	d.pinned[at] = markdownRead{markdown: markdown, err: err}
-	return markdown, err
-}
-
 // calledFootnotes is what the documents of texts, document blocks' texts by key, give each of
 // them beside its text: called, the source of its tree (blockTreeSource), the footnotes it calls
 // that its document defines outside it, for the texts that hold a call at all (`[^`); and placed,
 // what its containers write before each of its lines after the first, for the texts whose
-// placement in their outermost container's text leaves that to their document's parse
-// (drawnText): the ambiguous, whose bytes stand at two or more starts that container syntax allows
-// in that text, where two of those starts write different prefixes, which that text alone cannot
-// tell apart, and the unplaced, whose placement passed what the request had left of
-// placementWorkMax (containerIndex.place). A text that calls a note is a slice of its document,
-// so it holds no definition the document writes outside the block, and read alone it reads a call
-// of such a label as text. A key names a text, not a block: the batched reference read keys each
-// block's stored text by its target (blockTrees), and the reference graph's read draws one block
-// from its whole text and from an edge's excerpt of it (readGraphFootnotes), which can call
-// different labels.
+// placement leaves that to their document's parse (drawnText): the ambiguous, whose bytes stand at
+// two or more starts that container syntax allows in their outermost container's text, where two
+// of those starts write different prefixes, which that text alone cannot tell apart, and the
+// unplaced, whose placement gives them no prefix of its own, because it passed what the request
+// had left of placementWorkMax (containerIndex.place) or, for a pin's text at a version older than
+// the graph store's parent tuples, because nothing records the block's containers at that version
+// (readGraphPrefixes). A text that calls a note is a slice of its document, so it holds no
+// definition the document writes outside the block, and read alone it reads a call of such a
+// label as text. A key names a text, not a block: the batched reference read keys each block's
+// stored text by its target (blockTrees), and the reference graph's read draws one block from its
+// whole text and from an edge's excerpt of it (readGraphFootnotes), which can call different
+// labels.
 //
 // keys is the keys of texts in the order in which the request first names each text, and the
 // documents are taken in the order in which keys first names a text of each that holds a call or
@@ -242,10 +207,9 @@ func (d *footnoteDocuments) markdownAt(ctx context.Context, s *server, artifactI
 // stored text alone, as a text whose document cannot be read does, and the prefix their caller
 // placed them at: an ambiguous text the prefix of its first start, and an unplaced one the prefix
 // of a text whose containers the block index does not record. What footnoteParses holds never
-// decides which documents are read, nor whether the request read a document's markdown before, so
-// the same request answers the same trees. The caller logs the counts of unread documents and of
-// their ambiguous and unplaced texts once the request's last call is done
-// (footnoteDocuments.warnUnread).
+// decides which documents are read, so the same request answers the same trees. The caller logs
+// the counts of unread documents and of their ambiguous and unplaced texts once the request's last
+// call is done (footnoteDocuments.warnUnread).
 //
 // version is the version of their documents the texts were cut from, 0 for the latest. Each
 // document is read and parsed once, however many of its blocks' texts texts holds, and that one
@@ -258,17 +222,17 @@ func (d *footnoteDocuments) markdownAt(ctx context.Context, s *server, artifactI
 // TextWithToken answers that markdown itself, without rendering the document, where that version
 // is still the document's state and a room of this process holds it, and from the read cache by
 // the document's stamp where no room holds it; Text renders a room's tree on every read. Any other
-// version's markdown is the one that version stored (documentMarkdownAt), which the request reads
-// once however many of its reads need it (footnoteDocuments.markdownAt): the reference graph's
-// read reads the version a pin names for the block's containers before it reads it here. The
-// markdown's parse as a rendering is kept by the markdown's sum (footnoteParses). The labels are
-// read from it given the map of the document's texts that hold a call (footnotesCalledIn), whose
-// answer is merged into called, and the prefix of an ambiguous or an unplaced text is that of the
-// first nested block of the parse whose bytes are the text (rangedPrefix, footnoteParse.Nested). A
-// parse of any version but the latest works out the ranges of the markdown's nested blocks, which
-// the reference graph's read of a pin's containers reads too, and a parse of the latest works them
-// out only where an ambiguous or an unplaced text of the document needs them (footnoteParseOf). So
-// no read parses a markdown again while its entry stays kept, but a read with ranges that finds it
+// version's markdown is the one that version stored (documentMarkdownAt): the version a pin names,
+// which the reference graph's read reads here alone, in the pin's call, and so once in the
+// request, for the notes the pin's text calls and the containers of an ambiguous or an unplaced
+// pin. The markdown's parse as a rendering is kept by the markdown's sum (footnoteParses). The
+// labels are read from it given the map of the document's texts that hold a call
+// (footnotesCalledIn), whose answer is merged into called, and the prefix of an ambiguous or an
+// unplaced text is that of the first nested block of the parse whose bytes are the text
+// (rangedPrefix, footnoteParse.Nested). A parse of any version but the latest works out the ranges
+// of the markdown's nested blocks whatever its texts are, and a parse of the latest works them out
+// only where an ambiguous or an unplaced text of the document needs them (footnoteParseOf). So no
+// read parses a markdown again while its entry stays kept, but a read with ranges that finds it
 // kept only without them, which parses it once more and keeps the ranges. An ambiguous or an
 // unplaced text whose parse gives it no range, as a parse whose rendering is not its markdown gives
 // none, has no entry in placed and keeps the prefix its caller placed it at. A text whose document
@@ -317,7 +281,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 			continue
 		}
 		budget.read++
-		markdown, err := budget.markdownAt(ctx, s, artifactID, version)
+		markdown, err := s.documentMarkdownAt(ctx, artifactID, version)
 		if err != nil {
 			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", err)
 			continue
@@ -336,11 +300,10 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 }
 
 // documentMarkdownAt is the markdown of version of the document artifactID that calledFootnotes
-// reads the document's footnote definitions and nested blocks from, and the reference graph's read
-// the containers of the block a pin names at a version older than the parent tuples
-// (readGraphPrefixes), both through what the request reads of its documents
-// (footnoteDocuments.markdownAt): the document as it stands for version 0 (TextWithToken), and for
-// any other the markdown that version stored (versionsMarkdown), which the block index cut that
+// reads the document's footnote definitions and nested blocks from, the nested blocks of a version
+// a pin names among them, which give the containers of a pin at a version older than the graph
+// store's parent tuples: the document as it stands for version 0 (TextWithToken), and for any
+// other the markdown that version stored (versionsMarkdown), which the block index cut that
 // version's texts of its blocks from. A version the document does not hold is an error.
 func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, version int) (string, error) {
 	if version == 0 {
@@ -365,9 +328,12 @@ func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, vers
 // edge's excerpt among them; ambiguous, whether text is a block's whole stored text whose bytes
 // stand at two or more starts that container syntax allows in its outermost container's text,
 // where two of those starts write different prefixes; and unplaced, whether text is a block's
-// whole stored text whose placement in that text passed what the request had left of
-// placementWorkMax (blockPlacement). calledFootnotes reads the containers' prefix of an ambiguous
-// or an unplaced text from its document's parse. A text is never both.
+// whole stored text whose prefix its placement leaves to its document's parse with no answer of
+// its own, because the placement in that text passed what the request had left of
+// placementWorkMax (blockPlacement), or, for a pin at a version older than the graph store's
+// parent tuples, because nothing records the block's containers at that version
+// (readGraphPrefixes). calledFootnotes reads the containers' prefix of an ambiguous or an
+// unplaced text from its document's parse. A text is never both.
 type drawnText struct {
 	block               refs.DocumentBlock
 	text                string
@@ -425,9 +391,9 @@ func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText)
 // first three. Nested is read for the prefix of the containers of an ambiguous block, whose bytes
 // stand at two or more starts that container syntax allows in its outermost container's text,
 // where two of those starts write different prefixes, and of an unplaced block, whose placement in
-// that text passed what its request had left of placementWorkMax (calledFootnotes, rangedPrefix),
-// and of a pinned block's containers at a version the graph store states no parent of it at
-// (readGraphPrefixes, nestedPrefix). Only a parse made for a version a pin names, or for a latest
+// that text passed what its request had left of placementWorkMax, or which is a pin's block at a
+// version older than the graph store's parent tuples, where nothing records its containers
+// (calledFootnotes, rangedPrefix). Only a parse made for a version a pin names, or for a latest
 // version where a read has an ambiguous or an unplaced block of that document, works out Nested,
 // and every other parse of a latest version holds none, whatever blocks its markdown nests; the
 // key the entry is kept under says which it is (footnoteParseKey). Only a typed block's markdown
@@ -436,9 +402,8 @@ func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText)
 // blocks alone, and Nested holds ranges, not ids. The ranges are those that the rendering of the
 // parse gives its blocks (pmdoc.RenderWithBlockOffsets), which name the blocks' bytes in the
 // markdown only where that rendering is the markdown byte for byte: where it is not, Nested holds
-// none, such a pin reads as one whose containers the block index does not record (nestedPrefix),
-// and such an ambiguous or unplaced block keeps the prefix its placement gave it
-// (documentBlockPrefix).
+// none, and such an ambiguous or unplaced block keeps the prefix its placement gave it
+// (documentBlockPrefix, readGraphPrefixes).
 type footnoteParse struct {
 	Read    bool                `json:"read"`
 	Called  map[string][]string `json:"called,omitempty"`
@@ -562,13 +527,12 @@ type footnoteParseKey struct {
 	ranged bool
 }
 
-// footnoteParses is the footnoteParse of each markdown that calledFootnotes, the decisions read
-// (decisionFootnotes) or the reference graph's read of a pin's containers (readGraphPrefixes) has
-// read, by its SHA-256 and by whether the parse worked out the ranges of its nested blocks
-// (footnoteParseKey). What an entry holds is read from the markdown its key hashes under the block
-// schema installed when it was read: whether the parser refuses the markdown, which of its nodes
-// are typed blocks, and how the renderer writes its blocks back, follow that schema. The server
-// can install the schema again while it runs (pmdoc/manifest.go), and an entry read under the
-// earlier schema stays until it is dropped to make room for another, as the display trees' cache
-// keeps its trees (pmdoc's displayCache).
+// footnoteParses is the footnoteParse of each markdown that calledFootnotes or the decisions read
+// (decisionFootnotes) has read, by its SHA-256 and by whether the parse worked out the ranges of
+// its nested blocks (footnoteParseKey). What an entry holds is read from the markdown its key
+// hashes under the block schema installed when it was read: whether the parser refuses the
+// markdown, which of its nodes are typed blocks, and how the renderer writes its blocks back,
+// follow that schema. The server can install the schema again while it runs (pmdoc/manifest.go),
+// and an entry read under the earlier schema stays until it is dropped to make room for another,
+// as the display trees' cache keeps its trees (pmdoc's displayCache).
 var footnoteParses = bytelru.New[footnoteParseKey, []byte](footnoteParsesBytes)
