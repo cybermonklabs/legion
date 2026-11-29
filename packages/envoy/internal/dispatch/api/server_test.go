@@ -194,9 +194,6 @@ type testServerOptions struct {
 	// queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
-	// agentWatchInterval replaces how often an agent view re-arms its session (ten seconds), so a
-	// test of the re-arm need not wait one out.
-	agentWatchInterval time.Duration
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
@@ -489,9 +486,6 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
-	if options.agentWatchInterval != 0 {
-		served.agentWatchInterval = options.agentWatchInterval
-	}
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.mentionLookupBound = options.mentionLookupBound

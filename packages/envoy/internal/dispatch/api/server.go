@@ -269,14 +269,15 @@ type Deps struct {
 	// each listener lookup of a comment's route and mentions (resolveMentionTarget's
 	// mentionLookupTimeout), the read of a role's holder (roleHolderMayBe), the listener client's
 	// window, the take-over's tries (takeoverRetry), the related-item check's allowance
-	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), a going
-	// run's window and its stream's deadline (startGoingRun, streamGoingAnswer), the read
-	// deadline a drain of a request's body sets, bodyDrainLimit past this clock's now (readFor),
-	// which the connection then judges on the wall clock, and the time each access-log line
-	// records (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. Two listener
-	// lookups bound themselves on the wall clock instead (context.WithTimeout), and only the
-	// listener client's window of each runs on this clock: listRouteRoster, the read of the
-	// listener's session list (routeRosterTimeout); and a broadcast's resolution of its
+	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
+	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
+	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
+	// streamGoingAnswer), the read deadline a drain of a request's body sets, bodyDrainLimit past
+	// this clock's now (readFor), which the connection then judges on the wall clock, and the time
+	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's clock
+	// too. Two listener lookups bound themselves on the wall clock instead (context.WithTimeout),
+	// and only the listener client's window of each runs on this clock: listRouteRoster, the read
+	// of the listener's session list (routeRosterTimeout); and a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance). Nil, which every
 	// deployment leaves it, is clock.Real(), for a server Register builds and for one built
 	// directly alike (server.clock); a test passes a clocktest.Fake and moves it.
@@ -651,9 +652,6 @@ type server struct {
 	// liveWriterBeforePick is each live socket's beforePick (live_socket.go): nil outside tests,
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
-	// agentWatchInterval is how often an agent view re-arms its session: agentStreamWatchInterval,
-	// which a test replaces.
-	agentWatchInterval time.Duration
 	// eventRelay is the live feed every events subscription and the delivery hub read (INFRA-66),
 	// on every server register mounts: it starts its listening connection on the first of them to
 	// subscribe and stops it with the last.
@@ -960,7 +958,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
-	s := &server{deps: deps, lifetime: lifetime, agentWatchInterval: agentStreamWatchInterval, listAnswers: newListAnswerCache(), rosters: rosterCache{
+	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 	}}
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
