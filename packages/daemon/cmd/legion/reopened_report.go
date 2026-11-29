@@ -88,12 +88,15 @@ func runReopenedReport(ctx context.Context, configPath string, issues []string, 
 // then exactly one credential, the bearer `dispatch_token_file` points at, or this machine's own
 // identity traded at the secrets broker (`dispatch_token_broker`, reopenedReportBroker). A file
 // with no `dispatch_url`, or one that names neither credential, is refused: the report reads only
-// Dispatch.
+// Dispatch. Its reads go over a clone of the default transport, as the command's requests to a
+// daemon do (daemonClient), so another server's close of the default transport's idle connections
+// in the same process breaks none of them.
 func reopenedReportReader(configPath string, getenv func(string) string) (*dispatch.HTTPClient, error) {
 	cfg, err := loadControllerConfig(configPath, "")
 	if err != nil {
 		return nil, err
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
 	switch {
 	case cfg.DispatchURL == "":
 		return nil, errors.New("the controller configuration names no dispatch_url: the report reads each issue's Dispatch log")
@@ -102,13 +105,13 @@ func reopenedReportReader(configPath string, getenv func(string) string) (*dispa
 		if err != nil {
 			return nil, err
 		}
-		return dispatch.New(cfg.DispatchURL, cipherclient.NewTokenTransport(client, http.DefaultTransport)), nil
+		return dispatch.New(cfg.DispatchURL, cipherclient.NewTokenTransport(client, transport)), nil
 	case cfg.DispatchTokenFile != "":
 		token, err := config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile)
 		if err != nil {
 			return nil, err
 		}
-		return dispatch.New(cfg.DispatchURL, dispatch.BearerTransport(token, nil)), nil
+		return dispatch.New(cfg.DispatchURL, dispatch.BearerTransport(token, transport)), nil
 	}
 	return nil, errors.New("dispatch_url is configured with no Dispatch credential: set dispatch_token_file, or dispatch_token_broker: true where this machine proves an identity of its own")
 }
