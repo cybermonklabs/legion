@@ -498,8 +498,8 @@ func sweptRoleWakes(t *testing.T, client *bus.Client, role string) []contracts.E
 	return found
 }
 
-// The sweep is the backstop under which no kept copy waits past its hour, and it walks every lane
-// the stream holds a copy on, whether or not a session claims the role. A handover runs in a
+// The sweep is the backstop under which no kept copy waits past its hour, and it hands over every
+// lane its walk finds with copies left, whether or not a session claims the role. A handover runs in a
 // goroutine of the process that started it, so a listener restarted or replaced mid-handover ends
 // it with copies behind its cursor, and nothing starts another: a keep happens only while a role
 // has no live holder, a live holder claims no second time, and a heartbeat of a holder that was

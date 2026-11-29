@@ -4,9 +4,9 @@
 // and drops a copy whose hour ended, with a dead letter to the session that sent it. Both subjects
 // are the listener's own: no session may register a topic under them, and no consumer of the
 // notification stream delivers one (bus.StreamSubjects carries no kept prefix), so a kept copy
-// never re-enters the delivery path it was taken out of. The sweep that walks every lane on the
-// stream, and raises a role's wake report again while one of its copies waits, is in
-// role_keep_sweep.go.
+// never re-enters the delivery path it was taken out of. The sweep that walks the kept copies its
+// last completed pass did not finish and hands over each lane among them with copies left, and
+// raises a role's wake report again while one of its copies waits, is in role_keep_sweep.go.
 
 package main
 

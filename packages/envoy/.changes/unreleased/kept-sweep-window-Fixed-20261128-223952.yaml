@@ -14,7 +14,8 @@ body: |-
     hour behind the stream's end, and every copy still ends at the end of its hour. A walk of the
     last 70 minutes of kept copies on that stream allocated 54 MiB and touched 6 blocks. The first
     pass of a listener process walks every kept copy, and so does a pass after the stream was created
-    again (`envoy_stream_id`). `envoy_role_kept_sweep_walked_total` counts the copies the walks read,
+    again (`envoy_stream_id`), a pass over a stream that carries no identity, and a pass over one whose
+    sequences went back under the same identity. `envoy_role_kept_sweep_walked_total` counts the copies the walks read,
     `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at (0 when
     none holds it), and a pass held at a copy two hours old or older names the role at WARN.
     `bus.Client.KeptRoleLanes`, the sweep's old read, is removed.

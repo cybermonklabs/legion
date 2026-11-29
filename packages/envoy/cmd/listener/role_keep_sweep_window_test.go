@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strconv"
 	"testing"
 	"time"
@@ -296,11 +297,38 @@ func recreateStream(t *testing.T, client *bus.Client) {
 	})
 }
 
+// keepOnNewStream keeps a copy of a message from sender to role on the stream a test has just
+// created again, as a listener's keep stores one, and returns it: a keep the client makes while it
+// still reads the stream as gone is refused, and the next is stored.
+func keepOnNewStream(t *testing.T, rig *hourRig, role, sender, summary string) laneCopy {
+	t.Helper()
+	item := listenerCopy(role, sender, summary)
+	waitFor(t, "a copy kept on the stream created again", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		return err == nil
+	})
+	return rig.copyOf(role, item.EventID)
+}
+
+// streamLastSeq is the last sequence the notification stream stored.
+func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
+	t.Helper()
+	info, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	return info.State.LastSeq
+}
+
 // The stream deleted and created again under a running sweep numbers its messages from 1, below
 // where the sweep's last pass left its walk: the next pass reads the new stream's identity and walks
 // it from its first copy, so a copy kept on the new stream is ended at the end of its hour, with a
 // dead letter to its sender. Before the stream goes, a pass walks five copies their cursors have
-// passed, so its walk is left past every sequence the new stream holds.
+// passed, so its walk is left past the new stream's first copy; the new stream then stores more
+// messages than that before the next pass, so its last sequence is past where the walk was left and
+// only the new identity tells the pass the stream is not the one it walked.
 func TestACopyOnAStreamCreatedAgainUnderARunningSweepIsEnded(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -316,22 +344,214 @@ func TestACopyOnAStreamCreatedAgainUnderARunningSweepIsEnded(t *testing.T) {
 	sweepAgain(t, cfg, sweep)
 
 	recreateStream(t, rig.client())
-	item := listenerCopy(role, sender, "a copy kept on the stream created again")
-	// A keep made while the client still reads the stream as gone is refused; the next is stored.
-	waitFor(t, "a copy kept on the stream created again", func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
-		return err == nil
-	})
-	held := rig.copyOf(role, item.EventID)
-	if held.sequence > 5 {
-		t.Fatalf("the copy on the stream created again is at %d, want it among the new stream's first, below where the last pass left its walk", held.sequence)
+	held := keepOnNewStream(t, rig, role, sender, "a copy kept on the stream created again")
+	for i := range 12 {
+		keepEnded(t, rig.client(), "sweep-new-stream-later-"+strconv.Itoa(i), 0)
+	}
+	if last := streamLastSeq(t, rig.client()); held.sequence >= sweep.from || last+1 < sweep.from {
+		t.Fatalf("the copy on the stream created again is at %d and the stream ends at %d, the walk left at %d; want the copy below it and the stream's end past it", held.sequence, last, sweep.from)
 	}
 	rig.moveClock(roleKeepWindow + time.Minute)
 	sweepAgain(t, cfg, sweep)
 	rig.waitDeadLetter(held)
 	rig.waitPassed(role, held.sequence)
+}
+
+// recreateStreamUnderItsIdentity deletes the notification stream, has a listener's start create it
+// again, and gives it back the identity it had (bus.StreamIDMetadataKey), as a restore from an older
+// snapshot keeps it: the stream numbers its messages from 1 again under the same identity. Every
+// program that keeps the stream keeps an identity it finds. It waits until client reads that
+// identity again.
+func recreateStreamUnderItsIdentity(t *testing.T, client *bus.Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	before, err := client.StreamID(ctx)
+	if err != nil {
+		t.Fatalf("read the notification stream's identity: %v", err)
+	}
+	js := client.JS()
+	if err := js.DeleteStream(bus.Stream); err != nil {
+		t.Fatalf("delete the notification stream: %v", err)
+	}
+	setupPublishTestClient(t)
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream created again: %v", err)
+	}
+	restored := info.Config
+	restored.Metadata = maps.Clone(info.Config.Metadata)
+	restored.Metadata[bus.StreamIDMetadataKey] = before
+	if _, err := js.UpdateStream(&restored); err != nil {
+		t.Fatalf("give the stream created again its identity %s: %v", before, err)
+	}
+	waitFor(t, "the notification stream created again read under its identity "+before, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		after, err := client.StreamID(ctx)
+		return err == nil && after == before && streamLastSeq(t, client) < 10
+	})
+}
+
+// A stream whose sequences went back under the same identity - restored from an older snapshot, or
+// a one-copy stream that lost its messages - numbers its copies below where the sweep's last pass
+// left its walk, and its last sequence is below that start less one: the next pass walks it from its
+// first copy, so a copy kept on it is ended at the end of its hour, with a dead letter to its
+// sender. Before the stream goes, a pass walks ten copies their cursors have passed.
+func TestAWalkStartPastTheStreamsEndUnderTheSameIdentityWalksFromTheFirstCopy(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const (
+		role   = "sweep-restored-stream"
+		sender = "ses_sweep_restored_stream_sender"
+	)
+	cfg := rig.listeners[0].cfg
+	for i := range 10 {
+		keepEnded(t, rig.client(), "sweep-before-restore-"+strconv.Itoa(i), 0)
+	}
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, cfg, sweep)
+	walkedIn := sweep.stream
+
+	recreateStreamUnderItsIdentity(t, rig.client())
+	held := keepOnNewStream(t, rig, role, sender, "a copy kept on the stream restored under its identity")
+	if last := streamLastSeq(t, rig.client()); last+1 >= sweep.from {
+		t.Fatalf("the restored stream ends at %d, the walk left at %d; want the walk's start past the stream's end", last, sweep.from)
+	}
+	rig.moveClock(roleKeepWindow + time.Minute)
+	sweepAgain(t, cfg, sweep)
+	if sweep.stream != walkedIn {
+		t.Fatalf("the pass read the stream under identity %q, want %q, the identity it walked before", sweep.stream, walkedIn)
+	}
+	rig.waitDeadLetter(held)
+	rig.waitPassed(role, held.sequence)
+}
+
+// A lane head read answered from older state than the walk read - a stream leader that has not yet
+// stored the copy the walk read from the new leader - says the lane holds nothing past its cursor
+// while a walked copy is past it: that copy holds the next walk all the same, so the next pass reads
+// it again. One test server cannot answer from two states, so the row hands the lane's head read a
+// walked copy past everything the lane holds, as such a walk would. The control is the same lane
+// with only the copy its cursor passed walked, which holds nothing.
+func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "sweep-stale-head"
+	keepEnded(t, harness.client, role, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read role %s's kept lane: %v", role, err)
+	}
+	finished := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time}
+
+	var control keptSweepHold
+	if left := laneHasCopiesLeft(ctx, harness.config, role, []walkedKeptCopy{finished}, &control); left || control.kept.seq != 0 {
+		t.Fatalf("control: the lane whose cursor passed its one walked copy reads left %v and holds %+v, want nothing left and no hold", left, control)
+	}
+	newer := walkedKeptCopy{seq: stored.Sequence + 1000, stored: time.Now()}
+	var hold keptSweepHold
+	left := laneHasCopiesLeft(ctx, harness.config, role, []walkedKeptCopy{finished, newer}, &hold)
+	if left {
+		t.Fatalf("the lane head read says copies are left, want it to say none: the lane holds nothing past its cursor")
+	}
+	if hold.kept != newer || hold.role != role || hold.reason != keptSweepHoldLeft {
+		t.Fatalf("the walk is held at %+v, want role %s's walked copy at %d past its cursor at %d", hold, role, newer.seq, stored.Sequence)
+	}
+}
+
+// A stream that carries no identity cannot be told from one created again, so a pass walks it from
+// its first copy, and the next pass too, until a program that keeps the stream gives it an identity
+// again: the sweep goes on ending copies whose hour ended, rather than stopping. The row's
+// listener keeps the stream once an hour, so nothing gives it its identity back within the row.
+func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepInterval(time.Hour)))
+	cfg := harness.config
+	cfg.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	const role = "sweep-no-identity"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	item := listenerCopy(role, "", "a copy kept on a stream with no identity")
+	ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	if err != nil {
+		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
+	}
+	js := harness.client.JS()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	unidentified := info.Config
+	unidentified.Metadata = maps.Clone(info.Config.Metadata)
+	delete(unidentified.Metadata, bus.StreamIDMetadataKey)
+	if _, err := js.UpdateStream(&unidentified); err != nil {
+		t.Fatalf("remove the stream's identity: %v", err)
+	}
+	walked := func() int64 {
+		t.Helper()
+		return counterValue(t, metricsBody(t, harness), sweepWalkedSeries)
+	}
+
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, cfg, sweep)
+	waitFor(t, "role "+role+"'s cursor passing its copy, whose hour ended", func() bool {
+		stored, err := harness.client.ReadKeptRoleCursor(ctx, role)
+		return err == nil && stored.Cursor.Kept >= ack.Sequence
+	})
+	if got := walked(); got != 1 {
+		t.Fatalf("%s is %d after the first pass over a stream with no identity, want its one copy", sweepWalkedSeries, got)
+	}
+	sweepAgain(t, cfg, sweep)
+	if got := walked(); got != 2 {
+		t.Fatalf("%s is %d after the second pass, want the copy read again: with no identity each pass walks from the first copy", sweepWalkedSeries, got)
+	}
+}
+
+// The next walk starts at the oldest copy any lane holds it at, whatever order the pass reads the
+// lanes in. Three lanes hold it, each with one copy and a cursor no read can decode
+// (unreadableLaneHead), stored oldest in the lane the pass reads second, between lanes whose cursors
+// passed their copies; so a walk held at the first lane read, or the last, starts past copies a
+// held lane has not finished. The second pass walks every copy from the oldest held one on.
+func TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	keepHeld := func(role string) uint64 {
+		t.Helper()
+		item := listenerCopy(role, "", "a copy whose lane's cursor no read can decode")
+		ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		if err != nil {
+			t.Fatalf("keep a copy on role %s's lane: %v", role, err)
+		}
+		unreadableLaneHead(t, harness.client, role)
+		return ack.Sequence
+	}
+	oldest := keepHeld("sweep-oldest-b")
+	keepEnded(t, harness.client, "sweep-oldest-ended-1", 0)
+	keepHeld("sweep-oldest-a")
+	keepEnded(t, harness.client, "sweep-oldest-ended-2", 0)
+	keepHeld("sweep-oldest-c")
+	keepEnded(t, harness.client, "sweep-oldest-ended-3", 0)
+	walked := func() int64 {
+		t.Helper()
+		return counterValue(t, metricsBody(t, harness), sweepWalkedSeries)
+	}
+
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, harness.config, sweep)
+	if got := walked(); got != 6 {
+		t.Fatalf("%s is %d after the first pass, want the six copies", sweepWalkedSeries, got)
+	}
+	if sweep.from != oldest {
+		t.Fatalf("the next walk starts at %d, want %d, the oldest copy a lane holds it at", sweep.from, oldest)
+	}
+	sweepAgain(t, harness.config, sweep)
+	if got := walked(); got != 12 {
+		t.Fatalf("%s is %d after the second pass, want twelve: the six copies again, from the oldest held one on", sweepWalkedSeries, got)
+	}
 }
 
 // The sweep's own readings: envoy_role_kept_sweep_walked_total counts the copies its walks read,

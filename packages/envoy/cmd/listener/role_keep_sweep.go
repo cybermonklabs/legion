@@ -85,12 +85,15 @@ type keptRoleSweep struct {
 	slots chan struct{}
 	// from is the stream sequence the next pass's walk starts at, 0 for the stream's first
 	// message. Every kept copy below it is one a completed pass of this loop read and found
-	// finished, its lane's cursor past it (keptRoleSweep.advance): a copy stored after a read of
-	// the stream takes a sequence above every one that read saw, so no copy appears below it later.
+	// finished, its lane's cursor past it (keptRoleSweep.advance): within one stream a copy stored
+	// after a read takes a sequence above every one that read saw. A stream's sequences can go
+	// back, though: a stream created again numbers its messages from 1 under a new identity, and a
+	// restore from an older snapshot, or a one-copy stream that lost its messages, numbers them
+	// below from under the same identity. So each pass walks from 0 when it reads another identity,
+	// none, or a last sequence below from less one (sweepKeptRoleLanes).
 	from uint64
 	// stream is the identity (bus.StreamIDMetadataKey) of the stream from counts in, empty until
-	// the loop's first pass reads one. A stream created again numbers its messages from 1, below a
-	// from of the stream before it, so a pass that reads another identity walks from 0.
+	// the loop's first pass reads one and while the stream carries none.
 	stream string
 }
 
@@ -103,8 +106,8 @@ func newKeptRoleSweep() *keptRoleSweep {
 // sweepKeptRoleLanes is one pass of sweep's loop. It hands over every role whose lane holds a kept
 // copy at or after the copy sweep's walk starts at that its cursor has not finished, and every role
 // a takeover record that is not finished names (bus.TakeoverRecords). It reads the stream's
-// identity (bus.Client.StreamID), walks the kept copies from sweep's from to the stream's end
-// (walkKeptCopies), one stream read for each and one more past the last, and reads every takeover
+// identity and last sequence (bus.Client.StreamEnd), walks the kept copies from sweep's from to the
+// stream's end (walkKeptCopies), one stream read for each and one more past the last, and reads every takeover
 // record; a role the walk read a copy of costs the read of its lane head (readKeptLaneHead, two
 // stream reads), and a lane with copies left a handover of its own. A role with a takeover record
 // that is not finished is handed over whatever its lane head says, its record's passes first
@@ -119,10 +122,13 @@ func newKeptRoleSweep() *keptRoleSweep {
 // read of the newest copy and the cursor of every lane loaded about every block of the stream into
 // the leader's memory each pass. Once a pass has completed, the next walks only the copies from the
 // oldest one that pass could not say is finished, which a copy waiting inside its hour keeps about
-// an hour and one interval behind the stream's end (keptRoleSweep.advance). A pass that cannot read
-// the stream's identity reads nothing more, under a WARN, and the next pass reads again. A walk
-// that fails is reported at WARN and its copies are handed over all the same, and the pass leaves
-// where the next walk starts as it was.
+// an hour and one interval behind the stream's end (keptRoleSweep.advance). A pass that reads
+// another stream identity than the last pass did, none, or a last sequence below from less one -
+// a stream whose sequences went back, which numbers its copies below from - walks from the
+// stream's first copy; the last two say so at WARN. A pass that cannot read the stream reads
+// nothing more, under a WARN, and the next pass reads again. A walk that fails is reported at WARN
+// and its copies are handed over all the same, and the pass leaves where the next walk starts as it
+// was.
 //
 // The pass waits for a slot of sweep's pool, which its loop shares across passes, before it takes a
 // role's guard: a pass whose pool is full waits for the sweep's work on a role to end, or for ctx,
@@ -151,7 +157,7 @@ func newKeptRoleSweep() *keptRoleSweep {
 // starts is decided from the pass's own lane-head reads, before any handover it started has ended,
 // never from what a handover did.
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	stream, err := cfg.client.StreamID(ctx)
+	end, err := cfg.client.StreamEnd(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the stream's identity",
@@ -159,8 +165,21 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		return
 	}
-	if stream != sweep.stream {
-		sweep.from, sweep.stream = 0, stream
+	switch {
+	case end.ID == "":
+		// No identity tells this stream from one created again, so the walk starts at its first
+		// copy each pass until a program that keeps the stream gives it one again.
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream carrying no identity, so it walks every kept copy",
+			slog.Uint64("from", sweep.from))
+		sweep.from, sweep.stream = 0, ""
+	case end.ID != sweep.stream:
+		sweep.from, sweep.stream = 0, end.ID
+	case sweep.from > end.LastSeq+1:
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk start is past the stream's end, so it walks every kept copy",
+			slog.Uint64("from", sweep.from),
+			slog.Uint64("last_seq", end.LastSeq),
+			slog.String("stream", end.ID))
+		sweep.from = 0
 	}
 	walk, err := walkKeptCopies(ctx, cfg.client, sweep.from)
 	cfg.roleKeptSweepWalked.Add(int64(walk.copies))
@@ -284,13 +303,16 @@ func (h *keptSweepHold) at(role, reason string, held walkedKeptCopy) {
 // laneHasCopiesLeft reports whether role's kept lane holds a copy past its drain cursor, which a
 // handover would offer its holder (readKeptLaneHead), read within roleKeepDrainWindow, and holds the
 // next pass's walk (hold) at the oldest of walked, the lane's copies this pass's walk read in stream
-// order, that the read cannot say is finished: the oldest past the cursor of a lane with copies
-// left, and the oldest of all of a lane whose head read failed. A lane whose head cannot be read is
-// reported as holding none, logged at debug, and the next pass reads it again. A copy at or below
-// the cursor stays finished, since a walk only moves the cursor on, and a copy stored after this
-// pass's walk has a sequence above all walked, so the next walk reads it. A role the walk read no
-// copy of - a role a takeover record names, which the sweep hands over whatever its lane holds -
-// costs no read and holds nothing.
+// order, that the read cannot say is finished: the oldest past the cursor, and the oldest of all of
+// a lane whose head read failed. A lane whose head cannot be read is reported as holding none,
+// logged at debug, and the next pass reads it again. A copy at or below the cursor stays finished,
+// since a walk only moves the cursor on, and a copy stored after this pass's walk has a sequence
+// above all walked, so the next walk reads it. The hold is taken from the cursor whatever the head
+// read says is left: a head read that a stream leader answered from older state than the walk read
+// can say a lane holds nothing past its cursor while a walked copy is past it, and that copy holds
+// the walk until a pass reads the lane whole. A role the walk read no copy of - a role a takeover
+// record names, which the sweep hands over whatever its lane holds - costs no read and holds
+// nothing.
 func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, walked []walkedKeptCopy, hold *keptSweepHold) bool {
 	if len(walked) == 0 {
 		return false
@@ -305,11 +327,11 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			slog.String("error", err.Error()))
 		return false
 	}
-	if !head.left {
-		return false
-	}
 	if first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return c.seq > head.cursor.Kept }); first >= 0 {
 		hold.at(role, keptSweepHoldLeft, walked[first])
+	}
+	if !head.left {
+		return false
 	}
 	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep found copies left on a role's kept lane",
 		slog.String("role", role),
