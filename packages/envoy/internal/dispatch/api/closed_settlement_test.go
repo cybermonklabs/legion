@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,27 +41,30 @@ func newClosedSettlementHandler(t *testing.T) (http.Handler, *store.Store, *docs
 }
 
 // closedSettlementHandlerSettlingAfter is the API over a document service whose settle delay is
-// settle, whose identity admits a browser peer's socket (connectBrowserPeer).
+// settle, whose identity admits a browser peer's socket (connectBrowserPeer). The test's cleanup
+// shuts the service down through the shared wait (docstest.Shutdown).
 func closedSettlementHandlerSettlingAfter(t *testing.T, settle time.Duration) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	return handler, database, documentService
 }
 
 // closeIssueThroughPatch closes issue through PATCH /api/v1/issues/{key} as alice, which withdraws
-// its open asks and sweeps its documents' ask blocks before it answers, and then moves the close a
-// minute ahead in the database: the issue reads closed, and the store's close margin admits a
-// browser's update its room takes from now on however long the test runs (observedBeforeClose).
+// its open asks and sweeps its documents' ask blocks before it answers, and then moves the close
+// pastTheRun ahead in the database: the issue reads closed, and the store's close margin, which
+// admits a browser's update its room took no later than the margin after closed_at, admits every
+// browser update the issue's rooms take for the rest of the run, however long a loaded machine
+// takes over it (observedBeforeClose).
 func closeIssueThroughPatch(t *testing.T, handler http.Handler, database *store.Store, issue string) {
 	t.Helper()
 	closeArtifactIssue(t, handler, issue)
-	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() + interval '1 minute' where key = $1`, issue); err != nil {
-		t.Fatalf("move the close of %s a minute ahead: %v", issue, err)
+	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() + make_interval(secs => $2) where key = $1`, issue, pastTheRun.Seconds()); err != nil {
+		t.Fatalf("move the close of %s past the run: %v", issue, err)
 	}
 }
 
@@ -121,10 +125,10 @@ func documentOwesSettlement(t *testing.T, database *store.Store, document string
 
 // awaitSettledVersionHolding waits until document owes no settlement and its latest version holds
 // part, and answers that version's markdown. Its one bound is the test binary's deadline
-// (testwait.UntilPolling), and its failure prints the latest version it read.
+// (testwait.Until), and its failure prints the latest version it read.
 func awaitSettledVersionHolding(t *testing.T, handler http.Handler, database *store.Store, document, part string) string {
 	t.Helper()
-	return testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("document %s to settle a version holding %q (its latest version)", document, part), func() (string, bool) {
+	return testwait.Until(t, fmt.Sprintf("document %s to settle a version holding %q (its latest version)", document, part), func() (string, bool) {
 		_, version := documentTexts(t, handler, document)
 		return version, strings.Contains(version, part) && !documentOwesSettlement(t, database, document)
 	})
@@ -258,7 +262,7 @@ func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.
 	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
 		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
 	}
-	opened := testwait.UntilPolling(t, 20*time.Millisecond, "the reopened issue's settlement to open the block's ask (the ask last read)", func() (model.Ask, bool) {
+	opened := testwait.Until(t, "the reopened issue's settlement to open the block's ask (the ask last read)", func() (model.Ask, bool) {
 		var ask model.Ask
 		if id := findBlockAsk(t, handler, issue.Key, spec, "closed-decision"); id != "" {
 			ask = readBlockAsk(t, handler, id)
