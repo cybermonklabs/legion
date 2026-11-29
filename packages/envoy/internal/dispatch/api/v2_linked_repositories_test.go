@@ -30,6 +30,7 @@ func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults
 // while the issue's own pull request names none. Recorded against the issue's own repository
 // alone, the commit would be 400 RESULT_COMMIT_UNKNOWN, since acme/widgets does not hold it.
 func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
+	t.Parallel()
 	// linkedCommit is a commit acme/tools holds and acme/widgets does not.
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
 	linked := &linkedGitHub{
@@ -90,6 +91,7 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 // acceptance that replaced it is this one. The rows are GitHub's 500, its rate limit, and the
 // negative control where GitHub answers the linked read: all three record.
 func TestV2RecordsAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
+	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
 	for _, row := range []struct {
 		name   string
@@ -140,6 +142,7 @@ func TestV2RecordsAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 // the code #4457 gave the refusal, the read asking GitHub nothing. The negative control is a path
 // GitHub allows, which the read asks GitHub about.
 func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
+	t.Parallel()
 	var asked atomic.Int32
 	handler := appInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
@@ -170,6 +173,7 @@ func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 // MENTION_INPUT in the same words as POST /api/v1/issues/{key}/comments, and no comment is
 // written by either.
 func TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createTestIssue(t, handler, "MENV", "Mentions on /api/v2")
 	eleven := make([]map[string]any, 11)

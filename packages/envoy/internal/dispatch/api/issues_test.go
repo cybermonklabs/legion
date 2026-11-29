@@ -1139,6 +1139,7 @@ func TestIssueLabelsRejectInvalidInput(t *testing.T) {
 // both lists): a labels_add of a held label on an issue at twenty labels is 400 LABELS_INPUT with
 // the count, on both versions.
 func TestALabelsAddCountsAHeldLabelBeforeFoldingIt(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
