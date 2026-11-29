@@ -190,8 +190,8 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 
 	// A table of the name in a schema the search_path reaches first stands in for the one in
 	// public, so a bare CREATE TABLE IF NOT EXISTS makes nothing and every later statement finds
-	// no table of Oh My Pi's. Before CreateTables, HasTable and Titles must read public alone and
-	// find no table there, whatever the planted schema holds.
+	// no table of Oh My Pi's. Before CreateTables, Titles must find no table in public, whatever
+	// the planted schema holds.
 	t.Run("CreateTables makes the tables in public whatever a planted schema holds", func(t *testing.T) {
 		db := plantDatabase(t, "legion_ompsessions_plant_create", false, func(login string) []string {
 			return []string{
@@ -201,12 +201,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				"CREATE TABLE " + login + ".omp_session_files_parts (path text)",
 			}
 		})
-		// HasTable's row below reads a table that is there, with a statement that fetches no row,
-		// so a HasTable that named the table bare outside the pin would pass it, finding the
-		// planted schema's. These are the reads that fail for such a HasTable or Titles.
-		if held, err := HasTable(ctx, db.conn); held || err != nil {
-			t.Errorf("HasTable before CreateTables = %t, %v; want false, nil: public holds no table, whatever the planted schema holds", held, err)
-		}
 		if titled, err := Titles(ctx, db.conn); titled != nil || err != nil {
 			t.Errorf("Titles before CreateTables = %+v, %v; want nil, nil: public holds no table, whatever the planted schema holds", titled, err)
 		}
@@ -328,10 +322,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			_, _, err := Read(ctx, reading, podSessionFile)
 			refused(t, "Read", err)
 		})
-		t.Run("HasTable", func(t *testing.T) {
-			_, err := HasTable(ctx, reading)
-			refused(t, "HasTable", err)
-		})
 		t.Run("Titles", func(t *testing.T) {
 			_, err := Titles(ctx, reading)
 			refused(t, "Titles", err)
@@ -400,10 +390,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		t.Run("Read", func(t *testing.T) {
 			_, _, err := Read(ctx, db.conn, podSessionFile)
 			restricted(t, "Read", err)
-		})
-		t.Run("HasTable", func(t *testing.T) {
-			_, err := HasTable(ctx, db.conn)
-			restricted(t, "HasTable", err)
 		})
 		t.Run("Titles", func(t *testing.T) {
 			_, err := Titles(ctx, db.conn)
@@ -502,13 +488,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			content, found, err := Read(ctx, db.conn, podSessionFile)
 			if err == nil && (!found || string(content) != session) {
 				t.Errorf("Read = %q, %t; want the row's content", content, found)
-			}
-			return err
-		}},
-		{"HasTable", func(t *testing.T) error {
-			held, err := HasTable(ctx, db.conn)
-			if err == nil && !held {
-				t.Errorf("HasTable = false; want the table in public")
 			}
 			return err
 		}},

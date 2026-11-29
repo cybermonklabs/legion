@@ -1,6 +1,7 @@
 package ompsessions
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,8 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-
-	"github.com/sjawhar/legion/daemon/internal/conversation"
 )
 
 // The custom entries pi-envoy writes into a session (packages/pi-envoy/extensions/envoy.ts):
@@ -50,7 +49,7 @@ type Description struct {
 // My Pi skips it.
 func Describe(content []byte) Description {
 	var d Description
-	_ = describe(&d, conversation.ContentLines(content), false)
+	_ = describe(&d, contentLines(content), false)
 	return d
 }
 
@@ -63,10 +62,40 @@ func DescribeFile(path string, withClaims bool) (Description, error) {
 	}
 	defer file.Close()
 	var d Description
-	if err := describe(&d, conversation.ReaderLines(file), !withClaims); err != nil {
+	if err := describe(&d, readerLines(file), !withClaims); err != nil {
 		return Description{}, fmt.Errorf("read session %s: %w", path, err)
 	}
 	return d, nil
+}
+
+// contentLines returns successive lines without their terminating newline.
+// It returns a final unterminated line before it returns io.EOF.
+func contentLines(content []byte) func() ([]byte, error) {
+	return func() ([]byte, error) {
+		if len(content) == 0 {
+			return nil, io.EOF
+		}
+		line := content
+		if i := bytes.IndexByte(content, '\n'); i >= 0 {
+			line, content = content[:i], content[i+1:]
+		} else {
+			content = nil
+		}
+		return line, nil
+	}
+}
+
+// readerLines returns successive lines, including any terminating newline.
+// It returns a final unterminated line before it returns io.EOF.
+func readerLines(r io.Reader) func() ([]byte, error) {
+	reader := bufio.NewReaderSize(r, 64<<10)
+	return func() ([]byte, error) {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 && errors.Is(err, io.EOF) {
+			err = nil
+		}
+		return line, err
+	}
 }
 
 // describe fills d from read, stopping after the header when headOnly.
@@ -212,7 +241,7 @@ func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 				return nil
 			}
 			var d Description
-			if err := describe(&d, conversation.ContentLines(head.Bytes()), true); err != nil {
+			if err := describe(&d, contentLines(head.Bytes()), true); err != nil {
 				return err
 			}
 			if title != nil {
