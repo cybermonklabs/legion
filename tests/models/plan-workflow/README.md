@@ -1,0 +1,415 @@
+# The plan workflow
+
+A Quint model of the plan workflow of dispatch://INFRA-3570/spec at version 30, the version a person approved
+(its text is version 28's): an owner's plan of tasks, their parts under sub-owners, the steps of each task and their
+agents, attestation, steps that run together, returns, the fix after a failed CI check, joins, merges, the retro, the
+issue's close, and the owner's stop and later version. The issue is dispatch://INFRA-6542 (requirements R1 to R7 of its
+spec). The model checks both the approved text and a variant, the rules the first model proposed
+(dispatch://INFRA-3570/comment/46a6d91d-47fc-4409-b633-b434af8a042b), and a corpus of fourteen real plans.
+
+It leaves out what Dispatch, GitHub, the deployment and an agent's text hold (see "Gaps" and the requirement map):
+the text of a task, roles' models and prompts, records and pages, conflicts of a join, more than one CI check per task,
+the production check, the issues beneath an issue, the next change's own run, and the daemon's code. The model is not
+checked against the daemon's Go code.
+
+## Run it
+
+From the repository's root (`tests/models/README.md` has the command's rules):
+
+```text
+python3 tests/models/models.py validate
+python3 tests/models/models.py run plan-workflow --depth ci     # typecheck, tests, simulate; exhaustive is NOTRUN in a pod
+python3 tests/models/models.py run plan-workflow --depth deep
+bun test tests/models/plan-workflow/gen                          # the plan writers and their drift tests
+```
+
+The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` CI job, or in a build Job that
+`python3 tests/models/models.py job plan-workflow --depth ci --stage exhaustive --image <image>` prints
+(`tests/models/README.md` says which image and which placement options). Never in a development pod.
+
+### Where R4's three depths are
+
+| R4's depth | Manifest | Module | What it checks |
+| --- | --- | --- | --- |
+| CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | both texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Legion's own actions run to quiescence (`REDUCE`). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
+| Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one cleanup commit for each attesting step and one refused merge for each task on INFRA-1232 normal; each TLC run within the manifest's `timeout` (see "Depths") |
+| Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | the 20 plans of `plans/sim12.qnt` (a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod) and every corpus plan, seed and samples in the manifest |
+
+`depths.ci.simulate` (`sim_ci.qnt`, module `sim_ci`) is the pipeline's own simulate stage at ci: the runner checks each
+planted fault there, and each witness.
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `plan_form.qnt` | The plan's types, everything derived from a plan, the refusals of root R14, and the shape count. |
+| `workflow.qnt` | The state machine: constants, state, actions, rules (`RULES`), monitors, properties and witnesses. No instance. |
+| `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
+| `drop.qnt` | `DROP` and `FOCUS`, the two values a fault's patch changes. |
+| `plan_workflow.qnt`, `sim_ci.qnt`, `deep.qnt`, `sim_deep.qnt` | The four main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
+| `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced. |
+| `faults/*.patch` | One planted fault for each rule, refusal and action that a witness needs, written by `gen/faults.ts`. |
+| `corpus/` | The corpus of real plans, with its own README. |
+| `plans/` | Generated plan families (`gen/families.ts`). |
+| `gen/` | The scripts that write every generated file, and their tests (`bun test`). |
+| `gen/report.py` | Writes the per-text and per-plan results of `REPORT.md` (`MODELS_JAVA=1`, in a build Job). |
+| `REPORT.md` | The results: each property, witness and planted fault at each depth, for each text and each corpus plan, with each counterexample's trace. |
+
+## The plan form
+
+A plan (`Plan` in `plan_form.qnt`) is a map of tasks and a map of steps. A task has its parent (a sub-owner task, or none
+at the top), whether it names a sub-owner in place of steps, its needs, `merges`, `attests`, and whether it is a part that
+its sub-owner adds only after a return. A step has its task, its position (steps at one position run together on one
+head, root R25), its role's type (implementation, testing, review, or other: planner, acceptance, design and every
+other type) and its agent: steps with one key share an agent, an unkeyed step has its own, and the key `owner` is the
+issue's owner for a task at the top and the sub-owner for a part (root R6). A plan from the corpus or a family is written
+by a script; nobody writes one by hand.
+
+## State and actions
+
+The state (`WorkflowState` in `workflow.qnt`) holds, for each task, its phase (waiting, running at a position, last step
+passed, merging, done, stopped), its head as a set of commits, the head its current group read, and its fix; for each
+step, its state, its report, its runs and its failures; the passes each attesting step recorded, with the head it read
+and the agent that recorded it; main; each task's merges and retros; the notices Legion sent; the offers of an attested
+head; the budgets of the environment; the waiting defects; and whether the issue closed. A commit's id names its step,
+and so its task, its agent and whether it is behaviour (an implementation step's commit) or a cleanup (an attesting
+step's commit, root R26). Every fact that depends only on the plan is computed once at init and never changes.
+
+Each action is a guard `canX` and an effect; `step` fires any enabled action, and `workEnabled` is exactly the union of
+the guards, so that a state where nothing can happen is visible to an invariant.
+
+| Action | Whose | What it states | Root |
+| --- | --- | --- | --- |
+| `startTask` | Legion | A task starts when each task it needs passed its last step, after a needed task's own merge unless the task attests it; from the joined work of its needs, main and its parent's start head; a sub-owner task starts its sub-owner. | R7, R8, R10, R24 |
+| `acquire` | Legion | A ready step starts when its agent does no other step. | R6 |
+| `pass`, `reportFailure` | agent | A step reports. An implementation step pushes a commit; an attesting step may push a cleanup; a pass on a task is recorded at the head the step read, with its agent; an agent passes no behaviour it wrote. A failure names its targets, or an earlier step, or none. | R7, R24, R26 |
+| `settle` | Legion | Once every step of a group reported: the next group, or a return (to the named step, the first implementation step before, an attester's target's last implementation step, a sub-owner that adds its part), once for the group, or a stop with the owner told. | R7, R7a, R24, R25 |
+| `rejoin` | Legion | An attesting task that failed a target runs again on the target's new work. | R24 |
+| `confirm` | Legion | Variant: a stale pass runs again at the head that holds the write. | F-A |
+| `tellAttested`, `takeHead` | Legion, agent | Legion tells a started task's agent the new attested head of a task it needs; the agent takes it when it chooses. | R24 |
+| `lastDone`, `merge`, `refuseMerge` | Legion, GitHub | A task whose last step passed at its head, with each attester's counted pass holding its head, no fix and CI passed, is done, or starts its merger and its retro together; GitHub merges it after the tasks it needs are done, or refuses, which returns it. | R7, R12, R13, R24 |
+| `subReport` | sub-owner | The sub-owner reports its task passed once its parts are done; its work is their joined work. | R10 |
+| `ciReport`, `startFix`, `runFix`, `endFix`, `afterFix`, `ciNotice` | CI, Legion, agent | A CI result at a head; a fix of the first implementation step when the conditions of R7a hold, at most once for each check and head, in its agent's session; no other push while it runs; the three ways after it; the owner told when no fix can start. | R7, R7a |
+| `stop`, `restart` | owner | The owner stops a task and its parts; a later version restarts a stopped task at its first step. | R16 |
+| `reportDefect`, `nextChange`, `close` | role, Legion | A defect seen after the last step passed waits and starts the next change; the issue closes when every task is done, CI passed and no defect waits. | R22, R23 |
+
+## The two texts
+
+Each run is one plan under one text, chosen at init among the pairs the refusals accept.
+
+- `approved`: dispatch://INFRA-3570/spec at version 30.
+- `variant`: the approved text with the rules of the first model's early-start arm, ported from its sources
+  (dispatch://INFRA-3570/artifact/workflow-model-v29-policies-tar-gz): a stale pass runs again at the head that holds the
+  write, and a re-read whose only new commits are cleanups pushes nothing (F-A, `v-confirm-stale`, `v-cleanup-readonly`);
+  an attester that wrote part of the judged change is replaced by a fresh agent of its role (`v-substitute`); a done
+  task keeps its verdicts and a later failure of it is a defect (F-C, `v-late-defect`); joined steps that share an agent
+  run in turn (F-E, `v-serialize-joined`); Legion tells every newly attested head, and a task that started early takes
+  it before it is done (`v-notify-head`, `v-adopt-head`); an attesting task finishes only after its targets are done
+  (`v-targets-done`); and the refusals change: any attester keyed to an implementation step of its target (F-B) and any
+  cycle of waits among starts, reports, finishes and merges (F-D) are refused, two joined steps with one key are not.
+
+## Properties
+
+Each property states a paragraph of the issue spec's R2. A transition monitor (`broken` in `workflow.qnt`) reads the
+state before and after each action and records the name of each property the action breaks; the monitors are written
+from R2's words, not from the guards, so that a planted fault that removes a guard is still seen. `completion`,
+`noSilentStuck` and `restartable` read the current state. `terminates` is temporal and only TLC checks it.
+
+| R2 paragraph | Property | What it says | Kind in the manifest |
+| --- | --- | --- | --- |
+| Attestation | `attestedDone` | No implementation task becomes done unless each step that attests it has a current pass (its read holds the task's head), one of them by an agent that made none of its implementation commits. | hold |
+| Attestation | `attestedMerge` | Every implementation task whose work a merge puts on main has such passes at that moment. | violate (finding) |
+| Attestation | `noOwnPass` | No agent records a pass on behaviour it wrote (an implementation commit of the judged change). | hold |
+| Agents | `oneStepPerAgent` | One agent does one step at a time, a fix included. | hold |
+| Agents | `onlyAllowedStarts` | A step becomes ready only when its task's needs and its earlier steps allow it. | violate (finding) |
+| Order | `startOrder` | A task starts only when what it needs allows it. | hold |
+| Order | `mergeOrder` | A task merges only if it merges by itself, after each task it needs is done, and its merge adds to main exactly its own work not on main. | hold |
+| Order | `doneStays` | A done task never leaves done. | hold |
+| Work | `noLostWork` | At the close, each implementation commit is on main, or a later commit of the same step is. | hold |
+| Fixes | `oneFixPerHead` | At most one fix for each check at each head. | hold |
+| Fixes | `fixAlone` | While a fix runs, no other step pushes to its task. | hold |
+| Retro and close | `oneRetroPerMerge` | Each merge has exactly one retro. | violate (finding) |
+| Retro and close | `closeOnlyWhenDone` | The issue closes only when every task is done, CI passed at each task's head and no defect waits. | hold |
+| Completion | `completion` | In every state some action can happen, or the issue closed, or a task stopped with its owner told and nothing else can happen. | violate (finding) |
+| Completion | `noSilentStuck` | In every state some action can happen, or someone was told. | violate (finding) |
+| Completion | `restartable` | While the owner has a later version left, every stopped task can start again. | hold |
+| Completion | `terminates` | Under weak fairness of the step, every run reaches a state where no work can happen: no cycle. | hold (temporal) |
+| Refusals | the refusal faults | Each refusal removed lets in a plan that breaks a property (see the faults); every plan the model admits keeps every hold property. | — |
+
+`completionOnFixtures`, `onlyAllowedStartsOnFixtures`, `oneRetroPerMergeOnFixtures` and `attestedMergeOnFixtures` are
+the four violate properties read only on the fixture setups marked for them, where the setup's text keeps them: each is
+`hold`, and a planted fault that breaks one of them shows a stuck run, a wrong start, a second retro or a merge without
+a current pass that the text itself does not give. The variant's setup of finding 7 marks `attestedMerge`, so its twin
+checks that the variant keeps it.
+
+## Witnesses
+
+Each witness is a predicate on the state (a plain definition, so that `quint run --observation=<name>` and TLC look for it
+and nothing else counts it); the check fails when no run reaches it, so no property holds only because its case never
+happens.
+
+| Witness | The case it reaches | For the properties |
+| --- | --- | --- |
+| `didMerge` | a task merged | `mergeOrder`, `attestedMerge` |
+| `didRetro` | a merger and its retro started | `oneRetroPerMerge` |
+| `didMergeRefused` | GitHub refused a merge and the task returned | `oneRetroPerMerge`, `doneStays` |
+| `didClose` | the issue closed | `closeOnlyWhenDone`, `noLostWork`, `completion`, `attestedDone` |
+| `didReturnAfterAttestation` | a failed attestation returned its task | `attestedDone`, `onlyAllowedStarts` |
+| `didJoinedReturn` | a group of several steps returned once after every report | `onlyAllowedStarts` |
+| `didNoticeFailed` | Legion told a started task's agent that a task it needs failed its attestation | `attestedMerge` |
+| `didEarlyStart` | a task started before a task it needs was attested | `startOrder`, `attestedMerge` |
+| `didTakeHead` | an agent took an attested head it was told | `attestedMerge`, `terminates` |
+| `didStalePass` | a later write made a pass stale | `attestedDone`, `completion` |
+| `didConfirm` | (variant) a stale pass ran again | `completion`, `terminates` |
+| `didSubstitute` | (variant) a fresh agent took an attesting step whose agent wrote part of the change | `noOwnPass` |
+| `didAgentWait` | a ready step waited while its agent did another step | `oneStepPerAgent` |
+| `didFix` | a fix pushed a commit | `fixAlone`, `oneFixPerHead`, `noLostWork` |
+| `didFixNoCommit` | a fix ended with no commit and CI ran once more at the same head | `oneFixPerHead` |
+| `didSubReport` | a sub-owner reported its task passed | `attestedDone`, `startOrder` |
+| `didAddPart` | a sub-owner added a part after a return | `startOrder`, `completion` |
+| `didStopNoReturn` | a failed step had nowhere to return and its owner was told | `completion`, `noSilentStuck` |
+| `didStopAndRestart` | the owner stopped a task and a later version started it again | `restartable` |
+| `didRestartedDone` | a restarted task reached done | `restartable`, `completion` |
+| `didDefect` | a defect waited after the last step | `closeOnlyWhenDone` |
+| `didNextChange` | the next change took a waiting defect | `closeOnlyWhenDone` |
+| `didLateDefect` | (variant) a done task's later failure became a defect | `doneStays` |
+
+## Rules and planted faults
+
+Each rule the model states is one guard, named in `RULES` of `workflow.qnt` and written `rule("<name>", ...)`, so that
+dropping it removes exactly that guard. Each refusal of `refusals` in `plan_form.qnt` and each action a witness needs
+can be dropped the same way. A planted fault is the patch `faults/<name>.patch`, which sets `DROP` (and `FOCUS`, the
+fault's fixture plan) in `drop.qnt`; `gen/faults.ts` writes every patch. `faults_test.qnt` reaches each fault's
+violation by fixed actions on its fixture, unreduced and reduced; the manifest's entry lists each fault that the ci
+simulate stage catches, with the one property it breaks.
+
+| Rule | Root | What it keeps | Fault breaks |
+| --- | --- | --- | --- |
+| `start-needs` | R7 | A task starts only when what it needs passed its last step, and after a needed task's own merge unless it attests it. | `startOrder` |
+| `part-parent` | R10 | A part starts only while its sub-owner's task runs. | `startOrder` |
+| `part-added` | R10, R24 | A part that its sub-owner adds starts only once added. | `startOrder` |
+| `agent-free` | R6 | A step, or a fix, starts only when its agent does no other step. | `oneStepPerAgent` |
+| `fix-step-order` | R7a | A later implementation step waits while a fix runs or waits. | `onlyAllowedStartsOnFixtures` |
+| `fix-only-push` | R7a | No other step pushes to a task's branch while its fix runs. | `fixAlone` |
+| `own-pass` | R26 | An agent passes no task whose change holds its own implementation commit. | `noOwnPass` |
+| `return-destination` | R7, R24 | A failure returns to the step it names, or the first implementation step before it, or an attester's target's last implementation step. | `onlyAllowedStartsOnFixtures` |
+| `group-reported` | R25 | A group settles once, after every step of it reported. | `onlyAllowedStartsOnFixtures` |
+| `default-common-head` | R25 | The default steps' acceptance starts only when the tester and the reviewer passed one head. | `onlyAllowedStartsOnFixtures` |
+| `preserve-done` | R7 | A done task does not return, and no stop reaches it. | `doneStays` |
+| `rejoin-repaired` | R24 | An attesting task reads a returned target again only after its implementation step passed again. | `completionOnFixtures` |
+| `repeat-attestation` | R24 | Legion tells a new attested head after a failed attestation passed again. | `terminates` |
+| `take-offer` | R24 | An agent takes only a head Legion told it, in a started task. | `terminates` |
+| `last-at-head` | R7 | A task is done only when its last step passed at its head. | none (see below) |
+| `all-attesters` | R7, R24, R26 | A task is done only when each step that attests it passed at a head that holds its head, by an agent with no commit of it. | `attestedDone` |
+| `early-inputs` | R24 | A task that started before an input was attested is done only when that input is attested at a head it holds. | `attestedMergeOnFixtures` |
+| `no-open-fix` | R7a | A task is done only when no fix runs or waits. | `doneStays` (by fixed actions only) |
+| `current-ci` | R7, R7a | A task is done only when CI passed at its head. | `completionOnFixtures` |
+| `separate-merge` | R12 | A task that merges by itself goes through the merger. | `mergeOrder` |
+| `merge-needs` | R12 | A task merges only after each task it needs is done. | `mergeOrder` |
+| `merge-retro` | R13 | The merger and the retro start together. | `oneRetroPerMergeOnFixtures` |
+| `parts-done` | R10 | A sub-owner reports only once its parts are done. | `completionOnFixtures` |
+| `fix-eligible` | R7a | A fix starts only when the task runs past its first implementation step, or its last step passed, and no implementation step runs or waits. | `onlyAllowedStartsOnFixtures` |
+| `fix-once` | R7a | At most one fix for each check at each head. | `oneFixPerHead` |
+| `fix-drained` | R7a | After a fix, Legion acts only once no other step of the task runs. | `onlyAllowedStartsOnFixtures` |
+| `ci-notice-once` | R7a | The owner is told once for each check and head when no fix starts. | none |
+| `restart-stopped` | R16 | A later version restarts only a stopped task. | `doneStays` |
+| `defect-after-last` | R22, R23 | A role reports a defect only after the last step passed. | none |
+| `next-change-done` | R22 | The next change starts only when every task is done. | none |
+| `close-done` | R22 | The issue closes only when every task is done. | `closeOnlyWhenDone` |
+| `close-ci` | R22 | The issue closes only when CI passed at each task's head. | none |
+| `close-no-defect` | R22 | The issue closes only when no defect waits. | `closeOnlyWhenDone` |
+| `v-confirm-stale` | F-A | Variant: a stale pass runs again. | `completionOnFixtures` |
+| `v-cleanup-readonly` | F-A | Variant: a re-read whose new commits are cleanups pushes nothing. | none |
+| `v-substitute` | R26, variant | Variant: an attester that wrote part of the change is replaced by a fresh agent. | `completionOnFixtures` |
+| `v-late-defect` | F-C | Variant: a done task's later failure is a defect. | `completionOnFixtures` (by fixed actions only) |
+| `v-serialize-joined` | F-E | Variant: joined steps that share an agent run in turn. | `oneStepPerAgent` |
+| `v-notify-head` | variant | Variant: Legion tells every newly attested head. | `completionOnFixtures` |
+| `v-adopt-head` | variant | Variant: a task that started early takes each attested head of its inputs before it is done. | `attestedMergeOnFixtures` |
+| `v-targets-done` | variant | Variant: an attesting task finishes only after its targets are done. | `completionOnFixtures` |
+| `refuse-cycle` | R14 | A task that needs itself through other tasks is refused. | `completionOnFixtures` |
+| `refuse-needs-part` | R14 | A task that needs a part of another task is refused. | `completionOnFixtures` |
+| `refuse-steps-and-owner` | R14 | A task with both steps and a sub-owner is refused. | `completionOnFixtures` |
+| `refuse-unattested` | R14, R24 | An implementation task that no step attests is refused. | `attestedDone` |
+| `refuse-attester-keyed` | R14, R24 | An implementation task whose every attester has the key of its implementation step is refused (variant: any attester). | `completionOnFixtures` |
+| `refuse-merge-wait` | R14 | An attester of a task that merges by itself that needs a task waiting for that merge is refused. | `completionOnFixtures` |
+| `refuse-joined-key` | R14, R25 | Two steps with one key among steps that run together are refused (approved text only). | none |
+| `refuse-wait-cycle` | F-D | Variant: any cycle of waits among starts, reports, finishes and merges is refused. | `completionOnFixtures` |
+| `action-subReport` | R10 | (the witness check's control) The sub-owner's report happens. | `completionOnFixtures`; `didSubReport` unreachable |
+
+### Faults that break no property
+
+R3 asks the README to say, for each such fault, whether a property is missing or the spec does not need the rule.
+
+- `last-at-head`: a property is missing. R2 asks that attestations and CI be current at a task's done, but states nothing
+  about the last step of a task that is no attester (an acceptance step) having read the head; the fault lets such a
+  task be done on an acceptance of an older head.
+- `ci-notice-once`: the spec does not need the rule for any property of R2: R2 asks that someone be told, not how often.
+- `defect-after-last`, `next-change-done`: a property is missing. R2 states the close's conditions, not when a defect may
+  be reported or when the next change starts; the faults let a defect be reported, or the next change start, earlier,
+  and the close still waits for its conditions.
+- `close-ci`: the spec does not need the rule given the others: a task is done only when CI passed at its head
+  (`current-ci`), and nothing changes a done task's head, so the close's own CI condition is never the one that stops it.
+- `v-cleanup-readonly`: the spec does not need the rule within the model's bounds: the budget of cleanup commits
+  (`CLEANUPS`) already ends the re-reads it exists to end. Without that budget, `terminates` is the property for it.
+- `refuse-joined-key`: the spec does not need the rule: with the refusal dropped, R6's one-step-per-agent serialises
+  the two joined steps, and every property holds (the first model's finding 6).
+- `no-open-fix`, `v-late-defect`: each breaks its property by fixed actions (`faults_test.qnt`), and random runs at the
+  ci samples reach it too rarely to put in the manifest (measured rates in REPORT.md).
+- `repeat-attestation`, `take-offer`: they break `terminates`, which only TLC checks.
+
+## Reductions
+
+- **Legion before the next act (`REDUCE`).** Legion is one state machine. It applies its rules at each event and each
+  time a step starts or ends (root spec, "A fix beside a step"). With `REDUCE`, `step` fires one of Legion's own enabled
+  actions (`startTask`, `acquire`, `settle`, `rejoin`, `tellAttested`, `confirm`, `lastDone`, `startFix`, `runFix`,
+  `afterFix`, `ciNotice`, `nextChange`, `close`) while any is enabled, and an act of an agent, the environment or the
+  owner only when none is; every choice among Legion's own actions stays. It leaves out an agent's report, a CI result,
+  GitHub's answer or an owner's stop that lands between two of Legion's reactions to one event. The exhaustive checks
+  (`plan_workflow`, `deep`) and the fixtures use it; the simulations (`sim_ci`, `sim_deep`) run every interleaving.
+  Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced and the
+  unreduced model (`faults_test.qnt`, `workflow_test.qnt`); two faults (`fix-step-order`, `no-open-fix`) need, reduced, a
+  plan where the agent is busy with its own fix or another task (`reviewByImplementer`, `sharedImplementer`).
+- **Plans up to renaming of tasks.** A generated family holds one plan for each class of plans that differ only in the
+  names of their tasks (`canonicalise` in `gen/families.ts`). Witness: `gen/families.test.ts` maps every renaming of a
+  nested plan to one plan, and the corpus plan INFRA-1232 normal, canonicalised, is a member of `ci_shape_1232`.
+- **Shards.** A family's plans are independent initial states: each state holds its plan, so no two plans share a state,
+  and the reduction acts inside one plan's runs. A check of a family split into shards (every n-th plan) explores exactly
+  the union of the shards' states, and finds exactly the union of their counterexamples.
+
+## Bounds
+
+A run is a plan, a text, and these bounds (`Bounds` in `plan_form.qnt`): `k` failed reports for each step, `ciFails`
+failed CI results for each named task, `cleanups` cleanup commits for each attesting step, `mergeRefusals` refused merges
+for each task, `stops` and `versions` of the owner, and `defects` the retro or merger may report. A commit's id is its
+step and its run, below ten runs. Every action is bounded by them, so every run ends (`terminates`).
+
+### Depths
+
+Each number is from a build Job of 4 CPUs and 16 GiB, TLC with 4 workers and a 12 GiB heap, Quint 0.35.0 and
+Apalache 0.62.4; REPORT.md names each Job and its head.
+
+- **`ci`.** `models.py run plan-workflow --depth ci` took 1,410 s for this model at the head that REPORT.md names:
+  tools 6 s, typecheck 14 s, `quint test` 50 s, the simulate stage 661 s (82 Quint calls, of which the simulation itself
+  is about 10 s: each call parses and typechecks the model again), and the exhaustive stage 679 s (31 TLC runs, each
+  about 18 s before TLC explores; the hold run explores 112,361 distinct states in 37.5 s, `terminates` the same states
+  in 68 s). The CI job's limit is 25 minutes for every model the change selects.
+- **R4's CI bound.** Every plan of INFRA-1232 normal's shape is the family `ci_shape_1232` of `gen/families.ts`, 16,377
+  plans up to the renaming of tasks. TLC checked every 16th of them (1,024 plans) with one failed report for each step:
+  the hold invariants took 5 min 43 s for the approved text (1,771,739 distinct states) and 27 min 24 s for the variant
+  (6,808,651), and `terminates` 16 min 35 s for the approved text. So TLC's list of every state does not fit the CI job
+  for the whole family; the issue's architect has this measured, with the methods that may (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0).
+- **`deep`.** dispatch://INFRA-6551's runner refuses a manifest whose `deep` TLC bounds add up to more than 350 minutes:
+  each Quint model counts its `timeout` once for each of its TLC runs (31 here). Beside the other models of the
+  manifest, this model's `timeout` at `deep` is 480 s. Measured on INFRA-1232 normal with the setups, hold run and
+  `terminates`: with one cleanup and one refused merge, 107 s and 261 s (501,671 distinct states), the bound of `deep.qnt`;
+  with one cleanup, one refused merge and one defect, 202 s and 543 s; with one failed CI result, more than 20 minutes for
+  the hold run; INFRA-1232 normal and INFRA-4681 normal together, 314 s and 748 s. A stop and a later version on
+  INFRA-1232 normal take 145 s (approved, 640,764 states) and 407 s (variant, 1,826,745 states) for the hold run alone.
+- **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`). Each
+  plan's own exhaustive check, its time and the plans it does not fit are in the corpus README and REPORT.md.
+
+## Findings
+
+The model finds these in the approved text; each has a fixed-action test in `workflow_test.qnt` and a counterexample in
+the exhaustive check (REPORT.md has the traces).
+
+1. **A return to a later step** (`onlyAllowedStarts`; both texts). In a task whose testing step comes before its
+   implementation step (a red test first, plan `stale`), a failed test returns the task to its last implementation step
+   (R24), which is later than the failed step; R7 returns a task only to an earlier step. The implementation step then
+   starts though the step before it failed.
+2. **Two retros for one merge** (`oneRetroPerMerge`; both texts). The last step starts the merger and the retro together
+   (R13). When GitHub refuses the merge, the task returns, its last step passes again and starts a second retro; one
+   merge has two retros.
+3. **Waits in a circle** (`completion`; variant refuses it, F-D). Two tasks merge by themselves, and each is attested by
+   a task that needs both (plan `merge-cycle`): an attester of one waits for the other's merge to start (R7), and each
+   merge waits for its own attester (R13).
+4. **A stale pass that nothing runs again** (`completion`; variant fixes it, F-A). A pass read before a later write (a
+   test before the implementation commit, or a reviewer's pass before a tester's cleanup in the same group) does not hold
+   the task's head; R7 needs a current pass, and no rule runs the step again.
+5. **An attester keyed to the implementer** (`completion`, `noSilentStuck`; variant refuses it, F-B, and substitutes a
+   fresh agent). R14 admits a task whose tester has its implementer's key when a reviewer is independent; R26 bars the
+   tester from passing, R7 needs both passes, and the task waits with nobody told.
+6. **A failed CI check on a task with no implementation step** (`completion`; both texts). R7a starts no fix there and
+   tells the owner; the task waits for a CI pass that no step can make.
+7. **A done target failed again** (`attestedMerge`; approved text). An attester that fails a task that is already done
+   returns nothing (R7: a done task does not return) and loses its pass on it (R24). Alone, its own task stops and its
+   owner is told. Once the owner stops the attesting task and a later version starts it again (R16), it breaks
+   `attestedMerge` (plan `done-target-restart`: two implementation tasks and a tester that needs both): the tester
+   passes both, task 0 becomes done, the restarted tester fails both, task 0 stays done without the tester's pass, task 1
+   returns and passes again, and the tester's task merges task 0's work with no current pass. The variant records the
+   failure as a defect of the issue and keeps the pass (F-C).
+
+The variant keeps 1, 2 and 6 and removes 3, 4, 5 and 7. Whether the root's architect takes it to the person is the
+architect's; REPORT.md gives each property's result for each text at each depth.
+
+## The root spec's requirements
+
+Each requirement of dispatch://INFRA-3570/spec at version 30 (approved; the same text as version 28), with the actions
+and properties that state it, or the gap and its reason. A gap is a part that Dispatch, GitHub, the deployment or an
+agent's text holds, which the model takes as an input or leaves out.
+
+| Root | What the model states | Actions | Properties | Gap and reason |
+| --- | --- | --- | --- | --- |
+| R1 (w-tasks) | A plan of tasks with needs, given at one version. The owner is the planner; a planner step is a step of type Other. | `startTask` | `startOrder` | The version given by the `legion` tool and the plan document: the model's plan is fixed at init (`PLANS`). |
+| R2 (w-steps) | Steps in order, each with a role's type; steps joined by `+` share a position and run on one head. | `startTask`, `settle` | `onlyAllowedStarts` | What each step must do is the task's text, which an agent reads: no state. |
+| R3 (w-roles) | The type of a role: Impl, Test, Review, Other. The types drive returns (R7), the fix (R7a), the retro's agent (R13). | `reportFailure`, `settle`, `startFix` | `attestedDone` | A role's model and prompt, the deployment's list of types, the commit of R11 and the merge check of INFRA-4192: no state of the workflow. |
+| R4 (w-prompt) | A return carries every report of its group; a fix gets the reports given to it. | `settle`, `afterFix` | `oneFixPerHead` | The words an agent's task holds: text, no state. |
+| R5 (w-default) | The default steps `planner implementer tester+reviewer acceptance:owner` as a plan of one task. | (`examples.qnt`) | all | Which defaults a deployment sets, and the issue that gives no plan: the model takes a plan at init. |
+| R6 (w-agents) | Keys: steps with one key share one agent; an unkeyed step has its own; `owner` is the task's owner; a return keeps the step's agent; one agent does one step at a time. | `acquire`, `startFix`, `runFix` | `oneStepPerAgent` | A lost session and the fresh agent that replaces it: an agent's identity is all the model reads, and a fresh agent made no commit, so a loss only widens who may attest. |
+| R7 (w-carry-out) | Pass and fail; the next step on a pass; a task done when its last step passed at its head, each attester passed at a head holding it, no fix runs or waits and CI passed; a merging task done when its merge is on main; a done task does not return; start rules; returns to the named step or the first implementation step before; a stop with the owner told; a stopped task restarts when its owner changes it; only Legion starts a step. | `pass`, `reportFailure`, `settle`, `lastDone`, `merge`, `stop`, `restart` | `attestedDone`, `doneStays`, `startOrder`, `onlyAllowedStarts`, `completion` | The counts at which Legion tells the owner and the hooks that prompt agents: notices with no effect on the state. A testing step's own run of the checks is its pass or fail. |
+| R7a (w-fix) | A fix after a failed CI check: when it starts, its agent, its wait, its working copy, no other push while it runs, at most one per check per head, the three ways after it, and the notice when no fix starts. | `ciReport`, `startFix`, `runFix`, `endFix`, `afterFix`, `ciNotice` | `oneFixPerHead`, `fixAlone`, `completion` | One CI check per task: several checks of one task act alike for each head. The job's log, its name and address: text. |
+| R8 (w-parallel) | Tasks that need nothing of each other run at one time, each on its own head; a task starts from the joined work of what it needs. | `startTask` | `startOrder` | A join that conflicts and its repair by the first step: the model has no conflict. One pod: no state. |
+| R9 (w-place) | A test or review as a task of its own that needs other tasks and attests them. | `settle`, `rejoin` | `attestedDone` | Where the test runs: the task's text. |
+| R10 (w-nested) | A sub-owner in place of steps; parts under it, which need parts of the same task; its report after its parts are done and joined; a task outside needs the whole task. | `startTask`, `subReport` | `startOrder`, `attestedDone` | The sub-owner's writing of its parts at a later version: the parts are in the plan from the start and start only once the sub-owner runs. |
+| R11 (w-review-range) | — | — | — | The commit a review reads from: a range of text a reviewer reads, which changes no verdict's place. |
+| R12 (w-merge) | Tasks that merge by themselves: `merges`, and a top task that no task needs; a merge holds the task's work not on main; the issue done when every task is done and its checks pass. | `lastDone`, `merge`, `close` | `mergeOrder`, `closeOnlyWhenDone` | — |
+| R13 (w-retro-merge) | The last step starts the merger and the retro together once every attester passed; no step between; the retro returns no work; GitHub's refusal of a merge returns the task. | `lastDone`, `merge`, `refuseMerge` | `oneRetroPerMerge`, `mergeOrder` | The production check, which no task waits for: the issue's close abstracts it (R22). The merger's retries and waits for what GitHub waits for: GitHub's. |
+| R14 (w-refusal) | The refusals a plan's structure decides (`refusals` in `plan_form.qnt`): a cycle of needs, a need of another task's part, a task with steps and a sub-owner, an implementation task no step attests, an implementation task whose every attester has an implementer's key, an attester of a separate merge that needs a task waiting for that merge, two joined steps with one key. | `init` | each refusal's planted fault (`refuse-*`), and every hold property over the plans admitted | Undefined roles, unlisted models, one agent on two models' roles, and an element that names steps: the deployment's lists and the script. A step that a later version adds: the model adds no step. |
+| R15 (w-guidance) | — | — | — | The texts of an owner's prompt. |
+| R16 (w-change) | The owner stops a task, which ends its running steps and its parts'; a later version restarts a stopped task at its first step. | `stop`, `restart` | `restartable`, `completion` | A version that changes only the text of a running task: text, no state. A version that adds a task: the model's plan holds its tasks from the start. |
+| R17 (w-records) | — | — | — | The records of each step are Dispatch's; a simulator trace names each act (`quint run --mbt`). |
+| R18 (w-visible) | — | — | — | Dispatch's pages. |
+| R19 (w-experiment) | The first group (the owner's plan) and the second (the default steps). | — | — | The draw, and the third group, where the owner does the whole issue in one step: outside R24 and R26 by R19's own words. |
+| R20 (w-in-flight) | — | — | — | A release's effect on running issues: the model runs one rule set from start to end. |
+| R21 (w-own-pod) | — | — | — | Legion reads no `SEPARATE-POD` line. |
+| R22 (w-done) | The close: every task done, each check passes, no defect waits; a defect starts the next change. | `close`, `reportDefect`, `nextChange` | `closeOnlyWhenDone`, `noLostWork` | The production check, the issues beneath, and the checks that Dispatch computes after the merge: Dispatch's. The next change's own run: a new generation, out of this model. |
+| R23 (w-forward) | After the last step passed, the retro and the merge return no task for a defect their role sees; it waits as a defect. | `reportDefect`, `refuseMerge` | `oneRetroPerMerge`, `doneStays` | The texts of the roles, and the count that decides a refusal later. |
+| R24 (w-attest) | Which steps attest which tasks; at least one attester that made none of a task's commits; a failed attestation returns each named task to its last implementation step, once per group; a sub-owner task returns to its sub-owner, which adds a part; verdicts kept; re-runs after a return; a task that needs an attesting task starts from the head its steps passed; a task that needs an implementation task starts before it is attested; notices of a failure and of a new attested head; no done and no merge before each early input is attested at a head the task holds. | `pass`, `reportFailure`, `settle`, `rejoin`, `tellAttested`, `takeHead`, `lastDone` | `attestedDone`, `attestedMerge` | — |
+| R25 (w-together) | Joined steps start on one head and return once after every report, to the earliest step the reports name. | `settle` | `onlyAllowedStarts` | Each review's own range (R11); the round count. |
+| R26 (w-own-work) | No pass where its recorder made an implementation commit of the judged change; cleanup commits change no behavior. | `pass`, `acquire` (variant) | `noOwnPass`, `attestedDone` | The subagent that reviews a cleanup commit, and a commit that changes behavior under an attester's hand, which goes back as a failed attestation: both are the attester's choice to fail. A person's commit: the model has none. |
+| R27 (w-checks) | A testing step's pass is its own run of the checks at the head it tests. | `pass` | — | Which branches a check names and when Dispatch compares it: Dispatch's. |
+
+## Gaps of the plan form that the corpus writers reported
+
+The writers of the corpus (dispatch://INFRA-6542/artifact/plan-corpus-md at version 1) reported three things the plan
+form of the root spec at version 30 cannot say (dispatch://INFRA-6542/comment/f0d54734-4d92-4735-be87-79cc5cde75c5).
+
+- **A task's repository.** No attribute names the repository of a task. INFRA-479 normal, INFRA-57 normal, INFRA-1042
+  normal and INFRA-3193 normal span cybermonklabs/legion and the deployment repository, and each names the repository in
+  the task's text. The model reads no text, so it states these plans as written: each task works on the issue's one main.
+  What a second repository changes (a merge whose order across repositories matters, a need across repositories that goes
+  through a task that merges, as INFRA-479's writer did) is not in the model. This stays a gap of the plan form
+  (dispatch://INFRA-3570/comment/77feb3f5-43f0-4957-a786-f394146b6cf6).
+- **A wait on another issue.** No task can need another issue, and the plan form gets no attribute for it
+  (dispatch://INFRA-3570/comment/77feb3f5-43f0-4957-a786-f394146b6cf6). Work that depends on unmerged work starts at once,
+  stacked on that work's branch; only its merge waits. The existing forms state the two cases:
+  - INFRA-1042 normal waits for INFRA-635's contract, a root of its own, only at its merge. Where all of an issue's work
+    needs the other issue, a `blocked_by` link on the issue holds the whole issue before its work starts, as Legion does
+    today: outside the plan, and so outside this model, which starts at the plan.
+  - INFRA-3348 speed waits for INFRA-3231's hold path, a root of its own, for one part. The task that needs it ends with
+    the owner's acceptance step (`acceptance:owner`), and the owner passes that step only once the other issue merged and
+    the task's head carries `main`. The model states that step as a step of type Other whose agent is the owner: it may
+    pass late, which the model's interleaving covers, or fail and return the task. The writer's own form, a sub-owner that
+    adds the waiting parts in a later version of the plan, is a later version that adds parts, which the model does not
+    state (R16's row above): the corpus plan holds the parts the writer gave at its first version.
+- **A check that must name the branch of each merge.** INFRA-4681 normal and INFRA-4681 speed split one issue into
+  several merges, and their writers noted that the Verification document needs a version whose checks name their branches
+  (root R27) before such a plan runs. Which checks a branch has is Dispatch's (R27's row above). The model states each
+  task's own checks as its testing step's verdict and its CI result, so it runs these plans as written; the Verification
+  version is a precondition of the run, outside the model.
+
+## Results
+
+[REPORT.md](REPORT.md) gives, for each depth and each text, each property's result with each counterexample's
+trace, each witness, each planted fault, the corpus plans and the measured states and times, each with the head and
+the run it comes from.
