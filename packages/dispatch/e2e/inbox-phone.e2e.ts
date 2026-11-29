@@ -428,25 +428,38 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
 
 // A list narrowed by an address - the Agents page's pill, `/replies`, a filter set and the
 // options closed - says so on the phone's list: its chips and Clear filters stand under the bar,
-// outside the options.
+// outside the options. Clear filters takes away the agent, the assignee and the fields at once,
+// and keeps the search, which is no filter chip.
 test("on a phone a narrowed Inbox shows its filter chips and Clear filters under the bar @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
   try {
-    const page = await openPhoneInbox(alice, "/?type=reply", 1);
+    const page = await openPhoneInbox(
+      alice,
+      `/?agent=${session.actor.id}&assignee=everyone&type=question&q=replay`,
+      1
+    );
     const rows = page.locator("[data-inbox-row]");
-    await expect(inboxRow(page, seed.thread)).toBeVisible();
+    await expect(inboxRow(page, seed.longId)).toBeVisible();
     const options = page.getByRole("button", { exact: true, name: "Inbox options" });
     await expect(options).toHaveAttribute("aria-expanded", "false");
-    await expect(page.locator('[data-inbox-filter-token="type:reply"]')).toBeVisible();
+    for (const token of ["type:question", "assignee:everyone"]) {
+      await expect(page.locator(`[data-inbox-filter-token="${token}"]`)).toBeVisible();
+    }
     const clear = page.getByRole("button", { exact: true, name: "Clear filters" });
     await expect(clear).toBeVisible();
 
+    // The agent's chip stands with the other tokens, so no token left means none of the three.
     await clear.click();
-    await expect(rows).toHaveCount(3);
     await expect(page.locator("[data-inbox-filter-tokens]")).toHaveCount(0);
+    await expect(rows).toHaveCount(2);
+    await expect(inboxRow(page, seed.thread)).toBeVisible();
+    await expect(inboxSearchBox(page)).toHaveValue("replay");
+    const address = new URL(page.url()).searchParams;
+    expect([...address.keys()]).toEqual(["q"]);
+    expect(address.get("q")).toBe("replay");
   } finally {
     await alice.close();
   }
