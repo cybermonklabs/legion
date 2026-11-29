@@ -154,17 +154,24 @@ func crossProjectInput(project string) relatedInput {
 	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true}
 }
 
-// crossProjectCheck runs one check whose write is a question (crossProjectInput).
-func crossProjectCheck(srv *server, project string) *model.Suggestions {
-	return srv.relatedCheck(context.Background(), crossProjectInput(project))
-}
-
-// crossProjectCheckOnTheSide runs crossProjectCheck's check on ctx, on a goroutine of its own, so
-// the case can move the check's clock while it waits, and answers the channel its answer comes on.
+// crossProjectCheckOnTheSide runs one check whose write is a question (crossProjectInput) on ctx,
+// on a goroutine of its own, so the case can move the check's clock while it waits, and answers
+// the channel its answer comes on.
 func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string) <-chan *model.Suggestions {
 	answered := make(chan *model.Suggestions, 1)
 	go func() { answered <- srv.relatedCheck(ctx, crossProjectInput(project)) }()
 	return answered
+}
+
+// crossProjectCheckHeld runs one check whose write is a question (crossProjectInput) on a direct
+// server on deps, whose clock the case holds (clocktest.Held through testServerOptions.clock), so
+// no bound of the check ends on its own and the meaning stage's answer decides what the check
+// offers. It reads the answer through the shared wait: a check that never answers fails the case
+// by name short of the test binary's deadline (testwait.Receive).
+func crossProjectCheckHeld(t *testing.T, deps Deps, project string) *model.Suggestions {
+	t.Helper()
+	return testwait.Receive(t, "the related-item check of "+project+" to answer",
+		crossProjectCheckOnTheSide(context.Background(), directServer(deps), project))
 }
 
 // checkStart is where the fake clock of a case that moves the check's clock stands when the check
@@ -397,7 +404,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XQUAL")
 	createSuggestionProject(t, handler, "XANS")
 	spec := "# Spec\n\nHow the backlog is drained.\n"
@@ -497,7 +504,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 		t.Fatalf("the blank-text answer holds %q, want only whitespace", text)
 	}
 
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XQUAL")
+	suggestions := crossProjectCheckHeld(t, deps, "XQUAL")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
@@ -521,7 +528,7 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XTWO")
 	createSuggestionProject(t, handler, "XLONG")
 	owner := createSearchIssue(t, handler, "XLONG", "Cache sizing review", "How each cache is sized.")
@@ -542,7 +549,7 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 		t.Fatalf("the ask %s holds %d embedded ask_part window(s), want at least two: "+
 			"one window would let the case pass without exercising the fold", offered, windows)
 	}
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XTWO")
+	suggestions := crossProjectCheckHeld(t, deps, "XTWO")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
@@ -560,7 +567,7 @@ func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XPAIR")
 	createSuggestionProject(t, handler, "XONE")
 	owner := createSearchIssue(t, handler, "XONE", "Backlog drain review", "One issue, two settled questions.")
@@ -573,7 +580,7 @@ func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 	refreshTermStats(t, database, "XPAIR")
 	processAllPending(t, database, embedder)
 
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XPAIR")
+	suggestions := crossProjectCheckHeld(t, deps, "XPAIR")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
@@ -596,7 +603,7 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XBEST")
 	createSuggestionProject(t, handler, "XFOUR")
 	owner := createSearchIssue(t, handler, "XFOUR", "Backlog questions", "Four settled questions.")
@@ -618,7 +625,7 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	refreshTermStats(t, database, "XBEST")
 	processAllPending(t, database, embedder)
 
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XBEST")
+	suggestions := crossProjectCheckHeld(t, deps, "XBEST")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
@@ -630,9 +637,9 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 }
 
 // The leg reads the embedding the stage already made: one check whose cross-project item is
-// offered costs exactly one call of the embedder. The seed writes' checks run on the server's held
-// clock too (clocktest.Held), so each returns only once its meaning stage has embedded, and none
-// embeds inside the count.
+// offered costs exactly one call of the embedder. The check runs on the server's held clock
+// (crossProjectCheckHeld), and so do the seed writes' checks (clocktest.Held), so each returns
+// only once its meaning stage has embedded, and none embeds inside the count.
 func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -650,7 +657,7 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	before := embedderCalls(embedder.fakeEmbedder)
-	suggestions := crossProjectCheck(directServer(deps), "XONCE")
+	suggestions := crossProjectCheckHeld(t, deps, "XONCE")
 	calls := embedderCalls(embedder.fakeEmbedder) - before
 	if ids := crossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v, want %s: a check that offered nothing would say nothing about the call count", ids, offered)
@@ -680,7 +687,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "XQUIET")
 	keyword := createSearchIssue(t, handler, "XQUIET", "Cache drop order for the backlog", "")
 	createSuggestionProject(t, handler, "XSILENT")
@@ -691,8 +698,10 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	refreshTermStats(t, database, "XQUIET")
 	processAllPending(t, database, embedder)
 	// Proof the corpus is reachable while the embedder answers, so the silent run below is the
-	// embedder's doing and not an empty corpus.
-	if ids := crossProjectItemIDs(crossProjectCheck(meaningVerdictServer(t, deps), "XQUIET").OtherProjects); !slices.Equal(ids, []string{offered}) {
+	// embedder's doing and not an empty corpus. This check runs on the server's held clock
+	// (crossProjectCheckHeld), so the meaning stage's answer decides it; the silent check below
+	// runs on a fake clock of its own.
+	if ids := crossProjectItemIDs(crossProjectCheckHeld(t, deps, "XQUIET").OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v while the embedder answered, want %s", ids, offered)
 	}
 
@@ -1010,7 +1019,7 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XDEPTH")
 	createSuggestionProject(t, handler, "XABOVE")
 	owner := createSearchIssue(t, handler, "XABOVE", "Backlog runbook", "What to do when the backlog grows.")
@@ -1025,7 +1034,7 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 	refreshTermStats(t, database, "XDEPTH")
 	processAllPending(t, database, embedder)
 
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XDEPTH")
+	suggestions := crossProjectCheckHeld(t, deps, "XDEPTH")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
