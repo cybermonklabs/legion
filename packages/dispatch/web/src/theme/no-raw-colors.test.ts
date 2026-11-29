@@ -40,13 +40,23 @@ const COLOR_FAMILIES = [
   "stone",
 ] as const;
 
-/** Numbered shades (`bg-sky-700`) plus the three unnumbered keyword colors (`text-white`,
- * `bg-black`, `border-transparent`) — all three are just as capable of drifting from the
- * documented palette/composite layer as a numbered shade is. */
+/** A bracketed colour may be a hex value, a CSS colour function, a custom property, or a
+ * keyword. Only values that start with one of those spellings count, not a length, image,
+ * gradient or shadow that contains a colour. Tailwind's `color:` hint marks the value directly. */
+const ARBITRARY_COLOR =
+  /\[(?:(?:#|color:|var\(--|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\()[^\]\s]*|(?<keyword>[a-z][a-z-]*))\]/i;
 const RAW_COLOR_PATTERN = new RegExp(
-  `\\b(?:text|bg|border|ring|placeholder|divide|outline|caret|accent|decoration|from|via|to)-(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b`,
-  "g"
+  `\\b(?:text|bg|border(?:-[xysetrbl])?|(?:inset-)?ring(?:-offset)?|placeholder|divide|outline|caret|accent|decoration|from|via|to|fill|stroke|(?:(?:inset|drop|text)-)?shadow)-(?:` +
+    `(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b|${ARBITRARY_COLOR.source})`,
+  "gi"
 );
+
+function* colorUtilityMatches(source: string): Iterable<RegExpExecArray> {
+  for (const match of source.matchAll(RAW_COLOR_PATTERN)) {
+    const keyword = match.groups?.keyword;
+    if (keyword === undefined || Bun.color(keyword, "hex") !== null) yield match;
+  }
+}
 
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
 const E2E_ROOT = join(import.meta.dir, "..", "..", "..", "e2e");
@@ -106,7 +116,7 @@ const SPLIT_STRING_JOIN = /\\\r?\n|["'`]\s*\+\s*["'`]/g;
  * next, is found as the one class its pieces make, beside every class that is whole in the source.
  */
 function rawColorOffenders(source: string): Offender[] {
-  const found = [...source.matchAll(RAW_COLOR_PATTERN)].map((match) => ({
+  const found = Array.from(colorUtilityMatches(source), (match) => ({
     offset: match.index,
     text: match[0],
   }));
@@ -121,7 +131,7 @@ function rawColorOffenders(source: string): Offender[] {
   // With no string split, the joined source is the source, and every class in it is found above.
   if (cuts.length > 0) {
     joined += source.slice(from);
-    for (const match of joined.matchAll(RAW_COLOR_PATTERN)) {
+    for (const match of colorUtilityMatches(joined)) {
       const end = match.index + match[0].length;
       if (cuts.some(({ at }) => match.index < at && at < end)) {
         const cut = cuts.filter(({ at }) => at <= match.index);
@@ -164,6 +174,36 @@ describe("no raw Tailwind color utilities outside theme/", () => {
       { line: 5, text: "border-sky-500" },
       { line: 6, text: "ring-black" },
     ]);
+  });
+
+  test("an arbitrary colour such as bg-[rgba(28,25,23,0.25)] is refused outside theme/", () => {
+    const colors = [
+      "bg-[rgba(28,25,23,0.25)]",
+      "bg-[rgb(28_25_23)]",
+      "text-[#123abc]",
+      "border-l-[hsl(0_80%_60%)]",
+      "ring-[hsla(0,80%,60%,0.5)]",
+      "outline-[hwb(0_0%_0%)]",
+      "decoration-[lab(50%_0_0)]",
+      "from-[lch(50%_0_0)]",
+      "via-[oklab(50%_0_0)]",
+      "to-[oklch(50%_0_0)]",
+      "accent-[color(display-p3_1_0_0)]",
+      "caret-[color-mix(in_srgb,red,white)]",
+      "divide-[light-dark(white,black)]",
+      "text-[color:var(--ink)]",
+      "bg-[var(--color-page-paper)]",
+      "bg-[rebeccapurple]",
+      "fill-[#123abc]",
+      "stroke-[rgb(28_25_23)]",
+    ];
+    const source = `className="hover:${colors.join(" dark:")}/50! text-[22px] border-[1.5px] stroke-[3px] bg-[position:center_top] bg-[url(/logo.svg)] bg-[none]"`;
+    expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
+
+    const offenders = SCANNED_FILES.flatMap(([file, path]) =>
+      rawColorOffenders(readFileSync(path, "utf8")).map((offender) => ({ ...offender, file }))
+    );
+    expect(offenders).toEqual([]);
   });
 });
 

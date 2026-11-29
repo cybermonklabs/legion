@@ -12,6 +12,7 @@ import {
 import type { Actor, CheckBlock } from "../../../api/types";
 import {
   focusVisibleRing,
+  forcedColorsPressedOutline,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
@@ -906,12 +907,6 @@ const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
   unknown: pageHairBg,
 };
 
-/** The pressed chip's mark under forced colours, where the system draws every chip's fill and
- *  border alike: an outline in the system's text colour, so the chip that is on is still told
- *  from the rest by more than its `aria-pressed`. */
-const FORCED_PRESSED =
-  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
-
 /** How a check's state is coloured: the passed green and the failed red the page already draws
  *  a check in, and the quiet grey for the five that are neither. */
 function checkTone(state: CheckState): string {
@@ -1043,7 +1038,7 @@ function Chips({
   total: number;
 }): ReactNode {
   const chip = (on: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${FORCED_PRESSED} ${
+    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline} ${
       on ? `${pageInkFill} ${pageInkBorder}` : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
     }`;
   return (
