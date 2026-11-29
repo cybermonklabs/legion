@@ -415,6 +415,35 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 	if err := store.ReadSideBySide(ctx, parts...); err != nil {
 		return nil, err
 	}
+	// A day the deploys read refused holds no window of the read's apply rows, which answer only an
+	// answered day (delivery.ApplyRows.Since). That day's apply rows are read on their own from its
+	// start, as a walk reads them, so the day keeps the lead times its pull requests' shipping
+	// decides and the refusal drops only what its window decides.
+	refusedApplies := make([][]*delivery.ApplyRows, len(reads))
+	var reread []func(context.Context) error
+	for i := range reads {
+		one := &reads[i]
+		if applyRows[one.settings.DeployRepo] != nil {
+			continue
+		}
+		refusedApplies[i] = make([]*delivery.ApplyRows, len(days))
+		for d, day := range days {
+			if one.deploys.Refused[d] == nil {
+				continue
+			}
+			rows := &delivery.ApplyRows{}
+			refusedApplies[i][d] = rows
+			reread = append(reread, func(ctx context.Context) (err error) {
+				if *rows, err = delivery.ReadApplyRows(ctx, pool, one.settings, day); err != nil {
+					return fmt.Errorf("read the deploy runs of %s from %s on: %w", one.settings.DeployRepo, day.Format(time.DateOnly), err)
+				}
+				return nil
+			})
+		}
+	}
+	if err := store.ReadSideBySide(ctx, reread...); err != nil {
+		return nil, err
+	}
 	var pulls []delivery.DeliveryPullRequest
 	var checks []delivery.DeliveryRun
 	for d := range days {
@@ -445,10 +474,12 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 			alone.refuse(*own)
 		}
 		read.days = append(read.days, alone)
-		for _, one := range reads {
+		for i, one := range reads {
 			held := &one.deploys.Applies
 			if walked := applyRows[one.settings.DeployRepo]; walked != nil {
 				held = walked
+			} else if own := refusedApplies[i][d]; own != nil {
+				held = own
 			}
 			applies, err := held.Since(day)
 			if err != nil {
