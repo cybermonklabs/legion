@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	githublimits "github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 // readChecksV2 is GET /api/v2/issues/{issue}/checks, its page read as the /api/v1 read's checks so
@@ -87,26 +90,36 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 
 // A read of a linked pull request that did not answer, where no repository is shown to hold the
 // commit, refuses the /api/v2 record and its dry run alike with 502 GITHUB_UNREADABLE, and nothing
-// is stored; a 500 is refused in the same words by both, and a rate limit names GitHub's wait in
-// Retry-After on both. The record after a rate-limited dry run words its refusal by the limit
-// Dispatch then holds, sending GitHub nothing, so its words are not the dry run's. The negative
-// control is the same body where GitHub answers the linked read: the record takes it.
+// is stored; a 500 is refused in the same words by both. A rate-limited dry run names GitHub's wait
+// in Retry-After. The record after it words its refusal by the limit Dispatch then holds, sending
+// GitHub nothing, so its words are not the dry run's, and its Retry-After names that limit's wait
+// as the database's clock reads it. So the test reads the held wait right before and right after
+// the record and requires the record's Retry-After between the two, rounded up: its verdict does
+// not depend on how much time passes between the dry run and the record. The negative control is
+// the same body where GitHub answers the linked read: the record takes it.
 func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
 	wait := strconv.Itoa(int(rateLimitWait / time.Second))
+	// scope is acme/tools' installation, 77 as linkedRepositoriesGitHub answers it, which a
+	// rate-limited read of acme/tools leaves Dispatch holding a limit on.
+	scope := githubapp.InstallationScope(77)
+	// dryRetryAfter is the dry run's Retry-After, and the record's where heldLimit is false. Where
+	// heldLimit is true, the record is refused by the limit the dry run left Dispatch holding, and
+	// its Retry-After is read from that limit.
 	for _, row := range []struct {
-		name       string
-		github     func(*linkedGitHub)
-		status     int
-		retryAfter string
-		sameWords  bool
+		name          string
+		github        func(*linkedGitHub)
+		status        int
+		dryRetryAfter string
+		heldLimit     bool
+		sameWords     bool
 	}{
 		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
-			http.StatusBadGateway, "", true},
+			http.StatusBadGateway, "", false, true},
 		{"a linked read GitHub rate-limited", func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
-			http.StatusBadGateway, wait, false},
-		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", true},
+			http.StatusBadGateway, wait, true, false},
+		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -122,7 +135,26 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			body := resultBody("k1", "pass", linkedCommit, nil)
 
 			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
+			// heldWait is the wait of the limit Dispatch holds on scope, read on the database's
+			// clock, the one the record's own read of that limit is judged by.
+			heldWait := func(when string) time.Duration {
+				t.Helper()
+				held, _, err := githublimits.New(database.Pool).Wait(t.Context(), scope)
+				if err != nil {
+					t.Fatalf("read the limit Dispatch holds on %s %s the record: %v", scope, when, err)
+				}
+				return held
+			}
+			var heldBefore, heldAfter time.Duration
+			if row.heldLimit {
+				if heldBefore = heldWait("before"); heldBefore <= 0 {
+					t.Fatalf("the limit Dispatch holds on %s before the record waits %v, want one in force from the rate-limited dry run", scope, heldBefore)
+				}
+			}
 			recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
+			if row.heldLimit {
+				heldAfter = heldWait("after")
+			}
 			if recorded.Code != row.status {
 				t.Fatalf("the /api/v2 record: status=%d body=%s, want %d", recorded.Code, recorded.Body.String(), row.status)
 			}
@@ -145,12 +177,20 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 				name     string
 				response *httptest.ResponseRecorder
 				text     string
-			}{{"dry run", dry, dryText}, {"record", recorded, text}} {
+				held     bool
+			}{{"dry run", dry, dryText, false}, {"record", recorded, text, row.heldLimit}} {
 				if !strings.Contains(answer.text, "acme/tools") || !strings.Contains(answer.text, "record the result again") {
 					t.Errorf("the /api/v2 %s's refusal reads %q, want it to name acme/tools and say to record the result again", answer.name, answer.text)
 				}
-				if header := answer.response.Header().Get("Retry-After"); header != row.retryAfter {
-					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.retryAfter)
+				header := answer.response.Header().Get("Retry-After")
+				if answer.held {
+					least, most := ratelimit.RetryAfterSeconds(heldAfter), ratelimit.RetryAfterSeconds(heldBefore)
+					if seconds, err := strconv.Atoi(header); err != nil || seconds < least || seconds > most {
+						t.Errorf("the /api/v2 %s carries Retry-After %q, want whole seconds from %d to %d, the wait of the limit Dispatch holds on the database's clock after and before the record, rounded up",
+							answer.name, header, least, most)
+					}
+				} else if header != row.dryRetryAfter {
+					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.dryRetryAfter)
 				}
 			}
 			if rows := resultRowsOn(t, database, issue); rows != 0 {
