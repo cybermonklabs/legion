@@ -17,6 +17,9 @@ module workflow_test {
   import workflow(PLANS = examplePlans, TEXT = "approved", DROP = "", K = 1,
     CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as w from "./workflow"
+  import workflow(PLANS = examplePlans, TEXT = "variant", DROP = "", K = 1,
+    CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    DEFECTS = 1) as v from "./workflow"
 
   pure def accepts(p) = refusals(p, "approved") == Set()
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))
@@ -88,6 +91,8 @@ module workflow_test {
     shapeIs(twowatch, 3, 0, 1, 3, 0, 2, 2),
     shapeIs(needsPart, 3, 2, 2, 4, 0, 1, 2),
     shapeIs(stepsAndOwner, 1, 0, 1, 1, 0, 1, 1),
+    shapeIs(ownerAndImplementation, 1, 0, 1, 2, 0, 1, 1),
+    shapeIs(earlyChain, 4, 0, 1, 4, 0, 2, 3),
     shapeIs(shared, 2, 0, 1, 2, 1, 2, 1)
   })
 
@@ -110,9 +115,10 @@ module workflow_test {
 
   action fixing = w::initPlan(independent).then(w::startTask(0)).then(passedGroup(0, 0, true))
     .then(w::ciReport(0, "fail")).then(w::startFix(0)).then(w::runFix(0))
-  run didFixTest = fixing.then(w::endFix(0, true)).then(w::afterFix(0)).expect(w::didFix and w::viol == Set())
-  run didFixNoCommitTest = fixing.then(w::endFix(0, false)).then(w::afterFix(0))
-    .expect(w::didFixNoCommit and w::viol == Set())
+  run didFixTest = fixing.then(w::endFix(0, true)).expect(w::didFix and w::viol == Set())
+    .then(w::afterFix(0)).expect(w::viol == Set())
+  run didFixNoCommitTest = fixing.then(w::endFix(0, false)).expect(w::didFixNoCommit and w::viol == Set())
+    .then(w::afterFix(0)).expect(w::viol == Set())
   run didStalePassTest = w::initPlan(stale).then(w::startTask(0)).then(passedGroup(0, 0, false))
     .then(report(1, true)).expect(w::didStalePass and w::viol == Set())
 
@@ -170,13 +176,65 @@ module workflow_test {
   run mergeWaitCycleFindingTest = spentOwnerActions(mergeCycle).then(w::startTask(0))
     .then(passedGroup(0, 0, true)).then(w::ciReport(0, "pass"))
     .then(w::startTask(1)).then(passedGroup(1, 1, true)).then(w::ciReport(1, "pass"))
-    .expect(not(w::completion) and w::noSilentStuck and w::viol == Set())
+    .expect(not(w::completion) and w::noSilentStuck and w::viol == Set("completion"))
   run staleAttestationFindingTest = spentOwnerActions(stale).then(w::startTask(0))
     .then(passedGroup(0, 0, false)).then(passedGroup(0, 1, true)).then(w::ciReport(0, "pass"))
-    .expect(w::didStalePass and not(w::completion) and w::viol == Set())
+    .expect(w::didStalePass and not(w::completion) and w::viol == Set("completion"))
   run keyedAttesterFindingTest = spentOwnerActions(ineligible).then(w::startTask(0))
     .then(passedGroup(0, 0, true)).then(w::acquire(1)).then(w::reportFailure(1, Set(0), -1))
     .then(report(2, false)).then(w::settle(0)).then(passedGroup(0, 0, true))
     .then(w::acquire(1)).then(report(2, false)).then(w::ciReport(0, "pass"))
-    .expect(not(w::completion) and w::viol == Set())
+    .expect(not(w::completion) and w::viol == Set("completion"))
+
+  run secondRetroFindingTest = independentMerger.then(w::refuseMerge(0))
+    .then(passedGroup(0, 0, true)).then(passedGroup(0, 1, false)).then(completeReports(0))
+    .then(w::merge(0)).expect(w::state.retros.get(0) == 2 and w::viol == Set("oneRetroPerMerge"))
+
+  action variantGroup(t, s, pushes) = v::acquire(s).then(v::pass(s, pushes)).then(v::settle(t))
+  run didSubstituteTest = v::initPlan(oldinput).then(v::startTask(0))
+    .then(variantGroup(0, 0, true)).then(variantGroup(0, 1, false))
+    .then(v::startTask(1)).then(variantGroup(1, 2, true)).then(v::acquire(3)).then(v::pass(3, false))
+    .expect(v::didSubstitute and v::state.passes.exists(p =>
+      p.step == 3 and p.agent == v::state.subst.get(3) and p.agent != 1) and v::viol == Set())
+  run didConfirmTest = v::initPlan(stale).then(v::startTask(0))
+    .then(variantGroup(0, 0, false)).then(variantGroup(0, 1, true))
+    .then(v::confirm(0, 0)).then(v::acquire(0)).then(v::pass(0, false))
+    .expect(v::didConfirm and v::viol == Set()).then(v::settle(0))
+    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0))
+    .expect(v::didMerge and v::viol == Set())
+  run didLateDefectTest = v::initPlan(lateReturn).then(v::startTask(0))
+    .then(variantGroup(0, 0, true)).then(v::startTask(1)).then(variantGroup(1, 1, false))
+    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0)).then(v::acquire(2))
+    .then(v::reportFailure(2, Set(), 0)).then(v::settle(1)).then(v::acquire(1))
+    .then(v::reportFailure(1, Set(0), -1)).then(v::settle(1))
+    .expect(v::didLateDefect and v::state.passes.size() == 1 and v::state.defects == 1 and
+      not(v::didStopNoReturn) and v::viol == Set())
+
+  run variantSecondRetroFindingTest = v::initPlan(independent).then(v::startTask(0))
+    .then(variantGroup(0, 0, true)).then(variantGroup(0, 1, false))
+    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::refuseMerge(0))
+    .then(variantGroup(0, 0, true)).then(variantGroup(0, 1, false))
+    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0))
+    .expect(v::state.retros.get(0) == 2 and v::viol == Set("oneRetroPerMerge"))
+
+  run variantCiWithoutFixFindingTest = v::initPlan(stopped).then(v::stop(0)).then(v::restart(0))
+    .then(v::startTask(0)).then(variantGroup(0, 0, false)).then(v::ciReport(0, "fail")).then(v::ciNotice(0))
+    .expect(not(v::completion) and v::noSilentStuck and v::viol == Set("completion"))
+
+  run variantForwardReturnFindingTest = v::initPlan(stale).then(v::startTask(0)).then(v::acquire(0))
+    .then(v::reportFailure(0, Set(0), -1)).then(v::settle(0))
+    .expect(v::viol == Set("onlyAllowedStarts"))
+    .then(variantGroup(0, 1, true)).then(v::confirm(0, 0)).then(variantGroup(0, 0, false))
+    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0))
+    .expect(v::didMerge and v::viol == Set("onlyAllowedStarts"))
+
+  // A certified input includes both external verdict heads. This can import
+  // a sibling's cleanup into a branch that does not need that sibling.
+  run variantSiblingCleanupFindingTest = v::initPlan(twowatch).then(v::startTask(0))
+    .then(variantGroup(0, 0, true)).then(v::startTask(1)).then(variantGroup(1, 1, true))
+    .then(v::startTask(2)).then(variantGroup(2, 2, false))
+    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::tellAttested(0)).then(v::takeHead(2))
+    .then(v::confirm(2, 0)).then(v::acquire(2)).expect(not(v::canPass(v::state, 2, true)))
+    .then(v::pass(2, false)).then(v::settle(2)).then(v::ciReport(2, "pass")).then(v::lastDone(2))
+    .then(v::merge(2)).expect(v::state.mainSet.contains(11) and v::viol == Set("mergeOrder"))
 }

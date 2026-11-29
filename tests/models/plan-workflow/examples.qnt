@@ -90,11 +90,16 @@ module examples {
   pure val needsPart = nested.with("name", "needs-part").with("tasks", nested.tasks.setBy(0, t => t.with("needs", Set(1))))
   pure val stepsAndOwner = stopped.with("name", "steps-and-owner").with("tasks", stopped.tasks
     .setBy(0, t => t.with("sub", true).with("subAgent", 7)))
+  pure val ownerAndImplementation = independent.with("name", "owner-and-implementation").with("tasks",
+    independent.tasks.setBy(0, t => t.with("sub", true).with("subAgent", 7)))
   pure val shared = example("shared", Map(0 -> td(Set()), 1 -> td(Set())),
     Map(0 -> sd(0, 0, Other, 1), 1 -> sd(1, 0, Other, 1)))
+  // A is attested by T; Z needs A's work only transitively through U.
+  pure val earlyChain = example("early-chain", earlyPlan.tasks.put(3, td(Set(2))),
+    earlyPlan.steps.put(3, sd(3, 0, Other, 4)))
 
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
     mergeCycle, multitarget, noAttester, oldinput, plainCycle, refusedMerge, serialClean, serial, stale, stopped,
-    twowatch, needsPart, stepsAndOwner, shared)
+    twowatch, needsPart, stepsAndOwner, ownerAndImplementation, shared, earlyChain)
 }

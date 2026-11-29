@@ -46,18 +46,30 @@ module workflow {
     "close-done",        // R22
     "close-ci",          // R22
     "close-no-defect",   // R22
-    "terminal-stutter"   // R7, R22 and issue R2 Completion
+    "terminal-stutter",  // R7, R22 and issue R2 Completion
+    "v-confirm-stale",   // F-A: fixes.go confirmations
+    "v-cleanup-readonly",// F-A: fixes.go confirmations
+    "v-substitute",      // R26 candidate: variants.go mustReplace
+    "v-late-defect",     // F-C: model.go report
+    "v-serialize-joined",// F-E: model.go acquisition, including joined keys
+    "v-notify-head",     // F-A: fixes.go broadcast
+    "v-adopt-head",      // F-A: model.go earlyOK, fixes.go broadcast
+    "v-targets-done"     // Early-start arm: variants.go canFinalize
   )
   pure def rule(name, condition) = condition or name == DROP
+  pure val useVariant = TEXT == "variant"
+  pure def variantRule(name) = useVariant and not(rule(name, false))
+  pure def actionOn(dropName) = DROP != dropName
 
   type Phase = Wait | Run | Last | Merging | Done | Stopped
   type SState = Idle | Ready | Active | Reported
   type Head = Set[int]
   type Rep = { ok: bool, failed: Set[int], ret: int, rd: Head, toFix: bool }
   type Pass = { step: int, target: int, rd: Head, agent: int }
-  type Notice = { to: int, task: int, what: str, at: Head }
-  type Ci = { at: Head, res: str }
+  type Notice = (int, str)
+  type Offer = { known: bool, head: Head }
   type Fix = { st: str, from: Head, gotRep: bool, pushed: bool }
+  type ProbeBack = { phase: Phase, pos: int, base: Head, readOnly: Set[int] }
   type Budget = {
     ciFails: int -> int, cleanups: int -> int, mergeRefusals: int -> int,
     stops: int, versions: int, defects: int
@@ -65,29 +77,36 @@ module workflow {
   type WorkflowState = {
     plan: Plan, phase: int -> Phase, pos: int -> int, head: int -> Head,
     startHead: int -> Head, base: int -> Head, sst: int -> SState, rep: int -> Rep,
-    att: int -> int, nfail: int -> int, passes: Set[Pass], mainSet: Head,
+    writes: int -> int, nfail: int -> int, passes: Set[Pass], mainSet: Head,
     retros: int -> int, merges: int -> int, notices: Set[Notice], offers: int -> Head,
-    waitOn: int -> Set[int], early: int -> Set[int], ci: int -> Ci, fix: int -> Fix,
-    fixedAt: Set[(int, Head)], left: Budget, defects: int, closed: bool,
+    waitOn: int -> Set[int], early: int -> Set[int], ci: int -> str, fix: int -> Fix,
+    fixedAt: Set[int], left: Budget, defects: int, closed: bool,
     subst: int -> int, probe: int -> Set[int],
     present: Set[int], repairing: Set[int], announce: Set[int], paused: Set[int],
-    restarted: Set[int], commits: Head
+    restarted: Set[int], tookHead: bool, joinedReturn: bool, nextChanged: bool,
+    sent: int -> Offer, toTell: int -> Offer,
+    probeBack: int -> ProbeBack
   }
-  // The trace keeps labels and typed arguments apart; Quint has no integer-to-string operator.
+  // Arguments for action selection and transition monitors, not state.
   type Args = { id: int, push: bool, targets: Set[int], ret: int, res: str }
   var state: WorkflowState
   var viol: Set[str]
-  var did: Set[str]
-  var lastAction: str
-  var lastArgs: Args
 
   pure val noRep: Rep = { ok: false, failed: Set(), ret: -1, rd: Set(), toFix: false }
-  pure val noCi: Ci = { at: Set(), res: "none" }
+  pure val noOffer: Offer = { known: false, head: Set() }
   pure val noFix: Fix = { st: "none", from: Set(), gotRep: false, pushed: false }
+  pure val noProbe: ProbeBack = { phase: Wait, pos: -1, base: Set(), readOnly: Set() }
   pure def arg(id: int): Args = { id: id, push: false, targets: Set(), ret: -1, res: "" }
 
   // R1, R14: no execution starts from a refused plan.
-  val acceptedPlans = PLANS.indices().map(i => PLANS[i]).filter(q => refusals(q, TEXT) == Set())
+  pure val refusalFaults = Map("refuse-cycle" -> "cycle", "refuse-needs-part" -> "needs-part",
+    "refuse-steps-and-owner" -> "steps-and-owner", "refuse-unattested" -> "unattested",
+    "refuse-attester-keyed" -> "attester-keyed", "refuse-merge-wait" -> "merge-wait",
+    "refuse-joined-key" -> "joined-key", "refuse-wait-cycle" -> "wait-cycle")
+  val acceptedPlans = PLANS.indices().map(i => PLANS[i]).filter(q => {
+    val allowed = if (refusalFaults.keys().contains(DROP)) Set(refusalFaults.get(DROP)) else Set()
+    refusals(q, TEXT).subseteq(allowed)
+  })
   action init = {
     nondet p = acceptedPlans.oneOf()
     initPlan(p)
@@ -100,11 +119,11 @@ module workflow {
       state' = {
         plan: p, phase: ts.mapBy(_ => Wait), pos: ts.mapBy(_ => -1),
         head: ts.mapBy(_ => Set()), startHead: ts.mapBy(_ => Set()), base: ts.mapBy(_ => Set()),
-        sst: ss.mapBy(_ => Idle), rep: ss.mapBy(_ => noRep), att: ss.mapBy(_ => 0),
+        sst: ss.mapBy(_ => Idle), rep: ss.mapBy(_ => noRep), writes: ss.mapBy(_ => 0),
         nfail: ss.mapBy(_ => 0), passes: Set(), mainSet: Set(),
         retros: ts.mapBy(_ => 0), merges: ts.mapBy(_ => 0), notices: Set(),
         offers: ts.mapBy(_ => Set()), waitOn: ts.mapBy(_ => Set()), early: ts.mapBy(_ => Set()),
-        ci: ts.mapBy(_ => noCi), fix: ts.mapBy(_ => noFix), fixedAt: Set(),
+        ci: ts.mapBy(_ => "none"), fix: ts.mapBy(_ => noFix), fixedAt: Set(),
         left: {
           ciFails: ts.mapBy(_ => CI_FAILS), cleanups: ss.mapBy(_ => CLEANUPS),
           mergeRefusals: ts.mapBy(_ => MERGE_REFUSALS), stops: STOPS, versions: VERSIONS,
@@ -112,17 +131,21 @@ module workflow {
         },
         defects: 0, closed: false, subst: ss.mapBy(_ => -1), probe: ts.mapBy(_ => Set()),
         present: ts.filter(t => not(lineage(p, t).exists(j => p.tasks.get(j).added))),
-        repairing: Set(), announce: Set(), paused: Set(), restarted: Set(), commits: Set()
+        repairing: Set(), announce: Set(), paused: Set(), restarted: Set(),
+        tookHead: false, joinedReturn: false, nextChanged: false,
+        sent: ts.mapBy(_ => noOffer), toTell: ts.mapBy(_ => noOffer), probeBack: ts.mapBy(_ => noProbe)
       },
-      lastAction' = "init", lastArgs' = arg(-1), viol' = Set(), did' = Set()
+      viol' = Set()
     }
   }
 
   pure def task(w: WorkflowState, s: int): int = w.plan.steps.get(s).task
-  pure def agent(w: WorkflowState, s: int): int = w.plan.steps.get(s).agent
+  pure def assigned(w: WorkflowState, s: int): int = w.plan.steps.get(s).agent
+  pure def agent(w: WorkflowState, s: int): int =
+    if (w.subst.get(s) == -1) assigned(w, s) else w.subst.get(s)
   pure def position(w: WorkflowState, s: int): int = w.plan.steps.get(s).pos
-  pure def current(w, t) = group(w.plan, t, w.pos.get(t))
-  pure def currentCi(w, t, res) = w.ci.get(t) == { at: w.head.get(t), res: res }
+  pure def current(w, t) = if (w.probe.get(t) == Set()) group(w.plan, t, w.pos.get(t)) else w.probe.get(t)
+  pure def currentCi(w, t, res) = w.ci.get(t) == res or (res == "fail" and w.ci.get(t) == "fail-noticed")
   pure def owner(p, t) = {
     val parent = p.tasks.get(t).parent
     if (parent == -1) 0 else p.tasks.get(parent).subAgent
@@ -134,15 +157,8 @@ module workflow {
   pure def free(w, a) = not(activeSteps(w).exists(s => agent(w, s) == a)) and
     not(tasksFixing(w).exists(t => agent(w, firstImpl(w.plan, t)) == a))
   pure def addIf(c, value) = if (c) Set(value) else Set()
-  pure def notice(_w: WorkflowState, a: int, t: int, what: str, at: Head): Notice = { to: a, task: t, what: what, at: at }
-  pure def ownerNotice(w, t, what) = notice(w, owner(w.plan, t), t, what, w.head.get(t))
   pure def recipients(w, j) = taskIds(w.plan)
     .filter(t => t != j and started(w, t) and upstream(w.plan, t).contains(j))
-  pure def taskAgents(w, t) = {
-    if (w.plan.tasks.get(t).sub) Set(w.plan.tasks.get(t).subAgent)
-    else if (w.phase.get(t) == Run) current(w, t).map(s => agent(w, s))
-    else group(w.plan, t, groups(w.plan, t) - 1).map(s => agent(w, s))
-  }
   pure def commitStep(c) = c / 10
   pure def behavior(p, h) = h.filter(c => p.steps.get(commitStep(c)).role == Impl)
   pure def authored(w, a, h) = behavior(w.plan, h.exclude(w.mainSet))
@@ -152,8 +168,12 @@ module workflow {
   pure def attestedAt(w, j, h) = attestersOf(w.plan, j).subseteq(counted(w, j, h).map(v => v.step))
   pure def certifiedHead(w, j) = counted(w, j, w.head.get(j))
     .map(v => v.rd).flatten().union(w.head.get(j))
-  pure def earlySatisfied(w, t) = w.early.get(t).forall(j =>
-    attestedAt(w, j, w.head.get(j)) and certifiedHead(w, j).subseteq(w.head.get(t)))
+  pure def trackedInputs(w, t) = upstream(w.plan, t).filter(j =>
+    holdsWork(w.plan, j) and attestersOf(w.plan, j) != Set())
+  pure def earlySatisfied(w, t) = {
+    val inputs = if (useVariant) trackedInputs(w, t) else w.early.get(t)
+    inputs.forall(j => attestedAt(w, j, w.head.get(j)) and certifiedHead(w, j).subseteq(w.head.get(t)))
+  }
   pure def needsAllow(w, t) = needsOf(w.plan, t).forall(j =>
     Set(Last, Merging, Done).contains(w.phase.get(j)) and
     (not(mergesBy(w.plan, j)) or w.phase.get(j) == Done or taskAttests(w.plan, t, j)))
@@ -179,20 +199,19 @@ module workflow {
       .with("pos", w.pos.set(t, g)).with("base", w.base.set(t, w.head.get(t)))
       .with("sst", suffix.fold(w.sst, (m, s) => m.set(s, if (ready.contains(s)) Ready else Idle)))
       .with("rep", suffix.fold(w.rep, (m, s) => m.set(s, noRep)))
+      .with("probe", w.probe.set(t, Set()))
   }
-  pure def leaveMerge(w: WorkflowState, t: int): WorkflowState =
-    if (w.phase.get(t) == Merging) w.with("retros", w.retros.set(t, w.merges.get(t))) else w
-  pure def stopOne(w: WorkflowState, t: int): WorkflowState = {
+  pure def stopOne(w: WorkflowState, t: int, kind: str): WorkflowState = {
     val ss = taskSteps(w.plan, t)
-    leaveMerge(w, t).with("phase", w.phase.set(t, Stopped))
+    w.with("phase", w.phase.set(t, Stopped)).with("probe", w.probe.set(t, Set()))
       .with("sst", ss.fold(w.sst, (m, s) => m.set(s, Idle)))
       .with("fix", w.fix.set(t, noFix)).with("waitOn", w.waitOn.set(t, Set()))
       .with("paused", w.paused.exclude(Set(t)))
-      .with("notices", w.notices.union(Set(ownerNotice(w, t, "stopped"))))
+      .with("notices", w.notices.union(Set((t, kind))))
   }
 
   // R7, R8, R10, R24: start and pin the joined prerequisite head.
-  pure def canStartTask(w, t) = w.phase.get(t) == Wait and
+  pure def canStartTask(w, t) = actionOn("action-startTask") and w.phase.get(t) == Wait and
     rule("part-parent", parentAllows(w, t)) and rule("part-added", w.present.contains(t)) and
     rule("start-needs", needsAllow(w, t))
   action startTask(t) = all {
@@ -201,28 +220,55 @@ module workflow {
       val w = state
       val parent = w.plan.tasks.get(t).parent
       val inherited = if (parent == -1) Set() else w.startHead.get(parent)
+      val inputs = trackedInputs(w, t)
+      val certified = inputs.filter(j => attestedAt(w, j, w.head.get(j)) and not(w.repairing.contains(j)))
+      val extra = if (variantRule("v-adopt-head")) certified.map(j => certifiedHead(w, j)).flatten() else Set()
       val h = needsOf(w.plan, t).map(j => inputHead(w, j)).flatten()
-        .union(w.mainSet).union(inherited).union(w.head.get(t))
-      val early = upstream(w.plan, t).filter(j => implTask(w.plan, j) and not(attestedAt(w, j, w.head.get(j))))
-      val seeded = w.with("head", w.head.set(t, h)).with("startHead", w.startHead.set(t, h))
-        .with("early", w.early.set(t, early)).with("base", w.base.set(t, h))
-      val updated = if (w.plan.tasks.get(t).sub) seeded.with("phase", w.phase.set(t, Run)) else enter(seeded, t, 0)
-      recordStep(updated, "startTask", arg(t), addIf(early != Set(), "didEarlyStart"))
+        .union(w.mainSet).union(inherited).union(w.head.get(t)).union(extra)
+      val early = upstream(w.plan, t).filter(j => implTask(w.plan, j) and not(certified.contains(j)))
+      val sub = w.plan.tasks.get(t).sub
+      val seeded = w.with("head", w.head.set(t, h))
+        .with("startHead", if (sub) w.startHead.set(t, h) else w.startHead)
+        .with("early", w.early.set(t, early))
+      val updated = if (sub) seeded.with("phase", w.phase.set(t, Run)) else enter(seeded, t, 0)
+      recordStep(updated, "startTask", arg(t))
     }
   }
 
   // R6, R7a: acquisition uses the assigned session, including during fixes.
+  pure def proposedAgent(w, s) = {
+    val t = task(w, s)
+    if (w.subst.get(s) == -1 and variantRule("v-substitute") and targets(w.plan, s) != Set() and
+        authored(w, assigned(w, s), w.base.get(t))) {
+      val biggest = stepIds(w.plan).fold(taskIds(w.plan).fold(0, (n, j) => maxInt(n, w.plan.tasks.get(j).subAgent)),
+        (n, u) => maxInt(n, assigned(w, u)))
+      biggest + 1 + s
+    } else agent(w, s)
+  }
+  pure def freeForStep(w, s, a) = {
+    // R6 still excludes other tasks and fixes if just the F-E rule is dropped.
+    val peers = current(w, task(w, s)).exclude(Set(s))
+    val excludePeers = useVariant and rule("v-serialize-joined", false)
+    not(activeSteps(w).exists(u => agent(w, u) == a and not(excludePeers and peers.contains(u)))) and
+      not(tasksFixing(w).exists(t => agent(w, firstImpl(w.plan, t)) == a))
+  }
   pure def canAcquire(w, s) = {
     val t = task(w, s)
-    w.sst.get(s) == Ready and w.phase.get(t) == Run and not(w.paused.contains(t)) and w.att.get(s) < 9 and
-      rule("agent-free", free(w, agent(w, s))) and
+    w.sst.get(s) == Ready and w.phase.get(t) == Run and not(w.paused.contains(t)) and
+      actionOn("action-acquire") and rule("agent-free", freeForStep(w, s, proposedAgent(w, s))) and
       rule("fix-step-order", w.fix.get(t).st != "ended" and
-        (not(openFix(w, t)) or w.plan.steps.get(s).role != Impl))
+        (not(openFix(w, t)) or w.plan.steps.get(s).role != Impl or w.probe.get(t).contains(s)))
   }
   action acquire(s) = all {
     canAcquire(state, s),
-    recordStep(state.with("sst", state.sst.set(s, Active)).with("att", state.att.setBy(s, n => n + 1)),
-      "acquire", arg(s), Set())
+    {
+      val w = state
+      val a = proposedAgent(w, s)
+      val replacing = a != agent(w, s)
+      val updated = w.with("sst", w.sst.set(s, Active))
+        .with("subst", if (replacing) w.subst.set(s, a) else w.subst)
+      recordStep(updated, "acquire", arg(s))
+    }
   }
 
   // R7, R7a, R24, R26: report at the group's base plus this step's own push.
@@ -233,7 +279,11 @@ module workflow {
     val live = targets(w.plan, s).filter(j => w.phase.get(j) != Done)
     and {
       w.sst.get(s) == Active,
-      if (implementation) pushes else not(pushes) or mayWrite,
+      actionOn("action-pass"),
+      if (implementation) pushes or w.probe.get(t).contains(s) else not(pushes) or mayWrite,
+      not(pushes) or w.writes.get(s) < 9,
+      not(useVariant) or rule("v-cleanup-readonly", not(pushes) or not(w.probeBack.get(t).readOnly.contains(s)) or
+        not(w.probe.get(t).contains(s))),
       rule("fix-only-push", not(pushes) or w.fix.get(t).st != "run"),
       rule("own-pass", live == Set() or not(authored(w, agent(w, s), w.base.get(t))))
     }
@@ -243,16 +293,17 @@ module workflow {
     {
       val w = state
       val t = task(w, s)
-      val written = addIf(pushes, s * 10 + w.att.get(s))
+      val written = addIf(pushes, s * 10 + w.writes.get(s) + 1)
       val rd = w.base.get(t).union(written)
       val live = targets(w.plan, s).filter(j => w.phase.get(j) != Done)
       val verdicts: Set[Pass] = live.map(j => { step: s, target: j, rd: rd, agent: agent(w, s) })
       val cleanup = pushes and attestingStep(w.plan, s)
       val updated = w.with("sst", w.sst.set(s, Reported)).with("rep", w.rep.set(s, noRep.with("ok", true).with("rd", rd)))
-        .with("head", w.head.setBy(t, h => h.union(written))).with("commits", w.commits.union(written))
+        .with("head", w.head.setBy(t, h => h.union(written)))
+        .with("writes", if (pushes) w.writes.setBy(s, n => n + 1) else w.writes)
         .with("passes", w.passes.filter(v => v.step != s or not(live.contains(v.target))).union(verdicts))
         .with("left", if (cleanup) w.left.with("cleanups", w.left.cleanups.setBy(s, n => n - 1)) else w.left)
-      recordStep(updated, "pass", arg(s).with("push", pushes), Set())
+      recordStep(updated, "pass", arg(s).with("push", pushes))
     }
   }
 
@@ -260,19 +311,27 @@ module workflow {
   pure def failureTargets(w, s) = targets(w.plan, s).powerset()
   pure def returnChoices(w, s) = positions(w.plan, task(w, s)).union(Set(-1))
   pure def canFail(w, s, failedTargets, ret) =
-    w.sst.get(s) == Active and w.nfail.get(s) < K and
+    actionOn("action-fail") and w.sst.get(s) == Active and w.nfail.get(s) < K and
     rule("return-destination", if (targets(w.plan, s) != Set())
       ret == -1 and failedTargets != Set() and failedTargets.subseteq(targets(w.plan, s))
     else failedTargets == Set() and (ret == -1 or (ret < position(w, s) and positions(w.plan, task(w, s)).contains(ret))))
   // `fail` is Quint's built-in test operator.
   action reportFailure(s, failedTargets, ret) = all {
     canFail(state, s, failedTargets, ret),
-    recordStep(state.with("sst", state.sst.set(s, Reported))
-      .with("rep", state.rep.set(s, { ok: false, failed: failedTargets, ret: ret,
-        rd: state.base.get(task(state, s)), toFix: false }))
-      .with("nfail", state.nfail.setBy(s, n => n + 1))
-      .with("passes", state.passes.filter(v => v.step != s or not(failedTargets.contains(v.target)))),
-      "fail", arg(s).with("targets", failedTargets).with("ret", ret), Set())
+    {
+      val w = state
+      val t = task(w, s)
+      val late = if (variantRule("v-late-defect")) failedTargets.filter(j => w.phase.get(j) == Done) else Set()
+      val failed = failedTargets.exclude(late)
+      val updated = w.with("sst", w.sst.set(s, Reported))
+        .with("rep", w.rep.set(s, { ok: late != Set() and failed == Set(), failed: failed, ret: ret,
+          rd: w.base.get(t), toFix: false }))
+        .with("nfail", w.nfail.setBy(s, n => n + 1))
+        .with("passes", w.passes.filter(v => v.step != s or not(failed.contains(v.target))))
+        .with("defects", w.defects + late.size())
+        .with("notices", w.notices.union(late.map(j => (j, "late-defect"))))
+      recordStep(updated, "fail", arg(s).with("targets", failedTargets).with("ret", ret))
+    }
   }
 
   pure def implPos(p, s) = if (s == -1) -1 else p.steps.get(s).pos
@@ -308,13 +367,12 @@ module workflow {
     })
   }
   pure def resetTarget(w: WorkflowState, j: int, dest: int): WorkflowState = {
-    val x = leaveMerge(w, j)
-    val clean = x.with("waitOn", x.waitOn.set(j, Set())).with("paused", x.paused.exclude(Set(j)))
-      .with("fix", x.fix.set(j, noFix)).with("repairing", x.repairing.union(Set(j)))
+    val clean = w.with("waitOn", w.waitOn.set(j, Set())).with("paused", w.paused.exclude(Set(j)))
+      .with("fix", w.fix.set(j, noFix)).with("repairing", w.repairing.union(Set(j)))
     if (w.plan.tasks.get(j).sub) {
       val nextPart = partsOf(w.plan, j).exclude(w.present).filter(u => w.plan.tasks.get(u).added)
         .fold(-1, (a, u) => if (a == -1) u else minInt(a, u))
-      if (nextPart == -1) stopOne(clean, j)
+      if (nextPart == -1) stopOne(clean, j, "no-return")
       else {
         val branch = subtree(w.plan, nextPart)
         val activePart = branch.filter(u => lineage(w.plan, u).intersect(branch).exclude(Set(nextPart))
@@ -322,13 +380,12 @@ module workflow {
         clean.with("phase", clean.phase.set(j, Run))
           .with("present", clean.present.union(activePart))
       }
-    } else if (dest == -1) stopOne(clean, j)
+    } else if (dest == -1) stopOne(clean, j, "no-return")
     else enter(clean, j, dest)
   }
-  pure def tellFailure(w: WorkflowState, j: int, at: Head): WorkflowState = {
-    val notices = recipients(w, j).map(u => taskAgents(w, u)
-      .map(a => notice(w, a, j, "attestation-failed", at))).flatten()
-    w.with("notices", w.notices.union(notices)).with("announce", w.announce.union(Set(j)))
+  pure def tellFailure(w: WorkflowState, j: int): WorkflowState = {
+    val told = addIf(recipients(w, j) != Set(), (j, "attestation-failed"))
+    w.with("notices", w.notices.union(told)).with("announce", w.announce.union(Set(j)))
   }
   pure def scheduleRechecks(before: WorkflowState, after: WorkflowState, returned: Set[int]): WorkflowState = {
     val ts = taskIds(before.plan)
@@ -345,11 +402,11 @@ module workflow {
     w.fix.get(t).st != "ended" and (not(openFix(w, t)) or failed == Set() or
       (first >= 0 and failed.forall(s => localReturn(w, s) == first))) and
       rule("default-common-head", not(defaultBarrier(w, t)) or failed != Set() or
-        current(w, t).forall(s => w.rep.get(s).rd == w.head.get(t)))
+        w.probe.get(t) != Set() or current(w, t).forall(s => w.rep.get(s).rd == w.head.get(t)))
   }
 
   // R7, R7a, R24, R25: act on all reports once, at the group barrier.
-  pure def canSettle(w, t) = w.phase.get(t) == Run and not(w.plan.tasks.get(t).sub) and
+  pure def canSettle(w, t) = actionOn("action-settle") and w.phase.get(t) == Run and not(w.plan.tasks.get(t).sub) and
     not(w.paused.contains(t)) and (not(openFix(w, t)) or not(w.fix.get(t).gotRep)) and
     rule("group-reported", reportBatch(w, t).forall(u => reportedGroup(w, u))) and
     reportBatch(w, t).forall(u => acceptableSettlement(w, u))
@@ -371,12 +428,16 @@ module workflow {
     } else if (dest >= 0) {
       val rewound = enter(cleared, t, dest)
       if (failed.exists(s => before.rep.get(s).failed.contains(t)))
-        tellFailure(rewound.with("repairing", rewound.repairing.union(Set(t))), t, before.base.get(t))
+        tellFailure(rewound.with("repairing", rewound.repairing.union(Set(t))), t)
       else rewound
-    } else if (unhandled or (failed != Set() and waiting == Set())) stopOne(cleared, t)
+    } else if (unhandled or (failed != Set() and waiting == Set())) stopOne(cleared, t, "no-return")
     else if (waiting != Set()) cleared.with("paused", cleared.paused.union(Set(t)))
-      .with("waitOn", cleared.waitOn.setBy(t, js => js.union(waiting)))
-    else {
+      .with("waitOn", cleared.waitOn.setBy(t, js => js.union(waiting))).with("probe", cleared.probe.set(t, Set()))
+    else if (before.probe.get(t) != Set()) {
+      val back = before.probeBack.get(t)
+      cleared.with("phase", cleared.phase.set(t, back.phase)).with("pos", cleared.pos.set(t, back.pos))
+        .with("base", cleared.base.set(t, back.base)).with("probe", cleared.probe.set(t, Set()))
+    } else {
       val updated = enter(cleared, t, before.pos.get(t) + 1)
       if (current(before, t).contains(lastImpl(before.plan, t)))
         updated.with("repairing", updated.repairing.exclude(Set(t))) else updated
@@ -392,7 +453,6 @@ module workflow {
         rule("preserve-done", w.phase.get(j) != Done))
       val advanced = batch.fold(w, (x, u) => settleGroup(w, x, u, returned))
       val reset = returned.fold(advanced, (x, j) => {
-        val at = batch.filter(u => externalFailures(w, u).contains(j)).map(u => w.base.get(u)).flatten()
         val first = firstImpl(w.plan, j)
         // An already queued return shares its rework; a fix at the destination gets the report.
         val updated = if (w.repairing.contains(j)) x
@@ -400,24 +460,20 @@ module workflow {
             x.with("fix", x.fix.setBy(j, f => f.with("gotRep", true)))
               .with("repairing", x.repairing.union(Set(j)))
           else resetTarget(x, j, implPos(w.plan, lastImpl(w.plan, j)))
-        tellFailure(updated, j, at)
+        tellFailure(updated, j)
       })
       val updated = scheduleRechecks(w, reset, returned)
-      val local = batch.exists(u => failedIn(w, u).exists(s => w.rep.get(s).failed.contains(u)))
-      val events = addIf(returned != Set() or local, "didReturnAfterAttestation")
-        .union(addIf(updated.present != w.present, "didAddPart"))
-        .union(addIf(batch.exists(u => updated.phase.get(u) == Stopped), "didStopNoReturn"))
-        .union(addIf(batch.exists(u => current(w, u).size() > 1 and failedIn(w, u) != Set() and
-          (updated.phase.get(u) != Run or updated.pos.get(u) != w.pos.get(u) or updated.paused.contains(u) or
-            updated.fix.get(u).gotRep)), "didJoinedReturn"))
-      recordStep(updated, "settle", arg(t), events)
+      val joined = batch.exists(u => current(w, u).size() > 1 and failedIn(w, u) != Set() and
+        (updated.phase.get(u) != Run or updated.pos.get(u) != w.pos.get(u) or updated.paused.contains(u) or
+          updated.fix.get(u).gotRep))
+      recordStep(updated.with("joinedReturn", joined), "settle", arg(t))
     }
   }
 
   pure def rejoinGroup(w, t) = earliest(taskSteps(w.plan, t)
     .filter(s => targets(w.plan, s).intersect(w.waitOn.get(t)) != Set()).map(s => position(w, s)))
   // R24: a failed attestation waits for the returned work before replay.
-  pure def canRejoin(w, t) = started(w, t) and w.waitOn.get(t) != Set() and
+  pure def canRejoin(w, t) = actionOn("action-rejoin") and started(w, t) and w.waitOn.get(t) != Set() and
     w.fix.get(t).st == "none" and
     (w.paused.contains(t) or w.phase.get(t) != Run or current(w, t).forall(s => w.sst.get(s) == Ready)) and
     rule("rejoin-repaired", w.waitOn.get(t).forall(j => not(w.repairing.contains(j))))
@@ -427,41 +483,88 @@ module workflow {
       val w = state
       val h = w.head.get(t).union(w.waitOn.get(t).map(j => w.head.get(j)).flatten())
       val dest = minInt(w.pos.get(t), rejoinGroup(w, t))
-      val updated = leaveMerge(w, t).with("head", w.head.set(t, h))
+      val updated = w.with("head", w.head.set(t, h))
         .with("paused", w.paused.exclude(Set(t))).with("waitOn", w.waitOn.set(t, Set()))
-      recordStep(enter(updated, t, dest), "rejoin", arg(t), Set())
+      recordStep(enter(updated, t, dest), "rejoin", arg(t))
+    }
+  }
+
+  // F-A (fixes.go stale/confirmations): replay only the affected step slots.
+  pure def staleSteps(w, t) = taskSteps(w.plan, t).filter(s => {
+    val local = position(w, s) == groups(w.plan, t) - 1 or
+      (defaultBarrier(w, t) and attestingStep(w.plan, s))
+    val r = w.rep.get(s)
+    // model.go fixed: after an own return, an earlier attester rereads the repair.
+    val returnedEarlier = not(r.ok) and r.failed.contains(t) and
+      position(w, s) < implPos(w.plan, lastImpl(w.plan, t)) and not(w.repairing.contains(t))
+    w.sst.get(s) == Reported and (returnedEarlier or (r.ok and (
+      (local and not(w.head.get(t).subseteq(r.rd))) or
+      w.passes.exists(v => v.step == s and w.phase.get(v.target) != Done and
+        not(w.head.get(v.target).subseteq(v.rd)))
+    )))
+  })
+  pure def confirmGroups(w, t) = staleSteps(w, t).map(s => position(w, s))
+  pure def canConfirm(w, t, g) = variantRule("v-confirm-stale") and actionOn("action-confirm") and
+    w.probe.get(t) == Set() and w.waitOn.get(t) == Set() and w.fix.get(t).st == "none" and
+    (Set(Last, Merging).contains(w.phase.get(t)) or (
+      w.phase.get(t) == Run and defaultBarrier(w, t) and reportedGroup(w, t) and failedIn(w, t) == Set()
+    )) and confirmGroups(w, t).contains(g)
+  action confirm(t, g) = all {
+    canConfirm(state, t, g),
+    {
+      val w = state
+      val selected = staleSteps(w, t).intersect(group(w.plan, t, g))
+      val live = selected.map(s => targets(w.plan, s)).flatten().filter(j => w.phase.get(j) != Done)
+      val h = live.map(j => w.head.get(j)).flatten().union(w.head.get(t))
+      val readOnly = selected.filter(s => behavior(w.plan, h.exclude(w.rep.get(s).rd)) == Set())
+      val back = { phase: w.phase.get(t), pos: w.pos.get(t), base: w.base.get(t), readOnly: readOnly }
+      val updated = w.with("head", w.head.set(t, h)).with("base", w.base.set(t, h))
+        .with("phase", w.phase.set(t, Run)).with("pos", w.pos.set(t, g))
+        .with("probe", w.probe.set(t, selected)).with("probeBack", w.probeBack.set(t, back))
+        .with("sst", selected.fold(w.sst, (m, s) => m.set(s, Ready)))
+      recordStep(updated, "confirm", arg(t).with("ret", g))
     }
   }
 
   // R24: only a repeat attestation triggers an offer in the approved text.
-  pure def canTellAttested(w, j) = rule("repeat-attestation", w.announce.contains(j) and
-    not(w.repairing.contains(j)) and attestedAt(w, j, w.head.get(j)))
+  pure def canTellAttested(w, j) = actionOn("action-tellAttested") and not(w.closed) and (
+    if (variantRule("v-notify-head")) w.toTell.get(j).known
+    else rule("repeat-attestation", w.announce.contains(j) and
+      not(w.repairing.contains(j)) and attestedAt(w, j, w.head.get(j)))
+  )
   action tellAttested(j) = all {
     canTellAttested(state, j),
     {
       val w = state
-      val at = certifiedHead(w, j)
+      val at = if (variantRule("v-notify-head")) w.toTell.get(j).head else certifiedHead(w, j)
       val updated = w.with("offers", recipients(w, j).fold(w.offers, (m, u) => m.setBy(u, h => h.union(at))))
         .with("announce", w.announce.exclude(Set(j)))
-      recordStep(updated, "tellAttested", arg(j), Set())
+        .with("sent", if (variantRule("v-notify-head")) w.sent.setBy(j, prev =>
+          { known: true, head: prev.head.union(at) }) else w.sent)
+        .with("toTell", w.toTell.set(j, noOffer))
+      recordStep(updated, "tellAttested", arg(j))
     }
   }
 
   // R24: taking an offer is the agent's choice; it does not repin a running group.
-  pure def canTakeHead(w, u) = rule("take-offer", started(w, u) and w.offers.get(u) != Set())
+  pure def canTakeHead(w, u) = actionOn("action-takeHead") and rule("take-offer", started(w, u) and w.offers.get(u) != Set())
   action takeHead(u) = all {
     canTakeHead(state, u),
     recordStep(state.with("head", state.head.setBy(u, h => h.union(state.offers.get(u))))
-      .with("offers", state.offers.set(u, Set())), "takeHead", arg(u), Set("didTakeHead"))
+      .with("offers", state.offers.set(u, Set())), "takeHead", arg(u))
   }
 
+  pure def targetsDone(w, t) = taskSteps(w.plan, t).map(s => targets(w.plan, s)).flatten()
+    .exclude(Set(t)).forall(j => w.phase.get(j) == Done)
   pure def finishChecks(w, t) = rule("last-at-head", lastAtHead(w, t)) and
-    rule("all-attesters", attestedAt(w, t, w.head.get(t))) and rule("early-inputs", earlySatisfied(w, t)) and
+    rule("all-attesters", attestedAt(w, t, w.head.get(t))) and
+    (if (useVariant) rule("v-adopt-head", earlySatisfied(w, t)) else rule("early-inputs", earlySatisfied(w, t))) and
+    (not(useVariant) or rule("v-confirm-stale", staleSteps(w, t) == Set())) and
+    (not(useVariant) or rule("v-targets-done", targetsDone(w, t))) and
     rule("no-open-fix", w.fix.get(t).st == "none") and rule("current-ci", currentCi(w, t, "pass"))
-  pure def doneEvents(w, t) = addIf(w.restarted.contains(t), "didRestartedDone")
 
   // R7, R12, R13, R24: the finished branch either is Done or starts merge and retro.
-  pure def canLastDone(w, t) = w.phase.get(t) == Last and w.waitOn.get(t) == Set() and
+  pure def canLastDone(w, t) = actionOn("action-lastDone") and w.phase.get(t) == Last and w.waitOn.get(t) == Set() and
     finishChecks(w, t)
   action lastDone(t) = all {
     canLastDone(state, t),
@@ -471,21 +574,21 @@ module workflow {
       val updated = w.with("phase", w.phase.set(t, if (merging) Merging else Done))
         .with("retros", if (merging and not(rule("merge-retro", false)))
           w.retros.setBy(t, n => n + 1) else w.retros)
-      recordStep(updated, "lastDone", arg(t), if (merging) addIf(updated.retros != w.retros, "didRetro") else doneEvents(w, t))
+      recordStep(updated, "lastDone", arg(t))
     }
   }
 
   // R7, R12, R13: merge the checked branch, after its prerequisites are Done.
-  pure def canMerge(w, t) = w.phase.get(t) == Merging and w.waitOn.get(t) == Set() and
+  pure def canMerge(w, t) = actionOn("action-merge") and w.phase.get(t) == Merging and w.waitOn.get(t) == Set() and
     rule("merge-needs", needsOf(w.plan, t).forall(j => w.phase.get(j) == Done)) and finishChecks(w, t)
   action merge(t) = all {
     canMerge(state, t),
     recordStep(state.with("phase", state.phase.set(t, Done)).with("merges", state.merges.setBy(t, n => n + 1))
-      .with("mainSet", state.mainSet.union(state.head.get(t))), "merge", arg(t), Set("didMerge").union(doneEvents(state, t)))
+      .with("mainSet", state.mainSet.union(state.head.get(t))), "merge", arg(t))
   }
 
   // R13: a refusal by GitHub is not a defect reported by the retro.
-  pure def canRefuseMerge(w, t) = w.phase.get(t) == Merging and w.left.mergeRefusals.get(t) > 0
+  pure def canRefuseMerge(w, t) = actionOn("action-refuseMerge") and w.phase.get(t) == Merging and w.left.mergeRefusals.get(t) > 0
   action refuseMerge(t) = all {
     canRefuseMerge(state, t),
     {
@@ -493,14 +596,12 @@ module workflow {
       val dest = implPos(w.plan, firstImpl(w.plan, t))
       val budget = w.left.with("mergeRefusals", w.left.mergeRefusals.setBy(t, n => n - 1))
       val updated = resetTarget(w.with("left", budget), t, dest)
-      recordStep(updated, "refuseMerge", arg(t), Set("didMergeRefused")
-        .union(addIf(updated.present != w.present, "didAddPart"))
-        .union(addIf(updated.phase.get(t) == Stopped, "didStopNoReturn")))
+      recordStep(updated, "refuseMerge", arg(t))
     }
   }
 
   // R10: the sub-owner reports the union of the parts' work.
-  pure def canSubReport(w, t) = w.plan.tasks.get(t).sub and w.phase.get(t) == Run and
+  pure def canSubReport(w, t) = actionOn("action-subReport") and w.plan.tasks.get(t).sub and w.phase.get(t) == Run and
     rule("parts-done", partsOf(w.plan, t).intersect(w.present).forall(u => w.phase.get(u) == Done))
   action subReport(t) = all {
     canSubReport(state, t),
@@ -508,21 +609,20 @@ module workflow {
       val w = state
       val h = partsOf(w.plan, t).intersect(w.present).map(u => w.head.get(u)).flatten().union(w.head.get(t))
       recordStep(w.with("head", w.head.set(t, h)).with("phase", w.phase.set(t, Last))
-        .with("repairing", w.repairing.exclude(Set(t))), "subReport", arg(t), Set("didSubReport"))
+        .with("repairing", w.repairing.exclude(Set(t))), "subReport", arg(t))
     }
   }
 
   // R7, R7a: one environment result per head, except for the no-commit fix retry.
-  pure def canCiReport(w, t, res) = started(w, t) and
-    (w.ci.get(t).res == "none" or w.ci.get(t).at != w.head.get(t)) and
-    (res == "pass" or (res == "fail" and w.left.ciFails.get(t) > 0))
+  pure def canCiReport(w, t, res) = actionOn("action-ciReport") and started(w, t) and
+    w.ci.get(t) == "none" and (res == "pass" or (res == "fail" and w.left.ciFails.get(t) > 0))
   action ciReport(t, res) = all {
     canCiReport(state, t, res),
     {
       val w = state
-      val updated = w.with("ci", w.ci.set(t, { at: w.head.get(t), res: res }))
+      val updated = w.with("ci", w.ci.set(t, res))
         .with("left", if (res == "fail") w.left.with("ciFails", w.left.ciFails.setBy(t, n => n - 1)) else w.left)
-      recordStep(updated, "ciReport", arg(t).with("res", res), Set())
+      recordStep(updated, "ciReport", arg(t))
     }
   }
 
@@ -530,7 +630,7 @@ module workflow {
   pure def fixEligible(w, t) = {
     val first = firstImpl(w.plan, t)
     if (first == -1) false else
-      Set(Run, Last).contains(w.phase.get(t)) and
+      w.probe.get(t) == Set() and Set(Run, Last).contains(w.phase.get(t)) and
         (w.phase.get(t) == Last or taskSteps(w.plan, t).exists(s => position(w, s) > position(w, first) and pendingStep(w, s)) or
           (w.pos.get(t) == groups(w.plan, t) - 1 and reportedGroup(w, t) and failedIn(w, t) == Set())) and
         not(implSteps(w.plan, t).exists(s => pendingStep(w, s)))
@@ -538,50 +638,48 @@ module workflow {
   // R6, R7a: reserve this failing check/head and tell the implementation agent.
   pure def canStartFix(w, t) = {
     val first = firstImpl(w.plan, t)
-    if (first == -1) false else currentCi(w, t, "fail") and w.fix.get(t).st == "none" and w.att.get(first) < 9 and
-      rule("fix-eligible", fixEligible(w, t)) and rule("fix-once", not(w.fixedAt.contains((t, w.head.get(t)))))
+    if (first == -1) false else actionOn("action-startFix") and currentCi(w, t, "fail") and
+      w.fix.get(t).st == "none" and w.writes.get(first) < 9 and
+      rule("fix-eligible", fixEligible(w, t)) and rule("fix-once", not(w.fixedAt.contains(t)))
   }
   action startFix(t) = all {
     canStartFix(state, t),
     {
       val w = state
       val at = w.head.get(t)
-      val a = agent(w, firstImpl(w.plan, t))
       recordStep(w.with("fix", w.fix.set(t, noFix.with("st", "wait").with("from", at)))
-        .with("fixedAt", w.fixedAt.union(Set((t, at))))
-        .with("notices", w.notices.union(Set(notice(w, a, t, "fix", at)))), "startFix", arg(t), Set())
+        .with("fixedAt", w.fixedAt.union(Set(t)))
+        .with("notices", w.notices.union(Set((t, "told")))), "startFix", arg(t))
     }
   }
 
   // R6, R7a: a waiting fix uses the session of the first implementation step.
-  pure def canRunFix(w, t) = w.fix.get(t).st == "wait" and
+  pure def canRunFix(w, t) = actionOn("action-runFix") and w.fix.get(t).st == "wait" and
     rule("agent-free", free(w, agent(w, firstImpl(w.plan, t))))
   action runFix(t) = all {
     canRunFix(state, t),
-    {
-      val first = firstImpl(state.plan, t)
-      recordStep(state.with("fix", state.fix.setBy(t, f => f.with("st", "run")))
-        .with("att", state.att.setBy(first, n => n + 1)), "runFix", arg(t), Set())
-    }
+    recordStep(state.with("fix", state.fix.setBy(t, f => f.with("st", "run"))), "runFix", arg(t))
   }
 
   // R7a: a fix may write or ask CI to run once more with no write.
-  pure def canEndFix(w, t, _push) = w.fix.get(t).st == "run"
+  pure def canEndFix(w, t, pushes) = actionOn("action-endFix") and w.fix.get(t).st == "run" and
+    (not(pushes) or w.writes.get(firstImpl(w.plan, t)) < 9)
   action endFix(t, pushes) = all {
     canEndFix(state, t, pushes),
     {
       val w = state
       val first = firstImpl(w.plan, t)
-      val written = addIf(pushes, first * 10 + w.att.get(first))
+      val written = addIf(pushes, first * 10 + w.writes.get(first) + 1)
       val updated = w.with("fix", w.fix.setBy(t, f => f.with("st", "ended").with("pushed", pushes)))
-        .with("head", w.head.setBy(t, h => h.union(written))).with("commits", w.commits.union(written))
-        .with("ci", if (pushes) w.ci else w.ci.set(t, noCi))
-      recordStep(updated, "endFix", arg(t).with("push", pushes), Set(if (pushes) "didFix" else "didFixNoCommit"))
+        .with("head", w.head.setBy(t, h => h.union(written)))
+        .with("writes", if (pushes) w.writes.setBy(first, n => n + 1) else w.writes)
+        .with("ci", if (pushes) w.ci else w.ci.set(t, "none"))
+      recordStep(updated, "endFix", arg(t).with("push", pushes))
     }
   }
 
   // R7a: drain active steps, then apply the first applicable return rule.
-  pure def canAfterFix(w, t) = w.fix.get(t).st == "ended" and
+  pure def canAfterFix(w, t) = actionOn("action-afterFix") and w.fix.get(t).st == "ended" and
     rule("fix-drained", not(activeSteps(w).exists(s => task(w, s) == t)))
   action afterFix(t) = all {
     canAfterFix(state, t),
@@ -594,90 +692,88 @@ module workflow {
       val locals = failures.map(s => localReturn(w, s))
       val dest = earliest(locals.union(addIf(f.pushed or f.gotRep, after)))
       val cannotReturn = failures.exists(s => localReturn(w, s) < 0 and w.rep.get(s).failed == Set())
-      val fixRead = f.from.union(addIf(f.pushed, first * 10 + w.att.get(first)))
+      val fixRead = f.from.union(addIf(f.pushed, first * 10 + w.writes.get(first)))
       val resumed = w.with("fix", w.fix.set(t, noFix))
         .with("repairing", if (first == lastImpl(w.plan, t)) w.repairing.exclude(Set(t)) else w.repairing)
       val cleared = if (f.pushed or f.gotRep) resumed
         .with("rep", resumed.rep.set(first, noRep.with("ok", true).with("rd", fixRead))) else resumed
       val fixReturn = if (dest >= 0) enter(cleared, t, dest) else cleared
       val ownFailed = failures.exists(s => w.rep.get(s).failed.contains(t))
-      val updated = if (cannotReturn and reportedGroup(w, t)) stopOne(cleared, t)
+      val updated = if (cannotReturn and reportedGroup(w, t)) stopOne(cleared, t, "no-return")
         // External failures or incomplete groups still reach their report barrier.
         else if (externalFailures(w, t) != Set() or (failures != Set() and not(reportedGroup(w, t))))
           cleared.with("fix", w.fix.set(t, f.with("st", "drain")))
-        else if (ownFailed) tellFailure(fixReturn.with("repairing", fixReturn.repairing.union(Set(t))), t, w.base.get(t))
+        else if (ownFailed) tellFailure(fixReturn.with("repairing", fixReturn.repairing.union(Set(t))), t)
         else fixReturn
-      recordStep(updated, "afterFix", arg(t), addIf(updated.phase.get(t) == Stopped, "didStopNoReturn")
-        .union(addIf(ownFailed and updated.fix.get(t).st == "none" and updated.phase.get(t) == Run,
-          "didReturnAfterAttestation")))
+      recordStep(updated, "afterFix", arg(t))
     }
   }
 
   // R7a: when no fix can start, tell the owner at most once per failing head.
-  pure def canCiNotice(w, t) = started(w, t) and currentCi(w, t, "fail") and
+  pure def canCiNotice(w, t) = actionOn("action-ciNotice") and started(w, t) and currentCi(w, t, "fail") and
     not(openFix(w, t)) and not(canStartFix(w, t)) and
-    rule("ci-notice-once", not(w.notices.contains(ownerNotice(w, t, "ci-failed"))))
+    rule("ci-notice-once", w.ci.get(t) != "fail-noticed")
   action ciNotice(t) = all {
     canCiNotice(state, t),
-    recordStep(state.with("notices", state.notices.union(Set(ownerNotice(state, t, "ci-failed")))),
-      "ciNotice", arg(t), Set())
+    recordStep(state.with("notices", state.notices.union(Set((t, "told"))))
+      .with("ci", state.ci.set(t, "fail-noticed")), "ciNotice", arg(t))
   }
 
   // R16: stop a task and end its unfinished descendants' work without changing sessions.
-  pure def canStop(w, t) = w.left.stops > 0 and w.present.contains(t) and
+  pure def canStop(w, t) = actionOn("action-stop") and w.left.stops > 0 and w.present.contains(t) and
     w.phase.get(t) != Stopped and rule("preserve-done", w.phase.get(t) != Done)
   action stop(t) = all {
     canStop(state, t),
     {
       val w = state
-      val affected = subtree(w.plan, t).intersect(w.present).filter(u => w.phase.get(u) != Done)
-      val updated = affected.fold(w, (x, u) => stopOne(x, u))
+      val affected = subtree(w.plan, t).intersect(w.present).filter(u => u == t or w.phase.get(u) != Done)
+      val updated = affected.fold(w, (x, u) => stopOne(x, u, "stopped"))
         .with("left", w.left.with("stops", w.left.stops - 1))
-      recordStep(updated, "stop", arg(t), Set())
+      recordStep(updated, "stop", arg(t))
     }
   }
 
   // R16: a later plan version restarts a stopped task at its first group.
-  pure def canRestart(w, t) = w.left.versions > 0 and rule("restart-stopped", w.phase.get(t) == Stopped)
+  pure def canRestart(w, t) = actionOn("action-restart") and w.left.versions > 0 and
+    rule("restart-stopped", w.phase.get(t) == Stopped)
   action restart(t) = all {
     canRestart(state, t),
     {
       val w = state
-      val affected = subtree(w.plan, t).intersect(w.present).filter(u => w.phase.get(u) == Stopped)
+      val affected = subtree(w.plan, t).intersect(w.present).filter(u => u == t or w.phase.get(u) == Stopped)
       val steps = affected.map(u => taskSteps(w.plan, u)).flatten()
       val updated = w.with("phase", affected.fold(w.phase, (m, u) => m.set(u, Wait)))
         .with("pos", affected.fold(w.pos, (m, u) => m.set(u, -1)))
         .with("offers", affected.fold(w.offers, (m, u) => m.set(u, Set())))
         .with("passes", w.passes.filter(v => not(steps.contains(v.step)) or w.phase.get(v.target) == Done))
         .with("restarted", w.restarted.union(affected)).with("left", w.left.with("versions", w.left.versions - 1))
-      recordStep(updated, "restart", arg(t), Set("didStopAndRestart"))
+      recordStep(updated, "restart", arg(t))
     }
   }
 
   // R22, R23: a merger or retro reports a defect without returning the task.
-  pure def canReportDefect(w, t) = w.left.defects > 0 and
+  pure def canReportDefect(w, t) = actionOn("action-reportDefect") and not(w.closed) and w.left.defects > 0 and
     rule("defect-after-last", Set(Merging, Done).contains(w.phase.get(t)))
   action reportDefect(t) = all {
     canReportDefect(state, t),
     recordStep(state.with("defects", state.defects + 1).with("left", state.left.with("defects", state.left.defects - 1))
-      .with("notices", state.notices.union(Set(notice(state, 0, t, "defect", state.head.get(t))))),
-      "reportDefect", arg(t), Set("didDefect"))
+      .with("notices", state.notices.union(Set((t, "told")))), "reportDefect", arg(t))
   }
 
   pure def allDone(w) = w.present.forall(t => w.phase.get(t) == Done)
   pure def allCiPass(w) = w.present.forall(t => currentCi(w, t, "pass"))
 
   // R22: the next change consumes the waiting defect after all work is done.
-  pure def canNextChange(w) = w.defects > 0 and rule("next-change-done", allDone(w))
+  pure def canNextChange(w) = actionOn("action-nextChange") and w.defects > 0 and rule("next-change-done", allDone(w))
   action nextChange = all {
     canNextChange(state),
-    recordStep(state.with("defects", state.defects - 1), "nextChange", arg(-1), Set("didNextChange"))
+    recordStep(state.with("defects", state.defects - 1), "nextChange", arg(-1))
   }
 
   // R22: a merge closes a task, not the issue.
-  pure def canClose(w) = not(w.closed) and rule("close-done", allDone(w)) and
+  pure def canClose(w) = actionOn("action-close") and not(w.closed) and rule("close-done", allDone(w)) and
     rule("close-ci", allCiPass(w)) and rule("close-no-defect", w.defects == 0)
-  action close = all { canClose(state), recordStep(state.with("closed", true), "close", arg(-1), Set("didClose")) }
+  action close = all { canClose(state), recordStep(state.with("closed", true), "close", arg(-1)) }
 
   // Enumerate enabled argument tuples before drawing one. Sampling an arbitrary
   // task for each branch can otherwise end a simulation while another task can run.
@@ -703,7 +799,8 @@ module workflow {
           offerAction("restart", canRestart(w, t)),
           offerAction("reportDefect", canReportDefect(w, t)),
           Set("pass", "fail").filter(res => canCiReport(w, t, res)).map(res => ("ciReport", arg(t).with("res", res))),
-          Set(false, true).filter(b => canEndFix(w, t, b)).map(b => ("endFix", arg(t).with("push", b)))
+          Set(false, true).filter(b => canEndFix(w, t, b)).map(b => ("endFix", arg(t).with("push", b))),
+          if (useVariant) confirmGroups(w, t).filter(g => canConfirm(w, t, g)).map(g => ("confirm", arg(t).with("ret", g))) else Set()
         ).flatten()
       }).flatten()
       val steps = stepIds(w.plan).map(s => {
@@ -720,14 +817,13 @@ module workflow {
   }
   pure def workEnabled(w) = enabledWork(w) != Set()
   pure def stoppedAndTold(w) = w.present.exists(t => w.phase.get(t) == Stopped and
-    w.notices.exists(n => n.task == t and n.to == owner(w.plan, t) and n.what == "stopped"))
+    (w.notices.contains((t, "stopped")) or w.notices.contains((t, "no-return"))))
   pure def notifiedStop(w) = stoppedAndTold(w) and not(workEnabled(w))
 
   // R7, R22 and issue R2 Completion: stutter only at an accepted end.
-  pure def canStutter(w) = rule("terminal-stutter", w.closed or notifiedStop(w))
+  pure def canStutter(w) = actionOn("action-stutter") and rule("terminal-stutter", w.closed or notifiedStop(w))
   action stutter = all {
-    canStutter(state), state' = state, viol' = viol, did' = did,
-    lastAction' = "stutter", lastArgs' = arg(-1)
+    canStutter(state), state' = state, viol' = viol
   }
   pure def anyEnabled(w) = workEnabled(w) or canStutter(w)
 
@@ -747,6 +843,7 @@ module workflow {
           all { move._1 == "settle", settle(a.id) },
           all { move._1 == "rejoin", rejoin(a.id) },
           all { move._1 == "tellAttested", tellAttested(a.id) },
+          all { move._1 == "confirm", confirm(a.id, a.ret) },
           all { move._1 == "takeHead", takeHead(a.id) },
           all { move._1 == "lastDone", lastDone(a.id) },
           all { move._1 == "merge", merge(a.id) },
@@ -791,7 +888,10 @@ module workflow {
     val fixStep = firstImpl(p, t)
     after.phase.get(t) == Run and position(after, s) == after.pos.get(t) and
       (before.phase.get(t) != Wait or (before.present.contains(t) and parentAllows(before, t) and needsAllow(before, t))) and
-      earlier.forall(u => after.rep.get(u).ok or (u == fixStep and before.fix.get(t).st == "ended"))
+      (after.probe.get(t).contains(s) and before.sst.get(s) == Reported or
+        (not(defaultBarrier(before, t)) or position(after, s) != before.pos.get(t) + 1 or
+          group(p, t, before.pos.get(t)).forall(u => before.rep.get(u).rd == before.head.get(t))) and
+        earlier.forall(u => after.rep.get(u).ok or (u == fixStep and before.fix.get(t).st == "ended")))
   }
   pure def broken(before: WorkflowState, after: WorkflowState, label: str, args: Args): Set[str] = {
     val ts = taskIds(after.plan)
@@ -807,10 +907,17 @@ module workflow {
         not(certificate(after, t, work))
       })),
       ("noOwnPass", after.passes.exclude(before.passes).exists(v => behavior(before.plan, v.rd.exclude(before.mainSet))
-        .exists(c => before.plan.steps.get(commitStep(c)).agent == v.agent))),
+        .exists(c => agent(before, commitStep(c)) == v.agent))),
       ("oneStepPerAgent", not(distinctAgents(after))),
-      ("onlyAllowedStarts", ss.exists(s => after.sst.get(s) == Ready and
-        (before.sst.get(s) != Ready or label == "startTask") and not(allowedReady(before, after, s)))),
+      ("onlyAllowedStarts", (label == "startFix" and not(fixEligible(before, args.id))) or
+        (label == "afterFix" and activeSteps(before).exists(s => task(before, s) == args.id)) or ss.exists(s => {
+        val t = task(before, s)
+        val acquired = before.sst.get(s) == Ready and after.sst.get(s) == Active
+        val invalidFix = before.fix.get(t).st == "ended" or (openFix(before, t) and
+          before.plan.steps.get(s).role == Impl and not(before.probe.get(t).contains(s)))
+        (acquired and invalidFix) or (after.sst.get(s) == Ready and
+          (before.sst.get(s) != Ready or label == "startTask") and not(allowedReady(before, after, s)))
+      })),
       ("startOrder", ts.exists(t => before.phase.get(t) == Wait and after.phase.get(t) == Run and
         (not(before.present.contains(t)) or not(parentAllows(before, t)) or not(needsAllow(before, t))))),
       ("mergeOrder", merged.exists(t => not(mergesBy(after.plan, t)) or
@@ -819,27 +926,79 @@ module workflow {
         not(newMain.forall(c => subtree(after.plan, t).union(upstream(after.plan, t)).contains(task(after, commitStep(c)))))
       ) or finished.exists(t => mergesBy(after.plan, t) and not(merged.contains(t)))),
       ("doneStays", ts.exists(t => before.phase.get(t) == Done and after.phase.get(t) != Done)),
-      ("noLostWork", not(before.closed) and after.closed and behavior(after.plan, after.commits).exists(c =>
-        not(after.mainSet.exists(m => commitStep(m) == commitStep(c) and m >= c)))),
-      ("oneFixPerHead", label == "startFix" and before.fixedAt.contains((args.id, before.head.get(args.id)))),
-      ("fixAlone", label != "endFix" and after.commits.exclude(before.commits)
-        .exists(c => before.fix.get(task(before, commitStep(c))).st == "run")),
+      ("noLostWork", not(before.closed) and after.closed and ss.exists(s =>
+        after.plan.steps.get(s).role == Impl and after.writes.get(s) > 0 and
+          not(after.mainSet.contains(s * 10 + after.writes.get(s))))),
+      ("oneFixPerHead", label == "startFix" and before.fixedAt.contains(args.id)),
+      ("fixAlone", label != "endFix" and ss.exists(s => after.writes.get(s) > before.writes.get(s) and
+        before.fix.get(task(before, s)).st == "run")),
       ("oneRetroPerMerge", merged.exists(t => after.retros.get(t) != after.merges.get(t)) or
         (label == "reportDefect" and before.phase != after.phase)),
       ("closeOnlyWhenDone", not(before.closed) and after.closed and
-        (not(allDone(after)) or not(allCiPass(after)) or after.defects != 0))
+        (not(allDone(after)) or not(allCiPass(after)) or after.defects != 0)),
+      ("restartable", not(after.closed) and after.left.versions > 0 and after.present.exists(t =>
+        after.phase.get(t) == Stopped and not(canRestart(after, t))))
     )
     checks.filter(c => c._2).map(c => c._1)
   }
+  // A certificate is captured when it becomes current, not when its notice is
+  // delivered. A later write can otherwise hide a certificate before tell runs.
+  pure def captureCertificates(before: WorkflowState, updated: WorkflowState): WorkflowState = {
+    if (not(variantRule("v-notify-head")) or (
+      before.passes == updated.passes and before.head == updated.head and before.fix == updated.fix and
+      before.repairing == updated.repairing and before.waitOn == updated.waitOn
+    )) updated else {
+      val fresh = taskIds(updated.plan).filter(j =>
+        Set(Run, Last, Merging, Done).contains(updated.phase.get(j)) and
+        updated.fix.get(j).st == "none" and updated.waitOn.get(j) == Set() and
+        not(updated.repairing.contains(j)) and attestersOf(updated.plan, j) != Set() and
+        attestedAt(updated, j, updated.head.get(j)))
+      updated.with("toTell", fresh.fold(updated.toTell, (m, j) => {
+        val sent = updated.sent.get(j)
+        val h = certifiedHead(updated, j)
+        if (sent.known and h.subseteq(sent.head)) m
+        else m.setBy(j, queued => { known: true, head: queued.head.union(h) })
+      }))
+    }
+  }
+  // Superseded CI results and fix reservations cannot become current again:
+  // each branch's commit set only grows. Retain snapshots only while a guard,
+  // a repair, or a report can still read them.
+  pure def normalize(before: WorkflowState, w: WorkflowState): WorkflowState = {
+    val ts = taskIds(w.plan)
+    val ss = stepIds(w.plan)
+    val liveGroup = ts.filter(t => w.phase.get(t) == Run and not(w.plan.tasks.get(t).sub))
+    val dormant = ts.filter(t => Set(Wait, Stopped).contains(w.phase.get(t)))
+    val sameHead = ts.filter(t => before.head.get(t) == w.head.get(t))
+    w.with("ci", ts.mapBy(t => if (sameHead.contains(t)) w.ci.get(t) else "none"))
+      .with("fixedAt", w.fixedAt.intersect(sameHead))
+      .with("base", ts.mapBy(t => if (liveGroup.contains(t)) w.base.get(t) else Set()))
+      .with("probeBack", ts.mapBy(t => if (w.probe.get(t) == Set()) noProbe else w.probeBack.get(t)))
+      .with("rep", ss.mapBy(s => {
+        val t = task(w, s)
+        val keepRead = position(w, s) == groups(w.plan, t) - 1 or (attestingStep(w.plan, s) and
+          (useVariant or not(implTask(w.plan, t)) or position(w, s) == w.pos.get(t)))
+        if (dormant.contains(t)) noRep
+        else if (keepRead) w.rep.get(s) else w.rep.get(s).with("rd", Set())
+      }))
+  }
+  // A legal owner stop certifies progress without computing the whole action menu.
+  pure def progressMonitors(w) = {
+    if (w.closed or stoppedAndTold(w) or w.present.exists(t => canStop(w, t)) or workEnabled(w)) Set()
+    else Set("completion").union(addIf(w.notices == Set(), "noSilentStuck"))
+  }
   pure def stalePass(w) = w.passes.exists(v => not(w.head.get(v.target).subseteq(v.rd)))
   pure def agentWait(w) = stepIds(w.plan).exists(s => w.sst.get(s) == Ready and
-    not(w.paused.contains(task(w, s))) and not(free(w, agent(w, s))))
-  action recordStep(updated, label, args, events) = all {
-    state' = updated, lastAction' = label, lastArgs' = args,
-    viol' = viol.union(broken(state, updated, label, args)),
-    did' = did.union(events).union(addIf(stalePass(updated), "didStalePass"))
-      .union(addIf(agentWait(updated), "didAgentWait"))
-      .union(addIf(updated.notices.exclude(state.notices).exists(n => n.what == "attestation-failed"), "didNoticeFailed"))
+    not(w.paused.contains(task(w, s))) and not(free(w, proposedAgent(w, s))))
+  action recordStep(candidate, label, args) = {
+    val captured = captureCertificates(state, candidate)
+    val updated = normalize(state, captured).with("tookHead", label == "takeHead")
+      .with("nextChanged", label == "nextChange")
+      .with("joinedReturn", label == "settle" and captured.joinedReturn)
+    all {
+      state' = updated,
+      viol' = viol.union(broken(state, updated, label, args)).union(progressMonitors(updated))
+    }
   }
 
   // INFRA-6542 R2: Attestation
@@ -862,29 +1021,33 @@ module workflow {
   invariant oneRetroPerMerge = not(viol.contains("oneRetroPerMerge"))
   invariant closeOnlyWhenDone = not(viol.contains("closeOnlyWhenDone"))
   // INFRA-6542 R2: Completion. Evaluate in the current state, including init.
-  invariant completion = anyEnabled(state) or state.closed or notifiedStop(state)
-  invariant noSilentStuck = anyEnabled(state) or state.notices != Set()
+  invariant completion = not(viol.contains("completion")) and (state.closed or stoppedAndTold(state) or workEnabled(state))
+  invariant noSilentStuck = not(viol.contains("noSilentStuck")) and (state.closed or state.notices != Set() or workEnabled(state))
   invariant restartable = not(state.closed) and state.left.versions > 0 implies
     state.present.filter(t => state.phase.get(t) == Stopped).forall(t => canRestart(state, t))
 
-  observation didMerge = did.contains("didMerge")
-  observation didReturnAfterAttestation = did.contains("didReturnAfterAttestation")
-  observation didFix = did.contains("didFix")
-  observation didFixNoCommit = did.contains("didFixNoCommit")
-  observation didStalePass = did.contains("didStalePass")
-  observation didSubReport = did.contains("didSubReport")
-  observation didAddPart = did.contains("didAddPart")
-  observation didStopAndRestart = did.contains("didStopAndRestart")
-  observation didRestartedDone = did.contains("didRestartedDone")
-  observation didClose = did.contains("didClose")
-  observation didNoticeFailed = did.contains("didNoticeFailed")
-  observation didTakeHead = did.contains("didTakeHead")
-  observation didAgentWait = did.contains("didAgentWait")
-  observation didRetro = did.contains("didRetro")
-  observation didMergeRefused = did.contains("didMergeRefused")
-  observation didDefect = did.contains("didDefect")
-  observation didNextChange = did.contains("didNextChange")
-  observation didStopNoReturn = did.contains("didStopNoReturn")
-  observation didEarlyStart = did.contains("didEarlyStart")
-  observation didJoinedReturn = did.contains("didJoinedReturn")
+  observation didMerge = taskIds(state.plan).exists(t => state.merges.get(t) > 0)
+  observation didReturnAfterAttestation = state.announce != Set()
+  observation didFix = taskIds(state.plan).exists(t => state.fix.get(t).st == "ended" and state.fix.get(t).pushed)
+  observation didFixNoCommit = taskIds(state.plan).exists(t => state.fix.get(t).st == "ended" and not(state.fix.get(t).pushed))
+  observation didStalePass = stalePass(state)
+  observation didSubReport = state.present.exists(t => state.plan.tasks.get(t).sub and Set(Last, Merging, Done).contains(state.phase.get(t)))
+  observation didAddPart = state.present.exists(t => state.plan.tasks.get(t).added)
+  observation didStopAndRestart = state.restarted != Set()
+  observation didRestartedDone = state.restarted.exists(t => state.phase.get(t) == Done)
+  observation didClose = state.closed
+  observation didNoticeFailed = state.notices.exists(n => n._2 == "attestation-failed")
+  observation didTakeHead = state.tookHead
+  observation didAgentWait = agentWait(state)
+  observation didRetro = taskIds(state.plan).exists(t => state.retros.get(t) > 0)
+  observation didMergeRefused = taskIds(state.plan).exists(t => state.left.mergeRefusals.get(t) < MERGE_REFUSALS)
+  observation didDefect = state.left.defects < DEFECTS
+  observation didNextChange = state.nextChanged
+  observation didStopNoReturn = state.present.exists(t => state.phase.get(t) == Stopped and state.notices.contains((t, "no-return")))
+  observation didEarlyStart = state.present.exists(t => started(state, t) and state.early.get(t) != Set())
+  observation didJoinedReturn = state.joinedReturn
+  observation didSubstitute = stepIds(state.plan).exists(s => state.subst.get(s) != -1)
+  observation didConfirm = taskIds(state.plan).exists(t => state.probe.get(t) != Set() and
+    state.probe.get(t).forall(s => state.sst.get(s) == Reported and state.rep.get(s).ok))
+  observation didLateDefect = state.notices.exists(n => n._2 == "late-defect")
 }
