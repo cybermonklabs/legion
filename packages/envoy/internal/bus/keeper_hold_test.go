@@ -8,42 +8,140 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// keptOnFake is the keep clock of a keeper a test starts (WithKeepClock): a clocktest.Fake of that
+// keeper's own, which nothing but the test moves. The keeper keeps the default period
+// (defaultKeepInterval) and runs a pass only when the test moves its clock to the period it armed
+// (keeperPasses, awaitKeptBy, startNextPass), so no pass comes on a span of the wall clock. Each
+// call is a fake of its own: two keepers on one fake would arm their periods on it side by side,
+// and a move to the earliest would drive one of them only.
+func keptOnFake() ConnectOption {
+	return WithKeepClock(clocktest.New(time.Now()))
+}
+
+// keepClockOf is the clocktest.Fake keeper keeps its period on (keptOnFake), failing the test by
+// name when its period runs on another clock: nothing the test moves would ever bring its pass.
+func keepClockOf(t *testing.T, keeper *Client) *clocktest.Fake {
+	t.Helper()
+	keeps, ok := keeper.keepClock.(*clocktest.Fake)
+	if !ok {
+		t.Fatalf("the keeper of client %q keeps its period on %T, want a clocktest.Fake of its own (keptOnFake)", keeper.name, keeper.keepClock)
+	}
+	return keeps
+}
+
+// toArmedPeriod moves keeps, a keeper's keep clock, to the period the keeper armed on it, when one
+// is armed, and reports whether it moved. The keeper arms each period only once the pass before it
+// has ended (keep), so the move never lands while a pass runs, and the keeper begins its next pass
+// at once. It waits for nothing: the period is a channel timer, which the move fires with one send,
+// and the question and the move are one hold of the fake's lock (SetWhen), so a read func of a
+// testwait wait may call it.
+func toArmedPeriod(keeps *clocktest.Fake) bool {
+	_, moved := keeps.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 {
+			return now, false
+		}
+		return armed[0], true
+	})
+	return moved
+}
+
+// startNextPass waits until keeper has armed its next period, so the pass before it has ended, and
+// moves its keep clock there, so the keeper begins its next pass; it does not wait for that pass.
+func startNextPass(t *testing.T, keeper *Client) {
+	t.Helper()
+	keeps := keepClockOf(t, keeper)
+	keeps.AwaitArmed(t, "the keeper's next period, armed once its pass before has ended", 1)
+	toArmedPeriod(keeps)
+}
+
 // keeperPasses waits until the keeper of each of keepers has ended n passes begun after the call
 // (Client.keepPasses): the counted event a test reads an absence after, since a pass that finds
-// nothing to restore sends nothing and logs nothing. A pass in flight at the call may have read the
-// stream before it, so the wait is for one pass more than n.
+// nothing to restore sends nothing and logs nothing. A keeper whose period runs on a clocktest.Fake
+// (keptOnFake) runs a pass only when the test moves that clock, and arms each period only once the
+// pass before it has ended (keep): the wait first waits until such a keeper has armed its next
+// period, so a pass in flight at the call has ended, reads its count there, and then, at each ask
+// its count has not grown by n yet, moves its clock to the period it armed (toArmedPeriod). Every
+// pass so counted began after the count was read. A keeper that never counts a pass, as one that
+// is not connected and skips each period, ends the test where the wait gives up, naming what it
+// waited for. A keeper on another clock, as the wall clock with WithKeepInterval the keepers of
+// stream_max_consumers_live_test.go keep, runs its passes by itself, and a pass in flight at the
+// call may have read the stream before it, so the wait for such a keeper is for one pass more than
+// n.
 func keeperPasses(t *testing.T, keepers []*Client, n int) {
 	t.Helper()
-	from := make([]uint64, len(keepers))
-	for i, keeper := range keepers {
-		from[i] = keeper.keepPasses.Load()
+	for _, keeper := range keepers {
+		if waiting := keeperHooksOf(keeper).waiting; waiting != nil {
+			waiting()
+		}
 	}
-	if waiting := keeperPassesWaiting.Load(); waiting != nil {
-		(*waiting)()
+	clocks := make([]*clocktest.Fake, len(keepers))
+	from := make([]uint64, len(keepers))
+	want := make([]uint64, len(keepers))
+	for i, keeper := range keepers {
+		want[i] = uint64(n) + 1
+		if keeps, ok := keeper.keepClock.(*clocktest.Fake); ok {
+			keeps.AwaitArmed(t, fmt.Sprintf("the next period of keeper %d of %d, armed once its pass in flight has ended", i+1, len(keepers)), 1)
+			clocks[i], want[i] = keeps, uint64(n)
+		}
+		from[i] = keeper.keepPasses.Load()
 	}
 	testwait.Until(t, fmt.Sprintf("each of %d keepers to end %d passes begun after %v had ended", len(keepers), n, from), func() ([]uint64, bool) {
 		ended := make([]uint64, len(keepers))
 		all := true
 		for i, keeper := range keepers {
 			ended[i] = keeper.keepPasses.Load()
-			all = all && ended[i] > from[i]+uint64(n)
+			if ended[i] >= from[i]+want[i] {
+				continue
+			}
+			all = false
+			if clocks[i] != nil {
+				toArmedPeriod(clocks[i])
+			}
 		}
 		return ended, all
 	})
 }
 
-// keeperPassesWaiting, when set, runs as keeperPasses has read the passes ended so far and is about
-// to wait for more: TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap releases a pass it
-// holds there, so that pass ends only while keeperPasses waits for it.
-var keeperPassesWaiting atomic.Pointer[func()]
+// keeperHooks are the hooks TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap sets for
+// the keeper of the one client it starts (setKeeperHooks), each nil when not set. swapping runs in
+// holdKeeperUpdates just before it swaps that client's JetStream context: the row holds a keeper
+// pass begun there, with the context from before the swap. waiting runs as keeperPasses is about
+// to wait for that client's passes, before it waits for the pass in flight to end: the row
+// releases the pass it holds there, so that pass ends only while keeperPasses waits for it.
+type keeperHooks struct {
+	swapping, waiting func()
+}
 
-// keeperSwapping, when set, runs in holdKeeperUpdates just before it swaps a keeper's JetStream
-// context: TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap holds a keeper pass begun
-// there, with the context from before the swap.
-var keeperSwapping atomic.Pointer[func()]
+// keeperHooksByClient holds the hooks set for each client, keyed by that client, under
+// keeperHooksMu: holdKeeperUpdates and keeperPasses run only the hooks of the clients they were
+// handed, so the helpers of every other test, which run in parallel, run none of a row's hooks.
+var (
+	keeperHooksMu       sync.Mutex
+	keeperHooksByClient = map[*Client]keeperHooks{}
+)
+
+// setKeeperHooks sets hooks for the keeper of client until the test ends.
+func setKeeperHooks(t *testing.T, client *Client, hooks keeperHooks) {
+	keeperHooksMu.Lock()
+	keeperHooksByClient[client] = hooks
+	keeperHooksMu.Unlock()
+	t.Cleanup(func() {
+		keeperHooksMu.Lock()
+		delete(keeperHooksByClient, client)
+		keeperHooksMu.Unlock()
+	})
+}
+
+// keeperHooksOf is the hooks set for the keeper of client, none when no row set any.
+func keeperHooksOf(client *Client) keeperHooks {
+	keeperHooksMu.Lock()
+	defer keeperHooksMu.Unlock()
+	return keeperHooksByClient[client]
+}
 
 // heldBucketReads holds every read of stream, once armed, until resume closes, and closes entered
 // at the first it holds: a keeper pass that reads it then waits there, sending its read again each
@@ -68,15 +166,20 @@ func (js *heldBucketReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.
 // holdKeeperUpdates returns only once every keeper pass begun before its swap has ended: a pass
 // takes its client's JetStream context once, as it starts, so one that began before the swap still
 // writes through the context with no hold, and it could put back the update the test makes next
-// before the test's read of it came back. The row starts holding the keeper's reads of a bucket at
-// the swap (keeperSwapping), waits there until a keeper pass is held in one, and releases that pass
-// only from inside a wait for passes that comes after the swap (keeperPassesWaiting). So a
+// before the test's read of it came back. The row's keeper keeps its period on a fake clock of its
+// own (keptOnFake), so a pass begins only when the row moves that clock. At the swap
+// (keeperHooks.swapping) the row starts holding the keeper's reads of a bucket, moves the clock to
+// the period the keeper armed, and waits until that pass is held in one; it releases the pass only
+// from inside a wait for passes that comes after the swap (keeperHooks.waiting). So a
 // holdKeeperUpdates with no wait, or with its wait before the swap, returns while that pass is
-// still held, and the row fails by name; no span decides it.
+// still held, and the row fails by name; no span decides it. The hooks are the row's client's
+// alone (setKeeperHooks), so the row runs beside every other test that holds a keeper's updates or
+// counts its passes.
 func TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_keeper_held_pass"
 	cluster, _ := startClusterJetStream(t)
-	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(bucket), WithKeepInterval(testKeepInterval), heldKeeperStepGuard(t))
+	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(bucket), keptOnFake(), heldKeeperStepGuard(t))
 	if _, err := EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("open %s at three copies: %v", bucket, err)
 	}
@@ -89,23 +192,22 @@ func TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap(t *testing.T) {
 	client.mu.Unlock()
 
 	var endedBefore atomic.Uint64
-	swapping := func() {
-		held.armed.Store(true)
-		testwait.Receive(t, "a keeper pass to begin its read of KV_"+bucket+" before the swap", held.entered)
-		endedBefore.Store(client.keepPasses.Load())
-	}
-	keeperSwapping.Store(&swapping)
-	t.Cleanup(func() { keeperSwapping.Store(nil) })
-	waiting := func() {
-		client.mu.Lock()
-		swapped := client.js != nats.JetStreamContext(held)
-		client.mu.Unlock()
-		if held.armed.Load() && swapped {
-			release()
-		}
-	}
-	keeperPassesWaiting.Store(&waiting)
-	t.Cleanup(func() { keeperPassesWaiting.Store(nil) })
+	setKeeperHooks(t, client, keeperHooks{
+		swapping: func() {
+			held.armed.Store(true)
+			startNextPass(t, client)
+			testwait.Receive(t, "the keeper pass begun before the swap to begin its read of KV_"+bucket, held.entered)
+			endedBefore.Store(client.keepPasses.Load())
+		},
+		waiting: func() {
+			client.mu.Lock()
+			swapped := client.js != nats.JetStreamContext(held)
+			client.mu.Unlock()
+			if held.armed.Load() && swapped {
+				release()
+			}
+		},
+	})
 	open := holdKeeperUpdates(t, client)
 	defer open()
 	if ended := client.keepPasses.Load(); ended <= endedBefore.Load() {
@@ -113,8 +215,9 @@ func TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap(t *testing.T) {
 	}
 }
 
-// heldFor waits for passes passes of each of keepers, one at a time (keeperPasses), and fails the
-// test when, after any of them, still stops reporting that the stream is as it was left.
+// heldFor waits for passes passes of each of keepers, one at a time (keeperPasses, which drives
+// each pass of a keeper on a fake keep clock), and fails the test when, after any of them, still
+// stops reporting that the stream is as it was left.
 func heldFor(t *testing.T, keepers []*Client, js nats.JetStreamContext, stream, what string, passes int, still func(*nats.StreamInfo) bool) {
 	t.Helper()
 	for range passes {
@@ -167,7 +270,8 @@ func (js *interleavedJetStream) UpdateStream(cfg *nats.StreamConfig, opts ...nat
 // loaded machine can make longer than a start's step guard (startHangGuard, 36 s): each keeper
 // passed here is started with heldKeeperStepGuard, so its step's guard ends where the test's own
 // waits give up, and not at that. A pass takes its client's JetStream context once, as it starts
-// (keepPass), so this waits for one whole pass after the swap: every pass that reads the update
+// (keepPass), so this waits for one whole pass after the swap (keeperPasses, which moves the fake
+// keep clock of a keeper started with keptOnFake to bring it): every pass that reads the update
 // holds the gated context. The hold ends on every way out of the test, before a client's close
 // waits for its keeper.
 func holdKeeperUpdates(t *testing.T, keepers ...*Client) func() {
@@ -176,8 +280,8 @@ func holdKeeperUpdates(t *testing.T, keepers ...*Client) func() {
 	open := sync.OnceFunc(func() { close(gate) })
 	t.Cleanup(open)
 	for _, keeper := range keepers {
-		if swapping := keeperSwapping.Load(); swapping != nil {
-			(*swapping)()
+		if swapping := keeperHooksOf(keeper).swapping; swapping != nil {
+			swapping()
 		}
 		keeper.mu.Lock()
 		keeper.js = &interleavedJetStream{JetStreamContext: keeper.js, beforeUpdate: func() { <-gate }}
