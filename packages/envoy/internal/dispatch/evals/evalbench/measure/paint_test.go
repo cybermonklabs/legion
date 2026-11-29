@@ -488,10 +488,10 @@ func TestTheBaseControlRecordsTheBasesDatabaseTimeAndFailsNothingOnIt(t *testing
 
 // TestTheBasesFirstPaintBodyIsHeldToTheSizeBudget: k8's size control. In mode base the base's
 // three reads (baseCases with no prefix) are the base's first paint, so each body is held to the
-// first paint's 300 KB compressed: a base read whose body the server sends in 472,005 bytes, the
-// size of the base's at 62c70c33 in round 17, fails naming its size and the bound, with no edit to
-// the judge. In mode base-failure-day, and at the head's own timeline reads (timelineCases), a
-// Delivery read's body is judged by no budget (TestTheTimelineBodyIsNoBoundOfTheFirstPaint).
+// first paint's 300 KB compressed: a base read whose body the server sends in 472,005 bytes fails
+// naming its size and the bound, with no edit to the judge. In mode base-failure-day, and at the
+// head's own timeline reads (timelineCases), a Delivery read's body is judged by no budget
+// (TestTheTimelineBodyIsNoBoundOfTheFirstPaint).
 func TestTheBasesFirstPaintBodyIsHeldToTheSizeBudget(t *testing.T) {
 	t.Parallel()
 	body := incompressible(471945)

@@ -137,8 +137,7 @@ func TestTheMedianRankLeavesOutAJobWithNoTimedResult(t *testing.T) {
 // noon, and for two repositories, a day row of one repository links to that repository's items of
 // its day, and pr-ci's job row links to both repositories' day rows of the job over the range as
 // it was asked for; following each link answers the rows the row was read from, and not every
-// repository's. A job row once linked to the range's whole days, 85 of them for a range that
-// starts inside a day, which the items route refuses 400 INVALID_QUERY.
+// repository's.
 func TestAnItemsLinkKeepsItsRepositoryAndItsRange(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -347,8 +346,7 @@ func TestALegionItemShowsTheRepositoryItIsFilteredBy(t *testing.T) {
 // row stating its filing too, measured at its close; and read a page of two at a time from every
 // offset, they are the rows the whole read answers at those positions, field by field, under the
 // same total: unfiltered, kept to the repository every issue resolves to, and kept to one no issue
-// resolves to, which answers none. The pages cross from the filings to the closed issues. The read
-// once answered EVL-3 twice, its filing's row and its closed row.
+// resolves to, which answers none. The pages cross from the filings to the closed issues.
 func TestALegionItemsPageIsThatPageOfTheWholeRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -551,9 +549,7 @@ func TestAnEvalWindowWhoseDaysEndPastTheYear9999IsRefused(t *testing.T) {
 // ends its days past the year 9999 is refused INVALID_QUERY when it is subscribed, as the list
 // route refuses the same window, and nothing is sent after the refusal once the hub owes nothing
 // (another page holds a view of the last 28 days, so the hub runs a generation to settle). Its
-// window is the view's, not its query's, so a check of the query alone passed it, and the hub held
-// a view whose every read failed and was tried again every deliveryLiveRetry, its subscriber told
-// nothing.
+// window is the view's, not its query's.
 func TestAnEvalsLiveViewWhoseDaysEndPastTheYear9999IsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -711,12 +707,10 @@ func TestAnAnswerThatCannotBeEncodedIsAnInternalRefusal(t *testing.T) {
 
 // TestALastReadOverTwoRepositoriesTakesTheLaterWriteOfATie: two readings of a `last` series
 // measured at the same moment on one day, under two repositories, are a tie the readings write
-// breaks by write order (105bfbb9): the project's day row holds the later write's value. A read of
-// the same day that names both repositories folds their two rows, and must answer the same value
-// whatever order the repositories come back in; at 0ea9989f it answered the value of the
-// repository whose key sorts last, because the window fold keeps the later row in the read's own
-// order for an equal last_at and the read sets none (dispatch://INFRA-2916, the testing round of
-// 2026-11-18, review v2's R2-8; WritesChecks/repotie.r10.py drove it on a server).
+// breaks by write order: the project's day row holds the later write's value. A read of the same
+// day that names both repositories folds their two rows, and must answer the same value whatever
+// order the repositories come back in, though the window fold keeps the later row in the read's
+// own order for an equal last_at.
 func TestALastReadOverTwoRepositoriesTakesTheLaterWriteOfATie(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

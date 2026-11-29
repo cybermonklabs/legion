@@ -125,9 +125,8 @@ func TestTheProbeMeasuresTheListsStoredFiguresReads(t *testing.T) {
 // TestTheProbeFailsAListReadThatRanOneStoredFiguresReadAlone: every logged eval of the fixture has
 // a headline series, so a list read of an offered range runs both stored-figures reads, and one
 // that ran either alone no longer reads that half of the stored figures. The probe fails it naming
-// the read it did not run, where it once printed the missing read as skipped and passed. It fails a
-// statement whose select list holds no figures column too, whose narrow variant would measure the
-// statement as shipped again, where it once printed that variant as skipped.
+// the read it did not run. It fails a statement whose select list holds no figures column too,
+// whose narrow variant would measure the statement as shipped again.
 func TestTheProbeFailsAListReadThatRanOneStoredFiguresReadAlone(t *testing.T) {
 	window, compare := "'2026-11-22 00:00:00+00'", "'2026-08-30 00:00:00+00'"
 	rangeParams := []string{"'{INFRA}'", "''", "'{INFRA/a,INFRA/b}'", "'{INFRA/b}'", "'owner/deploy'", "'84'", window, "'84'", compare}
@@ -159,8 +158,8 @@ func TestTheProbeFailsAListReadThatRanOneStoredFiguresReadAlone(t *testing.T) {
 // TestEveryReadOfAnOfferedRangeIsHeldToTheStoredFigures: the reads of one repository's cut answer
 // from the stored figures as the reads of the project's own rows do (evals.FiguresOffered), so every
 // run fails a read of an offered range, with a repository or with none, that ran neither
-// stored-figures read, naming the read, where the probe once looked at list-84d-compare alone. A
-// Delivery read, which reads no stored figures, is not held to them.
+// stored-figures read, naming the read. A Delivery read, which reads no stored figures, is not held
+// to them.
 func TestEveryReadOfAnOfferedRangeIsHeldToTheStoredFigures(t *testing.T) {
 	window, compare := "'2026-11-22 00:00:00+00'", "'2026-08-30 00:00:00+00'"
 	stored := func(name string) measuredCase {

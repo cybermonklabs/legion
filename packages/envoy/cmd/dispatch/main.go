@@ -105,8 +105,9 @@ const (
 var buildCommit string
 
 // processBuild names the build this process is, for the Legion facts consumer's record of the
-// build that last read each project whole (legionfacts.Deps.Build) and for the eval day-row
-// refresher's record of the build that serves the day rows (evals.RefresherDeps.Build).
+// build that last read each project whole (legionfacts.Deps.Build), for the eval day-row
+// refresher's record of the build that serves the day rows (evals.RefresherDeps.Build), and for
+// the build the eval readings write records against the day rows it writes (api.Deps.Build).
 // legionfacts/scope.go's legionProjects says why a pass under a build that record does not name
 // reads the project whole again; a process whose first pass finds the day rows served by another
 // build rebuilds them aside and flips what its rules move, and nothing where they move nothing

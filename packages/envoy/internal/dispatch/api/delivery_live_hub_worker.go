@@ -407,7 +407,7 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 
 // readEvalsView is an evals view's read: the list read of GET /api/v1/projects/{key}/evals, through
 // the function the route answers with (readProjectEvalList), from the query the route would be
-// sent (evalsQuery). So the body is the route's for the same query, byte for byte. A project no
+// sent (listQuery). So the body is the route's for the same query, byte for byte. A project no
 // row holds is loadProject's errProjectNotFound, which the view refuses as the route answers it
 // (viewReads.refusal, live_frames.go): its subscribers are told so once, with that refusal's code
 // and message, and stay open, since the project's creation seeds its evals and the change rows of
@@ -425,7 +425,7 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 // expiry. It times no compute of its own: the route's read folds the values it read inside its
 // one call (readEvalList), so the whole of it is the recompute's read stage.
 func (h *deliveryHub) readEvalsView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	answer, err := h.server.readProjectEvalList(ctx, spec.evalsQuery(now), spec.project, now)
+	answer, err := h.server.readProjectEvalList(ctx, spec.listQuery(now), spec.project, now)
 	if err != nil {
 		return nil, err
 	}

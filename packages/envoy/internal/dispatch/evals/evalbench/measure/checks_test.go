@@ -9,8 +9,9 @@ import (
 )
 
 // printed runs fn and answers what it printed on standard output. A test that calls it does not
-// run in parallel: every other test of the package does (t.Parallel), and none of them runs while
-// a test that does not is running, so the output is fn's alone.
+// run in parallel: go test runs the package's tests that do not call t.Parallel one at a time, and
+// those that do only once every one of those has run, so no other test runs beside it and the
+// output is fn's alone.
 func printed(t *testing.T, fn func()) string {
 	t.Helper()
 	reader, writer, err := os.Pipe()
@@ -88,8 +89,7 @@ func TestAStaleCutsReadAfterItsFirstPaintIsHeldToTheBudget(t *testing.T) {
 // compare reads to eval_readings_row alone. A plan that reads eval_readings through that index, by
 // an index scan or a bitmap of it, passes; one that also reads the table through another index, a
 // bitmap that or-s it with another, or a sequential scan fails, as does a plan that does not scan
-// the table, where the old rule passed any plan that named the index somewhere and scanned no
-// table whole.
+// the table.
 func TestAReadThroughTheRowIndexAloneIsToldFromOneThatReadsAnother(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -117,8 +117,7 @@ func TestAReadThroughTheRowIndexAloneIsToldFromOneThatReadsAnother(t *testing.T)
 // server time to the first paint's 400 ms, at the stated rate and at ten times it. Each read over
 // a bound is judged one FAIL line, which names the read, that it was made before the fold, its
 // time, its bound and the node; a read within every bound is judged none, and one whose items
-// differ from the read it is set beside fails. Its RESULT line states the budgets, where it once
-// stated none.
+// differ from the read it is set beside fails. Its RESULT line states the budgets.
 func TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt(t *testing.T) {
 	before := func(name string, ms, budget, serverMs float64, equal bool) staleRead {
 		return staleRead{check: "k16 held", name: name, line: "k16 held case=" + name, node: "node-7", against: name + "-ready",

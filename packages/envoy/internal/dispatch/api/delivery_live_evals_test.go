@@ -81,15 +81,14 @@ func evalsTarget(t *testing.T, project string, body json.RawMessage, query strin
 }
 
 // requireTheListRead fails unless body is, byte for byte, what the list route answers for the days
-// it folded and query; it answers the route's body.
-func requireTheListRead(t *testing.T, handler http.Handler, project string, body json.RawMessage, query string) json.RawMessage {
+// it folded and query.
+func requireTheListRead(t *testing.T, handler http.Handler, project string, body json.RawMessage, query string) {
 	t.Helper()
 	target := evalsTarget(t, project, body, query)
 	route := bytes.TrimSuffix(getBody(t, handler, target), []byte("\n"))
 	if !bytes.Equal(body, route) {
 		t.Fatalf("the live body differs from GET %s:\nlive: %s\nGET:  %s", target, body, route)
 	}
-	return route
 }
 
 // TestAnEvalChangeTouchesTheEvalsViewsOfItsProjectAlone: a reading, a version of a definition and a
@@ -452,8 +451,6 @@ func TestAnEvalWriteRecomputesTheEvalsViewsOfItsProjectAlone(t *testing.T) {
 //     stand at the settings (delivery.SettingsApplied), the passes' one eval_days change, which
 //     recomputes every evals view of both projects once, at once, and what it sends lands on the
 //     route's body.
-//
-// Before, every settings save the refresher answered marked every evals view of every project.
 func TestASettingsSaveRecomputesTheEvalsViewsItMoves(t *testing.T) {
 	t.Parallel()
 	var other string
@@ -706,8 +703,6 @@ func TestAnEvalsViewsSnapshotIsTheListRead(t *testing.T) {
 // pass 30 s before it and nothing written after it, the page holds an age of 30 s; 20 s on nothing
 // is sent; once the age passes a minute the page is sent the freshness alone, with that moment's
 // age, which a page that subscribes then is answered too; and once it passes two minutes, again.
-// Before, the revision left the age out and the view had no expiry, so a page held the age of its
-// last read for as long as no write moved the view: hours, where the refresher had stopped.
 func TestAnEvalsPageIsSentTheRefreshersAgeAsItGrows(t *testing.T) {
 	t.Parallel()
 	clock := newStillHubClock()
@@ -849,10 +844,9 @@ func TestAReadingReachesAnEvalsPageOverTheLiveSocket(t *testing.T) {
 // project's evals over the 28 days through today, on a hub whose clock stands still, is sent one
 // delta for the write. The refresher's pass of the next day then fills that eval's new day
 // (fillLoggedZeros), which lies past the page's window, and the page is sent nothing more, however
-// far the clock moves past every quiet, and holds the route's body. A write that left those zero
-// rows to the refresher's fill sent the page a second delta, for the days the fill wrote. Both
-// passes run as of a moment after the hub's clock, so the refresher's age each body states reads
-// one coarse step (refresherAgeStep) before and after them.
+// far the clock moves past every quiet, and holds the route's body. Both passes run as of a moment
+// after the hub's clock, so the refresher's age each body states reads one coarse step
+// (refresherAgeStep) before and after them.
 func TestAReadingDaysBackSendsTheEvalsPageOneDelta(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -1819,8 +1813,7 @@ func (f *figureScopeReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQu
 // the page's view is recomputed: it reads the days as the batch left them and the stored figures
 // as they stood before it. The fold's commit logs a change of each eval whose figures it moved, so
 // the view is marked again, and once the clock has passed that mark's quiet the page holds the
-// route's body. Before, the fold logged nothing, and the page kept the figures of before the last
-// batch.
+// route's body.
 func TestAWalkBatchsFoldAfterARecomputeLeavesTheEvalsPageAtTheRoute(t *testing.T) {
 	t.Parallel()
 	reads := &figureScopeReads{}

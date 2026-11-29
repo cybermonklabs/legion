@@ -158,7 +158,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 			return nil, fmt.Errorf("a FirstRead load is for the server's first whole read of the Legion facts, and this database holds only %v of issue_facts and issue_facts_computed", held)
 		}
 	}
-	if err := checkEmpty(ctx, pool); err != nil {
+	if err := CheckEmpty(ctx, pool); err != nil {
 		return nil, err
 	}
 	started := time.Now()
@@ -197,10 +197,10 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	return counts, nil
 }
 
-// checkEmpty refuses a database that holds a project, an issue or a delivery row: the load's
-// counts are the history's only where nothing else is there, and its consumer reset is right only
-// for a store no consumer has read.
-func checkEmpty(ctx context.Context, pool *store.Pool) error {
+// CheckEmpty refuses a database that holds a project, an issue or a delivery row: a load's counts
+// are its history's only where nothing else is there, and its consumer reset is right only for a
+// store no consumer has read. Load opens with it, and so does evalbench's.
+func CheckEmpty(ctx context.Context, pool *store.Pool) error {
 	var projects, issues, pullRequests, runs int64
 	if err := pool.QueryRow(ctx, `
 		select (select count(*) from projects), (select count(*) from issues),

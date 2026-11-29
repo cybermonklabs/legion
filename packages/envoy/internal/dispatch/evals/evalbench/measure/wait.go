@@ -437,7 +437,7 @@ func (s consumerState) summary(build string) string {
 	} else {
 		line += " keyword_fill=none"
 	}
-	if s.days == nil || len(s.walks) == 0 && len(s.days) == 0 {
+	if len(s.walks) == 0 && len(s.days) == 0 {
 		return line
 	}
 	done := 0

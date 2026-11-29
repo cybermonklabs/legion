@@ -329,9 +329,6 @@ type LegionResult struct {
 	// them (DerivedTables), which no mode writes.
 	Tables            []string `json:"tables"`
 	DerivedByThisHead []string `json:"derived_by_this_head"`
-	// History is the history as legionseed answered it, for a caller that asserts against its
-	// keys.
-	History legionseed.Fixture `json:"-"`
 }
 
 // WriteLegion is the Legion mode: LegionSpec's history of project into the database pool is on,
@@ -389,7 +386,7 @@ func writeLegion(ctx context.Context, pool *store.Pool, project string, issues i
 		Trees: spec.Trees, Unobserved: spec.Unobserved,
 		FirstObserved: history.FirstObserved, FirstSlot: firstSlot, FirstClaim: firstClaim, FirstFinished: history.FirstFinished,
 		From: history.From, To: history.To, Windows: windows,
-		Tables: LegionTables, DerivedByThisHead: DerivedTables, History: history,
+		Tables: LegionTables, DerivedByThisHead: DerivedTables,
 	}, nil
 }
 

@@ -3172,12 +3172,13 @@ func TestTheHubRecomputesUpToEvalsRecomputesEvalsViewsAtOnce(t *testing.T) {
 	}
 	rig.hub.catchUpNow()
 	bound := testwait.Bounded(t, 30*time.Second, time.Second)
+	timeout := time.After(bound)
 	var reading []string
 	for range evalsRecomputes {
 		select {
 		case key := <-held:
 			reading = append(reading, key)
-		case <-time.After(bound):
+		case <-timeout:
 			t.Fatalf("%d evals views' reads were held %s after the day row marked %d, want %d at once (evalsRecomputes)", len(reading), bound, len(frames), evalsRecomputes)
 		}
 	}

@@ -13,8 +13,6 @@
 #                                           it until it exits: TERM, INT, HUP, QUIT, USR1 or USR2
 #                                           sent to the stand-in goes to cmd, and the stand-in exits
 #                                           with cmd's status (128 + n where signal n ended it)
-#   supervise.sh signal <dir> <signal>      sends the supervisor's child a signal, such as STOP or
-#                                           CONT, which no stand-in can pass on
 #
 # The files of <dir>, each written whole under a hidden name and renamed into place, so no reader
 # meets half of one:
@@ -25,9 +23,9 @@
 #   pid        the running child's pid, removed when it exits
 #   exit       the child's exit status, written when it exits; exec removes it before it asks
 #   signal.<microseconds>.<pid>   the name of a signal for the child, one request a file, named
-#              by when it was asked, so signals asked one after the other (CONT, then TERM) reach
-#              the child in that order; the supervisor sends each and removes it, and exec removes
-#              any left from an earlier child before it asks
+#              by when it was asked, so signals asked one after the other reach the child in that
+#              order; the supervisor sends each and removes it, and exec removes any left from an
+#              earlier child before it asks
 #   container  what the kernel holds a process to, written for the supervisor itself when it starts
 #              and for each child as the supervisor starts it, before pid: the process's cgroup
 #              (cgroup, its path in /proc/<pid>/cgroup), that cgroup's CPU quota and period
@@ -44,7 +42,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: supervise.sh serve <dir> | supervise.sh exec <dir> <log> <command>... | supervise.sh signal <dir> <signal>" >&2
+  echo "usage: supervise.sh serve <dir> | supervise.sh exec <dir> <log> <command>..." >&2
   exit 2
 }
 
@@ -182,14 +180,6 @@ case "$verb" in
   exec)
     [ $# -ge 2 ] || usage
     stand_in "$dir" "$@"
-    ;;
-  signal)
-    [ $# -eq 1 ] || usage
-    [ -e "$dir/pid" ] || {
-      echo "supervise.sh: $dir runs no child" >&2
-      exit 1
-    }
-    send "$dir" "$1"
     ;;
   *) usage ;;
 esac

@@ -37,9 +37,9 @@ import (
 // histories they read, the day rows the refresher writes of them, the registry's own writes and
 // reads where a test reads the registry beneath its routes, and an eval route's refusal.
 
-// testServerBuild is the build every test server runs as (newTestServer's Deps.Build): what the
-// day rows its eval readings writes, and the items tests' own writes, keep record as their writer
-// (eval_days.built_by).
+// testServerBuild is the build every test server runs as (newTestServer's Deps.Build): the build
+// the day rows an eval readings write makes record as their writer (eval_days.built_by), and the
+// one the items tests' own writes record too.
 const testServerBuild = "api-test-build"
 
 // evalAuthor is the person the items tests write the registry as.
@@ -969,7 +969,7 @@ func TestAnEvalsVersionsAreAnsweredNewestFirst(t *testing.T) {
 // project scope: a broker token scoped to one project is refused 403 PROJECT_SCOPE for a readings
 // write and a register write of a private project it does not name, and neither stores a row; the
 // same readings write in its own project is answered by the handler (a public project it does not
-// name is covered by main's rule, TestAProjectScopedTokenWritesAnotherProjectsObjects).
+// name is covered by TestAProjectScopedTokenWritesAnotherProjectsObjects).
 func TestAProjectScopedCredentialWritesNoPrivateProjectsEval(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

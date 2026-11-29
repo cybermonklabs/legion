@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The probe, after the first paint: where the 84-day compare read's stored-figures statements
@@ -190,16 +192,7 @@ func (c *headChecks) explainLines(ctx context.Context, query string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var lines []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			return nil, err
-		}
-		lines = append(lines, line)
-	}
-	return lines, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // probeTable prints the size on disk of eval_days, eval_range_figures and eval_day_figures; then

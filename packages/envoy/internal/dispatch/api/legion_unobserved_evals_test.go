@@ -24,8 +24,9 @@ import (
 // trees send no issue back, and most of their finished issues never reach `needs_review`, so each
 // median is 0. It is held to stating its figures alone.
 func TestALegionProjectTheIntakeNeverReadReadsItsWorkEvals(t *testing.T) {
-	// Not parallel: runLegionFactsConsumer waits for the facts consumer under a one-minute bound of
-	// its own, which the load of the parallel tests could make it miss.
+	// Not parallel. runLegionFactsConsumer waits for the facts consumer with testwait.Until and
+	// testwait.Receive alone, which take no bound of their own, so the load of the parallel tests
+	// would slow that wait and fail none of it.
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	const trees = 4
 	fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{Project: "INFRA", Trees: trees, Unobserved: trees})

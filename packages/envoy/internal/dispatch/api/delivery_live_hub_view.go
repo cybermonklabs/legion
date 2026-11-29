@@ -129,7 +129,7 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 // project key is refused PROJECT_NOT_FOUND, as the route answers it, since no project row holds
 // such a key (loadProject); one the key's shape allows and no row holds is the read's to refuse.
 // A query the route refuses, a key it does not take among them, is refused here, by the route's
-// own reading of the query the view's read sends it (evalsQuery, parseEvalListQuery), before the
+// own reading of the query the view's read sends it (listQuery, parseEvalListQuery), before the
 // view is held. That query holds the view's own from and to: a custom window readWindow takes can
 // still end its days past the year 9999, which the route refuses (evalDaysAnswerable), and a view
 // held with it would read and fail every deliveryLiveRetry for as long as it stood, its
@@ -143,7 +143,7 @@ func parseEvalsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErro
 	if refusal != nil {
 		return refusal
 	}
-	if _, err := parseEvalListQuery(spec.evalsQuery(time.Now().UTC()), evalListQueryKeys); err != nil {
+	if _, err := parseEvalListQuery(spec.listQuery(time.Now().UTC()), evalListQueryKeys); err != nil {
 		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
 	}
 	spec.project = project
@@ -151,9 +151,9 @@ func parseEvalsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErro
 	return nil
 }
 
-// evalsQuery is the query an evals view's read sends GET /api/v1/projects/{key}/evals at now: the
+// listQuery is the query an evals view's read sends GET /api/v1/projects/{key}/evals at now: the
 // view's own query, with its window's from and to, a preset's ending at now.
-func (spec deliveryLiveSpec) evalsQuery(now time.Time) url.Values {
+func (spec deliveryLiveSpec) listQuery(now time.Time) url.Values {
 	from, to := spec.from, spec.to
 	if spec.preset > 0 {
 		from, to = now.Add(-spec.days()), now

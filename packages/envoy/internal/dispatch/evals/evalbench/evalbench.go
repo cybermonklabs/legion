@@ -15,13 +15,13 @@
 //     a day of 40 jobs, ten times as many runs under TenTimes (legionbench.WriteDelivery);
 //   - INFRA's legion_settings row (evalfixture.PutLegionSettings);
 //   - nine smaller projects, each the Legion history evalfixture writes (legionseed's);
-//   - 2,800,000 readings of INFRA's 20 logged evals, in measured_at order, through the registry's
-//     own register write and readings write (readings.go), over the whole UTC days from the later
-//     of evals.MeasuredAtFloor (2025-01-01) and the day 730 days before Now's, to the end of the
-//     day before Now's: 730 days once Now is 2027-01-01 or later, fewer before, the same total.
-//     Every reading is measured before Now, so a server whose clock has reached Now (the bench's
-//     default Now is today's UTC midnight) takes each one; the readings write refuses a
-//     measured_at more than a day past its clock or before the floor (R18), and Load refuses a
+//   - 2,800,000 readings of INFRA's 20 logged evals, a batch an eval a day in day order, through
+//     the registry's own register write and readings write (readings.go), over the whole UTC days
+//     from the later of evals.MeasuredAtFloor (2025-01-01) and the day 730 days before Now's, to
+//     the end of the day before Now's: 730 days once Now is 2027-01-01 or later, fewer before, the
+//     same total. Every reading is measured before Now, so a server whose clock has reached Now
+//     (the bench's default Now is today's UTC midnight) takes each one; the readings write refuses
+//     a measured_at more than a day past its clock or before the floor (R18), and Load refuses a
 //     Now that would make it refuse one.
 //
 // Base writes, into a database the base's envoy-dispatch migrated (main at the commit this head
@@ -57,8 +57,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// Project is the project of INFRA's size; its key is the one the measurement reads.
-const Project = "INFRA"
+// Project is the project of INFRA's size; its key is the one the measurement reads. It is
+// legionbench's, the name legionbench.WriteINFRA creates the project under.
+const Project = legionbench.Project
 
 // The readings and the smaller projects at the stated rate, dispatch://INFRA-2916's plan; INFRA's
 // history is legionbench's, at INFRA's measured volumes.
@@ -106,6 +107,18 @@ func (s Spec) scaled(count float64, floor int) int {
 	return max(floor, int(math.Round(count*s.Scale)))
 }
 
+// check refuses a spec whose scale is not above 0 and at most 1, or that names no moment the
+// history ends at: the checks Load and AddFailureDay open with.
+func (s Spec) check() error {
+	switch {
+	case s.Scale <= 0 || s.Scale > 1:
+		return fmt.Errorf("the scale is above 0 and at most 1, not %g", s.Scale)
+	case s.Now.IsZero():
+		return errors.New("name the moment the history ends")
+	}
+	return nil
+}
+
 // bench is the spec of INFRA's history that legionbench writes (legionbench.WriteINFRA and
 // legionbench.WriteDelivery): this load's moment, seed, scale and run rate, and no StateURL, so
 // the writers leave INFRA's legion_settings row to Load.
@@ -146,12 +159,10 @@ var countedTables = []string{
 // (delivery_pull_requests.issue_key). So both modes write this one project row, the same rows of
 // every table after it, and no repository mapping.
 func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, error) {
-	switch {
-	case spec.Scale <= 0 || spec.Scale > 1:
-		return nil, fmt.Errorf("the scale is above 0 and at most 1, not %g", spec.Scale)
-	case spec.Now.IsZero():
-		return nil, errors.New("name the moment the history ends")
-	case !spec.Base && spec.BuiltBy == "":
+	if err := spec.check(); err != nil {
+		return nil, err
+	}
+	if !spec.Base && spec.BuiltBy == "" {
 		return nil, errors.New("name the build the readings' day rows record (the server's stamped commit)")
 	}
 	spec.Now = spec.Now.UTC()
@@ -168,7 +179,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if spec.Base {
 		logf("the base lacks %d of this head's %d derived tables, by its catalog: %s", len(lacks), len(evalfixture.DerivedTables), strings.Join(lacks, ", "))
 	}
-	if err := checkEmpty(ctx, pool); err != nil {
+	if err := legionbench.CheckEmpty(ctx, pool); err != nil {
 		return nil, err
 	}
 	started := time.Now()
@@ -243,23 +254,6 @@ func checkSchema(ctx context.Context, pool *store.Pool, base bool) ([]string, er
 		return nil, fmt.Errorf("this head's mode writes into this head's schema, and the database lacks %s (a database of the base takes -base)", strings.Join(lacks, ", "))
 	}
 	return lacks, nil
-}
-
-// checkEmpty refuses a database that holds a project, an issue or a delivery row: the load's
-// counts are the fixture's only where nothing else is there, and its consumer reset is right only
-// for a store no consumer has read.
-func checkEmpty(ctx context.Context, pool *store.Pool) error {
-	var projects, issues, pullRequests, runs int64
-	if err := pool.QueryRow(ctx, `
-		select (select count(*) from projects), (select count(*) from issues),
-		       (select count(*) from delivery_pull_requests), (select count(*) from delivery_runs)
-	`).Scan(&projects, &issues, &pullRequests, &runs); err != nil {
-		return fmt.Errorf("read whether the database is empty: %w", err)
-	}
-	if projects+issues+pullRequests+runs > 0 {
-		return fmt.Errorf("the database holds %d projects, %d issues, %d pull requests and %d runs: load into a database the server migrated and nothing wrote", projects, issues, pullRequests, runs)
-	}
-	return nil
 }
 
 // resetConsumers deletes what the consumers of the loaded feeds committed over the empty store

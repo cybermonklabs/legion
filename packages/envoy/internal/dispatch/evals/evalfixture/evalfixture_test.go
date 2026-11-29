@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/evals/evalfixture"
@@ -193,6 +194,7 @@ func TestTheLegionModeLeavesEveryIssueWritableThroughTheAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the issues with events: %v", err)
 	}
+	defer rows.Close()
 	var keys []string
 	highest := map[string]int{}
 	for rows.Next() {
@@ -524,7 +526,7 @@ func TestTheAttributionModeWritesK15sCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	window := evals.Range{From: day, To: day.AddDate(0, 0, 1)}
-	series := map[string]string{evals.SlugPROpenToMerge: "minutes", evals.SlugDeployFrequency: "deploys", evals.SlugPRCI: "minutes"}
+	series := map[string]string{evals.SlugPROpenToMerge: measures.SeriesMinutes, evals.SlugDeployFrequency: measures.SeriesDeploys, evals.SlugPRCI: measures.SeriesMinutes}
 	read := 0
 	for _, project := range written.Projects {
 		page, err := registry.Current(ctx, []string{project}, "", 200, 0)

@@ -21,7 +21,7 @@
 --     their rows.
 -- The trigger eval_project_deleted below deletes the deleted project's rows of those eleven.
 --
--- A trigger, and no foreign key with on delete cascade (the rule main's own tables follow: 14 of
+-- A trigger, and no foreign key with on delete cascade (the rule main's own tables follow: 13 of
 -- its migrations declare `references projects (key) on delete cascade`), for each of the eleven:
 --   - eval_series and eval_readings have no column that a foreign key to projects could name: the
 --     project is the first part of the eval id, and a project_key column to reference would be a
@@ -81,16 +81,20 @@
 -- eval_rebuild_reverify under the project's key while a rebuild is building (eval_rebuild_queue_days
 -- and eval_rebuild_queue_members, through the project's Legion walk and the delivery walk, whose
 -- project_key is '') go with the project's other queued days. It deletes the registry's rows,
--- then the walk and serving records in the order the refresher writes them (evals'
--- recordWalkIn), then the staged rows in the order cleanRebuilds deletes them, so the trigger and
--- the refresher take those tables in one order.
+-- then the walk and serving records in the order a page of the refresher writes them (evals'
+-- recordWalkIn: eval_days_walks, then eval_days_serving), then the staged rows in the order
+-- cleanRebuilds deletes them, so the trigger and those two writers take those tables in one order.
+-- A rebuild's flip (evals' flipRebuild) takes the walk and serving records in the other order: it
+-- upserts eval_days_serving before eval_days_walks.
 -- Each delete takes ROW EXCLUSIVE on its table, which no write waits on, and locks the rows it
 -- deletes, all of them the project's: it locks no row of another project and nothing of projects
 -- beyond the delete's own lock. A writer that holds a row of the project and then waits on the
 -- project's row (a foreign key's check of eval_days_defaults or of the figure tables), while the
 -- delete waits on that writer's row, deadlocks with it, and Postgres fails one of the two
 -- transactions; the cascades and eval_days_project_deleted could meet the same before this
--- trigger.
+-- trigger. So does a flip that has upserted the project's serving record and then waits on its walk
+-- record, which the trigger has deleted, while the trigger waits on that serving record: Postgres
+-- fails one of the two, and the deadlock is accepted as the others are.
 --
 -- It adds no foreign key, so it checks no stored row, and it deletes none: nothing in this tree
 -- deletes a project but its tests (the ruling: nothing on main deletes a project), so no

@@ -147,11 +147,7 @@ func judgeRuns(r *report, runs []paintRun, want int) {
 	for _, run := range runs {
 		counts[run.Run]++
 	}
-	var held []int
-	for number := range counts {
-		held = append(held, number)
-	}
-	slices.Sort(held)
+	held := slices.Sorted(maps.Keys(counts))
 	complete := len(runs) == want
 	for number := 1; number <= want; number++ {
 		complete = complete && counts[number] == 1

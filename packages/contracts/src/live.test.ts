@@ -294,6 +294,7 @@ test("a delta frame carries lists by id, maps by key, counts two levels deep, an
   expect(delta.seq).toMatch(/^\d+$/);
   for (const [list, changes] of Object.entries(delta.items)) {
     expect(LISTS).toContain(list as DeliveryLiveList);
+    expect(TIMELINE_LISTS).toContain(list as (typeof TIMELINE_LISTS)[number]);
     expect(keysOf(changes)).toEqual(sorted(ITEM_CHANGE_KEYS));
   }
   for (const map of Object.keys(delta.maps)) {

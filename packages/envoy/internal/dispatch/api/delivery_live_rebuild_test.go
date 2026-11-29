@@ -13,23 +13,21 @@ import (
 // refresher wrote the rows the release finds.
 const releaseBuild = "api-release-build"
 
-// TestARestartThatMovesValuesSendsTheEvalsPageOneDeltaAtItsFlip (dispatch://INFRA-2916, the
-// architect's 07:59Z ruling): a release whose rebuild moves values lands them in one commit, its
-// flip, whose eval_days changes carry the rebuild's mark, so the Delivery page's live hub
-// recomputes an evals view of them at once and sends it one delta. Over the refreshed history, three
-// days of the deploy-frequency rows the main project reads in the page's window are moved away from
-// what their input builds, as a build whose rules differ leaves them (their updated_at with them, so
-// the stored figures' read of the change log folds them again): the rows of every key the project
-// reads (eval_project_owners, each eval id mapped to the key's as the reads map it). Every deploy
-// of this history is stored under an owner key of its repository (evals.OwnerKey) and none under
-// the project's own key: its issues own no repository, so a pull request is held through the
-// project's default repository, and a deploy that ships none counts for no issue. The running
-// build's passes fold their figures, and the page takes the deltas of that write once the hub owes
-// nothing. Then a new build's refresher runs its passes until it has nothing left to do, on a hub
-// whose clock stands still: the page gets one delta, which lands on the route's body, from one
-// recompute of cause rebuild, and nothing follows it, however far the clock moves past every
-// quiet. Before, the new build's walk rewrote the days one commit each, each change waiting for
-// its quiet.
+// TestARestartThatMovesValuesSendsTheEvalsPageOneDeltaAtItsFlip: a release whose rebuild moves
+// values lands them in one commit, its flip, whose eval_days changes carry the rebuild's mark, so
+// the Delivery page's live hub recomputes an evals view of them at once and sends it one delta.
+// Over the refreshed history, three days of the deploy-frequency rows the main project reads in
+// the page's window are moved away from what their input builds, as a build whose rules differ
+// leaves them (their updated_at with them, so the stored figures' read of the change log folds
+// them again): the rows of every key the project reads (eval_project_owners, each eval id mapped
+// to the key's as the reads map it). Every deploy of this history is stored under an owner key of
+// its repository (evals.OwnerKey) and none under the project's own key: its issues own no
+// repository, so a pull request is held through the project's default repository, and a deploy
+// that ships none counts for no issue. The running build's passes fold their figures, and the page
+// takes the deltas of that write once the hub owes nothing. Then a new build's refresher runs its
+// passes until it has nothing left to do, on a hub whose clock stands still: the page gets one
+// delta, which lands on the route's body, from one recompute of cause rebuild, and nothing follows
+// it, however far the clock moves past every quiet.
 func TestARestartThatMovesValuesSendsTheEvalsPageOneDeltaAtItsFlip(t *testing.T) {
 	t.Parallel()
 	page := newRefreshedEvalsPage(t, nil, nil)

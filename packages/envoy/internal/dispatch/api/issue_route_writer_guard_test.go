@@ -267,7 +267,7 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{"cmd/dispatch-seed/", "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
 	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) and the eval fixture loader (evals/evalfixture) write for a check to count over, " +
 		serverImportsNone},
-	{"internal/dispatch/evals/evalfixture/attribution.go", "the eval checks' fixture loader's attribution case: it seeds a synthetic issue, with its status, into a database that tests, its command (cmd) and the bench loader (evals/evalbench) load for a check to read, " +
+	{"internal/dispatch/evals/evalfixture/attribution.go", "the eval checks' fixture loader's attribution case: it seeds a synthetic issue, with its status, into a database that tests and its command (cmd) load for a check to read, " +
 		serverImportsNone},
 	{"internal/dispatch/legion/legionseed/legionseed.go", "the Legion history fixture: it seeds synthetic issues, with their statuses and parents, into a database that tests (through legiontest.Seed) and the two eval loaders (evals/evalfixture, evals/evalbench) write for a check to count over, " +
 		serverImportsNone},

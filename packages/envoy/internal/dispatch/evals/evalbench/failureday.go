@@ -2,7 +2,6 @@ package evalbench
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -61,13 +60,14 @@ type AddedFailureDay struct {
 // each with the deploy workflow's eight jobs, through delivery.UpsertRun and delivery.UpsertRunJobs,
 // the writes the intake and the reconcile make. The rows' change triggers stay on, as they are for
 // every run GitHub reports, so the server's consumers read the runs as the change they are. A
-// database that holds a failure day already, or no delivery history, is refused.
+// database whose delivery settings do not name the history's deploy repository
+// (legionbench.Repos[0]), as Load writes them, or that holds a failure day's runs already, is
+// refused; no other row of the history is read.
 func AddFailureDay(ctx context.Context, pool *store.Pool, spec Spec, day FailureDay) (AddedFailureDay, error) {
+	if err := spec.check(); err != nil {
+		return AddedFailureDay{}, err
+	}
 	switch {
-	case spec.Scale <= 0 || spec.Scale > 1:
-		return AddedFailureDay{}, fmt.Errorf("the scale is above 0 and at most 1, not %g", spec.Scale)
-	case spec.Now.IsZero():
-		return AddedFailureDay{}, errors.New("name the moment the history ends")
 	case day.DaysAgo < 1 || day.DaysAgo > 84:
 		return AddedFailureDay{}, fmt.Errorf("a failure day is one of the 84 days before the history's last, 1 to 84 days before it, not %d", day.DaysAgo)
 	case day.Runs < 1:

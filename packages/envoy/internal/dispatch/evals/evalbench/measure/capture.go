@@ -214,11 +214,6 @@ func parseParameters(detail string) ([]string, error) {
 	return params, nil
 }
 
-// quote is s as an SQL literal.
-func quote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-}
-
 // explainer runs `explain (analyze, buffers)` on a connection of its own, in the simple protocol,
 // so its prepared statements are its own and nothing else on the connection caches one.
 type explainer struct {

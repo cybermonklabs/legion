@@ -19,12 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The tester's rows for INFRA-2916: inputs a careless or hostile agent can send to the eval
-// routes, each of which the registry must answer with a stable {code, error}: a value the readings
-// or register write cannot store is refused 400 with the code that names its bound and the row or
-// field that passed it, and stores nothing; a window no answer can write is refused 400
-// INVALID_QUERY; and what is stored leaves every read answering the {items, total, limit, offset}
-// envelope (R4, R7). No input of a caller is a 500 or an empty 200.
+// Inputs a careless or hostile agent can send to the eval routes, each of which the registry must
+// answer with a stable {code, error}: a value the readings or register write cannot store is
+// refused 400 with the code that names its bound and the row or field that passed it, and stores
+// nothing; a window no answer can write is refused 400 INVALID_QUERY; and what is stored leaves
+// every read answering the {items, total, limit, offset} envelope (R4, R7). No input of a caller
+// is a 500 or an empty 200.
 
 // checkAnswered fails unless response is a 200 holding the eval envelope.
 func checkAnswered(t *testing.T, what string, response *httptest.ResponseRecorder) {
@@ -166,8 +166,7 @@ func TestACorrectedDayFoldsTheReadingsThatStand(t *testing.T) {
 // (9999-12-31T23:59:59-14:00, a time RFC 3339 writes) is past the latest moment a reading may be
 // measured at (R18), and refused 400 MEASURED_AT_OUT_OF_RANGE listing its row and naming its
 // measured_at; its retry under the same key is answered that refusal again, replayed, and neither
-// stores a reading. A write that stored the reading and answered an empty 201 left its caller unable
-// to tell whether it landed, and its retry answered the same nothing.
+// stores a reading.
 func TestAReadingOutsideTheYearsAReadAnswersIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -319,8 +318,7 @@ func TestAMinNPastWhatTheStoreHoldsIsRefusedNamingItsField(t *testing.T) {
 // holds, is refused 400 INVALID_JSON naming the field, its text at most 1,024 bytes as JSON writes
 // it (the most a refusal's text takes), and stores no version: the answer takes at most
 // evals.MaxAnswerBytes and is the one its idempotency key keeps, and the same body again under the
-// key is answered it byte for byte, replayed (checkKeptReplay). The refusal once carried every
-// digit, an answer past what the parameters of one statement of the write hold.
+// key is answered it byte for byte, replayed (checkKeptReplay).
 func TestARegisterWriteOfANumberNoFieldHoldsIsRefusedWithABoundedKeptAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

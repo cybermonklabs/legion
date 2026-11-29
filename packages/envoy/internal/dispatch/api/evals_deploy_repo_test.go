@@ -42,9 +42,10 @@ type deployRepoRig struct {
 // deployRepoAlice is who saves the settings of the checks.
 var deployRepoAlice = model.Actor{Kind: "user", ID: "alice"}
 
-// newDeployRepoRig seeds the rig, other's runs copied from the twelfth day of the history on where
-// copied is set, runs before (where it is not nil) and then refreshes the day rows and their stored
-// figures as the server's refresher writes them: one whole walk.
+// newDeployRepoRig seeds the rig, other's runs copied where copied is set (its deploy runs from the
+// thirteenth day of the history on, 12 days after the history's start, and its pull requests'
+// check runs from 3 days before that), runs before (where it is not nil) and then refreshes the
+// day rows and their stored figures as the server's refresher writes them: one whole walk.
 func newDeployRepoRig(t *testing.T, copied bool, before func(*deployRepoRig)) *deployRepoRig {
 	t.Helper()
 	_, database, deps, served := newRegisteredTestServer(t, testServerOptions{})

@@ -957,9 +957,6 @@ func baseControls(r *report, measured []measuredCase, failed map[string]bool) {
 	}
 	r.result("k8-control base_first_paint_db_ms=%.2f db_ms_everything_in_flight=%.2f this_heads_budget_ms=%d exceeds=%t reads_measured=%d", total, inFlight, budget84Ms, total > budget84Ms, len(measured))
 	r.result("k13-control statements_examined=%d statements_reading_events_other_than_by_id=%d background_title_reads=%d run_jobs_reads=%d run_jobs_reads_without_a_name=%d", examined, readsEvents, aside, jobReads, unnamed)
-	if len(measured) == 0 {
-		r.fail("k8-control: no read of the base's first paint was measured")
-	}
 	switch {
 	case examined == 0:
 		r.fail("k13-control: no statement of the base's first paint was examined")

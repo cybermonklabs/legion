@@ -974,7 +974,7 @@ func refoldBatchDays(days int, took, budget time.Duration, most int) int {
 // folds the figures through FigureLead days after it (FigureLead), so a read from midnight to
 // midnight of the days before today, as the bench's first paint and the tests' reads of a preset
 // make it, ends today, through-FigureLead (api/evals.go's evalDaysOf); the live view's read of a
-// preset, from its days before the moment it reads to that moment (api's evalsQuery), ends
+// preset, from its days before the moment it reads to that moment (api's listQuery), ends
 // tomorrow, the end day after; and just after a midnight, before the pass of the new day moves
 // through on, each ends a day later, up to through. Every range of FigureLengths ends on each of
 // them, the windows of every offered length; and on each day one of FigureLengths before each of

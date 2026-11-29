@@ -289,11 +289,7 @@ func (c *headChecks) k16() {
 // routeValue is one statistic of one series of one eval as the list read answers it over w, the
 // rows of repo where it names one.
 func (c *headChecks) routeValue(ctx context.Context, w window, repo, slug, series, stat string) (*float64, error) {
-	query := url.Values{"from": {w.from.Format(time.RFC3339)}, "to": {w.to.Format(time.RFC3339)}, "limit": {"200"}}
-	if repo != "" {
-		query.Set("repo", repo)
-	}
-	status, body, err := getBody(ctx, c.client, c.o.url+"/api/v1/projects/"+c.o.project+"/evals?"+query.Encode(), c.o.token)
+	status, body, err := getBody(ctx, c.client, c.o.url+listPath(c.o.project, w, nil, repo), c.o.token)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +380,7 @@ func (c *headChecks) k2() {
 	rowKind := "issue"
 	w28, c28 := before(c.today, 28), before(c.today.AddDate(0, 0, -28), 28)
 	args := func(w window) []string {
-		return []string{quote(evalID), quote(w.from.Format(time.RFC3339)), quote(w.to.Format(time.RFC3339)), quote(rowKind)}
+		return []string{store.QuoteLiteral(evalID), store.QuoteLiteral(w.from.Format(time.RFC3339)), store.QuoteLiteral(w.to.Format(time.RFC3339)), store.QuoteLiteral(rowKind)}
 	}
 	windowRead := `select ` + evals.ReadingColumns + ` from eval_readings
 		where eval_id = $1 and superseded_at is null and measured_at >= $2 and measured_at < $3 and row_kind = $4
@@ -394,7 +390,7 @@ func (c *headChecks) k2() {
 		  and not exists (select 1 from eval_readings s where s.replaces = r.id)
 		order by r.measured_at desc, r.id`
 	statements := []k2Statement{
-		{"1-registry", `select * from evals_current where project_key = $1 and state = 'active'`, []string{quote(c.o.project)}, ""},
+		{"1-registry", `select * from evals_current where project_key = $1 and state = 'active'`, []string{store.QuoteLiteral(c.o.project)}, ""},
 		{"2-window", windowRead, args(w28), ""},
 		{"3-items", windowRead + ` limit $5 offset $6`, append(args(w28), "200", "0"), ""},
 	}
@@ -982,7 +978,8 @@ const (
 // then it moves the default back the same way, so the runs after this one read the default they
 // read before. Each time runs from the write, and holds the refresher's wake; it is late by at
 // most movePoll. It first waits for any mark the fallback or the boot left to go, so the marks it
-// waits on are the move's own. A wait that ends past moveWait fails, and the move goes no further.
+// waits on are the move's own. A wait that ends past moveWait fails; once the move away has been
+// written, the move back is made whether or not its waits ended.
 func (c *headChecks) move() {
 	ctx := context.Background()
 	from, to := legionbench.Repos[0], legionbench.Repos[1]
@@ -1005,37 +1002,45 @@ func (c *headChecks) move() {
 }
 
 // moveDefault moves the project's default repository from was to now and prints the move's line
-// (move), answering whether it came to the end of its refold.
+// (move), answering whether the write was made, whether or not the waits after it ended.
 func (c *headChecks) moveDefault(ctx context.Context, was, now string) bool {
 	started := time.Now()
 	if err := c.putDefault(ctx, now); err != nil {
 		c.r.fail("k16 move from=%s to=%s: %v", was, now, err)
 		return false
 	}
-	for {
-		published, err := evals.PublishedDefaultIn(ctx, c.pool, c.o.project)
-		if err != nil {
-			c.r.fail("k16 move from=%s to=%s: read the published default repository: %v", was, now, err)
-			return false
-		}
-		if published == now {
-			break
-		}
-		if time.Since(started) > moveWait {
-			c.r.fail("k16 move from=%s to=%s: the refresher had not published it %s after the write (it publishes %q)", was, now, moveWait, published)
-			return false
-		}
-		time.Sleep(movePoll)
+	if err := c.awaitDefault(ctx, now, started); err != nil {
+		c.r.fail("k16 move from=%s to=%s: %v", was, now, err)
+		return true
 	}
 	publishedAfter := time.Since(started)
 	marks, err := c.awaitNoMark(ctx)
 	if err != nil {
 		c.r.fail("k16 move from=%s to=%s: published after %d ms: %v", was, now, publishedAfter.Milliseconds(), err)
-		return false
+		return true
 	}
 	c.r.result("k16 move from=%s to=%s published_ms=%d refold_done_ms=%d cuts_marked_seen=%d poll_ms=%d node=%s", was, now,
 		publishedAfter.Milliseconds(), time.Since(started).Milliseconds(), marks, movePoll.Milliseconds(), cmp.Or(c.o.node, "unnamed"))
 	return true
+}
+
+// awaitDefault reads, every movePoll, the project's published default repository
+// (evals.PublishedDefaultIn) until it is repo; it fails once moveWait has passed since started,
+// the moment of the write it waits on.
+func (c *headChecks) awaitDefault(ctx context.Context, repo string, started time.Time) error {
+	for {
+		published, err := evals.PublishedDefaultIn(ctx, c.pool, c.o.project)
+		if err != nil {
+			return fmt.Errorf("read the published default repository: %w", err)
+		}
+		if published == repo {
+			return nil
+		}
+		if time.Since(started) > moveWait {
+			return fmt.Errorf("the refresher had not published it %s after the write (it publishes %q)", moveWait, published)
+		}
+		time.Sleep(movePoll)
+	}
 }
 
 // putDefault moves the project's default repository to repo as a person does (PUT
@@ -1120,10 +1125,11 @@ type heldMark struct {
 // check, which refuses a server with no GitHub App, as the bench's is (run.sh). A move marks the
 // evals its rows move (defaultRowEvals), the save the evals its rewrite moves; the mark naming
 // every eval, which no write the bench can make writes, is the fallback's (staleReads). Once the
-// writes are done it saves the settings back as they were, not held, and waits for the refold of
-// that save, so the runs after this one read the settings they read before. The phase fails where
-// it timed fewer than heldReadsLeast reads made while a fold was held, or none of one write
-// (judgeHeldWrites).
+// writes are done it moves the default repository back to legionbench.Repos[0] where a move that
+// did not come to its end left it at another (restoreDefault), and saves the settings back as they
+// were, each not held, and waits for the refold of each, so the runs after this one read the
+// default and the settings they read before. The phase fails where it timed fewer than
+// heldReadsLeast reads made while a fold was held, or none of one write (judgeHeldWrites).
 func (c *headChecks) heldWrites(catalog map[int64]bool) {
 	ctx := context.Background()
 	names := []string{"move-away", "move-back", "settings-save"}
@@ -1158,6 +1164,7 @@ func (c *headChecks) heldWrites(catalog map[int64]bool) {
 			break
 		}
 	}
+	c.restoreDefault(ctx, from)
 	c.restoreSettings(ctx, settings)
 }
 
@@ -1197,6 +1204,35 @@ func (c *headChecks) settingsPublished(ctx context.Context, jobs []string) (bool
 		return false, nil
 	}
 	return published, err
+}
+
+// restoreDefault moves the project's default repository back to repo where it stands at another
+// (projects.default_repo), as a held move whose write was made and whose waits did not end leaves
+// it, and waits until the refresher has published it and no cut stands marked, so the runs after
+// this one read the default and the stored figures they read before. A wait past moveWait fails.
+func (c *headChecks) restoreDefault(ctx context.Context, repo string) {
+	var current string
+	if err := c.pool.QueryRow(ctx, `select coalesce(default_repo, '') from projects where key = $1`, c.o.project).Scan(&current); err != nil {
+		c.r.fail("k16 held: read %s's default repository to move it back: %v", c.o.project, err)
+		return
+	}
+	if current == repo {
+		return
+	}
+	started := time.Now()
+	if err := c.putDefault(ctx, repo); err != nil {
+		c.r.fail("k16 held: move the default repository back from %s to %s: %v", current, repo, err)
+		return
+	}
+	if err := c.awaitDefault(ctx, repo, started); err != nil {
+		c.r.fail("k16 held: move the default repository back from %s to %s: %v", current, repo, err)
+		return
+	}
+	if _, err := c.awaitNoMark(ctx); err != nil {
+		c.r.fail("k16 held: after the default repository was moved back to %s: %v", repo, err)
+		return
+	}
+	c.r.result("k16 held default-moved-back from=%s to=%s refold_done_ms=%d", current, repo, time.Since(started).Milliseconds())
 }
 
 // restoreSettings saves settings back where the delivery settings name other production jobs, as
@@ -1258,7 +1294,7 @@ func (c *headChecks) restoreSettings(ctx context.Context, settings delivery.Deli
 // database time over 20 to 23 statements where its own server time was 33 to 90 ms over 12; after
 // the wait the reads measure their stored-figures reads as reads after the fold, with that refold
 // done. The reads write nothing and wake no pass, so one wait serves them all; it takes at least
-// lagPolls+1 polls, a minute. One RESULT line names the write, how
+// lagPolls+2 polls, a minute. One RESULT line names the write, how
 // long its publication took, the cuts it marked, the reads made while its fold was held and how
 // long the folds took once let go; each read is judged by judgeStaleReads, each -held read's items
 // set beside its -held-ready read's. A wait past moveWait fails, naming the write.

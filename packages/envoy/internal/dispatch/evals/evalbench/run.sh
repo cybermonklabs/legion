@@ -257,8 +257,12 @@ fi
 # The first paint: $runs times (EVALBENCH_PAINT_RUNS), each as the first requests after a fresh
 # start of the server. Where the paint is one of several, or at this head, each run's lines are
 # tagged run=<n> and its reads appended to paint-runs.jsonl, which `measure runs` reads once the
-# runs are done; a paint measured once in another mode is not tagged.
+# runs are done; a paint measured once in another mode is not tagged. The failure day's modes
+# share EVALBENCH_WORK with the arm before them (job.sh), so each records its runs in a file of
+# its own, paint-runs-<mode>.jsonl, and the files `measure compare` reads hold the head's runs and
+# the main arm's alone.
 runs_file=$work/paint-runs.jsonl
+case "$mode" in failure-day | base-failure-day) runs_file=$work/paint-runs-$mode.jsonl ;; esac
 if [ "$recorded" = 1 ]; then
   : >"$runs_file"
 fi

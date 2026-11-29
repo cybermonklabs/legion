@@ -920,9 +920,9 @@ func (r *refresh) recordWalkIn(ctx context.Context, q executor, key walkKey, nex
 // cursor with the moment one of its pages last read the change log to its end (commitPage). So
 // the age is the time since the last pass ran, or since a pass last read the change log to its
 // end, whichever is older: a pass catching up a backlog of changes reads as old as its last read
-// of the whole log. It is not how long ago the last change arrived. Only tests call it in this
-// build. A caller whose clock stands behind the writing process's reads a negative age, as it
-// would of any moment another process stamped.
+// of the whole log. It is not how long ago the last change arrived. The evals reads call it for the
+// freshness they answer (api's readEvalValues). A caller whose clock stands behind the writing
+// process's reads a negative age, as it would of any moment another process stamped.
 func RefresherAgeIn(ctx context.Context, q delivery.Querier, now time.Time) (time.Duration, bool, error) {
 	var oldest *time.Time
 	if err := q.QueryRow(ctx, `select min(updated_at) from eval_days_cursor where name = any($1)`, refresherCursors).Scan(&oldest); err != nil {
