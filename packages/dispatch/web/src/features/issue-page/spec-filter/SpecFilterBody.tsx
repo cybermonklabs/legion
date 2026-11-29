@@ -96,7 +96,7 @@ import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
-import { focusedTreeItem, pressInWords, statementWordsAt } from "./pressed-words";
+import { focusedTreeItem, pressInWords, rowWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
   type SpecGroup,
@@ -782,7 +782,7 @@ export function SpecFilterBody({
           if (
             event.detail > 0 &&
             words !== null &&
-            words === statementWordsAt(event.target) &&
+            words === rowWordsAt(event.target, "[data-spec-statement]") &&
             window.getSelection()?.isCollapsed !== false &&
             rowKey !== undefined &&
             rowKey !== editingRow &&
@@ -851,7 +851,9 @@ export function SpecFilterBody({
           pressReadPlacement.current = undefined;
           press.onMouseDown();
           const words =
-            event.button === 0 && !event.defaultPrevented ? statementWordsAt(event.target) : null;
+            event.button === 0 && !event.defaultPrevented
+              ? rowWordsAt(event.target, "[data-spec-statement]")
+              : null;
           pressedWords.current = words;
           const row = words?.closest<HTMLElement>("[data-spec-statement]")?.dataset.nodeId;
           wordsPressActs.current?.abort();

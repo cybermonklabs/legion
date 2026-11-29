@@ -8,10 +8,12 @@ export function focusedTreeItem(tree: HTMLElement): HTMLElement | null {
   return tree.contains(item) ? item : null;
 }
 
-/** Which statement's words a press hit, excluding their links, controls and chips. */
-export function statementWordsAt(target: EventTarget): HTMLElement | null {
+/** Which words a press hit of a row `rows` selects - a statement of the Spec view
+ *  (`SpecFilterBody.tsx`), a row of the outline that takes a caret (`useNodeEditing.ts`) -
+ *  excluding their links, controls and chips. */
+export function rowWordsAt(target: EventTarget | null, rows: string): HTMLElement | null {
   if (!(target instanceof Element)) return null;
-  const words = target.closest<HTMLElement>("[data-spec-statement] [data-node-words]");
+  const words = target.closest<HTMLElement>(`${rows} [data-node-words]`);
   const control = target.closest(
     `${FOCUSABLE}, summary, [role="button"], [role="link"], [data-node-trail]`
   );

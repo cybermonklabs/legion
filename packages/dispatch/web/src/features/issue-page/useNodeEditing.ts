@@ -25,6 +25,7 @@ import {
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
+import { pressInWords, rowWordsAt } from "./spec-filter/pressed-words";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
@@ -57,7 +58,7 @@ export interface NodeEditing {
   /** The row holding the editor, or `undefined` while the reader is editing nothing. */
   readonly editing: EditedRow | undefined;
   /** Puts the caret in one row's node, in the document that node's text lives in. */
-  readonly edit: (row: string, node: TreeNode, at?: CaretAt) => void;
+  readonly edit: (row: string, node: Pick<TreeNode, "id">, at?: CaretAt) => void;
   /** Takes the caret out again and gives the row the focus back. */
   readonly stopEditing: () => void;
 }
@@ -163,6 +164,21 @@ export function nodeEditable(
  * the next frame as well as the moment Escape was pressed, where the focus has fallen to nothing
  * by then and the reader has not acted since: a key or a press after Escape, or a focus something
  * else took, is where the focus stays.
+ *
+ * A press on the words of a row of the tree that takes a caret (`nodeEditable`), as
+ * `NodeRow.tsx` draws one - in the outline, and in a view that draws the outline's rows, as Plan
+ * draws its steps - puts the caret where the press landed, as Enter puts it at the block's start.
+ * The press is read at its `mousedown` - of the main button, its default not prevented - on the
+ * words and on no link, control or chip in them (`pressed-words.ts`'s `rowWordsAt`), and at its
+ * click, which a tap sends as well: a click that is a press, as a key's is not, on the same words,
+ * that selected nothing - a drag that selects words opens no editor, and the selection stays - on
+ * a row that is not the one edited and that the press gave the focus. The point is read at that
+ * click, before the row the press focused draws its body (`pressInWords`); the caret goes in a
+ * task later, once the tree has taken the press's focus (`IssueTree.tsx`'s `usePressFocus`) and
+ * let go of an editing the press ended (the press rule, above), where the row still holds the
+ * focus and the words. A press on a row that takes no caret only focuses it, and one on a link or
+ * a control does what it does. The Spec view's statements and cells are no such rows, and keep
+ * their own press (`SpecFilterBody.tsx`), which puts the caret in a statement once.
  */
 export function useNodeEditing({
   artifacts,
@@ -192,8 +208,11 @@ export function useNodeEditing({
   // The row the reader has just left the caret in, so that row takes the focus back.
   const leaving = useRef<string | undefined>(undefined);
 
+  // Enter on a row puts the caret at the start of its node's block, and a press on its words - the
+  // outline's (below) and the Spec view's - where the press landed (`at`). The node's id is all it
+  // reads, which is all a press knows of the row it landed on.
   const edit = useCallback(
-    (row: string, node: TreeNode, at?: CaretAt) => {
+    (row: string, node: Pick<TreeNode, "id">, at?: CaretAt) => {
       const place = documentOfNode(node.id, artifacts);
       if (place === undefined) {
         onReport(KEY_REPORTS.no_text);
@@ -884,6 +903,59 @@ export function useNodeEditing({
       acted.abort();
     };
   }, [container, editingRow]);
+
+  // What a press on a row's words reads as it lands (below): the latest `edit`, and the row being
+  // edited.
+  const pressReads = useRef({ edit, editingRow });
+  pressReads.current = { edit, editingRow };
+  useEffect(() => {
+    const box = container.current;
+    if (box === null) return;
+    // The rows `NodeRow.tsx` draws that take a caret, by the card each draws, which no statement,
+    // cell or other row of the Spec view draws.
+    const rows = "[data-node-row][data-editable] > [data-node-card]";
+    const listening = new AbortController();
+    // The words the latest press went down on, read at its `mousedown`.
+    let downOn: HTMLElement | null = null;
+    box.addEventListener(
+      "mousedown",
+      (event) => {
+        downOn =
+          event.button === 0 && !event.defaultPrevented ? rowWordsAt(event.target, rows) : null;
+      },
+      { signal: listening.signal }
+    );
+    box.addEventListener(
+      "click",
+      (event) => {
+        const words = downOn;
+        downOn = null;
+        const row = words?.closest<HTMLElement>("[data-node-row]") ?? null;
+        const rowKey = row?.dataset.rowKey;
+        const id = row?.dataset.nodeId;
+        if (
+          event.detail > 0 &&
+          words !== null &&
+          words === rowWordsAt(event.target, rows) &&
+          window.getSelection()?.isCollapsed !== false &&
+          row !== null &&
+          rowKey !== undefined &&
+          id !== undefined &&
+          rowKey !== pressReads.current.editingRow &&
+          document.activeElement === row
+        ) {
+          const at = pressInWords(words, event.clientX, event.clientY);
+          window.setTimeout(() => {
+            if (document.activeElement === row && row.contains(words)) {
+              pressReads.current.edit(rowKey, { id }, at);
+            }
+          }, 0);
+        }
+      },
+      { signal: listening.signal }
+    );
+    return () => listening.abort();
+  }, [container]);
 
   return { edit, editing, stopEditing };
 }
