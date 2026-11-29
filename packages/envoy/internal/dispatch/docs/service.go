@@ -234,10 +234,6 @@ type Service struct {
 	unrecordedMarkTTL time.Duration
 	// editNoticeQuiet is Deps.EditNoticeQuiet, with its default applied.
 	editNoticeQuiet time.Duration
-	// editNoticeWaiting runs on the edit notice loop each time it is about to wait
-	// (duty.WokenLoop.Waiting). Nil outside tests; tests use it to read when the timer is
-	// armed for, or that the loop rests with no timer and no queued wake.
-	editNoticeWaiting func(at time.Time, ok bool)
 	// shutdownDrain is Deps.ShutdownDrainDeadline.
 	shutdownDrain clock.Deadline
 	// clock is Deps.Clock, the real clock when that is nil: what every bound and timer Deps.Clock
@@ -271,6 +267,10 @@ type Service struct {
 	// maxUpdateItems, whose comment states the rule; a test lowers it, and the server's, before
 	// any room opens (shrinkPendingItems).
 	maxPendingItems int
+	// editNoticeWaiting runs on the edit notice loop each time it is about to wait
+	// (duty.WokenLoop.Waiting). Nil outside tests; tests use it to read when the timer is
+	// armed for, or that the loop rests with no timer and no queued wake.
+	editNoticeWaiting func(at time.Time, ok bool)
 	// afterEditNoticeIDs runs once an edit-notice sweep has read its due ids, with no lock held,
 	// and before it locks the first. Nil outside tests; tests use it to delete a document in that
 	// window.

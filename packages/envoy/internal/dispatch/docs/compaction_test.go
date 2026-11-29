@@ -162,11 +162,12 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 		t.Fatalf("hold the document's lock: %v", err)
 	}
 
+	const notWaited = "the failed room's eviction returned without waiting for the document's lock"
 	recorder.reset()
 	service.failRoom(artifactID, errors.New("test: fail the room"))
 	state := service.lockExistingState(artifactID)
 	if state == nil {
-		t.Fatal("the failed room's eviction returned without waiting for the document's lock")
+		t.Fatal(notWaited)
 	}
 	done := state.failedDone
 	service.unlockState(artifactID, state)
@@ -176,7 +177,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	pid := testwait.Until(t, "the failed room's compaction to ask for the document's lock (backend PID, 0 if not seen)", func() (uint32, bool) {
 		select {
 		case <-done:
-			t.Fatal("the failed room's eviction returned without waiting for the document's lock")
+			t.Fatal(notWaited)
 		default:
 		}
 		for _, trip := range recorder.recorded() {
@@ -189,15 +190,13 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 		return 0, false
 	})
 	if _, early := storetest.WaitForQueuedBehind(t, holder, pid, done); early {
-		t.Fatal("the failed room's eviction returned without waiting for the document's lock")
+		t.Fatal(notWaited)
 	}
 	requireRowsAsStored(t, service.store, artifactID, before)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the document's lock: %v", err)
 	}
-	if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the failed room's recovery: %v", err)
-	}
+	awaitRecovered(t, service, artifactID)
 	requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
 	if got := storedReading(t, NewPgVersioned(service.store), artifactID); got != reading {
 		t.Fatalf("the compacted document reads\n%s\nwant\n%s", got, reading)

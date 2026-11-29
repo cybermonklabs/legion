@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A bound still used by the load-fold, service and settlement-repair tests.
+// recoveryBound bounds a wait on a failed room's recovery. The eviction compacts under the
+// document's advisory lock, so an operation inside a transaction that waited for it could be
+// waiting on its own transaction, which Postgres cannot see.
 const recoveryBound = 10 * time.Second
 
 // seedFoldableText seeds the document as markdown in rows older than the tail, so a failed room's
@@ -41,7 +43,9 @@ func seedFoldableText(t *testing.T, service *Service, artifactID, markdown strin
 	ageUpdatesThrough(t, service.store, artifactID, everyVersion, time.Hour)
 }
 
-// failsFast runs op while the lock needed by the failed room's recovery is still held.
+// failsFast runs op on a goroutine of its own and requires it to return ErrServiceUnavailable
+// (roomRecoveryRequireUnavailable). Its callers hold a lock the failed room's recovery needs, so
+// an op that waited for that recovery would never return.
 func failsFast(t *testing.T, what string, op func() error) {
 	t.Helper()
 	returned := make(chan error, 1)
@@ -49,6 +53,7 @@ func failsFast(t *testing.T, what string, op func() error) {
 	roomRecoveryRequireUnavailable(t, what, returned)
 }
 
+// roomRecoveryRequireUnavailable waits for the error on returned and requires ErrServiceUnavailable.
 func roomRecoveryRequireUnavailable(t *testing.T, what string, returned <-chan error) {
 	t.Helper()
 	err := testwait.Receive(t, what+" on a failed room to return: waiting for recovery would wait on a lock its transaction or the test holds, so it would never return", returned)
@@ -67,7 +72,7 @@ func awaitRecovered(t *testing.T, service *Service, artifactID string) {
 
 func requireText(t *testing.T, service *Service, artifactID, want string) {
 	t.Helper()
-	if got, err := service.Text(testwait.Context(t), artifactID); err != nil || got != want {
+	if got, err := service.Text(context.Background(), artifactID); err != nil || got != want {
 		t.Fatalf("document = %q (%v), want %q", got, err, want)
 	}
 }
@@ -357,7 +362,7 @@ func TestARoomFailureIsLoggedWithItsCause(t *testing.T) {
 func indexedAsks(t *testing.T, service *Service, artifactID string) int {
 	t.Helper()
 	var count int
-	if err := service.store.Pool.QueryRow(testwait.Context(t), `
+	if err := service.store.Pool.QueryRow(context.Background(), `
 		select count(*) from asks where block_artifact_id = $1
 	`, artifactID).Scan(&count); err != nil {
 		t.Fatalf("count indexed asks: %v", err)
@@ -480,7 +485,7 @@ func TestAWriteMeetingAFailedRoomFailsFastWhoeverHoldsItsLock(t *testing.T) {
 // the mark waits, as every document read outside a transaction does, and answers once the room
 // has recovered.
 func TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom(t *testing.T) {
-	// Not parallel: the stack scan could mistake another test's BlockPath for this read.
+	t.Parallel()
 	database, service, artifactID := lockOrderService(t)
 	seedFoldableText(t, service, artifactID, "before")
 	ctx := testwait.Context(t)
@@ -506,20 +511,28 @@ func TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom(t *testing.T) {
 		return err
 	})
 	waited := make(chan error, 1)
+	reader := make(chan uint64, 1)
 	go func() {
+		reader <- goroutinetest.ID()
 		_, err := service.BlockPath(ctx, artifactID, blocks[0].ID)
 		waited <- err
 	}()
 	// The holder keeps the lock needed by eviction, so a read parked in recovery cannot return
-	// until the test releases that lock.
-	testwait.Until(t, "the block path read without the mark to park in the failed room's recovery wait", func() (int, bool) {
+	// until the test releases that lock. Only this read's own goroutine is read, so another
+	// test's read parked the same way cannot pass for it.
+	header := fmt.Sprintf("goroutine %d [select", testwait.Receive(t, "the block path read without the mark to start", reader))
+	testwait.Until(t, "the block path read without the mark to park in the failed room's recovery wait", func() (string, bool) {
 		select {
 		case err := <-waited:
 			t.Fatalf("a block path read without the mark returned %v before the room recovered", err)
 		default:
 		}
-		parked := goroutinesIn(" [select", "(*Service).awaitRoomRecovery(", "(*Service).BlockPath(")
-		return parked, parked > 0
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, header) && strings.Contains(trace, "(*Service).awaitRoomRecovery(") {
+				return "parked in awaitRoomRecovery", true
+			}
+		}
+		return "not parked in awaitRoomRecovery", false
 	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release document lock: %v", err)

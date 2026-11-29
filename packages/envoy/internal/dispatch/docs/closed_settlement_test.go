@@ -262,12 +262,13 @@ func (f closedSettlementFixture) awaitSettlementFact(t *testing.T, description s
 	})
 }
 
-// awaitClosed waits for an event and keeps the settlement state in its failure message.
-func (f closedSettlementFixture) awaitClosed(t *testing.T, what string, ended <-chan struct{}) {
+// awaitReceive waits for one receive from ch through awaitSettlementFact, so its failure carries
+// the document's settlement state.
+func (f closedSettlementFixture) awaitReceive(t *testing.T, what string, ch <-chan struct{}) {
 	t.Helper()
 	f.awaitSettlementFact(t, what, func() bool {
 		select {
-		case <-ended:
+		case <-ch:
 			return true
 		default:
 			return false
@@ -275,9 +276,10 @@ func (f closedSettlementFixture) awaitClosed(t *testing.T, what string, ended <-
 	})
 }
 
+// requireEnds waits for peer's socket to be closed by its room (awaitReceive).
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	f.awaitClosed(t, what+": the browser's socket to close", peer.Ended)
+	f.awaitReceive(t, what+": the browser's socket to close", peer.Ended)
 }
 
 // waitForNoSettlement waits until no settlement of the document is armed or running: the timer's
@@ -372,7 +374,7 @@ func settleAnAppendInsideTheCloseMargin(t *testing.T) {
 		t.Fatal("the close left the keystroke's settlement armed, so the append's own settlement is not what this case settles with")
 	}
 	f.held.let()
-	f.awaitClosed(t, "the close of CORE-1 to return after the room's append went on", recorded)
+	f.awaitReceive(t, "the close of CORE-1 to return after the room's append went on", recorded)
 	f.requireEnds(t, alice, "the close of CORE-1 closed alice's room")
 
 	if markdown := f.requireSettledFromTheStore(t, before); !strings.Contains(markdown, typed) {

@@ -157,7 +157,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	if report := editNoticeLoopNextWait(t, waits, "the boot sweep to wait for the later notice"); !report.armed || !report.at.Equal(armed) {
 		t.Fatalf("the boot sweep reported wait %+v; want the one timer at %v", report, armed)
 	}
-	next := sweeper.editNoticePass(testwait.Context(t))
+	next := sweeper.editNoticePass(ctx)
 	if until, left := next.Sub(fake.Now()), editNoticeLoopDueIn(t, database); until < left || until > time.Hour {
 		t.Fatalf("a pass with only an hour-off notice asked to run again in %v; want its due time, between %v and %v", until, left, time.Hour)
 	}
@@ -264,20 +264,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	fake := editNoticeLoopFake()
 	sweeper := newEditNoticeSweeper(t, database, fake, logger)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
-	var retry time.Time
-	for skipped := 1; skipped <= 2; skipped++ {
-		retry = editNoticeLoopOneTimer(t, fake, "the sweep's retry timer after finding the lease held")
-		if wait := retry.Sub(fake.Now()); wait < editNoticeMinGap || wait > editNoticeMinGap+editNoticeMinGap/10 {
-			t.Fatalf("retry %d waits %v; want the sweep's gap %v plus up to a tenth", skipped, wait, editNoticeMinGap)
-		}
-		// The timer is armed after the lease attempt returns and writes its skip line.
-		if got := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", editNoticeLease); got != skipped {
-			t.Fatalf("the sweep found the lease held %d times; want %d after arming its retry", got, skipped)
-		}
-		if skipped == 1 {
-			fake.Set(retry)
-		}
-	}
+	retry := requireHeldLeaseRetries(t, fake, logs, editNoticeLease, editNoticeMinGap)
 	if edits := humanEdits(t, database, document); len(edits) != 0 {
 		t.Fatalf("the sweep sent %d notices while the lease was held elsewhere; want none", len(edits))
 	}
