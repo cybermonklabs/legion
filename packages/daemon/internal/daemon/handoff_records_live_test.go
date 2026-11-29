@@ -1157,11 +1157,18 @@ func (d *handoffDispatch) user(method, path string, body any, want int, into any
 // agentPost posts body with the agent's bearer token and returns Dispatch's answer as it is.
 func (d *handoffDispatch) agentPost(path string, body any) (int, []byte) {
 	d.t.Helper()
+	return d.agentSend(http.MethodPost, path, body)
+}
+
+// agentSend sends body with method and the agent's bearer token, and returns Dispatch's answer as
+// it is.
+func (d *handoffDispatch) agentSend(method, path string, body any) (int, []byte) {
+	d.t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, d.base+path, bytes.NewReader(encoded))
+	request, err := http.NewRequest(method, d.base+path, bytes.NewReader(encoded))
 	if err != nil {
 		d.t.Fatal(err)
 	}

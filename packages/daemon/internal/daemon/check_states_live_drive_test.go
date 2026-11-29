@@ -5,13 +5,16 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -143,6 +146,59 @@ func (r *statesProof) record(issue *statesIssue, session, role string, results .
 		issue.recorded = append(issue.recorded, statesRecordedAs(role, result.check, result.verdict, issue.head))
 		r.note("dispatch result as %s session %s: %s; Dispatch stores %s", role, session, firstLine(strings.TrimSpace(out)), stored[0])
 	}
+}
+
+// statesHolder is one pair of Dispatch's role holders of an issue: a Legion role and the session
+// that holds it there.
+type statesHolder struct {
+	Role    string `json:"role"`
+	Session string `json:"session"`
+}
+
+// roleHolders is the set of role holders Dispatch holds for issue (GET
+// /api/v1/issues/{key}/role-holders).
+func (r *statesProof) roleHolders(issue *statesIssue) []statesHolder {
+	r.t.Helper()
+	var held struct {
+		Holders []statesHolder `json:"holders"`
+	}
+	r.dispatch.agentGet("/api/v1/issues/"+issue.key+"/role-holders", &held)
+	return held.Holders
+}
+
+// holdRole gives session role on issue in Dispatch, as the Legion daemon of the issue's project
+// publishes its holders: PUT /api/v1/issues/{key}/role-holders as its session
+// (dispatch.DaemonSession). Dispatch stores, as a result's role, the role its recording session
+// holds on the issue, never the role the call names, so a session that holds no claim of the
+// daemon's records with no role until it holds one. The publication replaces the issue's whole
+// set, so it keeps every pair Dispatch holds that is not of role or of session. It first waits
+// for the tester's pair, which the daemon publishes from the tester's claim, so a publication of
+// the daemon's still on its way cannot replace this one before the record; and it reads the set
+// back, so a record made after it is one Dispatch stores under role.
+func (r *statesProof) holdRole(issue *statesIssue, role, session string) {
+	r.t.Helper()
+	tester := statesHolder{Role: "tester", Session: issue.tester}
+	r.until("result", "Dispatch to hold "+issue.tester+" as "+issue.key+"'s tester, as the daemon publishes it", time.Minute, func() bool {
+		return slices.Contains(r.roleHolders(issue), tester)
+	})
+	holders := []statesHolder{{Role: role, Session: session}}
+	for _, held := range r.roleHolders(issue) {
+		if held.Role != role && held.Session != session {
+			holders = append(holders, held)
+		}
+	}
+	daemon := dispatch.DaemonSession(issue.key)
+	path := "/api/v1/issues/" + issue.key + "/role-holders"
+	status, answer := r.dispatch.agentSend(http.MethodPut, path, map[string]any{
+		"holders": holders, "actor": map[string]string{"kind": "session", "id": daemon},
+	})
+	if status != http.StatusOK {
+		r.fail("result", "PUT %s as %s = %d %s, want 200", path, daemon, status, strings.TrimSpace(string(answer)))
+	}
+	if !slices.Contains(r.roleHolders(issue), statesHolder{Role: role, Session: session}) {
+		r.fail("result", "UNKNOWN: Dispatch's role holders of %s name no %s held by %s after the PUT answered 200", issue.key, role, session)
+	}
+	r.note("PUT %s as %s: %s holds %s", path, daemon, session, role)
 }
 
 // statesRecordedAs is one result as resultsHeld compares what a case recorded with what Dispatch

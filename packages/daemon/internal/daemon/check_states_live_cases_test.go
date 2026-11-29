@@ -125,12 +125,16 @@ func (r *statesProof) dispatchTells() {
 // pass-goes-to-review: the implementer and the tester record a pass of k1 and of k2, the tester's
 // `legion` tool completes testing with no verdict, and within 10 seconds of the completion the
 // issue is in reviewing and the daemon has started its reviewer. The implementer is given no task,
-// and Dispatch holds the four results.
+// and Dispatch holds the four results. The implementer is a session of the case's own, with no
+// pane and no claim, so the daemon publishes no role of it: the case gives it the implementer role
+// in Dispatch first (holdRole), since Dispatch stores the role a result's session holds, not the
+// one the call names.
 func (r *statesProof) passGoesToReview() {
 	issue := r.issues["pass-goes-to-review"][0]
 	r.readyTester(issue)
 	r.stageHead(issue)
 	implementer := "implementer-" + strings.ToLower(issue.key)
+	r.holdRole(issue, "implementer", implementer)
 	r.record(issue, implementer, "implementer", statesResult{"k1", "pass"}, statesResult{"k2", "pass"})
 	done := r.testerRun(issue, []statesResult{{"k1", "pass"}, {"k2", "pass"}}, "Every check passes.")
 	r.movesWithin(issue, phase.Reviewing, "reviewing", done, statesCompletion)
