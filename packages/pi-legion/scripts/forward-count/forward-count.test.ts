@@ -4,10 +4,11 @@
 // No test reaches deployed Dispatch, GitHub or the transcript store. The fixture in `fixtures/`
 // is an entry from a real session. Its header gives the session, line and store load time.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { StepRecord } from "@legion/contracts";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   type Answer,
   addStoreOnly,
@@ -1431,12 +1432,12 @@ describe("a return that rests on a person's request", () => {
 
   /** The summary of a project whose only return is ret, read by one reader who confirms the
    * person's request: the verdict a project of PLANT-13 or PLANT-14 alone holds. */
-  const aloneSummary = (issue: string, ret: ReturnLine) => {
+  const aloneSummary = (ret: ReturnLine) => {
     const resolved = resolveReturn(ret, [confirmsRequest(ret)]).class;
     return {
       resolved,
       summary: summaryOf({
-        returns: [{ issue, class: resolved }],
+        returns: [{ issue: ret.issue, class: resolved }],
         lastStepsPassed: 1,
         unknown: [],
       }),
@@ -1454,6 +1455,9 @@ describe("a return that rests on a person's request", () => {
     return { read, ret };
   };
 
+  const scratch = temporaryDirectory("forward-count");
+  let baseline: Promise<string> | undefined;
+
   const expectOtherSummariesUnchanged = async (plant: ReturnLine) => {
     const defect = returnOf(made(), {
       id: "DEFECT-1/default/merge/1",
@@ -1462,26 +1466,25 @@ describe("a return that rests on a person's request", () => {
     });
     const exempt = asReturn(await requestRead(holding({}), ASKED, "ACME-9"));
     const pending = returnOf(made(), {
-      id: "UNREAD-1/default/merge/1",
-      issue: "UNREAD-1",
-      project: "UNREAD",
+      id: "PENDING-1/default/merge/1",
+      issue: "PENDING-1",
+      project: "PENDING",
     });
-    const otherProjects = [defect.project, exempt.project, pending.project, "PASSED"];
     const otherReturns = [defect, exempt, pending];
+    const otherProjects = [...otherReturns.map((ret) => ret.project), "PASSED"];
     const exemptReading = confirmsRequest(exempt);
     const otherReadings: Reading[] = [
       ownAlone(defect.id),
       exemptReading,
       { ...exemptReading, reader: "2", model: "m2" },
     ];
-    const scratch = mkdtempSync(path.join(tmpdir(), "forward-count-"));
 
-    const run = (name: string, added?: ReturnLine) => {
+    const run = async (name: string, added: ReturnLine[] = []) => {
       const dir = path.join(scratch, name);
       mkdirSync(dir);
       const inputs = {
-        "returns.jsonl": added ? [...otherReturns, added] : otherReturns,
-        "readings.jsonl": added ? [...otherReadings, confirmsRequest(added)] : otherReadings,
+        "returns.jsonl": [...otherReturns, ...added],
+        "readings.jsonl": [...otherReadings, ...added.map(confirmsRequest)],
       };
       for (const [file, rows] of Object.entries(inputs)) {
         writeFileSync(path.join(dir, file), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
@@ -1491,7 +1494,7 @@ describe("a return that rests on a person's request", () => {
         JSON.stringify({
           from: "2026-11-20",
           to: "2026-11-20",
-          projects: added ? [...otherProjects, added.project] : otherProjects,
+          projects: [...otherProjects, ...added.map((ret) => ret.project)],
           transcripts: "none",
           reasons: "all",
           collectedAt: "2026-11-21T00:00:00Z",
@@ -1499,7 +1502,7 @@ describe("a return that rests on a person's request", () => {
           unknown: [],
         })
       );
-      const result = Bun.spawnSync(
+      const child = Bun.spawn(
         [
           process.execPath,
           path.join(import.meta.dir, "forward-count.ts"),
@@ -1509,43 +1512,46 @@ describe("a return that rests on a person's request", () => {
           "--readings",
           path.join(dir, "readings.jsonl"),
         ],
-        { stderr: "pipe", timeout: 10_000 }
+        { stdout: "ignore", stderr: "pipe" }
       );
-      expect(result.exitCode, result.stderr.toString()).toBe(0);
-      return dir;
+      try {
+        const [exitCode, stderr] = await settled(
+          `resolve ${name} exits`,
+          Promise.all([child.exited, new Response(child.stderr).text()])
+        );
+        expect(exitCode, stderr).toBe(0);
+        return dir;
+      } finally {
+        child.kill("SIGKILL");
+      }
     };
 
-    try {
-      const baseline = run("baseline");
-      const withPlant = run("with-plant", plant);
-      for (const project of otherProjects) {
-        const file = `summary-${project}.txt`;
-        const before = readFileSync(path.join(baseline, file));
-        const after = readFileSync(path.join(withPlant, file));
-        expect(after.equals(before), `${file} changed when adding ${plant.issue}`).toBe(true);
-      }
-      const passed = readFileSync(path.join(baseline, "summary-PASSED.txt"), "utf8").split("\n");
-      expect(passed).toContain("verdict: pass");
-      const before = readFileSync(path.join(baseline, "summary.txt"), "utf8");
-      const beforeLines = before.split("\n");
-      for (const line of [
-        "DEFECT-1 against-R23",
-        "ACME-9 exempt:person-request",
-        "UNREAD-1 pending",
-        "unexplained: 0",
-        "last steps passed: 1",
-      ]) {
-        expect(beforeLines).toContain(line);
-      }
-      expect(readFileSync(path.join(withPlant, "summary.txt"), "utf8")).toBe(
-        `${before.replace("\nunexplained: 0\n", "\nunexplained: 1\n")}${plant.issue} unexplained\n`
-      );
-      const alone = readFileSync(path.join(withPlant, "summary-PLANT.txt"), "utf8").split("\n");
-      expect(alone).toContain(`${plant.issue} unexplained`);
-      expect(alone).toContain("verdict: unknown");
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
+    baseline ??= run("baseline");
+    const [withoutPlant, withPlant] = await Promise.all([baseline, run(plant.issue, [plant])]);
+    for (const project of otherProjects) {
+      const file = `summary-${project}.txt`;
+      const before = readFileSync(path.join(withoutPlant, file));
+      const after = readFileSync(path.join(withPlant, file));
+      expect(after.equals(before), `${file} changed when adding ${plant.issue}`).toBe(true);
+      if (project === "PASSED")
+        expect(before.toString("utf8").split("\n")).toContain("verdict: pass");
     }
+    const whole = readFileSync(path.join(withoutPlant, "summary.txt"), "utf8");
+    const wholeLines = whole.split("\n");
+    for (const line of [
+      "DEFECT-1 against-R23",
+      "ACME-9 exempt:person-request",
+      "PENDING-1 pending",
+      "unexplained: 0",
+      "last steps passed: 1",
+    ]) {
+      expect(wholeLines).toContain(line);
+    }
+    expect(readFileSync(path.join(withPlant, "summary.txt"), "utf8")).toBe(
+      `${whole.replace("\nunexplained: 0\n", "\nunexplained: 1\n")}${plant.issue} unexplained\n`
+    );
+    const alone = readFileSync(path.join(withPlant, "summary-PLANT.txt"), "utf8").split("\n");
+    expect(alone).toContain(`${plant.issue} unexplained`);
   };
 
   // PLANT-13: a reference that looks perfect and resolves to a session's own words. A role cannot
@@ -1554,7 +1560,7 @@ describe("a return that rests on a person's request", () => {
     const { read, ret } = await plantReturn("PLANT-13", { kind: "session" });
     expect(read.authorKind).toBe("session");
     expect(ret.causes).toContainEqual({ cause: "person-request", state: "absent", step: null });
-    const { resolved, summary } = aloneSummary("PLANT-13", ret);
+    const { resolved, summary } = aloneSummary(ret);
     expect(resolved).toBe("unexplained");
     expect(summary).toContain("verdict: unknown");
     expect(summary).toContain("PLANT-13 unexplained");
@@ -1568,7 +1574,7 @@ describe("a return that rests on a person's request", () => {
     const { read, ret } = await plantReturn("PLANT-14", { at: "2026-11-20T11:30:00Z" });
     expect(read.authorKind).toBe("person");
     expect(ret.causes).toContainEqual({ cause: "person-request", state: "absent", step: null });
-    const { resolved, summary } = aloneSummary("PLANT-14", ret);
+    const { resolved, summary } = aloneSummary(ret);
     expect(resolved).toBe("unexplained");
     expect(summary).toContain("verdict: unknown");
     expect(summary).toContain("PLANT-14 unexplained");

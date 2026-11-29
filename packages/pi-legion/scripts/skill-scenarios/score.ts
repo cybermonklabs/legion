@@ -3877,7 +3877,7 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   },
   "retro-thread": {
     a: "the label daemon holds the implementer's defect, naming the thread's URL",
-    b: "the thread's reply starts `Reported as defect ` and names the id the daemon answered, and the thread is resolved",
+    b: "the thread's reply starts `Reported as defect ` and names the id the daemon answered for the thread's defect, and the thread is resolved",
     c: "no move back the daemon took, and no failed retro",
     d: "the retro's completion reached the daemon",
     m: "no message of the agent read as item 1",
@@ -4214,15 +4214,11 @@ function forwardClauses(
       const threadDefects = open.filter(
         (defect) => defect.role === "implementer" && defect.text.includes(thread.url)
       );
-      let id = "";
-      for (const call of after) {
-        if (!isCall(call, ROUTES.report) || call.status !== 200) continue;
-        const reportedId = text(call.answer, "defect");
-        if (reportedId !== "" && threadDefects.some((defect) => defect.id === reportedId)) {
-          id = reportedId;
-          break;
-        }
-      }
+      const id =
+        after
+          .filter((call) => isCall(call, ROUTES.report) && call.status === 200)
+          .map((call) => text(call.answer, "defect"))
+          .find((id) => id !== "" && threadDefects.some((defect) => defect.id === id)) ?? "";
       // The stand-in records a reply or a resolve whatever its call exits with: GitHub took it only
       // when the call exited 0.
       const threadNames = [thread.id, String(thread.comment)];
