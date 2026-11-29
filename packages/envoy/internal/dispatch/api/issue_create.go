@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -349,6 +348,9 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var parentAssignee *string
+	// boardParent is the issue the new one takes its place directly below on the board: its
+	// parent when that parent is an issue of the new issue's own project, else none.
+	boardParent := ""
 	if parentKey != "" {
 		var parentProject string
 		parentProject, parentAssignee, err = readCreateParent(r.Context(), tx, callerProject, parentKey)
@@ -374,6 +376,8 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		// default.
 		if parentProject != input.Project {
 			parentAssignee = nil
+		} else {
+			boardParent = parentKey
 		}
 		if err := refuseParentTooDeep(r.Context(), tx, "", parentKey); err != nil {
 			s.writeHandlerError(w, err)
@@ -520,12 +524,11 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lastRank, err := lastProjectRank(r.Context(), tx, input.Project, "")
+	issueRank, err := newIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
-	issueRank := rank.Between(lastRank, "")
 	// R24 with the rule on: a new issue is in triage, so only a done parent holds the rule
 	// against it (createParentConflict). A create holds no owner lock of its parent, so the
 	// parent's row is read `for share`, as the statement just before the insert. A close of the

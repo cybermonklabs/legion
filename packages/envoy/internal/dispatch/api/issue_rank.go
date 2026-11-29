@@ -99,6 +99,33 @@ func lastProjectRank(ctx context.Context, q queryer, project, issueKey string) (
 	return rank, err
 }
 
+// newIssueRank is the rank a create gives its new issue in project: directly below parent and
+// above the issue that followed it, since the board order is the delivery order and a child's
+// work goes with its parent's; or after the project's last issue when parent is empty or is no
+// issue of project. The create holds the project's rank allocation lock, which every rank write
+// of the project takes, so neither neighbour moves before it commits.
+func newIssueRank(ctx context.Context, q queryer, project, parent string) (string, error) {
+	if parent != "" {
+		var parentRank string
+		err := q.QueryRow(ctx, `select rank from issues where key = $1 and project_key = $2`, parent, project).Scan(&parentRank)
+		if err == nil {
+			next, err := nextProjectRank(ctx, q, project, parent, parentRank, "")
+			if err != nil {
+				return "", err
+			}
+			return rank.Between(parentRank, next), nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+	}
+	last, err := lastProjectRank(ctx, q, project, "")
+	if err != nil {
+		return "", err
+	}
+	return rank.Between(last, ""), nil
+}
+
 // rankBoundary reads a rank neighbour the PATCH already locked under this same trimmed key
 // (lockPatchOwners), so it takes no lock of its own.
 func rankBoundary(ctx context.Context, q queryer, project, issueKey, key string) (string, error) {
