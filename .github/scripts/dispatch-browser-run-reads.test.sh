@@ -367,8 +367,8 @@ page() {
 # happy_page: one attempt of a run of this lane, as the jobs API names it. A called workflow's
 # job is named `<the caller's job> / <this job>`, with its matrix leg in brackets after it, and
 # the caller's own jobs are in the same list: `lint` and `dispatch-multiprocess`, which no
-# caller's prefix names. So are the jobs of ci.yaml's other caller of the workflow, which a pull
-# request labelled full-ci runs in the same run under the same job names.
+# caller's prefix names. The fixture also holds both callers' jobs under the same job names
+# to prove the read keeps them apart, including caller names that share a prefix.
 happy_page() {
   page "10|dispatch-browser / binaries|success" \
     "11|dispatch-browser / shard (1)|success" \

@@ -623,10 +623,10 @@ filter also held three fixture sets whose only readers are the dashboard's and t
 proof editor's unit tests, and they are not here: dispatch-ui's filter names all
 three, and with the dispatch_browser_pr output ungated on a pull request they would
 start the lane's shard machines and the merge job for a fixture-only change. The
-dispatch_browser gate (browser_gate in .github/scripts/ci_job_reads.py) says what this
-suite reads, and the changes job computes this filter from it: a path is in this filter
-because a browser row reads it and for no other reason. Both gates start with browser_gate.
-The full gate also names packages/envoy/internal/cipher/store/** for its embedder check.
+dispatch_browser gate (browser_gate in .github/scripts/ci_job_reads.py) declares this
+suite's reads, and the changes job computes this filter from them. Both gates start
+with browser_gate. The full gate also keeps packages/envoy/internal/cipher/store/**,
+a path its filter held by hand before filters were computed.
 
 ## dispatch_browser: dispatch_ui's set, which the SPA and the e2e helpers load,
 
