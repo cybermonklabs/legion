@@ -77,8 +77,9 @@ func keyedPostAnswered(t *testing.T, server *httptest.Server, path, body, key st
 // the handler runs on past the client's giving up, and the client's repeat under its key is told
 // the first run is still going (409 KEY_IN_FLIGHT), then answered the first run's own stored
 // answer. Only after the server observes the client's cancellation and a repeat reports the run
-// still in flight does the test release the first run. The fake holds the server's timers, and
-// the test stages the database lease so elapsed wall time cannot make the repeat take the key.
+// still in flight does the test release the first run. The fake holds the server's timers, so the
+// run's renewal does not fire: just before the repeat the test stamps the lease at the database's
+// now, as a renewal would, and the repeat reads it inside its window (contracts.IdempotencyLease).
 func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
@@ -123,12 +124,12 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 		firstReply <- err
 	}()
 	testwait.Receive(t, "the first attempt's run to start", running)
-	setRequestKeyLeaseAge(t, rig, "slow-press", -pastTheRun)
 	giveUp()
 	if err := testwait.Receive(t, "the first client to give up", firstReply); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the first client's error = %v, want cancellation while its handler was held", err)
 	}
 	testwait.Receive(t, "the client cancellation to reach the server", clientGone)
+	setRequestKeyLeaseAge(t, rig, "slow-press", 0)
 	repeat := keyedPostAnswered(t, server, "/test/a/writes", `{"n":1}`, "slow-press")
 	if repeat.err != nil || repeat.status != http.StatusConflict || !strings.Contains(repeat.body, contracts.IdempotencyKeyInFlight) ||
 		repeat.header.Get("Retry-After") != "1" {
@@ -153,8 +154,8 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 // A run that outlives its key's lease keeps the key: it renews the lease while it runs, so a repeat
 // past the lease is still told the first run is going rather than taking the key over and making
 // the write a second time. Only a run whose renewals stopped - its process died - is taken over.
-// The test ages the lease in PostgreSQL and fires a renewal on the server's fake clock.
-// It reads a fresh lease stamp before staging the lease for the in-flight repeat.
+// The test ages the lease in PostgreSQL and fires a renewal on the server's fake clock; the
+// repeat reads the lease that renewal stamped, inside its window.
 func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
@@ -188,7 +189,6 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 		}
 		return leased, leased != nil && !leased.Before(since)
 	})
-	setRequestKeyLeaseAge(t, rig, "long-run", -pastTheRun)
 	repeat := rig.send(t, "a", nil, "alice", "long-run")
 	if code, _ := refusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
 		t.Fatalf("a repeat past the lease while the first run renews it: status=%d body=%s, want 409 %s",
@@ -207,7 +207,7 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	dead := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
 	dead.Header.Set("Content-Type", "application/json")
 	dead.SetPathValue("thing", "a")
-	holdRequestKey(t, rig.database, heldKey{login: "alice", key: "dead-run", request: dead, pattern: keyedRigPattern, leasedAgo: -pastTheRun})
+	holdRequestKey(t, rig.database, heldKey{login: "alice", key: "dead-run", request: dead, pattern: keyedRigPattern})
 	if inside := rig.send(t, "a", nil, "alice", "dead-run"); inside.Code != http.StatusConflict {
 		t.Fatalf("a repeat inside a dead holder's lease: status=%d body=%s, want 409", inside.Code, inside.Body.String())
 	}
@@ -223,8 +223,9 @@ func lapseRequestKeyLease(t *testing.T, rig *keyedRig, key string) {
 	setRequestKeyLeaseAge(t, rig, key, contracts.IdempotencyLease+time.Second)
 }
 
-// setRequestKeyLeaseAge sets leased_at relative to the database clock, which judges expiry.
-// A negative age stages a lease in the future so a held run keeps its key under load.
+// setRequestKeyLeaseAge sets leased_at age before the database clock, which judges expiry.
+// No age is negative: a lease staged ahead would keep its window open whatever the product
+// checks, so each repeat reads a lease the window can end.
 func setRequestKeyLeaseAge(t *testing.T, rig *keyedRig, key string, age time.Duration) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(testwait.Context(t), `
@@ -473,7 +474,7 @@ func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 	first := httptest.NewRequest(http.MethodPost, "/api/v1/issues/UP-1/artifacts", strings.NewReader(body))
 	first.Header.Set("Content-Type", "application/json")
 	first.SetPathValue("key", "UP-1")
-	holdRequestKey(t, rig.database, heldKey{login: "alice", key: "slow-upload", request: first, pattern: pattern, leasedAgo: -pastTheRun})
+	holdRequestKey(t, rig.database, heldKey{login: "alice", key: "slow-upload", request: first, pattern: pattern})
 
 	sent := &countingBody{Reader: strings.NewReader(body)}
 	repeat := httptest.NewRequest(http.MethodPost, "/api/v1/issues/UP-1/artifacts", sent)
