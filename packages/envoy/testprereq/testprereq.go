@@ -5,6 +5,10 @@
 // CI job is set up to give each test it runs what that test needs, so a skip there passes the job
 // with the test's proof gone from it, and nobody reads the skip line.
 //
+// Recorder (recorder.go) is the package's other export: a testing.TB that keeps Require's
+// failure or skip instead of ending the test, so the test of a helper that calls Require reads
+// what a real test would have been given.
+//
 // It is a public package of the envoy module, outside internal/, so a package of packages/daemon
 // can import it: Go's internal rule reads a path prefix, and the daemon module imports this one
 // through its replace of packages/envoy, as it imports ciphertest and clitest. It imports the

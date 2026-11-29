@@ -66,6 +66,11 @@
 // DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
 // api/related_recall_test.go already use, so it runs only where that variable names a seeded
 // database: each package's BenchmarkStatementTimings, a tool its author runs.
+//
+// RunOnce (runonce.go) is the one helper here that measures nothing of its own: it runs a
+// benchmark's body once, as a test of its own, for the measurement tools of other packages whose
+// bodies take the *testing.T their package's helpers take. It opens no database and reads no
+// variable, so the gate above is the statement entry points' alone.
 package benchtime
 
 import (

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -56,31 +57,17 @@ func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string
 // BenchmarkIntakeBurstOfMergedPullRequests is the measurement, a tool and not a test.
 // DISPATCH_INTAKE_BURST=1 is its input, the runner's word that it means to spend the minute: it
 // skips without it. It needs the package's test database and NATS, as the package's tests do. Run
-// it once, with -benchtime 1x: each run of its body is the whole burst.
-//
-// Why RunTests: the body uses the package's test helpers (deliveryTestPool, newFakeGitHub,
-// intakeTestClient, awaitBoundDurable and the rest), which take a *testing.T, as every test of the
-// package that shares them does, and a benchmark's *testing.B is none. So the body runs as one test
-// of its own through testing.RunTests, the function `go test` runs a package's tests with, given a
-// matcher that takes it whatever -test.run says (the run's `^$`). The body keeps no Test name, so
-// go test and .github/scripts/check-test-reach.sh see only this benchmark. A body that failed, or
-// that skipped and so measured nothing, fails the benchmark.
+// it once, with -benchtime 1x: each run of its body is the whole burst. The body runs as one test
+// of its own (benchtime.RunOnce, which says why), and a body that failed, or that skipped and so
+// measured nothing, fails the benchmark.
 func BenchmarkIntakeBurstOfMergedPullRequests(b *testing.B) {
 	if os.Getenv("DISPATCH_INTAKE_BURST") != "1" {
 		b.Skip("a measurement: set DISPATCH_INTAKE_BURST=1 to run it")
 	}
-	measured := false
-	every := func(string, string) (bool, error) { return true, nil }
-	body := func(t *testing.T) {
-		intakeBurstOfMergedPullRequests(t)
-		measured = true
-	}
-	if !testing.RunTests(every, []testing.InternalTest{{Name: "IntakeBurstOfMergedPullRequests", F: body}}) {
-		b.Fatal("the burst failed; each failure is above")
-	}
-	if !measured {
-		b.Fatal("the burst skipped, so it measured nothing; its reason is above")
-	}
+	benchtime.RunOnce(b, "IntakeBurstOfMergedPullRequests",
+		"the burst failed; each failure is above",
+		"the burst skipped, so it measured nothing; its reason is above",
+		intakeBurstOfMergedPullRequests)
 }
 
 // intakeBurstOfMergedPullRequests publishes 20 merged pull requests, each its own, and logs how

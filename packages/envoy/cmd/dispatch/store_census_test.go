@@ -55,6 +55,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -103,28 +104,13 @@ type inventoryRow struct {
 
 // BenchmarkTheStoreCensusReadsZeroDifferences is the census, a tool and not a test: run it once
 // (-benchtime 1x), with BASELINE_SHA naming a commit from before the store. Its body,
-// theStoreCensusReadsZeroDifferences below, runs as one test of its own, and a body that failed,
-// or that skipped and so compared nothing, fails it.
-//
-// Why RunTests: the body uses the package's process helpers (startDispatchProcessWith,
-// waitHealthy and the rest), which take a *testing.T, as every test of the package that shares
-// them does, and a benchmark's *testing.B is none. So the body runs as one test of its own through
-// testing.RunTests, the function `go test` runs a package's tests with, given a matcher that takes
-// it whatever -test.run says (the run's `^$`). The body keeps no Test name, so go test and
-// .github/scripts/check-test-reach.sh see only this benchmark.
+// theStoreCensusReadsZeroDifferences below, runs as one test of its own (benchtime.RunOnce,
+// which says why), and a body that failed, or that skipped and so compared nothing, fails it.
 func BenchmarkTheStoreCensusReadsZeroDifferences(b *testing.B) {
-	compared := false
-	every := func(string, string) (bool, error) { return true, nil }
-	body := func(t *testing.T) {
-		theStoreCensusReadsZeroDifferences(t)
-		compared = true
-	}
-	if !testing.RunTests(every, []testing.InternalTest{{Name: "TheStoreCensusReadsZeroDifferences", F: body}}) {
-		b.Fatal("the census failed; its readings and the line of each failure are above")
-	}
-	if !compared {
-		b.Fatal("the census skipped, so it compared nothing; its reason is above")
-	}
+	benchtime.RunOnce(b, "TheStoreCensusReadsZeroDifferences",
+		"the census failed; its readings and the line of each failure are above",
+		"the census skipped, so it compared nothing; its reason is above",
+		theStoreCensusReadsZeroDifferences)
 }
 
 // The store census reads zero differences, and the rows it reads are the rows that were there

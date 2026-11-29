@@ -404,6 +404,16 @@ def install_omp(job, workflow=""):
     )
 
 
+def install_claude_code(job, release, workflow=""):
+    """The install-claude-code action's reads, cited at the step of job that runs it: the action
+    itself and the pin it reads. release is the tail of the pin's why, what runs the release it
+    names (the rig, the chain's tester panes, a named test)."""
+    return reads(
+        (".github/actions/install-claude-code/**", at(job, "./.github/actions/install-claude-code", workflow)),
+        (".claude-code-pin", f"`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release {release}"),
+    )
+
+
 def setup_go(job, gomod, workflow=""):
     return reads((gomod, f"{at(job, 'actions/setup-go', workflow)} go-version-file"))
 
@@ -582,9 +592,6 @@ CLAUDE_ENVOY_BUILD = reads(
 # The build above, and what only the claude-envoy job reads: the Claude Code its live answer test
 # runs, and the fixtures and modules of its other tests. The test job runs none of them.
 CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
-        (".github/actions/install-claude-code/**", at("claude-envoy", "./.github/actions/install-claude-code")),
-        (".claude-code-pin", "`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release "
-                             "`packages/claude-envoy/tests/answers-claude.test.ts#print` and `packages/claude-envoy/tests/answers-claude.test.ts#streamSession` runs"),
         (".github/actions/install-codex/**", at("claude-envoy", "./.github/actions/install-codex")),
         (".codex-pin", "`.github/actions/install-codex/action.yml#pin=$(<.codex-pin)`, the release whose native binary "
                        "`packages/claude-envoy/tests/codex-real.test.ts#codex` names"),
@@ -633,7 +640,8 @@ CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
         (f"{FIX}/session-grant.json", "packages/claude-envoy/tests/agent-stream-reply-grant.test.ts runs sessionGrantConfig, and "
                                       "`packages/envoy-client/test/nats-server.ts#sessionGrantConfig` and `packages/envoy-client/test/nats-server.ts#sessionGrantFixture` builds that grant "
                                       "from this file, which it imports as sessionGrantFixture"),
-)
+) + install_claude_code("claude-envoy", "`packages/claude-envoy/tests/answers-claude.test.ts#print` and "
+                                        "`packages/claude-envoy/tests/answers-claude.test.ts#streamSession` runs")
 
 
 # ---------------------------------------------------------------- shared read sets

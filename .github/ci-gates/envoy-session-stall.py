@@ -54,14 +54,13 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     # too: the rig loads packages/pi-envoy/extensions/envoy.ts into Oh My Pi and builds the
     # claude-envoy plugin for Claude Code with packages/claude-envoy/scripts/build.ts, which
     # reaches these four files outside those trees.
-    (".claude-code-pin", "`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release the rig runs"),
-    (".github/actions/install-claude-code/**", at_stall_hosts("./.github/actions/install-claude-code")),
     ("scripts/third-party-notices.ts", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#thirdPartyNotices` imports it"),
     ("scripts/pi-plugin-prepack.sh", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` runs it with --stage-skills @sjawhar/pi-legion"),
     ("packages/pi-legion/agents/**", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` reads each agent of it"),
     ("skills/**", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` stages pi-legion's partition of it"),
 ) + ceiling_reads(STALL) + service_settings_reads(STALL) + setup_go(STALL, f"{ENVOY}/go.mod") + bun_job(STALL)
   + bun_test_run(STALL, "Stall test of envoy-client's NATS connection options")
+  + install_claude_code(STALL_HOSTS, "the rig runs", STALL_FILE)
   + install_omp(STALL_HOSTS, STALL_FILE))
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_session_stall held packages/envoy/** by hand before the filters were computed: it selected 1962 file(s) no other read of this gate declares", but=('**/*_test.go',)),

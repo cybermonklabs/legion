@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 )
 
 // a-c-real-state: GET /api/v1/issues/{key}/legion against a real daemon's state. The tool reads a
@@ -190,32 +192,19 @@ func compareCapturedIssue(report *captureDisagreements, key string, issue captur
 // has no capture, and no job passes -bench, so no go test of the package runs it. Run it once
 // (-benchtime 1x) with LEGION_STATE_CAPTURE naming a capture; without one it skips, as the
 // package's other tools do without their corpus. Its body,
-// theLegionReadMatchesACapturedDaemonState below, runs as one test of its own, and a body that
-// failed, or that skipped and so compared nothing, fails it.
+// theLegionReadMatchesACapturedDaemonState below, runs as one test of its own
+// (benchtime.RunOnce, which says why), and a body that failed, or that skipped and so compared
+// nothing, fails it.
 func BenchmarkTheLegionReadMatchesACapturedDaemonState(b *testing.B) {
 	path := os.Getenv("LEGION_STATE_CAPTURE")
 	if path == "" {
 		b.Skip(`LEGION_STATE_CAPTURE is unset: it names a capture of a daemon's GET /legion/v1/state ` +
 			`(curl -sS "$LEGION_DAEMON_URL/legion/v1/state" > "$TMPDIR/state.json")`)
 	}
-	// Why RunTests: the body uses the package's test helpers (newTestHandlerWithStore and the
-	// Legion seeding and decoding helpers beside it), which take a *testing.T, as every test of the
-	// package that shares them does, and a benchmark's *testing.B is none. So the body runs as one
-	// test of its own through testing.RunTests, the function `go test` runs a package's tests with,
-	// given a matcher that takes it whatever -test.run says (the run's `^$`). The body keeps no Test
-	// name, so go test and .github/scripts/check-test-reach.sh see only this benchmark.
-	compared := false
-	every := func(string, string) (bool, error) { return true, nil }
-	body := func(t *testing.T) {
-		theLegionReadMatchesACapturedDaemonState(t, path)
-		compared = true
-	}
-	if !testing.RunTests(every, []testing.InternalTest{{Name: "TheLegionReadMatchesACapturedDaemonState", F: body}}) {
-		b.Fatal("the comparison with the capture failed; each disagreement is above")
-	}
-	if !compared {
-		b.Fatal("the comparison with the capture skipped, so it compared nothing; its reason is above")
-	}
+	benchtime.RunOnce(b, "TheLegionReadMatchesACapturedDaemonState",
+		"the comparison with the capture failed; each disagreement is above",
+		"the comparison with the capture skipped, so it compared nothing; its reason is above",
+		func(t *testing.T) { theLegionReadMatchesACapturedDaemonState(t, path) })
 }
 
 // theLegionReadMatchesACapturedDaemonState compares the Legion read with the capture at path. It

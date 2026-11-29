@@ -28,6 +28,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,31 +57,17 @@ var loadStepRates = []int{4, 40}
 
 // BenchmarkTheOutboxLoadSteps is the load steps, a tool and not a test. DISPATCH_OUTBOX_LOAD_STEPS=1
 // is its input, the runner's word that it means to spend the minutes: it skips without it. Run it
-// once, with -benchtime 1x: each run of its body is every step and every burst.
-//
-// Why RunTests: the body uses the package's multi-process helpers (newPair, startProcess,
-// newSessionRig and the rest), which take a *testing.T, as every test of the package that shares
-// them does, and a benchmark's *testing.B is none. So the body runs as one test of its own through
-// testing.RunTests, the function `go test` runs a package's tests with, given a matcher that takes
-// it whatever -test.run says (the run's `^$`). The body keeps no Test name, so go test,
-// .github/scripts/go-tagged-tests.sh and .github/scripts/check-test-reach.sh see only this
-// benchmark. A body that failed, or that skipped and so measured nothing, fails the benchmark.
+// once, with -benchtime 1x: each run of its body is every step and every burst. The body runs as
+// one test of its own (benchtime.RunOnce, which says why), and a body that failed, or that
+// skipped and so measured nothing, fails the benchmark.
 func BenchmarkTheOutboxLoadSteps(b *testing.B) {
 	if os.Getenv(loadStepsEnv) != "1" {
 		b.Skipf("set %s=1 to run the outbox load steps; they take minutes and CI does not run them", loadStepsEnv)
 	}
-	measured := false
-	every := func(string, string) (bool, error) { return true, nil }
-	body := func(t *testing.T) {
-		theOutboxLoadSteps(t)
-		measured = true
-	}
-	if !testing.RunTests(every, []testing.InternalTest{{Name: "TheOutboxLoadSteps", F: body}}) {
-		b.Fatal("the load steps failed; each failure is above")
-	}
-	if !measured {
-		b.Fatal("the load steps skipped, so they measured nothing; the reason is above")
-	}
+	benchtime.RunOnce(b, "TheOutboxLoadSteps",
+		"the load steps failed; each failure is above",
+		"the load steps skipped, so they measured nothing; the reason is above",
+		theOutboxLoadSteps)
 }
 
 // theOutboxLoadSteps writes comments at a fixed rate for a minute, with one process and then with
