@@ -5852,6 +5852,7 @@ The daemon uses the following NATS permissions:
 | Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<probe>.<filter>` | Read a Dispatch filter's last stored sequence with a short-lived probe. |
 | Publish | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<name>` | Pull from a durable. |
 | Publish | `$JS.ACK.ENVOY_NOTIFICATIONS.<name>.>` | Acknowledge, retry or terminate a delivery. |
+| Publish | `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` (held service token only) | Delete the obsolete durable for project `<P>` at startup. |
 | Subscribe | `notifications.envoy.exceptions.notifications.role.>` | Receive public role delivery exceptions. |
 | Subscribe | `private.<P>.notifications.envoy.exceptions.notifications.role.>` (service token only) | Receive private role delivery exceptions for project `<P>`. |
 | Subscribe | `_INBOX.>` for a seed, or the account's prefix for a service token | Receive JetStream replies. |
@@ -5874,12 +5875,13 @@ The daemon's permission test (`internal/daemon/nats_permissions_test.go`) opens 
 It expects no refusal other than the earlier consumer's delete.
 
 After opening its consumers, each start requests deletion of `legion-go-<project>-dispatch-server`, the consumer that releases v13.19.0 to v19.29.3 opened.
-Neither the auth service's daemon grants nor the `daemon: true` grant on `gcp:NatsHub` and `gcp:ClusteredNatsHub` allows this delete.
-NATS refuses the publish without answering and the daemon logs `NATS refused the daemon a permission` at error.
+The `daemon/-/-` answer permits that delete for each of the daemon's exchange projects and no other consumer delete.
+The `daemon/-/*` answer and the rendered `daemon: true` grant permit no consumer delete.
+Under either of those grants, NATS refuses the publish without answering and the daemon logs `NATS refused the daemon a permission` at error.
 After two seconds the daemon logs `intake: an earlier release's durable consumer's delete was not answered in time` at warn and starts with the consumer left on the stream.
 To let a static user delete the consumer, set `permissions` instead of `daemon: true` and include `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` alongside the static grant's entries.
-A release that renames a consumer adds its old name to `previousConsumerNames` in `internal/intake/consume.go`.
-Add that name's delete to the daemon's grant before deploying the release if the daemon should delete it.
+A release that renames a consumer adds its old name to `natsgrant.DaemonEarlierConsumers`.
+If a custom static grant should allow cleanup, add that name's delete before deploying the release.
 
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.

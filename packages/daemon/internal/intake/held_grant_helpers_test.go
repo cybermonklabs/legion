@@ -59,10 +59,10 @@ func daemonGrantTokenFile(t *testing.T) string {
 }
 
 // daemonGrantRefusals joins the permission refusals in the daemon's log and the servers' logs.
-// It excludes the delete of project's earlier consumer, which none of these daemon grants holds.
-func daemonGrantRefusals(logs *lockedBuffer, project string, serverLogs ...string) string {
+// It excludes only the named durable deletes that a test expects the grant to refuse.
+func daemonGrantRefusals(logs *lockedBuffer, refusedDeletes []string, serverLogs ...string) string {
 	earlierDelete := func(line string) bool {
-		return slices.ContainsFunc(previousConsumerNames(project), func(name string) bool {
+		return slices.ContainsFunc(refusedDeletes, func(name string) bool {
 			subject := consumerDeleteSubject(name)
 			return strings.Contains(line, "operation=publish subject="+subject+" ") ||
 				strings.Contains(line, `Publish Violation - Subject "`+subject+`"`)

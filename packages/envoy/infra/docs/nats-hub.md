@@ -178,6 +178,9 @@ It refuses:
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
+Through the auth service, `daemon/-/-` permits `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each exchange project `<P>` and no other consumer delete.
+The `daemon/-/*` answer permits no consumer delete.
+
 `daemon: false` and `githubWebhook: false` select no permission set. `nats:Rules` is the one
 rules type every NATS component takes, whatever its cloud, and `nkey` is named as
 `aws:NatsService`'s users name it, so the two components spell a user's key and rules alike.

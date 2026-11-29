@@ -45,8 +45,7 @@ const heldHoldWaits = "an admission hold waits for the consumer to open or its p
 type grantEntry struct{ direction, subject string }
 
 // heldDaemonGrantCalls maps each held permission to the daemon call that needs it. The daemon
-// sends its own notices over HTTP, so it needs no core NATS publish permission. The held grant
-// does not allow the startup delete of the project's earlier Dispatch-server consumer.
+// sends its own notices over HTTP, so it needs no core NATS publish permission.
 func heldDaemonGrantCalls(table []natsgrant.DaemonConsumer) map[grantEntry]string {
 	calls := map[grantEntry]string{
 		{"subscribe", natsgrant.InboxPrefix(intake.GrantAccount) + ".>"}:                      "receive JetStream API replies and name the probes' delivery subjects",
@@ -54,6 +53,9 @@ func heldDaemonGrantCalls(table []natsgrant.DaemonConsumer) map[grantEntry]strin
 		{"subscribe", subjectforms.PrivateSubject(heldIntakeProject, heldRoleExceptions+">")}: "SubscribeRoleExceptions, private lane",
 	}
 	stream := intake.GrantStream
+	for _, name := range natsgrant.DaemonEarlierConsumers(heldIntakeProject) {
+		calls[grantEntry{"publish", "$JS.API.CONSUMER.DELETE." + stream + "." + name}] = "deletePreviousConsumers"
+	}
 	for _, row := range table {
 		calls[grantEntry{"publish", "$JS.API.CONSUMER.INFO." + stream + "." + row.Name}] = "read consumer info on open and for Lag, position and the sweep"
 		calls[grantEntry{"publish", "$JS.API.CONSUMER.CREATE." + stream + "." + row.Name + "." + row.Filter}] = "create or restore a durable with its single filter"
@@ -95,7 +97,7 @@ func requireHeldGrantCalls(t *testing.T, table []natsgrant.DaemonConsumer) {
 
 // TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry exercises the daemon's real NATS calls
 // under the held and unscoped token grants, the earlier token grant, and the static seed grant.
-// Every grant refuses the startup delete of the project's earlier Dispatch-server consumer.
+// Only the held grant allows the startup delete of the project's earlier consumer.
 // Only the earlier token grant also refuses the subscription to the private exception lane.
 // Each run also holds an admission hold over a private Dispatch filter the daemon cannot read
 // (requireAHoldWaitsOnAnUnreadPrivateFilter), whose probe's unconfirmed readings are the only ones
@@ -110,11 +112,12 @@ func TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry(t *testing.T) {
 	for _, row := range []struct {
 		name, service                                         string
 		static, tokenInbox, privateExceptions, refusedPrivate bool
+		refusedDelete                                         bool
 	}{
 		{name: "held daemon", service: "daemon/-/-", tokenInbox: true, privateExceptions: true},
-		{name: "unscoped daemon", service: "daemon/-/*", tokenInbox: true, privateExceptions: true},
-		{name: "earlier token grant", service: "daemon/-/*", static: true, tokenInbox: true, refusedPrivate: true},
-		{name: "seed grant", service: "daemon/-/*", static: true},
+		{name: "unscoped daemon", service: "daemon/-/*", tokenInbox: true, privateExceptions: true, refusedDelete: true},
+		{name: "earlier token grant", service: "daemon/-/*", static: true, tokenInbox: true, refusedPrivate: true, refusedDelete: true},
+		{name: "seed grant", service: "daemon/-/*", static: true, refusedDelete: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const person = "held-intake-person"
@@ -152,7 +155,7 @@ func TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry(t *testing.T) {
 			}
 			t.Cleanup(conn.Close)
 			unread := heldConsumerFor(t, table, subjectforms.PrivateSubject(heldIntakeProject, heldIssueSubject))
-			t.Cleanup(func() { requireHeldRefusals(t, logs, hub, row.refusedPrivate, unread.Probe) })
+			t.Cleanup(func() { requireHeldRefusals(t, logs, hub, row.refusedPrivate, row.refusedDelete, unread.Probe) })
 			admin := hub.Admin(t)
 			requireRoleExceptions(t, admin, conn, row.tokenInbox, row.privateExceptions)
 			if row.refusedPrivate {
@@ -160,7 +163,7 @@ func TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry(t *testing.T) {
 					return strings.Contains(logs.String(), "NATS refused the daemon the private role-exception lane")
 				})
 			}
-			exerciseHeldIntake(t, admin, conn, spec, table, logs)
+			exerciseHeldIntake(t, admin, conn, spec, table, logs, row.refusedDelete)
 		})
 	}
 }
@@ -206,12 +209,22 @@ func requireRoleExceptions(t *testing.T, admin, conn *nats.Conn, token, private 
 	}
 }
 
-// requireHeldRefusals counts violations in the server and daemon logs separately. The earlier
-// token grant must log its one refused subscription at WARN, naming the private lane. No probe but
-// unanswered, the one requireAHoldWaitsOnAnUnreadPrivateFilter leaves without an answer, may be
-// unconfirmed.
-func requireHeldRefusals(t *testing.T, logs *testlog.Buffer, hub *testnatscallout.Hub, refusedPrivate bool, unanswered string) {
+// requireHeldRefusals checks violations in both logs with exceptions only for the calls a row's
+// grant refuses. The private subscription refusal must log one WARN naming the lane.
+// Only the probe that requireAHoldWaitsOnAnUnreadPrivateFilter leaves unanswered may be unconfirmed.
+func requireHeldRefusals(t *testing.T, logs *testlog.Buffer, hub *testnatscallout.Hub, refusedPrivate, refusedDelete bool, unanswered string) {
 	t.Helper()
+	var refusedDeletes []string
+	if refusedDelete {
+		refusedDeletes = natsgrant.DaemonEarlierConsumers(heldIntakeProject)
+	}
+	serverLog := hub.ServerLog()
+	for _, name := range refusedDeletes {
+		subject := "$JS.API.CONSUMER.DELETE." + intake.GrantStream + "." + name
+		if !strings.Contains(serverLog, `Publish Violation - Subject "`+subject+`"`) {
+			t.Errorf("the server logged no refused delete of %s", subject)
+		}
+	}
 	for line := range strings.SplitSeq(logs.String(), "\n") {
 		if strings.Contains(line, "probe is unconfirmed") && !strings.Contains(line, "probe="+unanswered+" ") {
 			t.Errorf("an intake probe was unconfirmed: %s", line)
@@ -223,7 +236,7 @@ func requireHeldRefusals(t *testing.T, logs *testlog.Buffer, hub *testnatscallou
 			warnings = append(warnings, line)
 		}
 	}
-	refusals := intake.GrantRefusals(logs, heldIntakeProject, hub.ServerLog())
+	refusals := intake.GrantRefusals(logs, refusedDeletes, serverLog)
 	if !refusedPrivate {
 		if refusals != "" || len(warnings) != 0 {
 			t.Errorf("unexpected permission violations:\n%s\n%s", refusals, strings.Join(warnings, "\n"))
@@ -239,7 +252,7 @@ func requireHeldRefusals(t *testing.T, logs *testlog.Buffer, hub *testnatscallou
 	}
 }
 
-func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.ConsumerSpec, table []natsgrant.DaemonConsumer, logs *testlog.Buffer) {
+func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.ConsumerSpec, table []natsgrant.DaemonConsumer, logs *testlog.Buffer, refusedDelete bool) {
 	t.Helper()
 	ctx := t.Context()
 	admin, err := jetstream.New(adminConn)
@@ -251,6 +264,17 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 	})
 	if err != nil {
 		t.Fatalf("create the notification stream: %v", err)
+	}
+	var earlier []string
+	if !refusedDelete {
+		earlier = natsgrant.DaemonEarlierConsumers(spec.Project)
+		for _, name := range earlier {
+			if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+				Durable: name, FilterSubject: "notifications.dispatch.server.started",
+			}); err != nil {
+				t.Fatalf("create the earlier consumer %s: %v", name, err)
+			}
+		}
 	}
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -266,6 +290,11 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		return consumers
 	}
 	open()
+	for _, name := range earlier {
+		if _, err := stream.Consumer(ctx, name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			t.Errorf("the held daemon did not delete %s: admin's consumer info returned %v", name, err)
+		}
+	}
 	requireHeldConsumerTable(t, stream, table)
 
 	wake := heldConsumerFor(t, table, intake.GrantWakeSubject)

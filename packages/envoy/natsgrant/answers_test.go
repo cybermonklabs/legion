@@ -38,6 +38,7 @@ const (
 	heldInfo   = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS."
 	heldCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."
 	heldNext   = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS."
+	heldDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."
 	heldAck    = "$JS.ACK.ENVOY_NOTIFICATIONS."
 )
 
@@ -88,6 +89,8 @@ func heldFaults(t *testing.T, grant natsgrant.Permissions, projects ...string) [
 			consumer = strings.TrimPrefix(subject, heldInfo)
 		case strings.HasPrefix(subject, heldNext):
 			consumer = strings.TrimPrefix(subject, heldNext)
+		case strings.HasPrefix(subject, heldDelete):
+			consumer = strings.TrimPrefix(subject, heldDelete)
 		case strings.HasPrefix(subject, heldAck):
 			consumer, _, _ = strings.Cut(strings.TrimPrefix(subject, heldAck), ".")
 		}
@@ -195,8 +198,9 @@ var (
 // reach a private subject (an entry's subject, or the filter a consumer create names),
 // private.PRIV. alone; two projects' held grant names each one's and no other; a held grant holds
 // no deny entry, no stream call on the notification stream and no _INBOX.>, and subscribes its
-// account's inbox prefix. The * daemon's answer is Daemon() with its account's prefix in place of
-// _INBOX.> and every project's private exception lane. The answers for the listener, the webhook
+// account's inbox prefix. It grants only the delete of legion-go-<P>-dispatch-server for each of its
+// projects. The * daemon's answer is Daemon() with its account's prefix in place of _INBOX.> and
+// every project's private exception lane. The answers for the listener, the webhook
 // listener and Dispatch hold every project's private notifications and private role lanes, and the
 // bucket envoy_private_projects, which Dispatch writes and the listeners only read; the answers
 // for the measure job, the JetStream reader and the operator in each phase deny every JetStream
@@ -206,6 +210,7 @@ var (
 // The control rows check that a grant with a fault gets the expected diagnosis.
 func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 	const priv = "PRIV"
+	const privDelete = heldDelete + "legion-go-PRIV-dispatch-server"
 	kinds := []string{"dispatch", "merge-holds", "github", "wake", "private-dispatch", "private-merge-holds", "private-wake"}
 	each := func(call, after string) []string {
 		out := make([]string, len(kinds))
@@ -230,7 +235,7 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 				heldCreate + "legion-go-PRIV-merge-holds-probe.notifications.dispatch.document.PRIV.merge-holds-md.>",
 				heldCreate + "legion-go-PRIV-private-dispatch-probe.private.PRIV.notifications.dispatch.issue.>",
 				heldCreate + "legion-go-PRIV-private-merge-holds-probe.private.PRIV.notifications.dispatch.document.PRIV.merge-holds-md.>",
-			}, each(heldNext, ""), each(heldAck, ".>")),
+			}, each(heldNext, ""), each(heldAck, ".>"), []string{privDelete}),
 			Subscribe: []string{
 				"notifications.envoy.exceptions.notifications.role.>",
 				"private.PRIV.notifications.envoy.exceptions.notifications.role.>",
@@ -240,9 +245,14 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 
 		// The same entries read from the table the daemon's intake reads, so the grant and the
 		// intake cannot disagree: each consumer's info, create on its one filter, pull and
-		// acknowledgements, and each probe's create on its consumer's filter and nothing else.
+		// acknowledgements, and each probe's create on its consumer's filter. The earlier durable
+		// names come from the list the daemon deletes at startup.
 		info, creates, next, acks := tableEntries(t, priv)
-		require.Equal(t, slices.Concat(info, creates, next, acks), held.Publish)
+		var deletes []string
+		for _, name := range natsgrant.DaemonEarlierConsumers(priv) {
+			deletes = append(deletes, heldDelete+name)
+		}
+		require.Equal(t, slices.Concat(info, creates, next, acks, deletes), held.Publish)
 		consumers, err := natsgrant.DaemonConsumers(priv)
 		require.NoError(t, err)
 		probes := 0
@@ -267,6 +277,30 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 		require.Empty(t, heldFaults(t, heldGrant(t, priv, "OTHER"), priv, "OTHER"), "the held grant for PRIV and OTHER names each one's")
 		require.NotEmpty(t, heldFaults(t, heldGrant(t, priv, "OTHER"), priv), "the held grant for PRIV and OTHER names a project beside PRIV")
 		require.NotEmpty(t, heldFaults(t, heldGrant(t, priv), "OTHER"), "the held grant for PRIV names PRIV's subjects, not OTHER's")
+	})
+
+	t.Run("the held grant deletes only the earlier durable of each allowed project", func(t *testing.T) {
+		for _, row := range []struct {
+			projects []string
+			want     []string
+		}{
+			{[]string{priv}, []string{privDelete}},
+			{[]string{priv, "OTHER"}, []string{heldDelete + "legion-go-OTHER-dispatch-server", privDelete}},
+			{nil, nil},
+		} {
+			grant := natsgrant.DaemonAnswer(heldAccount)
+			if len(row.projects) > 0 {
+				grant = heldGrant(t, row.projects...)
+			}
+			var deletes []string
+			for _, entry := range grant.Publish {
+				subject, _, _ := strings.Cut(entry, " ")
+				if natsserver.SubjectsCollide(subject, "$JS.API.CONSUMER.DELETE.>") {
+					deletes = append(deletes, entry)
+				}
+			}
+			require.Equal(t, row.want, deletes, "daemon grant for %v", row.projects)
+		}
 	})
 
 	t.Run("the held grant makes no stream call and takes its replies under its account's prefix alone", func(t *testing.T) {

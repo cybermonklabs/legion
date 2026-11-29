@@ -369,13 +369,12 @@ func (t *tableConsumer) opened(handle jetstream.Consumer, at time.Time) {
 // is logged, and Run tries it again until it goes through. pool is required: it is where facts are
 // applied and positions kept.
 //
-// After the public opens and the private create attempts, it deletes the consumers its earlier
-// releases made for this project and this one no longer opens (deletePreviousConsumers,
-// previousConsumerNames). A delete that fails, which a daemon whose NATS user lacks the grant for
-// it meets at every start, is logged and does not stop the start. NATS keeps a refused
-// delete as the connection's last error, and boot names that error as the cause of a failure of
-// this call (natsauth.WithLastError), so a refusal sent before an open that then failed would be
-// named as the open's cause. Nothing here fails after the deletes.
+// After the public opens and the private create attempts, it deletes the obsolete consumers for
+// this project (deletePreviousConsumers, natsgrant.DaemonEarlierConsumers). A failed delete is
+// logged and does not stop the start. NATS keeps a refused delete as the connection's last error,
+// and boot names that error as the cause of a failure of this call (natsauth.WithLastError), so a
+// refusal sent before an open that then failed would be named as the open's cause.
+// Nothing here fails after the deletes.
 //
 // A NATS server that can skip a message on a consumer filtering on a wildcard and a literal at the
 // same token is refused before any consumer is opened, naming its version and the fixed releases
@@ -432,7 +431,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 const previousConsumerDeleteBound = 2 * time.Second
 
 // deletePreviousConsumers deletes from the notification stream each consumer an earlier release of
-// the daemon made for spec.Project that this release no longer opens (previousConsumerNames).
+// the daemon made for spec.Project and no longer opens (natsgrant.DaemonEarlierConsumers).
 // Each delete is one CONSUMER.DELETE request of that name and nothing before it: no list or info
 // call, which a daemon's user may be refused while it holds the delete of exactly these names.
 // A delete JetStream answers with 10014, consumer not found, is done: the consumer is gone already,
@@ -445,7 +444,7 @@ const previousConsumerDeleteBound = 2 * time.Second
 // at warn with the consumer, the subject and the error. Either way the start goes on: the consumer
 // holds nothing this release reads, and the next start sends the delete again.
 func deletePreviousConsumers(ctx context.Context, js jetstream.JetStream, spec ConsumerSpec) {
-	for _, name := range previousConsumerNames(spec.Project) {
+	for _, name := range natsgrant.DaemonEarlierConsumers(spec.Project) {
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
 		err := js.DeleteConsumer(deleting, notificationStream, name)
 		cancel()
@@ -1854,19 +1853,4 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 // the payload's repository, not the subject, says whose event it is.
 func githubRepositoryPrefix(repo ghrepo.Repository) string {
 	return "notifications.github." + strings.ReplaceAll(repo.Owner(), ".", "_") + "." + strings.ReplaceAll(repo.Name(), ".", "_")
-}
-
-// previousConsumerNames are the durable consumers of the notification stream that earlier releases
-// of the daemon made for project and that this release no longer opens, each spelled as the release
-// that made it spelled it. OpenConsumers deletes each at every start (deletePreviousConsumers), and
-// deletes no other consumer. legion-go-<project>-dispatch-server is the durable on Dispatch's
-// server.started announcement, which releases v13.19.0 to v19.29.3 opened and v19.30.0 stopped
-// opening.
-//
-// A release that renames one of the consumers this one opens adds the old name here. The delete of
-// each name here, $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<name>, must be in the grant of the
-// daemon's NATS user before a release that lists the name reaches the daemon: otherwise NATS refuses
-// the delete at every start, and the consumer stays on the stream.
-func previousConsumerNames(project string) []string {
-	return []string{"legion-go-" + project + "-dispatch-server"}
 }

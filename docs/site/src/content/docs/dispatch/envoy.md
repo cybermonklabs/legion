@@ -666,6 +666,7 @@ For a `daemon/-/-` service entry, the auth service grants the following permissi
 | Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.<filter>` |
 | Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<probe>.<filter>` |
 | Publish | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<name>` |
+| Publish | `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` |
 | Publish | `$JS.ACK.ENVOY_NOTIFICATIONS.<name>.>` |
 | Subscribe | `_INBOX.<account-token>.>` |
 | Subscribe | `notifications.envoy.exceptions.notifications.role.>` |
@@ -698,15 +699,16 @@ After opening its consumers, the daemon requests deletion of the consumers that 
 The only such consumer is `legion-go-<project>-dispatch-server`, which releases v13.19.0 to v19.29.3 opened on Dispatch's `server.started` announcement.
 The daemon sends one `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>` request for each name without listing consumers or asking for their info.
 A reply of “consumer not found” counts as success.
-Neither the static `daemon: true` grant nor the auth service's daemon grants allows the delete.
+The `daemon/-/-` grant allows that delete for each of its projects and no other consumer delete.
+The `daemon/-/*` answer and the rendered `daemon: true` grant permit no consumer delete.
 To let a static user delete the consumer, set `permissions` instead of `daemon: true` and include `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` alongside the static grant's entries.
 The hub rejects a user that sets both fields.
 If the grant does not allow the delete, the server logs a `Publish Violation` for the subject and does not reply.
 The `auth-error` log filter of `aws:NatsService` counts that refusal in its `AuthErrors` metric.
 The daemon logs `NATS refused the daemon a permission` at error, with the subject.
 After two seconds it logs `intake: an earlier release's durable consumer's delete was not answered in time` at warn and starts without deleting the consumer.
-A release that renames a consumer adds the old name to the delete list.
-Add that name's delete to the daemon's grant before deploying the release if the daemon should delete it.
+A release that renames a consumer adds its old name to `natsgrant.DaemonEarlierConsumers`.
+If a custom static grant should allow cleanup, add that name's delete before deploying the release.
 
 ## Running the listener
 

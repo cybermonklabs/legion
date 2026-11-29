@@ -111,9 +111,10 @@ const reachAPI = "$JS.API."
 //     acknowledges under the default inbox prefix without a permission violation.
 //   - The daemon held to PRIV (daemon/-/-) creates, reads, pulls and acknowledges each consumer of
 //     its table, on the public subjects and under private.PRIV., creates the probe of each Dispatch
-//     consumer, and receives its replies under its account's prefix (natsgrant.InboxPrefix). The
-//     server refuses it, each by name and with nothing delivered: each consumer of OTHER's table, a
-//     consumer of a name outside its table on a filter its table holds, its own names on OTHER's
+//     consumer, deletes PRIV's obsolete Dispatch-server consumer, and receives replies under its
+//     account's prefix (natsgrant.InboxPrefix). The server refuses it, each by name and with nothing
+//     delivered: the delete of OTHER's obsolete Dispatch-server consumer, each consumer of OTHER's
+//     table, a consumer of a name outside its table on a filter it holds, its own names on OTHER's
 //     private filters and on private.OTHER.>, a create whose subject names no filter, the update,
 //     the info, a pull and an acknowledgement of OTHER's Dispatch consumer, the stream's info, its
 //     stored-message get and its direct get, a publish under private.OTHER., _INBOX.>, another
@@ -536,6 +537,30 @@ func (h *reachHub) heldDaemonRow(t *testing.T) {
 		t.Fatalf("the held daemon's answer on %s is not the info of %s: %q (%v)", inbox, table[0].Name, msg.Data, err)
 	}
 
+	// The cleanup can delete PRIV's obsolete durable but cannot delete OTHER's.
+	makeEarlier := func(project string) []string {
+		t.Helper()
+		names := natsgrant.DaemonEarlierConsumers(project)
+		for _, name := range names {
+			if _, err := h.adminJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+				Durable: name, FilterSubject: "notifications.dispatch.server.started",
+			}); err != nil {
+				t.Fatalf("the admin could not make %s: %v", name, err)
+			}
+			t.Cleanup(func() { h.deleteConsumer(t, name) })
+		}
+		return names
+	}
+	ownEarlier, otherEarlier := makeEarlier(reachPrivate), makeEarlier(reachOther)
+	for _, name := range ownEarlier {
+		if err := js.DeleteConsumer(ctx, bus.Stream, name); err != nil {
+			t.Fatalf("the held daemon could not delete %s: %v; the server reported %v", name, err, daemon.reported())
+		}
+		if _, err := h.adminJS.Consumer(ctx, bus.Stream, name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			t.Fatalf("the admin found %s after the held daemon deleted it, or could not read it: %v", name, err)
+		}
+	}
+
 	// The role lanes' exceptions of its project in both forms are delivered to it; OTHER's private
 	// lane, every client's replies and another daemon's replies are not. Each refused subject is
 	// published first, so it would have arrived before the served ones.
@@ -568,20 +593,23 @@ func (h *reachHub) heldDaemonRow(t *testing.T) {
 	// Every consumer outside its table, every read of the stream's stored messages, and a publish
 	// under private.OTHER., which the stream would store. Each create names its consumer and its
 	// filter, and the server holds the body to them.
-	var creates []reachCall
+	var calls []reachCall
 	for i, c := range others {
-		creates = append(creates,
+		calls = append(calls,
 			consumerCall(t, c.Name, c.Filter, "create", ""),
 			consumerCall(t, c.Name, table[i].Filter, "create", ""))
 		if c.Private {
-			creates = append(creates, consumerCall(t, table[i].Name, c.Filter, "create", ""))
+			calls = append(calls, consumerCall(t, table[i].Name, c.Filter, "create", ""))
 		}
 		if c.Probe != "" {
-			creates = append(creates, probeCall(t, daemon.conn.NewInbox(), c.Probe, c.Filter))
+			calls = append(calls, probeCall(t, daemon.conn.NewInbox(), c.Probe, c.Filter))
 		}
 	}
+	for _, name := range otherEarlier {
+		calls = append(calls, reachCall{subject: heldDelete + name})
+	}
 	otherSample := sampleOf(t, others[slices.IndexFunc(others, func(c natsgrant.DaemonConsumer) bool { return c.Private })])
-	daemon.requireUnanswered(t, replies, distinctCalls(slices.Concat(creates, []reachCall{
+	daemon.requireUnanswered(t, replies, distinctCalls(slices.Concat(calls, []reachCall{
 		consumerCall(t, table[0].Name, contracts.PrivateSubject(reachOther, ">"), "create", ""),
 		consumerCall(t, table[0].Name, "", "create", ""),
 		{subject: reachAPI + "CONSUMER.DURABLE.CREATE." + bus.Stream + "." + table[0].Name, body: consumerCall(t, table[0].Name, "", "create", "").body},
@@ -591,6 +619,11 @@ func (h *reachHub) heldDaemonRow(t *testing.T) {
 		{subject: reachAPI + "DIRECT.GET." + bus.Stream + "." + otherSample},
 		{subject: otherSample, body: []byte("published by the daemon held to " + reachPrivate)},
 	}))...)
+	for _, name := range otherEarlier {
+		if _, err := h.adminJS.Consumer(ctx, bus.Stream, name); err != nil {
+			t.Fatalf("the admin could not read %s after its refused delete: %v", name, err)
+		}
+	}
 	for _, c := range others {
 		if _, err := h.adminJS.Consumer(ctx, bus.Stream, c.Name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			t.Fatalf("after the held daemon's refused creates, %s's consumer %s is there, or unread: %v", reachOther, c.Name, err)

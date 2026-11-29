@@ -108,6 +108,24 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	}, nil
 }
 
+// DaemonEarlierConsumers are the durable consumers of the notification stream that earlier releases
+// of the daemon made for project and that this release no longer opens, each spelled as the release
+// that made it spelled it. The daemon deletes each at every start (intake's deletePreviousConsumers)
+// and deletes no other consumer, and WithinProjects grants each delete by name, so a daemon held to
+// its projects deletes its own projects' and no other's. legion-go-<project>-dispatch-server is the
+// durable on Dispatch's server.started announcement, which releases v13.19.0 to v19.29.3 opened and
+// v19.30.0 stopped opening. It is never a consumer of DaemonConsumers' table.
+//
+// A release that renames one of the table's consumers adds the old name here. The delete of each
+// name here, $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<name>, must be in the grant of the
+// daemon's NATS user before a release that lists the name reaches the daemon: otherwise NATS refuses
+// the delete at every start, and the consumer stays on the stream. No grant but the held one holds
+// it: the daemon/-/* answer and the sets a hub renders name no project, and the one entry that
+// would cover every project's name would delete every consumer of the stream.
+func DaemonEarlierConsumers(project string) []string {
+	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
+}
+
 // InboxPrefix is the reply prefix of the client whose credential names account: nats.go's own
 // prefix, "_INBOX.", then the account as one subject token (token). The Legion daemon sets it with
 // nats.CustomInboxPrefix when it connects with its service token, and the auth service's answers
@@ -151,6 +169,7 @@ const (
 	consumerCreate   = jsAPI + "CONSUMER.CREATE." + bus.Stream + "."
 	consumerInfo     = jsAPI + "CONSUMER.INFO." + bus.Stream + "."
 	consumerNext     = jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "."
+	consumerDelete   = jsAPI + "CONSUMER.DELETE." + bus.Stream + "."
 	consumerAck      = jsAck + bus.Stream + "."
 	durableCreate    = jsAPI + "CONSUMER.DURABLE.CREATE."
 	streamMsgGetCall = jsAPI + "STREAM.MSG.GET."
@@ -178,6 +197,9 @@ const (
 //   - the notification stream's info and stored-message get are dropped: the info lists every
 //     stored subject with its count and the get reads any stored message, so the daemon reads its
 //     consumers' infos and its probes' answers instead.
+//
+// The returned publish list also allows deletion of each project's obsolete durables
+// (DaemonEarlierConsumers), by name. It grants no other delete.
 //
 // So every entry that can reach a subject in the private form, and every filter a create names
 // there, begins private.<P>. of one of projects. Refused, naming the entry: a KV bucket's call; a
@@ -213,6 +235,11 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 	narrowed := Permissions{Publish: publish, Subscribe: subscribe}
 	if direction, open := OpenDirection(narrowed); open {
 		return Permissions{}, fmt.Errorf("natsgrant: grant held to projects keeps no %s entry, and a NATS user with no %s allow list may %s to every subject", direction, direction, direction)
+	}
+	for _, project := range held.projects {
+		for _, name := range DaemonEarlierConsumers(project) {
+			narrowed.Publish = append(narrowed.Publish, consumerDelete+name)
+		}
 	}
 	return narrowed, nil
 }

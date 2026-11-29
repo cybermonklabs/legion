@@ -4572,8 +4572,8 @@ Below, `<m>` is the machine id as `bus.ListenerDurable` spells it, with spaces a
 | Session | Its own delivery channel, with no JetStream calls or private subjects. |
 | Dispatch | Private notifications and role subscriptions, plus management and key access for `envoy_private_projects`. |
 | Listener and webhook listener | Private notifications, private role subscriptions in both queue groups, and read and watch access to `envoy_private_projects`. |
-| `daemon/-/-` | Named consumers and probes for its exchange projects, public and scoped private role exceptions, and replies under its account's prefix. |
-| `daemon/-/*` | The seed set with replies under its account's prefix and private role exceptions for every project. |
+| `daemon/-/-` | Named consumers and probes for its exchange projects, the delete of each project's `legion-go-<P>-dispatch-server`, public and scoped private role exceptions, and replies under its account's prefix. |
+| `daemon/-/*` | The seed set with replies under its account's prefix and private role exceptions for every project, but no consumer delete. |
 | Measurement job, JetStream reader and operator | Their usual sets with JetStream API calls on `KV_envoy_private_projects` denied. |
 | Hold probe | Its probe subject alone. |
 | Edge listener | No connection, with no change to the broker's edge HTTP routes |
@@ -4586,7 +4586,8 @@ No other answer grants bucket access.
 
 The held daemon makes no stream or key-value call.
 Its create subjects name the consumer or probe and its one filter.
-Its other consumer calls name one of the seven durables for a listed project.
+Its info, pull and acknowledgement calls name one of the seven durables for a listed project.
+Its only delete is `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each listed project.
 Both daemon answers allow only `_INBOX.<account-token>.>` for replies.
 Upgrade the daemon before switching it to a service token.
 An earlier daemon uses the default inboxes and cannot receive replies through this auth service.
@@ -5054,8 +5055,9 @@ It subscribes to public role exceptions and `_INBOX.>`, which also receives othe
 The [auth service answers](#auth-service-answers) do not use that reply wildcard.
 
 At each start the daemon publishes `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` to delete the durable that earlier releases opened for its project.
-Neither the rendered set nor the auth service's daemon grants allows that delete.
-The server logs `Publish Violation - Subject "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server"` and does not reply.
+The held `daemon/-/-` grant allows the delete for each of its exchange projects.
+The rendered set and the `daemon/-/*` answer do not allow the delete.
+Under either of those grants, the server logs `Publish Violation - Subject "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server"` and does not reply.
 The `auth-error` log filter of `aws:NatsService` counts that refusal in `AuthErrors`.
 The daemon logs `NATS refused the daemon a permission` at error.
 After two seconds it logs `intake: an earlier release's durable consumer's delete was not answered in time` at warn and starts.

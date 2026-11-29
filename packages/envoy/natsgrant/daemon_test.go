@@ -324,13 +324,15 @@ func TestWithinProjectsRefusesWhatItCannotHold(t *testing.T) {
 				continue
 			}
 			require.NoError(t, err, name)
-			held, other := got.Publish, got.Subscribe
-			if direction == "subscribe" {
-				held, other = got.Subscribe, got.Publish
+			deletes := []string{heldDelete + "legion-go-PRIV-dispatch-server"}
+			wantPublish, wantSubscribe := []string{heldInbox}, []string{heldInbox}
+			if direction == "publish" {
+				wantPublish = slices.Compact(slices.Concat(wantPublish, row.want))
+			} else {
+				wantSubscribe = slices.Compact(slices.Concat(wantSubscribe, row.want))
 			}
-			require.Equal(t, []string{heldInbox}, other, name)
-			// A dropped entry (want nil) leaves the reply prefix alone.
-			require.Equal(t, slices.Compact(slices.Concat([]string{heldInbox}, row.want)), held, name)
+			require.Equal(t, slices.Concat(wantPublish, deletes), got.Publish, name)
+			require.Equal(t, wantSubscribe, got.Subscribe, name)
 		}
 	}
 	for name, grant := range map[string]natsgrant.Permissions{
@@ -375,7 +377,10 @@ func TestWithinProjectsReadsProjectsAsASet(t *testing.T) {
 	otherConsumers, otherProbes := split(otherCreates)
 	privConsumers, privProbes := split(privCreates)
 	require.Equal(t, natsgrant.Permissions{
-		Publish: slices.Concat(otherInfo, privInfo, otherConsumers, privConsumers, otherProbes, privProbes, otherNext, privNext, otherAcks, privAcks),
+		Publish: slices.Concat(otherInfo, privInfo, otherConsumers, privConsumers, otherProbes, privProbes, otherNext, privNext, otherAcks, privAcks, []string{
+			heldDelete + "legion-go-OTHER-dispatch-server",
+			heldDelete + "legion-go-PRIV-dispatch-server",
+		}),
 		Subscribe: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
 			"private.OTHER.notifications.envoy.exceptions.notifications.role.>",

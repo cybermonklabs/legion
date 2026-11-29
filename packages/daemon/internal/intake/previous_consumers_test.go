@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -20,7 +21,7 @@ import (
 
 // A daemon's start deletes the consumers its earlier releases made for its project, and no other
 // consumer, each by one delete request of its name, once it has opened the consumers of its table
-// (deletePreviousConsumers, previousConsumerNames):
+// (deletePreviousConsumers, natsgrant.DaemonEarlierConsumers):
 //
 //   - The stream holds ACME's earlier consumer legion-go-ACME-dispatch-server, the consumers of
 //     ACME's table, and CAPTURE's earlier consumer and its Dispatch consumer. An ACME daemon's
@@ -31,8 +32,8 @@ import (
 //   - For each of three projects the names the code lists as earlier generations share none with
 //     the consumer table; and on a stream holding both, a start deletes every earlier name,
 //     by one delete each, and keeps every current one.
-//   - Under the grant the NATS auth service answers a daemon with (natsgrant.Daemon()), whose
-//     publish allow list holds no consumer delete, the start still opens all seven consumers, and
+//   - Under the unscoped daemon answer, whose publish allow list holds no consumer delete, the
+//     start still opens all seven consumers, and
 //     ends after the delete's own bound and within that bound and deleteBoundMargin: the server
 //     refuses the delete and never answers it, the delete waits out its bound, the daemon's warn
 //     line names the consumer, the delete's subject, the bound and the error, and the earlier
@@ -95,14 +96,14 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 
 	t.Run("a generation change deletes the earlier generation's names and no current one", func(t *testing.T) {
 		for _, project := range []string{"ACME", "CAPTURE", "LEGION"} {
-			earlier := previousConsumerNames(project)
+			earlier := natsgrant.DaemonEarlierConsumers(project)
 			if len(earlier) == 0 {
-				t.Fatalf("previousConsumerNames(%q) lists no name", project)
+				t.Fatalf("DaemonEarlierConsumers(%q) lists no name", project)
 			}
 			current := tableNames(project)
 			for _, name := range earlier {
 				if slices.Contains(current, name) {
-					t.Errorf("previousConsumerNames(%q) lists %s, which this release opens: every start would delete a current consumer", project, name)
+					t.Errorf("DaemonEarlierConsumers(%q) lists %s, which the daemon opens: every start would delete a current consumer", project, name)
 				}
 			}
 		}
@@ -112,7 +113,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		js, stream := testJetStream(t)
 		spec := consumerSpec(&lockedBuffer{})
 		spec.Project = "ACME"
-		earlier := previousConsumerNames(spec.Project)
+		earlier := natsgrant.DaemonEarlierConsumers(spec.Project)
 		current := tableNames(spec.Project)
 		openCurrentConsumers(t, js, pool, spec)
 		createConsumers(t, stream, earlier...)
@@ -137,7 +138,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		logs := &lockedBuffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
-		earlier := previousConsumerNames(spec.Project)
+		earlier := natsgrant.DaemonEarlierConsumers(spec.Project)
 		hub, stream, js := daemonGrantStream(t, spec, earlier)
 		pool := migratedPool(t)
 
@@ -177,7 +178,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		logs := &lockedBuffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
-		earlier := previousConsumerNames(spec.Project)
+		earlier := natsgrant.DaemonEarlierConsumers(spec.Project)
 		_, _, js := daemonGrantStream(t, spec, earlier)
 		pool := migratedPool(t)
 
@@ -222,7 +223,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		logs := &lockedBuffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
-		earlier := previousConsumerNames(spec.Project)
+		earlier := natsgrant.DaemonEarlierConsumers(spec.Project)
 		hub, stream, js := daemonGrantStream(t, spec, earlier)
 		pool := migratedPool(t)
 
@@ -256,11 +257,10 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 // which runs outside it.
 const deleteBoundMargin = 3 * time.Second
 
-// daemonGrantStream starts a hub whose clients the real NATS auth service admits with the
-// daemon's grant (natsgrant.Daemon(), which holds no consumer delete), creates the notification
-// stream on it as its admin with a consumer of each of earlier, and connects a daemon through the
-// auth service, its refusals logged to spec.Logger (natsauth.LogEvents). It returns the hub, the
-// admin's stream and the daemon's JetStream.
+// daemonGrantStream starts a hub whose real NATS auth service admits clients with the unscoped
+// daemon answer (natsgrant.DaemonAnswer). It creates the stream and the earlier consumers as its
+// admin, then connects a daemon whose refusals go to spec.Logger (natsauth.LogEvents).
+// It returns the hub, the admin's stream and the daemon's JetStream.
 func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*testnatscallout.Hub, jetstream.Stream, jetstream.JetStream) {
 	t.Helper()
 	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)

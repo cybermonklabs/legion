@@ -192,15 +192,13 @@ func linesNaming(text string, words ...string) []string {
 	return lines
 }
 
-// tokenPermissionRefusals is every line in which the daemon's log (natsauth.LogEvents) or the
-// hub's server log names a permission the server refused the daemon's connection, the subject
-// among them, joined: "" when the grant refused nothing but the delete of the consumer earlier
-// releases made (earlierDeleteGrantSubject), which natsgrant.Daemon() does not hold.
-func tokenPermissionRefusals(logs *syncBuffer, hub *testnatscallout.Hub) string {
+// tokenPermissionRefusals joins the permission refusals in the daemon and server logs.
+// It excludes the obsolete consumers' deletes, which the unscoped token grant refuses.
+func tokenPermissionRefusals(logs *syncBuffer, hub *testnatscallout.Hub, earlierDeletes []string) string {
 	lines := linesNaming(logs.String(), "NATS refused the daemon a permission")
 	lines = append(lines, linesNaming(hub.ServerLog(), "Publish Violation")...)
 	lines = append(lines, linesNaming(hub.ServerLog(), "Subscription Violation")...)
-	return strings.Join(withoutEarlierDelete(lines), "\n")
+	return strings.Join(withoutEarlierDeletes(lines, earlierDeletes), "\n")
 }
 
 // requireLogsNoToken fails t when the daemon's log holds token or its claims, the part between its
@@ -246,7 +244,7 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 // consumers. natsauth.SubscribeRoleExceptions, given the project and the connect's reading that it
 // presents the service token, receives the admin's role-lane exception in the public form and in
 // the project's private form. The daemon and server logs name no refused permission but the
-// earlier consumer's delete (earlierDeleteGrantSubject).
+// earlier consumer's delete, which the unscoped answer does not grant.
 //
 // The control is a connection with no credential (natsConnection{}): the hub sends it to the auth
 // service too, which refuses it as no_credential, and workflow.connect fails with the
@@ -256,6 +254,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 	hub, admin, stream := tokenHub(t, readServiceToken)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := daemonGrantConfig(hub.URL())
+	earlierDeletes := earlierDeleteSubjects(cfg.Project)
 	credential, err := natsauth.DaemonCredential("", tokenFile(t, token), cfg.NatsURLs, "", lookup(nil))
 	if err != nil {
 		t.Fatalf("DaemonCredential of nats_daemon_service_token_file: %v", err)
@@ -284,7 +283,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 
 	for _, row := range daemonGrantConsumers(t, cfg.Project) {
 		if _, err := stream.Consumer(t.Context(), row.Name); err != nil {
-			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", row.Name, err, tokenPermissionRefusals(logs, hub))
+			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", row.Name, err, tokenPermissionRefusals(logs, hub, earlierDeletes))
 		}
 	}
 
@@ -321,16 +320,16 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 			got = append(got, string(data))
 			return len(got) == len(sent)
 		default:
-			return tokenPermissionRefusals(logs, hub) != ""
+			return tokenPermissionRefusals(logs, hub, earlierDeletes) != ""
 		}
 	})
 	if len(got) != len(sent) {
-		t.Fatalf("the auth service's grant refused the daemon's role-lane exceptions after it received %q:\n%s", got, tokenPermissionRefusals(logs, hub))
+		t.Fatalf("the auth service's grant refused the daemon's role-lane exceptions after it received %q:\n%s", got, tokenPermissionRefusals(logs, hub, earlierDeletes))
 	}
 	if want := slices.Sorted(maps.Values(sent)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the role-lane exceptions = %q, want %q", got, want)
 	}
-	if refusals := tokenPermissionRefusals(logs, hub); refusals != "" {
+	if refusals := tokenPermissionRefusals(logs, hub, earlierDeletes); refusals != "" {
 		t.Fatalf("the daemon's connection was refused a permission:\n%s", refusals)
 	}
 	requireLogsNoToken(t, logs.String(), token)

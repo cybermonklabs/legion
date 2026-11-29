@@ -113,10 +113,9 @@ func connectStaticHeld(t *testing.T, hub *testnatscallout.Hub, seed, which strin
 	return js
 }
 
-// refusals joins the permission refusals apart from the earlier consumer's delete
-// (daemonGrantRefusals).
+// refusals joins the permission refusals for a rig with the held grant.
 func (r *heldRig) refusals() string {
-	return daemonGrantRefusals(r.logs, r.spec.Project, r.hub.ServerLog())
+	return daemonGrantRefusals(r.logs, nil, r.hub.ServerLog())
 }
 
 // watchCreates is every consumer create or update the server is asked for, by anyone, from now on

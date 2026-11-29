@@ -34,16 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const (
-	// earlierGrantConsumer is the consumer earlier releases made for the project (intake's
-	// previousConsumerNames, which this package cannot read from there), and
-	// earlierDeleteGrantSubject the delete each start sends for it. natsgrant.Daemon() does not
-	// hold that delete, so the server refuses it at every start, and the daemon logs that and
-	// starts.
-	earlierGrantConsumer      = "legion-go-CAPTURE-dispatch-server"
-	earlierDeleteGrantSubject = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + earlierGrantConsumer
-)
-
 // unsubscribeAll ends each subscription.
 func unsubscribeAll(subscriptions []*nats.Subscription) {
 	for _, sub := range subscriptions {
@@ -51,21 +41,35 @@ func unsubscribeAll(subscriptions []*nats.Subscription) {
 	}
 }
 
-func withoutEarlierDelete(lines []string) []string {
+const earlierDeleteSubjectPrefix = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."
+
+func earlierDeleteSubjects(project string) []string {
+	names := natsgrant.DaemonEarlierConsumers(project)
+	for i, name := range names {
+		names[i] = earlierDeleteSubjectPrefix + name
+	}
+	return names
+}
+
+func withoutEarlierDeletes(lines, subjects []string) []string {
 	return slices.DeleteFunc(lines, func(line string) bool {
-		return strings.Contains(line, "operation=publish subject="+earlierDeleteGrantSubject+" ") ||
-			strings.Contains(line, `Publish Violation - Subject "`+earlierDeleteGrantSubject+`"`)
+		return slices.ContainsFunc(subjects, func(subject string) bool {
+			return strings.Contains(line, "operation=publish subject="+subject+" ") ||
+				strings.Contains(line, `Publish Violation - Subject "`+subject+`"`)
+		})
 	})
 }
 
 // The deployment and this proof share natsgrant.Daemon: core wraps the same values as the
 // NATS server grant, while this test drives the daemon's real connection, seven durable consumers,
 // acknowledgements, and exceptions subscription through it. The one call the grant refuses is
-// each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
+// each start's delete of the durable in natsgrant.DaemonEarlierConsumers: the
 // daemon logs it at warn and starts.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	table := daemonGrantConsumers(t, daemonGrantConfig("").Project)
+	project := daemonGrantConfig("").Project
+	table := daemonGrantConsumers(t, project)
+	earlierDeletes := earlierDeleteSubjects(project)
 	wake := slices.IndexFunc(table, func(row natsgrant.DaemonConsumer) bool { return !row.Private && strings.HasSuffix(row.Name, "-wake") })
 	if wake < 0 {
 		t.Fatal("the consumer table has no public wake row")
@@ -169,15 +173,17 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					return handler.calls.Load() >= 4
 				})
 				requireDaemonGrantAcknowledged(t, stream, published...)
-				if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
+				if lines := withoutEarlierDeletes(linesNaming(logs.String(), "NATS refused the daemon a permission"), earlierDeletes); len(lines) > 0 {
 					t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
 				serverLog := daemonGrantServerLogs(t, server)
-				if lines := withoutEarlierDelete(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation"))); len(lines) > 0 {
+				if lines := withoutEarlierDeletes(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation")), earlierDeletes); len(lines) > 0 {
 					t.Fatalf("the server refused a permission other than the earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
-				if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
-					t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
+				for _, subject := range earlierDeletes {
+					if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", subject) == "" {
+						t.Fatalf("the daemon logged no warn line naming its refused delete on %s:\n%s", subject, logs.String())
+					}
 				}
 				t.Log("restarted daemon opened the consumer table, read its lag, acknowledged every published event, and received the role exception; the only refused permission was the earlier consumer's delete")
 			})

@@ -608,8 +608,7 @@ func awaitNoStreamLeader(t *testing.T, cluster *testnatscallout.Cluster, member 
 // reading nothing (lagStandIn's uncounted) so the probe decides: the probe either reads the stored
 // message after the consumer's delivered sequence or is unconfirmed, and a reconcile reads either
 // as not idle. With no leader (two of the three members stopped), the probe is unconfirmed and the
-// reconcile target is an error wrapping ErrTargetUnconfirmed. The servers refuse only the
-// earlier consumer's delete (daemonGrantRefusals).
+// reconcile target is an error wrapping ErrTargetUnconfirmed. No server refuses a permission.
 func TestTheProbeReadsTheStreamLeadersStoreOnAThreeNodeCluster(t *testing.T) {
 	t.Parallel()
 	cluster := testnatscallout.StartCluster(t, 3, "daemon/-/-="+daemonGrantAccount, readDaemonGrantToken,
@@ -642,7 +641,7 @@ func TestTheProbeReadsTheStreamLeadersStoreOnAThreeNodeCluster(t *testing.T) {
 		for i := range cluster.Members() {
 			serverLogs = append(serverLogs, cluster.ServerLog(i))
 		}
-		return daemonGrantRefusals(logs, spec.Project, serverLogs...)
+		return daemonGrantRefusals(logs, nil, serverLogs...)
 	}
 	row := tableRow(spec.Project, "private-dispatch")
 	stored := publish(t, admin, privateIssueSubject, envelopeWithID(t, capturedIssueUpdatedEnvelope(t), "dispatch-private-1"))

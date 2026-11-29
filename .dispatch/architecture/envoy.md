@@ -25,8 +25,8 @@ No hub renders these answers for static users.
 | Session | Its own delivery channel, with no JetStream API or private subjects |
 | Dispatch | Private publications and role subscriptions, plus bucket creation, updates, reads, watches, writes and deletes |
 | Listener and webhook listener | Private publications, consumer reads, private role subscriptions in both queue groups, and read and watch access to the bucket |
-| Daemon with `*` scope | The seed's consumer and stream permissions, its own reply prefix and private role exceptions for every project |
-| Daemon with `-` scope | The consumer table and private role exceptions for its exchange projects, its own reply prefix, and no stream calls |
+| Daemon with `*` scope | The seed's consumer and stream permissions, its own reply prefix and private role exceptions for every project, but no consumer delete |
+| Daemon with `-` scope | The consumer table, the delete of `legion-go-<P>-dispatch-server` and private role exceptions for each exchange project, its own reply prefix, and no stream calls |
 | Measurement job, JetStream reader and operator | Their usual grants with JetStream API calls on `KV_envoy_private_projects` denied in every operator phase |
 | Hold probe | Only its probe subject |
 | Edge listener | Refused (`edge_listener`), with no change to its broker HTTP routes |
@@ -72,6 +72,7 @@ After token verification and service lookup, it refuses the held daemon at the f
 For each allowed project, the grant names each consumer and the one filter its create can use.
 Only the table's durables get info, pull and acknowledgement permissions.
 Its four Dispatch probes get create permissions only.
+The only delete permission is `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each allowed project.
 The grant uses no wildcard in place of a consumer name and makes no stream, direct-get or key-value call.
 It subscribes to public role exceptions and the private role exceptions of the listed projects.
 Token-connected daemons receive replies under `_INBOX.<account-token>.>`, where `natsgrant.InboxPrefix` encodes the account as one subject token.
