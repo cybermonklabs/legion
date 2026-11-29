@@ -596,6 +596,20 @@ type server struct {
 	// moment the dismissal queues never ends a correct run however long a loaded machine takes over
 	// those steps (INFRA-3904).
 	inboxStatementBound time.Duration
+	// claimWalkStatement replaces legionManagedStatusSQL as the statement the claim's
+	// Legion-managed walk runs (claimLegionManagedStatus); empty, which every server the
+	// deployment builds leaves it, runs legionManagedStatusSQL. Only a test sets it
+	// (testServerOptions' claimWalkStatement): it stands a statement Postgres refuses, or one that
+	// hangs, in for the walk on that test's own server, so the test runs beside the others rather
+	// than swapping a statement every server reads.
+	claimWalkStatement string
+	// claimWalkBound overrides the statement_timeout the claim's Legion-managed walk runs under
+	// (boundClaimWalk); zero, which every server the deployment builds leaves it, means
+	// claimWalkTimeout. Only a test sets it (testServerOptions' claimWalkBound): a case that reads
+	// the walk's answer gives it a bound past any run, so whether a loaded machine met 500 ms is
+	// not what it measures, and a case whose walk hangs gives it a short one, which the hanging
+	// statement never finishes inside.
+	claimWalkBound time.Duration
 	// beforeDuplicateRead runs at the head of the near-copy gate's read, inside its bound, and its
 	// error stands in for the read failing. Only a test sets it: it is how a case holds the read
 	// until the bound ends it, so the bound and nothing else decides that case.

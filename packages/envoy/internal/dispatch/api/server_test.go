@@ -254,6 +254,15 @@ type testServerOptions struct {
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
 	inboxStatementBound time.Duration
+	// claimWalkStatement is the statement the claim's Legion-managed walk runs
+	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
+	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
+	claimWalkStatement string
+	// claimWalkBound is the claim's Legion-managed walk's statement_timeout
+	// (server.claimWalkBound); zero keeps production's claimWalkTimeout. A case that asserts the
+	// walk's answer passes pastTheRun (claimHandler); a case whose walk hangs passes a short bound
+	// its stand-in never finishes inside.
+	claimWalkBound time.Duration
 	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
 	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
 	// mentionLookupTimeout. A case whose verdict needs a lookup the listener answers to count as
@@ -489,6 +498,8 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
+	served.claimWalkStatement = options.claimWalkStatement
+	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
 	served.afterIssueLoad = options.afterIssueLoad
 	served.withRelatedBound(options.relatedBound)
