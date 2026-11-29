@@ -61,6 +61,8 @@ type Conn struct {
 	state        runtime.ConnState
 	unresulted   string
 	failures     map[string]error
+	// adoption is what every AdoptWorkingCopy answers beside its error (AnswerAdoptWorkingCopy).
+	adoption runtime.Adoption
 }
 
 // NewConn is a connection that accepts everything and reports no turn in flight.
@@ -126,7 +128,7 @@ func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, timeo
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.adoptions = append(c.adoptions, Adoption{Identity: id, Timeout: timeout})
-	return runtime.Adoption{}, c.failures["AdoptWorkingCopy"]
+	return runtime.Adoption{EditsCommits: slices.Clone(c.adoption.EditsCommits)}, c.failures["AdoptWorkingCopy"]
 }
 
 // Compact answers the daemon asking Oh My Pi to shorten the session, recording what it asked
@@ -348,6 +350,15 @@ func (c *Conn) FailShutdown(err error) { c.fail("Shutdown", err) }
 
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (c *Conn) FailAdoptWorkingCopy(err error) { c.fail("AdoptWorkingCopy", err) }
+
+// AnswerAdoptWorkingCopy makes every later AdoptWorkingCopy answer adoption beside its error, as
+// the shim answers the commits a stale working copy's update left its edits in, on a refusal too
+// (FailAdoptWorkingCopy). The zero value answers nothing again.
+func (c *Conn) AnswerAdoptWorkingCopy(adoption runtime.Adoption) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.adoption = adoption
+}
 
 // FailAgentSecretsToken makes every later AgentSecretsToken return err; nil clears it.
 func (c *Conn) FailAgentSecretsToken(err error) { c.fail("AgentSecretsToken", err) }

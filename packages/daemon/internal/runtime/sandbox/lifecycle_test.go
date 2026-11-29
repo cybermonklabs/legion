@@ -2,7 +2,9 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -430,21 +432,46 @@ func (t *versionedTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime
 	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
 }
 
-// Adoption goes over the claim's connection, to the recorded process only.
+// Adoption goes over the claim's connection, to the recorded process only, and the runtime answers
+// the shim's account of it unchanged beside the error: the commits in which the update of a stale
+// working copy left the role's edits, which the claim records and the role's next task names,
+// whether the shim then adopted the working copy or refused it.
 func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
-	conn := fake.NewConn()
-	g.conns.Register(workerToken, conn)
-	loc := g.spawn(workerSpec(t))
-	id := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "1+legion-implement[bot]@users.noreply.github.com"}
-	if _, err := g.r.AdoptWorkingCopy(g.ctx, loc, id); err != nil {
-		t.Fatal(err)
-	}
-	if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0].Identity != id {
-		t.Fatalf("adoptions %+v", adoptions)
-	}
-	if _, err := g.r.AdoptWorkingCopy(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), id); err == nil {
-		t.Fatal("a stale locator's adoption was asked")
+	edits := []string{"c45ff7e33d4899a2b99db849241fe128115021b0", "5b1d0c3e8a7f9d2b4c6e0a1f3d5b7c9e2a4f6d8b"}
+	for _, tc := range []struct {
+		name string
+		// refusal is the shim's `ok: false` answer, as the stream wraps it; nil is an adoption.
+		refusal error
+	}{
+		{name: "the shim adopts the working copy"},
+		{name: "the shim refuses the adoption", refusal: fmt.Errorf("worker-stream: %s refused adopt-working-copy: jj metaedit: the git lock .git/index.lock was last written 31m ago: %w", workerToken, runtime.ErrAdoptRefused)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			conn := fake.NewConn()
+			conn.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: edits})
+			conn.FailAdoptWorkingCopy(tc.refusal)
+			g.conns.Register(workerToken, conn)
+			loc := g.spawn(workerSpec(t))
+			id := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "1+legion-implement[bot]@users.noreply.github.com"}
+			adoption, err := g.r.AdoptWorkingCopy(g.ctx, loc, id)
+			if tc.refusal == nil && err != nil {
+				t.Fatal(err)
+			}
+			if tc.refusal != nil && !errors.Is(err, runtime.ErrAdoptRefused) {
+				t.Fatalf("AdoptWorkingCopy = %v, want the shim's refusal (runtime.ErrAdoptRefused)", err)
+			}
+			if !slices.Equal(adoption.EditsCommits, edits) {
+				t.Fatalf("AdoptWorkingCopy answered the commits %q, want the shim's %q", adoption.EditsCommits, edits)
+			}
+			if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0].Identity != id {
+				t.Fatalf("adoptions %+v", adoptions)
+			}
+			if _, err := g.r.AdoptWorkingCopy(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), id); err == nil || len(conn.Adoptions()) != 1 {
+				t.Fatal("a stale locator's adoption was asked")
+			}
+		})
 	}
 }

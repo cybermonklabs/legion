@@ -364,6 +364,15 @@ type stubConn struct {
 	// holdShutdowns makes Shutdown count its frame and never write it, so the pane's agent has no
 	// end of its own coming and only the release's grace can end it.
 	holdShutdowns atomic.Bool
+	// adoption is what AdoptWorkingCopy answers (answerAdoption); with none set, the stub adopts
+	// no working copy and refuses.
+	adoption atomic.Pointer[stubAdoption]
+}
+
+// stubAdoption is the shim's answer to an adoption: its account of it beside the error.
+type stubAdoption struct {
+	adoption runtime.Adoption
+	err      error
 }
 
 func (c *stubConn) read(reader *shimwire.Reader) {
@@ -448,7 +457,16 @@ func (c *stubConn) Shutdown(context.Context) error {
 func (c *stubConn) Sequence() uint64 { return c.seq }
 
 func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, time.Duration) (runtime.Adoption, error) {
+	if answer := c.adoption.Load(); answer != nil {
+		return answer.adoption, answer.err
+	}
 	return runtime.Adoption{}, errors.New("the stream stub does not adopt working copies")
+}
+
+// answerAdoption makes every later AdoptWorkingCopy answer adoption beside err, as the shim
+// answers the commits a stale working copy's update left its edits in, on a refusal too.
+func (c *stubConn) answerAdoption(adoption runtime.Adoption, err error) {
+	c.adoption.Store(&stubAdoption{adoption: adoption, err: err})
 }
 
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
@@ -1824,6 +1842,43 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 	}
 	if panes := r.mustTmux("list-panes", "-a", "-F", "#{pane_id}"); !strings.Contains(panes, bystander[1]) {
 		t.Errorf("the bystander's pane %s was killed:\n%s", bystander[1], panes)
+	}
+}
+
+// An adoption answers the shim's account of it unchanged beside the error: the commits in which
+// the update of a stale working copy left the role's edits, which the claim records and the role's
+// next task names, whether the shim then adopted the working copy or refused it.
+func TestRealTmuxAdoptionPassesTheShimsEditsCommitsThrough(t *testing.T) {
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	loc, err := r.rt.Spawn(ctx, r.spec("LEGION-12", "LEGION-12", claim.RoleImplementer))
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	conn := r.stream.await(t, loc.Claim)
+	edits := []string{"c45ff7e33d4899a2b99db849241fe128115021b0", "5b1d0c3e8a7f9d2b4c6e0a1f3d5b7c9e2a4f6d8b"}
+	id := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "1+legion-implement[bot]@users.noreply.github.com"}
+	for _, tc := range []struct {
+		name string
+		// refusal is the shim's `ok: false` answer, as the stream wraps it; nil is an adoption.
+		refusal error
+	}{
+		{name: "the shim adopts the working copy"},
+		{name: "the shim refuses the adoption", refusal: fmt.Errorf("worker-stream: %s refused adopt-working-copy: jj metaedit: the git lock .git/index.lock was last written 31m ago: %w", loc.Claim, runtime.ErrAdoptRefused)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn.answerAdoption(runtime.Adoption{EditsCommits: edits}, tc.refusal)
+			adoption, err := r.rt.AdoptWorkingCopy(ctx, loc, id)
+			if tc.refusal == nil && err != nil {
+				t.Fatal(err)
+			}
+			if tc.refusal != nil && !errors.Is(err, runtime.ErrAdoptRefused) {
+				t.Fatalf("AdoptWorkingCopy = %v, want the shim's refusal (runtime.ErrAdoptRefused)", err)
+			}
+			if !slices.Equal(adoption.EditsCommits, edits) {
+				t.Fatalf("AdoptWorkingCopy answered the commits %q, want the shim's %q", adoption.EditsCommits, edits)
+			}
+		})
 	}
 }
 
