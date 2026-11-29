@@ -77,7 +77,7 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "DEPLOY_INPUT", http.StatusBadRequest, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hexadecimal characters")
 		return
 	}
-	now := time.Now().UTC()
+	now := s.clock().Now().UTC()
 	deployedAt := now
 	if input.DeployedAt != nil {
 		deployedAt = input.DeployedAt.UTC()

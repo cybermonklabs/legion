@@ -32,8 +32,8 @@ func agentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 		Envoy:       envoy.New(envoyURL),
 	}
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps)
-	t.Cleanup(func() { testwait.Returns(t, "the agents server's background work to end", background.Wait) })
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return mux
 }
 

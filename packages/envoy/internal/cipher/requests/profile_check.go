@@ -85,8 +85,8 @@ func (m *Machine) narrowingCheckMintBound() time.Duration {
 	return cmp.Or(m.NarrowingCheckMint, DefaultNarrowingCheckMint)
 }
 
-// clock is the machine's one clock: the check's bounds run on it, and Create stamps a pending
-// request's deadline from it. It is Clock, or the wall clock when that is nil.
+// clock is Clock, or the wall clock when that is nil: the check's bounds run on it, and Create
+// stamps a pending request's deadline from it.
 func (m *Machine) clock() clock.Clock {
 	if m.Clock == nil {
 		return clock.Real()

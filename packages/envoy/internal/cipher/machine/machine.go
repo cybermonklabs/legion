@@ -754,8 +754,8 @@ func (s *Service) Refreshed(ctx context.Context, credentialID string) (time.Time
 	return expires, err
 }
 
-// clock is the service's one clock, which a login's deadline and an approved credential's expiry
-// are stamped from: Clock, or the wall clock when it is nil.
+// clock is Clock, or the wall clock when it is nil: a login's deadline and an approved
+// credential's expiry are stamped from it.
 func (s *Service) clock() clock.Clock {
 	if s.Clock == nil {
 		return clock.Real()

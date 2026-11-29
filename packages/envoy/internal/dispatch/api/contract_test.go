@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // contractOther is a second allowed Dispatch login, neither any record's approver nor any
@@ -102,11 +101,7 @@ type contractRig struct {
 func newContractRig(t *testing.T) *contractRig {
 	t.Helper()
 	brokerStore := brokerstoretest.Open(t)
-	var start time.Time
-	if err := brokerStore.Pool.QueryRow(context.Background(), `select date_trunc('second', clock_timestamp()) - interval '1 second'`).Scan(&start); err != nil {
-		t.Fatalf("read the broker database's clock: %v", err)
-	}
-	stamps := clocktest.New(start)
+	stamps := clocktest.New(databaseNow(t, brokerStore.Pool).Truncate(time.Second).Add(-time.Second))
 
 	local := memory.New(
 		policytest.Secret("DEEL_API_KEY", contractApprover, policy.TierHuman, "deel-v1"),
@@ -193,10 +188,8 @@ func newContractRig(t *testing.T) *contractRig {
 		t.Fatalf("new dispatch API dependencies: %v", err)
 	}
 	dispatchMux := http.NewServeMux()
-	background := Register(dispatchMux, t.Context(), deps)
-	t.Cleanup(func() {
-		testwait.Returns(t, "the contract rig's Dispatch server's background work to end", background.Wait)
-	})
+	served := register(dispatchMux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 
 	return &contractRig{
 		Dispatch: dispatchMux, BrokerURL: brokerServer.URL, brokerStore: brokerStore, issuer: issuer, issuerKey: issuerKey,
@@ -204,8 +197,6 @@ func newContractRig(t *testing.T) *contractRig {
 	}
 }
 
-// contractIssuerKeyOnce and contractSharedIssuerKey hold the one signing key contractIssuerKey
-// answers every rig.
 var (
 	contractIssuerKeyOnce   sync.Once
 	contractSharedIssuerKey *oidctest.Key

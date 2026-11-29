@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 const afterMergeC2 = newHeadCommit
@@ -83,7 +85,10 @@ func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 
 func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 	t.Parallel()
-	rig := newAfterMergeRig(t)
+	// Every row is refused before the route reads GitHub (results_deploys.go checks the repo, the
+	// program, the commit and deployed_at first), so the server holds no App.
+	fake := clocktest.New(time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC))
+	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
 	for _, test := range []struct {
 		// name is the subtest's name where it cannot be the field and its value, for a value that
 		// is read off the clock.
@@ -94,10 +99,10 @@ func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 		{field: "repo", value: "not-a-repository"}, {field: "program", value: "legion-ACME"}, {field: "program", value: ""},
 		{field: "program", value: strings.Repeat("a", 65)}, {field: "commit", value: "not-a-commit"},
 		{field: "commit", value: strings.Repeat("A", 40)},
-		// The route refuses a deployed_at more than five minutes past its own clock
-		// (results_deploys.go); this one, built with the table, is past that allowance by what is
-		// left of the run, so it stays past it however late the request reaches the route.
-		{name: "deployed_at more than five minutes in the future", field: "deployed_at", value: time.Now().UTC().Add(5*time.Minute + runLeft(t))},
+		// The route judges deployed_at against its own clock plus five minutes
+		// (results_deploys.go); this value is a microsecond past that on the fake the server runs
+		// on.
+		{name: "deployed_at more than five minutes in the future", field: "deployed_at", value: fake.Now().Add(5*time.Minute + time.Microsecond)},
 	} {
 		name := test.name
 		if name == "" {
@@ -106,14 +111,14 @@ func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			body := deployBody("renderer", afterMergeC1)
 			body[test.field] = test.value
-			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/deploys", body, "alice")
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", body, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "DEPLOY_INPUT") {
 				t.Fatalf("bad %s answered %d: %s, want DEPLOY_INPUT", test.field, response.Code, response.Body)
 			}
 		})
 	}
 	var count int
-	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from deploys`).Scan(&count); err != nil || count != 0 {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from deploys`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("bad requests left %d deploys, want none; read error %v", count, err)
 	}
 }
