@@ -8,7 +8,7 @@ means. A variable it marks optional drops the line that names it when it is unse
 other variable is required, and the render refuses when one is missing. The render also computes
 what follows from the sizes: the driver container's CPU (the pod's CPU less the server's and
 Postgres's), and the CPU-hours and memory GiB-hours of the Job's cost annotations (one attempt is
-at most two hours, the pod's deadline). It names no compute class, runtime class or machine size,
+at most four hours, the pod's deadline). It names no compute class, runtime class or machine size,
 and no name, owner or branch of the Job: the deployment that renders the Job chooses them.
 """
 import os
@@ -21,7 +21,7 @@ REQUIRED = (
     "PG_MEMORY", "POD_CPU", "DRIVER_MEMORY", "SCRATCH", "COST_USD",
 )
 OPTIONAL = ("RUNTIME_CLASS", "GATING_CLASS", "PAINT_RUNS")
-ATTEMPT_HOURS = 2
+ATTEMPT_HOURS = 4
 
 
 def count(name, value, unit="CPUs"):

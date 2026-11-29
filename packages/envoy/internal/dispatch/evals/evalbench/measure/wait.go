@@ -22,9 +22,10 @@ import (
 const pollEvery = 15 * time.Second
 
 // atBase reports whether mode measures the base's server, main at the commit this head merges:
-// base, or base-failure-day, the base over a history with a failure day added.
+// base, base-failure-day, the base over a history with a failure day added, or base-delivery, head
+// mode's main arm, which reads the base's server as this head's Delivery timeline does.
 func atBase(mode string) bool {
-	return mode == "base" || mode == "base-failure-day"
+	return mode == "base" || mode == "base-failure-day" || mode == "base-delivery"
 }
 
 // lagPolls is how many polls old the heads a cursor is held to are: each cursor must stand at or

@@ -10,11 +10,23 @@
 # Postgres for the information round; the supervisors end once the driver does, since the driver
 # holds their lock for as long as it runs. MODE is head (this commit's first paint, 8 times, each
 # after a fresh start of the server, k2, k13, k16 with its held writes, and the Delivery timeline's
-# first paint over the history and again over it with INFRA's worst day of deploy failures added)
-# or base (the base's Delivery page over the same two histories, k8's size control and its record
-# of the base's database time, and k13's negative control). BASE is the base:
-# main at the commit COMMIT merges, `git merge-base <COMMIT> origin/main`, which base mode builds
-# and loads.
+# first paint over the history and again over it with INFRA's worst day of deploy failures added,
+# then the Delivery group 8 times of main at BASE, k3's main arm, below) or base (the base's
+# Delivery page over the same two histories, k8's size control and its record of the base's
+# database time, and k13's negative control). BASE is the base: main at the commit COMMIT merges,
+# `git merge-base <COMMIT> origin/main`, which both modes build and load (job.sh).
+#
+# The Delivery group (the Delivery timeline's reads of GET /api/v1/delivery/timeline and GET
+# /api/v1/delivery/measures, which Slice 9 of #3976 replaces) is a record at this slice that fails
+# on no 60 ms or 150 ms bound (INFRA-6238 Verification v13 k3): its times print, a time over either
+# bound as a RECORD line, in head mode, over the failure day and at either rate, while the evals
+# list's first paint keeps every bound of k8. It is judged against main at the merge base on the
+# same node: the same Job paints the Delivery group 8 times on a build of main at BASE, on a
+# database of main's schema loaded with the same history, each as the first requests after a fresh
+# start of main's server, once every measurement of the head has ended, and fails a Delivery read,
+# or the group's sum, whose median database time at the head is above the largest of main's 8
+# runs; the RESULT line prints both arms' times, BASE and the node, whose machine type the launcher
+# records beside the log (below). Slice 9 makes the group a gate again.
 #
 # The log of the `driver` container is the evidence: judge it by its RESULT and FAIL lines and its
 # closing SHAPE and VERDICT lines, never by the Job's phase. The bench rule
@@ -34,11 +46,11 @@
 # FAIL line reads pass only at SCALE=1, INFRA's size, in the gating shape; at SCALE=1 in any other
 # shape it reads record, and at any other scale smoke, which shows the script and its rules work
 # and judges no budget. At TEN_TIMES=1 a database time over a budget stated at the stated rate
-# prints a RECORD line, which no verdict counts, while the first paint's server time and body, and
-# the reads of a marked cut's first paint, still fail (measure's -ten-times). The container exits
-# 0 once it has printed that verdict, FAIL lines or not, so a failed check never runs the
-# hour-long measurement again; only a pod that ends before its verdict (a lost machine, an
-# eviction, a failed clone) is retried.
+# prints a RECORD line, which no verdict counts, while the first paint's server time and body, the
+# reads of a marked cut's first paint and k3's judgement of the Delivery group beside main still
+# fail (measure's -ten-times). The container exits 0 once it has printed that verdict, FAIL lines
+# or not, so a failed check never runs the hour-long measurement again; only a pod that ends before
+# its verdict (a lost machine, an eviction, a failed clone) is retried.
 #
 # The deployment that runs this Job chooses where it runs and how large it is, by the rule above
 # for a timed run: this public file names no compute class, runtime class, machine size, issue,
@@ -47,10 +59,11 @@
 # one that is unset:
 #   JOB_NAME OWNER BRANCH  the prefix the Job's name is generated from (generateName), its owner
 #                          label, which the farm's policy reads, and the branch COMMIT is on
-#   COMMIT BASE MODE SCALE TEN_TIMES   the commit, its base, head or base, INFRA's scale (1) and
-#                          whether the rate is ten times (0 or 1)
+#   COMMIT BASE MODE SCALE TEN_TIMES   the commit, its base (both modes build it), head or base,
+#                          INFRA's scale (1) and whether the rate is ten times (0 or 1)
 #   PAINT_RUNS             (optional) how many times each first paint is measured
-#                          (EVALBENCH_PAINT_RUNS); unset, the head's 8 times and the rest once
+#                          (EVALBENCH_PAINT_RUNS); unset, the head's and the main arm's 8 times and
+#                          the rest once
 #   OMP_SESSION OMP_SESSION_TITLE      the session that runs it, as the farm's policy reads it
 #   LABEL_DOMAIN           the build farm's label domain, under which its policy reads a Job's
 #                          session, cost, branch, head and CPU class
@@ -69,7 +82,8 @@
 #   POD_CPU                the whole pod's CPU request: the driver gets what the server and Postgres
 #                          leave, and a pod that asks for the machine's CPUs keeps other pods off it
 #   DRIVER_MEMORY SCRATCH  the driver's memory and the size of the volume the run writes
-# One attempt takes at most two hours (the pod's deadline); the render writes the CPU-hours and
+# One attempt takes at most four hours (the pod's deadline; a head run times its own paints and then
+# main's Delivery group, which loads a second database); the render writes the CPU-hours and
 # GiB-hours of the cost annotations from the sizes at that. Example:
 #   export JOB_NAME=<prefix>- OWNER=<owner> BRANCH=<branch> COMMIT=<pushed sha> BASE=$(git merge-base <pushed sha> origin/main) MODE=head SCALE=1 TEN_TIMES=0
 #   export OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> COMPUTE_CLASS=default GATING_CLASS=default SERVER_CPU=9 SERVER_MEMORY=21Gi
@@ -86,8 +100,8 @@ metadata:
     ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
   annotations:
     ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
-    # The requests for one attempt's two hours at most: the pod's CPUs and the three containers'
-    # memory, each times two hours.
+    # The requests for one attempt's four hours at most: the pod's CPUs and the three containers'
+    # memory, each times four hours.
     ${LABEL_DOMAIN}/cost-usd: "${COST_USD}"
     ${LABEL_DOMAIN}/expected-cpu-hours: "${CPU_HOURS}"
     ${LABEL_DOMAIN}/expected-memory-gib-hours: "${MEMORY_GIB_HOURS}"
@@ -97,11 +111,11 @@ spec:
   # A pod that ends before its verdict runs the measurement again from the start: it keeps nothing
   # between pods. The Job's deadline counts across every pod, the wait for a machine included, and
   # ends the Job whatever backoffLimit allows, so it is the pod's own once per attempt:
-  # (backoffLimit + 1) x 7200 s.
+  # (backoffLimit + 1) x 14400 s.
   backoffLimit: 2
   podReplacementPolicy: Failed
   ttlSecondsAfterFinished: 86400
-  activeDeadlineSeconds: 21600
+  activeDeadlineSeconds: 43200
   template:
     metadata:
       labels:
@@ -116,7 +130,7 @@ spec:
       restartPolicy: Never
       automountServiceAccountToken: false
       runtimeClassName: ${RUNTIME_CLASS}
-      activeDeadlineSeconds: 7200
+      activeDeadlineSeconds: 14400
       terminationGracePeriodSeconds: 30
       nodeSelector:
         cloud.google.com/compute-class: ${COMPUTE_CLASS}
@@ -164,7 +178,7 @@ spec:
           cd /scratch/src
           git fetch --depth 1 origin "$COMMIT"
           git checkout --detach "$COMMIT"
-          if [ "$MODE" = base ]; then git fetch --depth 1 origin "$BASE"; fi
+          git fetch --depth 1 origin "$BASE"
           echo "MARK checkout $(git rev-parse HEAD)"
         resources:
           requests: {cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi}

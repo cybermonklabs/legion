@@ -38,9 +38,10 @@ func withinEveryBudget() measuredCase {
 // TestEachBudgetOfTheFirstPaintFailsItsRead: judgePaint holds each read of the first paint to its
 // answer, its own statements, its database time (planning and execution, which a statement prepared
 // at the first paint spends both of), its compressed body and its server time, and the paint to a
-// plan examined; a group of reads to its database time together. Each row breaks one of them and
-// nothing else, and is judged one FAIL line, which names what it broke; a read within every budget
-// is judged none.
+// plan examined. Each row breaks one of them and nothing else, and is judged one FAIL line, which
+// names what it broke; a read within every budget is judged none. The Delivery group's reads over
+// their 150 ms together are a RECORD line at this slice, and no FAIL line
+// (TestTheDeliveryGroupIsARecordAtThisSlice).
 func TestEachBudgetOfTheFirstPaintFailsItsRead(t *testing.T) {
 	t.Parallel()
 	judged := &report{prefix: "RESULT"}
@@ -79,8 +80,9 @@ func TestEachBudgetOfTheFirstPaintFailsItsRead(t *testing.T) {
 	}
 	judged = &report{prefix: "RESULT"}
 	judgePaint(judged, options{mode: "head"}, []measuredCase{group("timeline-84d", 90), group("measures-compare-84d", 60.5)})
-	if len(judged.fails) != 1 || !strings.Contains(judged.fails[0], "paint-group group=timeline-84d-compare db_ms=150.50") {
-		t.Errorf("a group of reads at 150.50 ms together, against its 150 ms, was judged %q; want one failure naming the group", judged.fails)
+	if len(judged.fails) != 0 || len(judged.records) != 1 || !strings.Contains(judged.records[0], "paint-group group=timeline-84d-compare db_ms=150.50") {
+		t.Errorf("the Delivery group's reads at 150.50 ms together, against its 150 ms, were judged %q and recorded %q; want no failure and one record naming the group",
+			judged.fails, judged.records)
 	}
 	informational := withinEveryBudget()
 	informational.status, informational.own[0].execMs, informational.serverMs = 500, 900, 900
@@ -94,14 +96,14 @@ func TestEachBudgetOfTheFirstPaintFailsItsRead(t *testing.T) {
 // TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere: the root's R14 and k8 state the first
 // paint's database-time budgets at the stated run rate, and at ten times that rate the database
 // time is judged by the head's reads set beside the base's. So at ten times a read over its
-// database budget, a group of reads over theirs and a read over its budget in one of the runs each
-// print a RECORD line, which names the budget, and fail nothing, where at the stated rate each
-// fails. A base within this head's budget (k8's control) is recorded at either rate and fails
-// neither. What ten times changes nothing of still fails there: the first paint's limit, which R14
-// holds at ten times too (a server time over 0.4 s, a body over 300 KB compressed), a read that
-// answered 500, a read whose server time the server did not log, and a stale cut's read over its
-// budget after its first paint, which the architect's ruling gates on the run at ten times the
-// rate.
+// database budget and a read over its budget in one of the runs each print a RECORD line, which
+// names the budget, and fail nothing, where at the stated rate each fails; the Delivery group over
+// its budget prints a RECORD line at either rate at this slice. A base within this head's budget
+// (k8's control) is recorded at either rate and fails neither. What ten times changes nothing of
+// still fails there: the first paint's limit, which R14 holds at ten times too (a server time over
+// 0.4 s, a body over 300 KB compressed), a read that answered 500, a read whose server time the
+// server did not log, and a stale cut's read over its budget after its first paint, which the
+// architect's ruling gates on the run at ten times the rate.
 func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 	t.Parallel()
 	over := withinEveryBudget()
@@ -152,8 +154,8 @@ func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 		baseControls(judged, base(), map[string]bool{"delivery_run_jobs_failed": true})
 		return judged
 	}
-	recorded := []string{"db_ms=200.00 is over its budget of 150 ms", "group=timeline-84d-compare db_ms=180.00 is over its budget of 150 ms",
-		"k8 case=list-28d is over its budget of 60 ms in 1 of 8 runs: run 5 (72.00 ms)"}
+	stated := []string{"db_ms=200.00 is over its budget of 150 ms", "k8 case=list-28d is over its budget of 60 ms in 1 of 8 runs: run 5 (72.00 ms)"}
+	delivery := []string{"group=timeline-84d-compare db_ms=180.00 is over its budget of 150 ms"}
 	failed := []string{"gzip_bytes=400055 is over its budget of 300000", "server_ms=900 is over its budget of 400 ms"}
 	// names reports whether each of wants is named by one of lines, in any order.
 	names := func(lines, wants []string) bool {
@@ -164,10 +166,12 @@ func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 		}
 		return true
 	}
-	if stated := judge(false); len(stated.fails) != len(recorded)+len(failed) || !names(stated.fails, append(slices.Clone(recorded), failed...)) || len(stated.records) != 0 {
-		t.Errorf("at the stated rate the reads over their budgets were judged %q and recorded %q; want a failure naming each of %q and no record",
-			stated.fails, stated.records, append(slices.Clone(recorded), failed...))
+	if judged := judge(false); len(judged.fails) != len(stated)+len(failed) || !names(judged.fails, append(slices.Clone(stated), failed...)) ||
+		len(judged.records) != len(delivery) || !names(judged.records, delivery) {
+		t.Errorf("at the stated rate the reads over their budgets were judged %q and recorded %q; want a failure naming each of %q and the records %q",
+			judged.fails, judged.records, append(slices.Clone(stated), failed...), delivery)
 	}
+	recorded := append(slices.Clone(stated), delivery...)
 	if tenTimes := judge(true); len(tenTimes.fails) != len(failed) || !names(tenTimes.fails, failed) || len(tenTimes.records) != len(recorded) || !names(tenTimes.records, recorded) {
 		t.Errorf("at ten times the stated rate the reads over their budgets were judged %q and recorded %q; want the failures %q and the records %q",
 			tenTimes.fails, tenTimes.records, failed, recorded)
@@ -226,6 +230,80 @@ func TestTheTimelineBodyIsNoBoundOfTheFirstPaint(t *testing.T) {
 	if len(control.fails) != 1 || !strings.Contains(control.fails[0], "gzip_bytes=") {
 		t.Errorf("an eval read of the first paint whose body is over %d bytes, every other budget held, was judged %q; want one failure of its body, which R8 bounds",
 			budgetGzip, control.fails)
+	}
+}
+
+// TestTheDeliveryGroupIsARecordAtThisSlice: at this slice the Delivery group times main's
+// /api/v1/delivery/timeline and /api/v1/delivery/measures reads that Slice 9 (#3976) replaces, which
+// no bound of the evals' first paint bounds (INFRA-6238 Verification v13 k3). So in each mode a head
+// runs (head, and failure-day over the history with a failure day added) and at either rate, a
+// 28-day timeline at 73.11 ms against its 60 ms and an 84-day timeline with its compare range's
+// measures at 161.82 ms together against their 150 ms, the trial run's times, print RECORD lines
+// naming the bound and no FAIL line, in one paint and in one of eight runs. The evals list's first
+// paint keeps its bound: a 28-day list read at 73.11 ms in the same paint fails at the stated rate.
+func TestTheDeliveryGroupIsARecordAtThisSlice(t *testing.T) {
+	t.Parallel()
+	today := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	// read is one read, answered 200 in 40 ms of server time, with one planned statement of its own
+	// of ms.
+	read := func(one paintCase, ms float64) measuredCase {
+		return measuredCase{paintCase: one, status: 200, body: []byte(`{}`), serverMs: 40,
+			own:   []statement{{queryID: 1, query: "select run_id from delivery_run_jobs", calls: 1, execMs: ms}},
+			plans: map[int64]string{1: "Index Scan using delivery_run_jobs_failed on delivery_run_jobs"}}
+	}
+	// slow is the Delivery group's reads (timelineCases) of the history prefix names, each over its
+	// bound: the 84-day timeline at 100 ms with its compare range's measures at 61.82 ms, and the
+	// 28-day timeline at 73.11 ms.
+	slow := func(prefix string) []measuredCase {
+		times := map[string]float64{prefix + "timeline-84d": 100, prefix + "measures-compare-84d": 61.82, prefix + "timeline-28d": 73.11}
+		var measured []measuredCase
+		for _, one := range timelineCases(prefix, today) {
+			measured = append(measured, read(one, times[one.name]))
+		}
+		return measured
+	}
+	for _, row := range []struct{ mode, prefix string }{{"head", ""}, {"failure-day", "failure-day-"}} {
+		for _, tenTimes := range []bool{false, true} {
+			judged := &report{prefix: "RESULT", tenTimes: tenTimes}
+			judgePaint(judged, options{mode: row.mode}, slow(row.prefix))
+			// Eight runs, each read at 30 ms but in run 5, where each is as slow.
+			path := filepath.Join(t.TempDir(), "paint-runs.jsonl")
+			for run := 1; run <= 8; run++ {
+				measured := slow(row.prefix)
+				for index := range measured {
+					if run != 5 {
+						measured[index].own[0].execMs = 30
+					}
+				}
+				if err := recordRun(path, runOf(run, measured)); err != nil {
+					t.Fatalf("record run %d: %v", run, err)
+				}
+			}
+			runs, err := readRuns(path)
+			if err != nil {
+				t.Fatalf("read the runs: %v", err)
+			}
+			judgeRuns(judged, runs, 8)
+			if len(judged.fails) != 0 {
+				t.Errorf("in mode %s (ten times %t) the Delivery group over its 60 ms and 150 ms was judged %q; want no failure", row.mode, tenTimes, judged.fails)
+			}
+			for _, want := range []string{
+				"paint case=" + row.prefix + "timeline-28d db_ms=73.11 is over its budget of 60 ms",
+				"paint-group group=" + row.prefix + "timeline-84d-compare db_ms=161.82 is over its budget of 150 ms",
+				"k8 case=" + row.prefix + "timeline-28d is over its budget of 60 ms in 1 of 8 runs: run 5 (73.11 ms)",
+				"k8 group=" + row.prefix + "timeline-84d-compare is over its budget of 150 ms in 1 of 8 runs: run 5 (161.82 ms)",
+			} {
+				if !slices.ContainsFunc(judged.records, func(line string) bool { return strings.Contains(line, want) }) {
+					t.Errorf("in mode %s (ten times %t) the Delivery group was recorded %q; want a record naming %q", row.mode, tenTimes, judged.records, want)
+				}
+			}
+		}
+	}
+	list := read(paintCase{name: "list-28d", budgetMs: budget28Ms, serverBudgetMs: budgetServerMs, storedFigures: true}, 73.11)
+	judged := &report{prefix: "RESULT"}
+	judgePaint(judged, options{mode: "head"}, append([]measuredCase{list}, slow("")...))
+	if len(judged.fails) != 1 || !strings.Contains(judged.fails[0], "paint case=list-28d db_ms=73.11 is over its budget of 60 ms") {
+		t.Errorf("a 28-day list read of the evals' first paint at 73.11 ms beside the Delivery group was judged %q; want one failure naming it and its 60 ms", judged.fails)
 	}
 }
 

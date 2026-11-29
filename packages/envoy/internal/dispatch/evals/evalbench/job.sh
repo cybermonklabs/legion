@@ -34,7 +34,9 @@
 #                  and k16 once (run.sh's header says which run each belongs to); then, with a
 #                  failure day added to the history, the Delivery timeline's first paint once more,
 #                  as many times as EVALBENCH_PAINT_RUNS names, once where it names none
-#                  (run.sh's failure-day)
+#                  (run.sh's failure-day); then the main arm, last (below): the Delivery group
+#                  as many times as the head's paint, of main at EVALBENCH_BASE, and k3's
+#                  judgement of the head's Delivery reads beside main's
 #   job.sh base    the base's first paint (k8's size control and its record of the base's database
 #                  time, and k13's negative control), the base being main at
 #                  the commit this head merges: envoy-dispatch built at EVALBENCH_BASE, its
@@ -50,12 +52,32 @@
 # top of the history's own runs of that day. The timeline reads each deploy run's failed jobs, so
 # the day it reads the most is that day.
 #
+# The Delivery group (measure's timelineCases: GET /api/v1/delivery/timeline over the 84-day
+# window with the compare range's GET /api/v1/delivery/measures beside it, and over the 28-day
+# window) times main's Delivery reads, which Slice 9 (#3976) replaces. At this slice it is a record
+# that fails on no 60 ms or 150 ms bound (INFRA-6238 Verification v13 k3): in head mode, over the
+# failure day and at either rate its times print on RESULT lines, and a time over either bound on a
+# RECORD line, while the evals list's first paint keeps every bound k8 gives it. It is judged
+# against main at the merge base on the same node instead. Head mode's main arm builds
+# envoy-dispatch at EVALBENCH_BASE, as base mode does, readies a database of main's schema for it as
+# base mode does (migrated by that server, loaded with the generator's -base history at the same
+# -scale, -seed, -now and rate), and paints the Delivery group's reads of it EVALBENCH_PAINT_RUNS
+# times (8), each as the first requests after a fresh start of main's server (run.sh's
+# base-delivery). `measure compare` then fails a Delivery read, or the group's sum, whose median
+# database time over the head's runs is above the largest of main's runs, naming the read, both
+# times, the base and the node, and prints both arms' times on a RESULT line beside them. Slice 9
+# makes the group a gate again. The main arm runs after the failure day, last, so every measurement
+# of the head is made, as the first requests after its restart, before the main arm starts, on a
+# Postgres that holds the head's database alone: the head's database is dropped once the head's
+# measurements end, and main's is created and loaded only then.
+#
 # Environment:
 #   EVALBENCH_WORK         scratch for everything the run writes (required)
 #   EVALBENCH_SOURCE       the checkout (the repository this script is in)
 #   EVALBENCH_COMMIT       the commit the head server is stamped with (the checkout's HEAD)
 #   EVALBENCH_BASE         the base: main at the commit this head merges, `git merge-base <head>
-#                          origin/main`; required by base mode
+#                          origin/main` (required): base mode measures it, and head mode's main
+#                          arm sets the Delivery group beside it
 #   EVALBENCH_BASE_SOURCE  a tree of the base; by default a worktree of the checkout at
 #                          EVALBENCH_BASE, made under EVALBENCH_WORK
 #   EVALBENCH_SCALE (1), EVALBENCH_SEED (2916), EVALBENCH_TEN_TIMES (0), EVALBENCH_NOW (the current
@@ -79,7 +101,7 @@
 #                          runtime class (none: the machine's own), which the SHAPE line names and
 #                          judges
 #   run.sh's EVALBENCH_PORT, EVALBENCH_CATCHUP, EVALBENCH_QUIET, EVALBENCH_CATALOG and
-#   EVALBENCH_PAINT_RUNS pass through.
+#   EVALBENCH_PAINT_RUNS pass through, to the main arm as well.
 set -euo pipefail
 
 mode=${1:-}
@@ -89,8 +111,8 @@ case "$mode" in head | base) ;; *)
   ;;
 esac
 : "${EVALBENCH_WORK:?EVALBENCH_WORK must name a scratch directory for the run}"
-if [ "$mode" = base ] && [ -z "${EVALBENCH_BASE:-}" ]; then
-  echo "job.sh: base mode needs EVALBENCH_BASE, the base: main at the commit this head merges (git merge-base <head> origin/main)" >&2
+if [ -z "${EVALBENCH_BASE:-}" ]; then
+  echo "job.sh: $mode mode needs EVALBENCH_BASE, the base: main at the commit this head merges (git merge-base <head> origin/main), which base mode measures and head mode's main arm sets the Delivery group beside" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -98,7 +120,7 @@ source_dir=${EVALBENCH_SOURCE:-$(cd "$here/../../../../../.." && pwd)}
 # Absolute, since the supervisors run what job.sh and run.sh name from directories of their own.
 mkdir -p "$EVALBENCH_WORK"
 work=$(cd "$EVALBENCH_WORK" && pwd)
-base=${EVALBENCH_BASE:-}
+base=$EVALBENCH_BASE
 commit=${EVALBENCH_COMMIT:-$(git -C "$source_dir" rev-parse HEAD)}
 port=${EVALBENCH_PGPORT:-55432}
 now=${EVALBENCH_NOW:-$(date -u +%Y-%m-%dT00:00:00Z)}
@@ -147,9 +169,10 @@ tally() {
 }
 
 # shape prints the run's SHAPE line (the header says what it holds and when it reads gating), from
-# the readings each start and stop of the server appended to server-starts.tsv (run.sh).
+# the readings each start and stop of the server appended to server-starts.tsv (run.sh), the
+# head's or the base's arm's in run/ and head mode's main arm's in main/.
 shape() {
-  local reasons=() resources="" container field value kind first second third word=gating starts=0 stops=0
+  local reasons=() resources="" container field value kind first second third word=gating starts=0 stops=0 readings
   local -A got=() gomaxprocs=() cpu_max=() memory_max=() traces=()
   for container in server postgres driver; do
     for field in requests.cpu limits.cpu requests.memory limits.memory; do
@@ -161,7 +184,8 @@ shape() {
     done
     resources+=" ${container}=cpu:${got[$container.requests.cpu]}m/${got[$container.limits.cpu]}m,memory:${got[$container.requests.memory]}Mi/${got[$container.limits.memory]}Mi"
   done
-  if [ -r "$EVALBENCH_WORK/server-starts.tsv" ]; then
+  for readings in "$work/run/server-starts.tsv" "$work/main/server-starts.tsv"; do
+    [ -r "$readings" ] || continue
     # start <log> <GOMAXPROCS> <cpu.max> <memory.max>, or stop <log> <scheduler traces>.
     while IFS=$'\t' read -r kind _ first second third; do
       case "$kind" in
@@ -176,8 +200,8 @@ shape() {
           traces[${first:-unread}]=$((${traces[${first:-unread}]:-0} + 1))
           ;;
       esac
-    done <"$EVALBENCH_WORK/server-starts.tsv"
-  fi
+    done <"$readings"
+  done
   if [ -z "${EVALBENCH_GATING_CLASS:-}" ]; then
     reasons+=("no gating class is named")
   elif [ "${EVALBENCH_COMPUTE_CLASS:-}" != "$EVALBENCH_GATING_CLASS" ]; then
@@ -262,9 +286,7 @@ pg_ctl --log "$work/pg-server.log" --wait --timeout 300 --options "-p $port -k $
   -c log_filename=postgres.log -c log_rotation_age=0 -c log_rotation_size=0 -c log_timezone=UTC \
   -c wal_level=minimal -c max_wal_senders=0 \
   -c max_wal_size=4GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off" start
-database_url="postgres://postgres@127.0.0.1:$port/evalbench?sslmode=disable"
 psql "postgres://postgres@127.0.0.1:$port/postgres" -Atc 'select version()'
-psql "postgres://postgres@127.0.0.1:$port/postgres" -Atc 'create database evalbench'
 # durability sets fsync, full_page_writes and synchronous_commit on or off and prints them, each
 # ALTER SYSTEM a statement of its own, since none runs in a transaction block.
 durability() {
@@ -278,41 +300,38 @@ durability() {
   fi
   mark "durability $1: $(psql "postgres://postgres@127.0.0.1:$port/postgres" -At -c "select string_agg(name || '=' || setting, ' ' order by name) from pg_settings where name in ('fsync', 'full_page_writes', 'synchronous_commit')")"
 }
-durability off
 
-# The generator and the instrument are this head's in both modes; the server is the mode's.
+# The generator and the instrument are this head's in every arm; the server is the arm's: this
+# head's, or the base's, which base mode measures and head mode's main arm sets the Delivery group
+# beside, built from a tree of the base. Every build is made before the first measurement.
 cd "$source_dir/packages/envoy"
 go build -o "$work/bin/evalbench" ./internal/dispatch/evals/evalbench/cmd
 go build -o "$work/bin/measure" ./internal/dispatch/evals/evalbench/measure
-server_source=$source_dir
-stamp=$commit
-load_flags=()
-if [ "$mode" = base ]; then
-  server_source=${EVALBENCH_BASE_SOURCE:-$work/base-src}
-  if [ -z "${EVALBENCH_BASE_SOURCE:-}" ]; then
-    git -C "$source_dir" worktree add --detach "$server_source" "$base"
-  fi
-  stamp=$base
-  load_flags=(-base)
+base_source=${EVALBENCH_BASE_SOURCE:-$work/base-src}
+if [ -z "${EVALBENCH_BASE_SOURCE:-}" ]; then
+  git -C "$source_dir" worktree add --detach "$base_source" "$base"
 fi
-(cd "$server_source/packages/envoy" && go build -ldflags "-X main.buildCommit=$stamp" -o "$work/bin/envoy-dispatch" ./cmd/dispatch)
-mark "built the generator, the instrument and envoy-dispatch at $stamp"
+# build_server <tree> <commit> <binary> builds envoy-dispatch from the tree, stamped with the commit
+# the tree is (run.sh's header says why).
+build_server() {
+  (cd "$1/packages/envoy" && go build -ldflags "-X main.buildCommit=$2" -o "$3" ./cmd/dispatch)
+  mark "built envoy-dispatch at $2"
+}
+base_bin=$work/bin/envoy-dispatch-base
+build_server "$base_source" "$base" "$base_bin"
+server_bin=$base_bin server_source=$base_source stamp=$base
+load_flags=(-base)
+if [ "$mode" = head ]; then
+  server_bin=$work/bin/envoy-dispatch server_source=$source_dir stamp=$commit
+  load_flags=()
+  build_server "$server_source" "$stamp" "$server_bin"
+fi
+mark "built the generator, the instrument and envoy-dispatch"
 
-export EVALBENCH_WORK=$work/run EVALBENCH_MEASURE=$work/bin/measure EVALBENCH_PG_LOG=$work/pglog/postgres.json
-export EVALBENCH_SOURCE=$server_source EVALBENCH_NOW=$now
+export EVALBENCH_MEASURE=$work/bin/measure EVALBENCH_PG_LOG=$work/pglog/postgres.json EVALBENCH_NOW=$now
 EVALBENCH_PG_RESTART=$(printf '%q ' "$here/supervise.sh" exec "$control/postgres" "$work/pg-ctl.log" "$PGBIN/pg_ctl" \
   --pgdata "$work/pg" --log "$work/pg-server.log" --wait --timeout 300 --mode fast restart)
 export EVALBENCH_PG_RESTART
-mkdir -p "$EVALBENCH_WORK"
-# Each start and stop of the server appends its readings here (run.sh), which shape judges.
-: >"$EVALBENCH_WORK/server-starts.tsv"
-"$here/run.sh" migrate "$database_url" "$work/bin/envoy-dispatch"
-mark "migrated by the server"
-if [ "${EVALBENCH_TEN_TIMES:-0}" = 1 ]; then
-  load_flags+=(-ten-times)
-fi
-"$work/bin/evalbench" -database "$database_url" -built-by "$stamp" -seed "${EVALBENCH_SEED:-2916}" \
-  -scale "${EVALBENCH_SCALE:-1}" -now "$now" "${load_flags[@]}"
 # sizes prints the database's size and its largest tables', $1 naming when.
 sizes() {
   psql "$database_url" -Atc "
@@ -322,12 +341,35 @@ sizes() {
       or (relkind = 'i' and relname in ('delivery_run_jobs_failed', 'delivery_run_jobs_named'))
     order by relname"
 }
-sizes loaded
-durability on
-mark "loaded"
+# ready_database <when> <database> <envoy-dispatch> <commit> [generator flag...] readies a database
+# of its own for one arm, whose server-starts.tsv, server home and logs are EVALBENCH_WORK's, and
+# names it in database_url: created, migrated by the arm's server, loaded by the generator at the
+# scale, the seed, -now and the rate (-ten-times) of the run, its day rows built by the commit and
+# with the flags given (-base for a database of the base's schema), and its sizes printed as when.
+# The migration and the load run with durability off, and the measurement with it on.
+ready_database() {
+  local when=$1 name=$2 server=$3 built_by=$4
+  local -a flags=("${@:5}")
+  [ "${EVALBENCH_TEN_TIMES:-0}" != 1 ] || flags+=(-ten-times)
+  database_url="postgres://postgres@127.0.0.1:$port/$name?sslmode=disable"
+  mkdir -p "$EVALBENCH_WORK"
+  # Each start and stop of the server appends its readings here (run.sh), which shape judges.
+  : >"$EVALBENCH_WORK/server-starts.tsv"
+  psql "postgres://postgres@127.0.0.1:$port/postgres" -Atc "create database $name"
+  durability off
+  "$here/run.sh" migrate "$database_url" "$server"
+  mark "migrated $name by the server at $built_by"
+  "$work/bin/evalbench" -database "$database_url" -built-by "$built_by" -seed "${EVALBENCH_SEED:-2916}" \
+    -scale "${EVALBENCH_SCALE:-1}" -now "$now" "${flags[@]}"
+  sizes "$when"
+  durability on
+  mark "loaded $name"
+}
+export EVALBENCH_WORK=$work/run EVALBENCH_SOURCE=$server_source
+ready_database loaded evalbench "$server_bin" "$stamp" "${load_flags[@]}"
 shape
 status=0
-"$here/run.sh" measure "$database_url" "$work/bin/envoy-dispatch" "$mode" || status=$?
+"$here/run.sh" measure "$database_url" "$server_bin" "$mode" || status=$?
 sizes measured
 failure_day=${EVALBENCH_FAILURE_DAY:-7}
 if [ "$failure_day" != 0 ]; then
@@ -341,12 +383,27 @@ if [ "$failure_day" != 0 ]; then
     -now "$now" -failure-day "$failure_day" -failure-day-runs "${EVALBENCH_FAILURE_DAY_RUNS:-36}" \
     -failure-day-jobs "${EVALBENCH_FAILURE_DAY_JOBS:-45}"; then
     mark "added the failure day"
-    "$here/run.sh" measure "$database_url" "$work/bin/envoy-dispatch" "$failure_mode" || status=$?
+    "$here/run.sh" measure "$database_url" "$server_bin" "$failure_mode" || status=$?
     sizes failure-day
   else
     echo "FAIL job.sh: the failure day was not added, so the timeline over it is not measured"
     status=1
   fi
+fi
+if [ "$mode" = head ]; then
+  # The main arm (the header): the Delivery group of main at the base, on a database of the base's
+  # schema loaded with the same history, made once every measurement of the head has ended, and
+  # k3's judgement of the head's Delivery reads beside it. The head's database is dropped first,
+  # so Postgres holds main's alone, as it held the head's alone. Main's paint is measured
+  # EVALBENCH_PAINT_RUNS times, 8 by default, as the head's is (run.sh), and with no information
+  # round after a Postgres restart, which no judgement reads.
+  psql "postgres://postgres@127.0.0.1:$port/postgres" -Atc 'drop database evalbench with (force)'
+  export EVALBENCH_WORK=$work/main EVALBENCH_SOURCE=$base_source
+  ready_database main-loaded evalbench_main "$base_bin" "$base" -base
+  EVALBENCH_PG_RESTART='' "$here/run.sh" measure "$database_url" "$base_bin" base-delivery || status=$?
+  sizes main-measured
+  "$work/bin/measure" compare -runs "${EVALBENCH_PAINT_RUNS:-8}" -runs-file "$work/run/paint-runs.jsonl" \
+    -main-runs-file "$work/main/paint-runs.jsonl" -base "$base" -node "${EVALBENCH_NODE:-unnamed}" || status=1
 fi
 shape
 mark "job.sh $mode exits $status"

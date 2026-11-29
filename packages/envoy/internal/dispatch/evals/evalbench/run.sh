@@ -3,7 +3,7 @@
 # envoy-dispatch and a database the evalbench fixture is loaded into.
 #
 #   run.sh migrate <database-url> <envoy-dispatch>
-#   run.sh measure <database-url> <envoy-dispatch> <head|failure-day|base|base-failure-day>
+#   run.sh measure <database-url> <envoy-dispatch> <head|failure-day|base|base-failure-day|base-delivery>
 #
 # migrate boots the server once on an empty database, which migrates it, and stops it.
 #
@@ -29,7 +29,11 @@
 # holds to the first paint's 300 KB, and base-failure-day the base's over the same
 # history with the failure day added, whose reads are the Delivery page's the head's timeline reads
 # are set beside. Each is measured once unless EVALBENCH_PAINT_RUNS names more, in which case the
-# runs are tagged and summarised as the head's are. With EVALBENCH_PG_RESTART set it
+# runs are tagged and summarised as the head's are. base-delivery is head mode's main arm (job.sh):
+# the base's server over the base's load of the fixture, whose paint is this head's Delivery group
+# of reads made of it (measure's mainCases), measured EVALBENCH_PAINT_RUNS times, 8 by default, as
+# the head's is, each run a fresh start of the server, with its runs tagged, recorded in its
+# paint-runs.jsonl for `measure compare` and summarised. With EVALBENCH_PG_RESTART set it
 # measures the first paint once more after a Postgres restart, for information: it judges no
 # budget, and what it misses prints as INFO-FAIL lines, which fail no step.
 #
@@ -61,8 +65,9 @@
 #   EVALBENCH_PG_RESTART  a command that restarts Postgres, for the information round
 #   EVALBENCH_CATCHUP     how long the catch-up may take (1h)
 #   EVALBENCH_QUIET, EVALBENCH_CATALOG   measure paint's -quiet and -catalog (30s, 65s)
-#   EVALBENCH_PAINT_RUNS  how many times the first paint is measured (8 at this head; once in every
-#                         other mode unless named; fewer for a smoke run)
+#   EVALBENCH_PAINT_RUNS  how many times the first paint is measured (8 at this head and in
+#                         base-delivery; once in every other mode unless named; fewer for a smoke
+#                         run)
 #   EVALBENCH_NOW         the UTC midnight the loaded history ends at, measure paint's -now (job.sh
 #                         sets it; the current UTC midnight where unset)
 #   EVALBENCH_TEN_TIMES   1 where the fixture is at ten times the stated run rate, measure's
@@ -72,12 +77,12 @@
 #                         sets it from the pod's spec.nodeName)
 #
 # Every measurement prints a RESULT line, and every one that misses its budget or its rule a FAIL
-# line, or a RECORD line for a budget no check gates at the run's rate; the script exits 1 when any
-# step failed.
+# line, or a RECORD line for a budget no check gates at the run's rate or, at this slice, on the
+# Delivery group; the script exits 1 when any step failed.
 set -euo pipefail
 
 usage() {
-  echo "usage: run.sh migrate <database-url> <envoy-dispatch> | run.sh measure <database-url> <envoy-dispatch> <head|failure-day|base|base-failure-day>" >&2
+  echo "usage: run.sh migrate <database-url> <envoy-dispatch> | run.sh measure <database-url> <envoy-dispatch> <head|failure-day|base|base-failure-day|base-delivery>" >&2
   exit 2
 }
 [ $# -ge 3 ] || usage
@@ -87,13 +92,14 @@ case "$command" in
   migrate) [ $# -eq 3 ] || usage ;;
   measure)
     [ $# -eq 4 ] || usage
-    case "$mode" in head | failure-day | base | base-failure-day) ;; *) usage ;; esac
+    case "$mode" in head | failure-day | base | base-failure-day | base-delivery) ;; *) usage ;; esac
     : "${EVALBENCH_MEASURE:?EVALBENCH_MEASURE must name the built measure command}"
     : "${EVALBENCH_PG_LOG:?EVALBENCH_PG_LOG must name Postgres jsonlog file}"
-    # The first paint is measured EVALBENCH_PAINT_RUNS times: 8 by default at this head (k8), once
-    # in every other mode unless the count is named.
+    # The first paint is measured EVALBENCH_PAINT_RUNS times: 8 by default at this head (k8) and
+    # in the main arm, which k3 sets beside the head's, once in every other mode unless the count
+    # is named. The head's runs and the main arm's are recorded however many they are.
     runs=1
-    [ "$mode" != head ] || runs=8
+    case "$mode" in head | base-delivery) runs=8 ;; esac
     runs=${EVALBENCH_PAINT_RUNS:-$runs}
     case "$runs" in '' | *[!0-9]* | 0*)
       echo "run.sh: EVALBENCH_PAINT_RUNS is a count from 1, not '$runs'" >&2
@@ -101,7 +107,7 @@ case "$command" in
       ;;
     esac
     recorded=0
-    if [ "$mode" = head ] || [ "$runs" -gt 1 ]; then
+    if [ "$mode" = head ] || [ "$mode" = base-delivery ] || [ "$runs" -gt 1 ]; then
       recorded=1
     fi
     ;;

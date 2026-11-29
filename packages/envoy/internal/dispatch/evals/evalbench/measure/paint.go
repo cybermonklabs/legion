@@ -32,9 +32,9 @@ import (
 // one (R16's first paint of 0.4 s, dispatch://INFRA-979/spec#b-r14). The body budget is the evals'
 // alone: the root's R3 keeps the row-level merge timeline out of the first paint (it pages,
 // dispatch://INFRA-2918 R13), so a read of this head's Delivery page (paintCase.delivery) has its
-// body measured and judged by no budget, and its database time judged as every read's is. The
-// base's Delivery page is the base's first paint, so in mode base its body is held to the budget
-// (k8's size control, judgePaint).
+// body measured and judged by no budget, and its database time held to its budget as a record at
+// this slice (timelineCases, report.overStated). The base's Delivery page is the base's first
+// paint, so in mode base its body is held to the budget (k8's size control, judgePaint).
 const (
 	budget84Ms     = 150
 	budget28Ms     = 60
@@ -62,8 +62,10 @@ func (w window) live() map[string]string {
 // paintCase is one read of a first paint: a GET (path) or a live view's snapshot (view, of kind),
 // and its budgets, none where zero. A read of a group is judged with the group's other reads too,
 // their database time together against groupBudgetMs. delivery marks a read of the Delivery page:
-// the timeline's first paint at this head (timelineCases) and the base's (baseCases), whose body
-// no budget judges but in mode base, where the base's is k8's size control (judgePaint).
+// the timeline's first paint at this head (timelineCases), the base's (baseCases) and the main
+// arm's (mainCases), whose body no budget judges but in mode base, where the base's is k8's size
+// control (judgePaint), and whose database time over its budget, or its group's, is a record at
+// this slice (report.overStated).
 // storedFigures marks a read of an offered range of the eval list, which the stored figures answer
 // (checkStoredFiguresReads) and the server reads in one read-only transaction, whose statements
 // are the read's own (ownAndBackground).
@@ -177,10 +179,14 @@ func listPath(project string, w window, compare *window, repo string) string {
 // DeliveryPage.tsx), the reads base mode times at the base: GET /api/v1/delivery/timeline over
 // the 84-day window with the measures read of the 84-day compare range the page's panel makes
 // beside it (GET /api/v1/delivery/measures), which spec R8 holds to 150 ms together, and the
-// timeline over the 28-day window, held to 60 ms. The timeline reads each deploy run's failed jobs
-// beside its production jobs, so it reads more the more jobs failed: prefix names the history the
-// window holds, none for the history as loaded and "failure-day-" once a failure day is added to it
-// (evalbench.AddFailureDay, mode failure-day).
+// timeline over the 28-day window, held to 60 ms. At this slice they are main's reads, which Slice
+// 9 (#3976) replaces, so a time over either bound prints a RECORD line and fails nothing
+// (report.overStated): k3 holds the head's median of each, and of the group's sum, to the largest
+// of main's runs of the same reads at the merge base (mainCases, judgeAgainstMain), and Slice 9
+// makes the bounds a gate again (INFRA-6238 Verification v13 k3). The timeline reads each deploy
+// run's failed jobs beside its production jobs, so it reads more the more jobs failed: prefix
+// names the history the window holds, none for the history as loaded and "failure-day-" once a
+// failure day is added to it (evalbench.AddFailureDay, mode failure-day).
 func timelineCases(prefix string, today time.Time) []paintCase {
 	w84, c84, w28 := before(today, 84), before(today.AddDate(0, 0, -84), 84), before(today, 28)
 	read := func(route string, w window) string {
@@ -192,6 +198,18 @@ func timelineCases(prefix string, today time.Time) []paintCase {
 		{name: prefix + "measures-compare-84d", path: read("/api/v1/delivery/measures", c84), group: group, groupBudgetMs: budget84Ms, delivery: true},
 		{name: prefix + "timeline-28d", path: read("/api/v1/delivery/timeline", w28), budgetMs: budget28Ms, delivery: true},
 	}
+}
+
+// mainCases are the Delivery group's reads as head mode's main arm makes them of main at the base,
+// the merge base (mode base-delivery, job.sh): timelineCases' reads over the history as loaded,
+// the same routes and windows under the same names, which main serves too, each under a budget of
+// none, since main's times are what k3 sets the head's beside (judgeAgainstMain).
+func mainCases(today time.Time) []paintCase {
+	cases := timelineCases("", today)
+	for index := range cases {
+		cases[index].budgetMs, cases[index].groupBudgetMs = 0, 0
+	}
+	return cases
 }
 
 // baseCases are the base's Delivery page's first paint, read as main's page reads it at the commit
@@ -220,10 +238,12 @@ func baseCases(prefix string, today time.Time) []paintCase {
 // paint measures the first paint (the package comment) and, at this head and outside -info,
 // k2, k13 and k16 after it, in its first run alone where the paint is one of several (-run); in
 // mode failure-day, the timeline's first paint alone, its run-jobs reads and the failure day the
-// database holds, and in mode base-failure-day the base's Delivery page over the same history,
-// with the failure day the database holds. Its windows end at the day of -now, where the history
-// the generator wrote ends (job.sh's EVALBENCH_NOW), whatever day the clock has reached since: a
-// run that crosses a midnight reads the windows of the history it loaded, and its paint line names
+// database holds; in mode base-failure-day the base's Delivery page over the same history, with
+// the failure day the database holds; and in mode base-delivery, head mode's main arm, the
+// Delivery group's reads of main at the base (mainCases), recorded for `measure compare` and judged
+// by no rule after the paint's own. Its windows end at the day of -now, where the history the
+// generator wrote ends (job.sh's EVALBENCH_NOW), whatever day the clock has reached since: a run
+// that crosses a midnight reads the windows of the history it loaded, and its paint line names
 // both days.
 func paint(ctx context.Context, r *report, o options) error {
 	database, err := store.Open(ctx, o.database)
@@ -271,6 +291,8 @@ func paint(ctx context.Context, r *report, o options) error {
 		cases = baseCases("failure-day-", today)
 	case "failure-day":
 		cases = timelineCases("failure-day-", today)
+	case "base-delivery":
+		cases = mainCases(today)
 	}
 	firstLog, err := fileSize(o.pgLog)
 	if err != nil {
@@ -311,7 +333,7 @@ func paint(ctx context.Context, r *report, o options) error {
 			r.fail("k8 record run %d in %s: %v", o.run, o.runsFile, err)
 		}
 	}
-	if o.info {
+	if o.info || o.mode == "base-delivery" {
 		return nil
 	}
 	indexes, err := failureIndexes(ctx, pool)
@@ -672,7 +694,8 @@ func planCase(ctx context.Context, r *report, explain *explainer, one *measuredC
 // read's body is held to the first paint's budget, k8's size control: the base at 62c70c33 fails it
 // at 472,005 bytes (dispatch://INFRA-2916/comment/dc765824-4689-44bc-bb4d-4abb393b003a). The
 // database-time budgets are k8's at the stated run rate, so at ten times that rate a read over one
-// is a RECORD line (report.overStated); the server time and the body are the first paint's limit,
+// is a RECORD line (report.overStated), as a read of the Delivery group over its own is at either
+// rate at this slice (timelineCases); the server time and the body are the first paint's limit,
 // which the root's R14 holds at ten times too, so they fail at either rate, as its answer, its own
 // statements and a paint with no plan examined do.
 func judgePaint(r *report, o options, measured []measuredCase) {
@@ -710,7 +733,7 @@ func judgePaint(r *report, o options, measured []measuredCase) {
 			r.fail("paint case=%s: no statement of its own was counted, so its database time measures nothing", one.name)
 		}
 		if one.budgetMs > 0 && own > one.budgetMs {
-			r.overStated("paint case=%s db_ms=%.2f is over its budget of %.0f ms", one.name, own, one.budgetMs)
+			r.overStated(one.delivery, "paint case=%s db_ms=%.2f is over its budget of %.0f ms", one.name, own, one.budgetMs)
 		}
 		switch {
 		case one.delivery && o.mode != "base":
@@ -733,10 +756,11 @@ func judgePaint(r *report, o options, measured []measuredCase) {
 
 // judgeGroups prints each group of reads (paintCase.group) with their database time together, in
 // the order the paint met them, and judges it against the group's budget (outside -info), which
-// k8 states at the stated run rate (report.overStated).
+// k8 states at the stated run rate and which the Delivery group holds as a record at this slice
+// (report.overStated).
 func judgeGroups(r *report, o options, measured []measuredCase) {
 	var order []string
-	reads, ms, budgets := map[string][]string{}, map[string]float64{}, map[string]float64{}
+	reads, ms, budgets, delivery := map[string][]string{}, map[string]float64{}, map[string]float64{}, map[string]bool{}
 	for _, one := range measured {
 		if one.group == "" {
 			continue
@@ -747,11 +771,12 @@ func judgeGroups(r *report, o options, measured []measuredCase) {
 		reads[one.group] = append(reads[one.group], one.name)
 		ms[one.group] += dbMs(one.own)
 		budgets[one.group] = one.groupBudgetMs
+		delivery[one.group] = delivery[one.group] || one.delivery
 	}
 	for _, group := range order {
 		r.result("paint-group mode=%s group=%s reads=%s db_ms=%.2f budget_ms=%.0f", o.mode, group, strings.Join(reads[group], ","), ms[group], budgets[group])
 		if !o.info && budgets[group] > 0 && ms[group] > budgets[group] {
-			r.overStated("paint-group group=%s db_ms=%.2f is over its budget of %.0f ms", group, ms[group], budgets[group])
+			r.overStated(delivery[group], "paint-group group=%s db_ms=%.2f is over its budget of %.0f ms", group, ms[group], budgets[group])
 		}
 	}
 }

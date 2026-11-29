@@ -7,11 +7,14 @@
 //	measure paint -mode head -database <url> -url <server> -token <token> \
 //	  -server-log <the server's stderr> -pg-log <Postgres's jsonlog file> [-run <n> -runs-file <file>]
 //	measure runs  -runs <n> -runs-file <file>
+//	measure compare -runs <n> -runs-file <the head's file> -main-runs-file <main's file> -base <commit> -node <node>
 //
-// -mode is head, base, failure-day or base-failure-day: failure-day is this head over the fixture
-// with a failure day added to it (evalbench.AddFailureDay), whose paint is the Delivery timeline's
-// alone; base is the base, main at the commit this head merges (git merge-base <head>
-// origin/main), and base-failure-day the base over the same history with the failure day added.
+// -mode is head, base, failure-day, base-failure-day or base-delivery: failure-day is this head
+// over the fixture with a failure day added to it (evalbench.AddFailureDay), whose paint is the
+// Delivery timeline's alone; base is the base, main at the commit this head merges (git merge-base
+// <head> origin/main), base-failure-day the base over the same history with the failure day added,
+// and base-delivery head mode's main arm (job.sh): the base's server over the fixture as base mode
+// loads it, whose paint is this head's Delivery timeline reads made of it.
 //
 // wait polls the database until the server's consumers have caught up with the fixture: the
 // Legion facts consumer has read every project whole under the running build and passed every
@@ -43,6 +46,9 @@
 // size control), with the base's database time recorded beside this head's budget and the base
 // statements k13's control names; in mode base-failure-day, the same reads over the history with
 // the failure day added, their bodies judged by no budget, with the failure day the database holds.
+// In mode base-delivery they are this head's Delivery timeline reads, the same routes and windows,
+// made of the base's server under no budget (mainCases), judged by their answer, their own
+// statements and their plans alone, and recorded for compare; that mode's lines carry arm=main.
 // Every Delivery read's answer is printed as the history it shows: its pull requests, those
 // attributed to an issue, by the issue's project, and the measures' per-PR total and deploys; the
 // base's control fails on a page that shows no pull request attributed to an issue, or none in its
@@ -56,7 +62,12 @@
 // base's. The first paint's limit (the server time of 0.4 s and the body of 300 KB compressed),
 // which R14 holds at ten times too, the reads of a marked cut's first paint, made before its fold
 // or after it, which the architect's ruling gates at ten times (judgeStaleReads), and every rule
-// that is not a budget still fail.
+// that is not a budget still fail. The Delivery group (timelineCases: the 84-day timeline with its
+// compare range's measures, against 150 ms together, and the 28-day timeline, against 60 ms)
+// prints a RECORD line over its budget at either rate and in every mode a head runs: at this slice
+// it times main's /api/v1/delivery reads that Slice 9 (#3976) replaces, which no bound of the
+// evals' first paint bounds, so it is a record judged beside main at the base (compare), and Slice
+// 9 makes it a gate again (INFRA-6238 Verification v13 k3).
 //
 // -run n tags each RESULT and FAIL line of the paint with run=n, one of the first paint's runs
 // (k8: run.sh paints this head's first paint EVALBENCH_PAINT_RUNS times, 8 by default, each as the
@@ -71,6 +82,11 @@
 // the end of the history the generator wrote (job.sh's EVALBENCH_NOW), and -node the node the run
 // is on (run.sh passes the Job's EVALBENCH_NODE), which the lines of k16's fallback, move and held
 // writes name.
+//
+// compare is k3's judgement of the Delivery group (judgeAgainstMain): it reads the head's runs file
+// (-runs-file) and the main arm's (-main-runs-file, mode base-delivery's), each of -runs runs, and
+// for each Delivery read and the group's sum prints both arms' database times, the head's median
+// and main's largest, -base and -node, and fails a read whose head median is above main's largest.
 //
 // The server runs background loops that touch the database between requests and beside them. A
 // statement counts for a read only where the statement log shows the read running it, within the
@@ -87,20 +103,23 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
 
 // report collects what one invocation measured: each line it printed, the text of each FAIL line
 // (fails) and of each RECORD line (records). tag, where it is set, follows the prefix of every
-// RESULT, FAIL and RECORD line: " run=3" for the third of the first paint's runs. An -info
-// invocation's prefix is INFO, and it writes a rule it misses as an INFO-FAIL line, which no
-// verdict counts (job.yaml's reads `^FAIL`). tenTimes is -ten-times: the fixture is at ten times
-// the stated run rate, where no check gates the database-time budgets (overStated).
+// RESULT, FAIL and RECORD line: " run=3" for the third of the first paint's runs, and " arm=main"
+// before it in mode base-delivery, head mode's main arm. An -info invocation's prefix is INFO, and
+// it writes a rule it misses as an INFO-FAIL line, which no verdict counts (job.yaml's reads
+// `^FAIL`). tenTimes is -ten-times: the fixture is at ten times the stated run rate, where no check
+// gates the database-time budgets (overStated).
 type report struct {
 	prefix   string
 	tag      string
@@ -126,11 +145,16 @@ func (r *report) fail(format string, args ...any) {
 }
 
 // overStated prints one database time over its budget, which the root's R14 and k8 state at the
-// stated run rate, the line naming the budget beside the time: a FAIL line, or, at ten times the
-// stated run rate (tenTimes), a RECORD line, which no verdict counts and which leaves the run
-// passed, since there the head's database time is judged beside the base's, not by the budget.
-func (r *report) overStated(format string, args ...any) {
-	if !r.tenTimes {
+// stated run rate, the line naming the budget beside the time: a FAIL line, or a RECORD line, which
+// no verdict counts and which leaves the run passed, where no check gates the budget. At ten times
+// the stated run rate (tenTimes) none does, since there the head's database time is judged beside
+// the base's, not by the budget. On the Delivery group (delivery: a read of timelineCases or their
+// group), in every mode and at either rate, none does at this slice: the group times main's
+// /api/v1/delivery/timeline and /api/v1/delivery/measures reads that Slice 9 (#3976) replaces, and
+// k3 judges the head's median of them beside main's largest at the merge base instead
+// (judgeAgainstMain) until Slice 9 makes the group a gate again (INFRA-6238 Verification v13 k3).
+func (r *report) overStated(delivery bool, format string, args ...any) {
+	if !r.tenTimes && !delivery {
 		r.fail(format, args...)
 		return
 	}
@@ -150,35 +174,37 @@ func (r *report) block(heading, text string) {
 
 // options is one invocation's flags.
 type options struct {
-	mode      string
-	database  string
-	url       string
-	token     string
-	serverLog string
-	pgLog     string
-	project   string
-	quiet     time.Duration
-	catalog   time.Duration
-	timeout   time.Duration
-	info      bool
-	run       int
-	runs      int
-	runsFile  string
-	now       time.Time
-	node      string
+	mode         string
+	database     string
+	url          string
+	token        string
+	serverLog    string
+	pgLog        string
+	project      string
+	quiet        time.Duration
+	catalog      time.Duration
+	timeout      time.Duration
+	info         bool
+	run          int
+	runs         int
+	runsFile     string
+	mainRunsFile string
+	base         string
+	now          time.Time
+	node         string
 }
 
-const usage = "usage: measure wait|paint|runs -mode head|failure-day|base|base-failure-day -database <url> -url <server> [flags]"
+const usage = "usage: measure wait|paint|runs|compare -mode head|failure-day|base|base-failure-day|base-delivery -database <url> -url <server> [flags]"
 
 func main() {
-	if len(os.Args) < 2 || (os.Args[1] != "wait" && os.Args[1] != "paint" && os.Args[1] != "runs") {
+	if len(os.Args) < 2 || !slices.Contains([]string{"wait", "paint", "runs", "compare"}, os.Args[1]) {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 	command := os.Args[1]
 	flags := flag.NewFlagSet(command, flag.ExitOnError)
 	var o options
-	flags.StringVar(&o.mode, "mode", "head", "head, this head's first paint; failure-day, this head's timeline once a failure day is added; base, the first paint of the base, main at the commit this head merges; or base-failure-day, the base's over the history with a failure day added")
+	flags.StringVar(&o.mode, "mode", "head", "head, this head's first paint; failure-day, this head's timeline once a failure day is added; base, the first paint of the base, main at the commit this head merges; base-failure-day, the base's over the history with a failure day added; or base-delivery, head mode's main arm, this head's Delivery timeline reads made of the base")
 	flags.StringVar(&o.database, "database", "", "the Postgres URL the server reads, as a superuser (required): the instrument resets pg_stat_statements and sets the statement log")
 	flags.StringVar(&o.url, "url", "", "the server's base URL")
 	flags.StringVar(&o.token, "token", "", "the server's agent token (DISPATCH_AGENT_TOKEN)")
@@ -190,11 +216,13 @@ func main() {
 	flags.DurationVar(&o.timeout, "timeout", time.Hour, "how long wait polls before it fails")
 	flags.BoolVar(&o.info, "info", false, "measure the first paint alone and judge no budget")
 	flags.IntVar(&o.run, "run", 0, "paint: which of the first paint's runs this is, from 1, which tags its lines run=<n>; the checks after the paint are run 1's; 0 for a paint measured once")
-	flags.StringVar(&o.runsFile, "runs-file", "", "paint: the file each run's reads are appended to; runs: the file it reads them from")
-	flags.IntVar(&o.runs, "runs", 0, "runs: how many runs the file holds, numbered 1 to this")
+	flags.StringVar(&o.runsFile, "runs-file", "", "paint: the file each run's reads are appended to; runs: the file it reads them from; compare: the head's")
+	flags.IntVar(&o.runs, "runs", 0, "runs and compare: how many runs each file holds, numbered 1 to this")
+	flags.StringVar(&o.mainRunsFile, "main-runs-file", "", "compare: the main arm's runs file (mode base-delivery's), which the head's Delivery reads are judged beside")
+	flags.StringVar(&o.base, "base", "", "compare: the base the main arm built, main at the commit this head merges, which its lines name")
 	now := flags.String("now", "", "paint: the UTC midnight the history the generator wrote ends at, RFC3339, which the paint's windows end on (job.sh's EVALBENCH_NOW); the current UTC midnight where unset")
 	tenTimes := flags.Bool("ten-times", false, "the fixture is at ten times the stated run rate, where no check gates the database-time budgets stated at the stated rate: a read, a group or a run over one prints a RECORD line, not a FAIL line")
-	flags.StringVar(&o.node, "node", "", "the node the run is on (run.sh passes the Job's EVALBENCH_NODE), which the lines of k16's fallback, move and held writes name; unnamed where empty")
+	flags.StringVar(&o.node, "node", "", "the node the run is on (run.sh passes the Job's EVALBENCH_NODE), which the lines of k16's fallback, move and held writes and of compare name; unnamed where empty")
 	if err := flags.Parse(os.Args[2:]); err != nil {
 		os.Exit(2)
 	}
@@ -208,10 +236,10 @@ func main() {
 		o.now = at.UTC().Truncate(24 * time.Hour)
 	}
 	if o.mode != "head" && o.mode != "failure-day" && !atBase(o.mode) {
-		fmt.Fprintf(os.Stderr, "measure: -mode is head, failure-day, base or base-failure-day, not %q\n", o.mode)
+		fmt.Fprintf(os.Stderr, "measure: -mode is head, failure-day, base, base-failure-day or base-delivery, not %q\n", o.mode)
 		os.Exit(2)
 	}
-	if command != "runs" && (o.database == "" || o.url == "") {
+	if command != "runs" && command != "compare" && (o.database == "" || o.url == "") {
 		fmt.Fprintln(os.Stderr, usage+": name the database with -database and the server with -url")
 		os.Exit(2)
 	}
@@ -219,8 +247,11 @@ func main() {
 	if o.info {
 		r.prefix = "INFO"
 	}
+	if o.mode == "base-delivery" {
+		r.tag = " arm=main"
+	}
 	if command == "paint" && o.run > 0 {
-		r.tag = fmt.Sprintf(" run=%d", o.run)
+		r.tag += fmt.Sprintf(" run=%d", o.run)
 	}
 	ctx := context.Background()
 	var err error
@@ -246,13 +277,24 @@ func main() {
 		if runs, err = readRuns(o.runsFile); err == nil {
 			judgeRuns(r, runs, o.runs)
 		}
+	case "compare":
+		if o.runsFile == "" || o.mainRunsFile == "" || o.base == "" || o.runs < 1 {
+			fmt.Fprintln(os.Stderr, "measure: compare needs -runs-file, -main-runs-file, -base and -runs, at least 1")
+			os.Exit(2)
+		}
+		var head, atMain []paintRun
+		if head, err = readRuns(o.runsFile); err == nil {
+			if atMain, err = readRuns(o.mainRunsFile); err == nil {
+				judgeAgainstMain(r, head, atMain, o.runs, o.base, cmp.Or(o.node, "unnamed"))
+			}
+		}
 	}
 	if err != nil {
 		r.fail("%s: %v", command, err)
 	}
 	recorded := ""
 	if len(r.records) > 0 {
-		recorded = fmt.Sprintf(", %d RECORD lines of budgets no check gates at ten times the stated run rate", len(r.records))
+		recorded = fmt.Sprintf(", %d RECORD lines of budgets no check gates (at ten times the stated run rate, or the Delivery group's at this slice)", len(r.records))
 	}
 	if len(r.fails) > 0 {
 		if o.info {
