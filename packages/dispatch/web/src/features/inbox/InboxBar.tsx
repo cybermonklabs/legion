@@ -96,7 +96,7 @@ export function InboxFilterTokens({
   assignees,
   filters,
   onAssigneesChange,
-  onClearAgent,
+  onClearAll,
   onFiltersChange,
 }: {
   /** The `?agent=` chip, as the Inbox draws it (an `AgentName` whose control clears the
@@ -107,7 +107,9 @@ export function InboxFilterTokens({
   assignees: readonly string[] | undefined;
   filters: InboxFilters;
   onAssigneesChange: (next: readonly string[] | undefined) => void;
-  onClearAgent: () => void;
+  /** Clears the agent, the five fields and the assignee in one change of the address: three
+   *  changes made one after another would each start from the address before the others. */
+  onClearAll: () => void;
   onFiltersChange: (next: InboxFilters) => void;
 }): ReactNode {
   const tokens: FilterToken[] = [];
@@ -148,11 +150,6 @@ export function InboxFilterTokens({
     }
   }
   if (agentToken === undefined && tokens.length === 0) return null;
-  const clearAll = () => {
-    onClearAgent();
-    onFiltersChange({});
-    onAssigneesChange(undefined);
-  };
   return (
     <div className="flex flex-wrap items-center gap-2" data-inbox-filter-tokens="">
       {agentToken}
@@ -172,7 +169,7 @@ export function InboxFilterTokens({
       <button
         className={`min-h-11 rounded-lg px-2 text-xs font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${textSecondaryOnCanvas}`}
         data-inbox-clear-filters=""
-        onClick={clearAll}
+        onClick={onClearAll}
         type="button"
       >
         Clear filters

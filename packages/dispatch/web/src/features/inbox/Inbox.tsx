@@ -1916,7 +1916,15 @@ export function Inbox({
       assignees={filter.assignees}
       filters={filters}
       onAssigneesChange={changeAssignees}
-      onClearAgent={() => changeFilter({ ...filter, agent: undefined, section: undefined })}
+      onClearAll={() =>
+        changeFilter({
+          ...filter,
+          agent: undefined,
+          assignees: undefined,
+          filters: undefined,
+          section: undefined,
+        })
+      }
       onFiltersChange={changeFilters}
     />
   );
