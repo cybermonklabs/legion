@@ -1328,9 +1328,9 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 // write, so the read holds no transaction id (refuseTakenExternalLinks), reads no link by its URL
 // on either side of that write, and writes the links in one statement, the batch that carries the
 // delete of the links the issue held and the insert of every link it names (writeExternalLinks).
-// A read or a write per link after the first write, as the write phase once made, is twenty
-// statements more in the transaction's xid window, which this test fails on; so does a patch
-// that reads the owners a link at a time, or not before that write.
+// A read or a write per link after the first write is twenty statements more in the transaction's
+// xid window, which this test fails on; so does a patch that reads the owners a link at a time,
+// or not before that write.
 func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T) {
 	// Not parallel: the xid rig's Measure refuses a test that runs beside another test of the
 	// process (a parallel one fails before it measures).

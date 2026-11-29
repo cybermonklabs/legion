@@ -131,7 +131,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the issue row's own update, the reads of the issue and of the priority it advances, the relation's tuple, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
-	// A create naming a blocker in another project (INFRA-3036) takes the dependency locks of both
+	// A create naming a blocker in another project takes the dependency locks of both
 	// projects and the deployment's own before its project's owner lock, by plain reads and
 	// advisory locks (lockIssueDependencyWrite), so its read phase - the spec's seed, task count,
 	// reference index and the write advice - still holds no transaction id; writeBlockedBy reads
@@ -158,8 +158,8 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// A patch naming external links reads their owners before its first write, in one statement
 	// (refuseTakenExternalLinks), and rewrites them in one batch (writeExternalLinks): the delete
 	// of the links it held and the insert of every link it names. The patch names twenty, so a
-	// write phase that read or wrote a link at a time - a select and an insert for each, as it
-	// did - holds forty more statements in its window (dispatch://INFRA-49).
+	// write phase that read or wrote a link at a time - a select and an insert for each - holds
+	// forty more statements in its window.
 	{
 		name: "the issue patch setting twenty external links", route: "PATCH /api/v1/issues/{key} naming external_links (patchIssue, refuseTakenExternalLinks, writeExternalLinks)",
 		ready: readyIssuePatchSettingExternalLinks, window: storetest.XidWindowOf(5,
