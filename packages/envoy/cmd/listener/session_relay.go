@@ -1318,7 +1318,7 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 // the Envoy-Gap header, and the Envoy-Gap-Reason header, the refused frame carried, if any
 // (passTooLarge). A restart at the ack floor would only meet the same refusal and hold back every
 // later message of the session. Any other failed publish restarts at the ack floor.
-func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) (outcome relayOutcome) {
+func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
 	sessionID := run.sessionID
 	// An edge listener relays a session only on the projects of the token it admitted the
 	// session's registration or role claim on, which it holds in memory (edgeAdmissions) and never
