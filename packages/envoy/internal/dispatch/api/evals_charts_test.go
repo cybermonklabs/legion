@@ -331,8 +331,10 @@ func memberAt(value any, name, at string) string {
 
 // TestAChartsWriteByATokenOfAnotherProjectIsRefused: a broker token scoped to one project is
 // refused 403 PROJECT_SCOPE for a register write of charts and an answer of another project's
-// eval, which keeps its one version and the charts a person declared; the same write to an eval
-// of its own project is written, 201.
+// eval, a private project the token does not name (a credential covers every public project,
+// access.CredentialCovers, as TestAProjectScopedCredentialWritesNoPrivateProjectsEval has it), which
+// keeps its one version and the charts a person declared; the same write to an eval of its own
+// project is written, 201.
 func TestAChartsWriteByATokenOfAnotherProjectIsRefused(t *testing.T) {
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
@@ -347,6 +349,9 @@ func TestAChartsWriteByATokenOfAnotherProjectIsRefused(t *testing.T) {
 	if registered := rig.asPerson(t, http.MethodPost, "/api/v1/projects/OTH/evals",
 		map[string]any{"slug": "wait-time", "answer": "A person's answer.", "charts": declared}); registered.Code != http.StatusCreated {
 		t.Fatalf("register OTH's eval as a person: status %d, body %s", registered.Code, registered.Body.String())
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'OTH'`); err != nil {
+		t.Fatalf("mark OTH private: %v", err)
 	}
 	send := func(project, key string) (int, evalRefusal) {
 		t.Helper()
