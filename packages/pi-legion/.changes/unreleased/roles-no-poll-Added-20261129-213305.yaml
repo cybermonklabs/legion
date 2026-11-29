@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `skill://legion-worker/references/github-reads.md` gives each read of GitHub a role makes:
+  the no-poll rule for CI, each CI list 100 a page with `--paginate`, a run's jobs from the jobs
+  endpoint in place of `gh run view --json jobs` (one REST call where that makes three), many
+  pull requests in one GraphQL query, their heads fetched into `refs/pr/` (which jj does not
+  import) and diffed in the clone, a repository's files from a clone, and the rule for a
+  subagent's task. The merge gate and the `ci_check` reference say a reviewer waits for a running
+  check until CI's settlement wakes it, never by polling.
+time: 2026-11-29T21:33:05Z
+custom:
+    Issue: roles-no-poll
