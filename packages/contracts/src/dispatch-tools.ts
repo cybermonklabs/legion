@@ -784,6 +784,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     Array.isArray(input.external_links) ||
     typeof input.route === "string" ||
     typeof input.parent === "string" ||
+    input.parent === null ||
     Array.isArray(input.blocked_by) ||
     Array.isArray(input.advances) ||
     (typeof input.components === "object" && input.components !== null) ||
@@ -1631,8 +1632,8 @@ export const dispatchToolSpecs = [
       "replace its labels, set " +
       "its priority, set or clear its assignee, link a URL (the pull request that delivers it, a " +
       "run, a document), set its " +
-      "route, set or clear its parent, replace the issues it is blocked by, replace the " +
-      "priorities it advances, attach it to " +
+      "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
+      "blocked by, replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, or move it on its project's " +
       "board. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
@@ -1752,12 +1753,18 @@ export const dispatchToolSpecs = [
         .string()
         .describe("Route the issue to role:<name> or session:<id>; an empty string clears it.")
         .optional(),
+      // Describes last, after `.nullable().optional()`, for the reason `priority` does. It names
+      // only null as the clear: the CLI's `--parent ''` clears too, because the envoy-client
+      // executor sends JSON null for an empty value (`dispatch-commands/issues.ts`), but the going
+      // catalogue (`GoingCaller.Do`) sends a call's arguments as given, and the server refuses a
+      // blank parent with 400 PARENT_INPUT.
       parent: z
         .string()
+        .nullable()
+        .optional()
         .describe(
-          "Parent issue key, in any project; an empty string clears the parent. A parent in another project passes on no repository, components or legion label. A parent of any project passes on its priority: an issue with no priority of its own takes the priority of the nearest issue above it that has one, so a move under a parent needs the p0 scope where it makes the issue, or an issue under it that takes its priority from it, P0 when it was not. A move that leaves every priority as it was needs no scope, and neither does an empty string, which sets no parent."
-        )
-        .optional(),
+          "Parent issue key, in any project; null clears the parent. A parent in another project passes on no repository, components or legion label. A parent of any project passes on its priority: an issue with no priority of its own takes the priority of the nearest issue above it that has one, so a move under a parent needs the p0 scope where it makes the issue, or an issue under it that takes its priority from it, P0 when it was not. A move that leaves every priority as it was needs no scope, and neither does null, which sets no parent."
+        ),
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
         .describe(

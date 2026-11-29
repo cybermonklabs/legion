@@ -271,13 +271,14 @@ func (r *personHandoverRig) launches(token string) int {
 // readmit has the person move key, a running root, to the backlog and take it back once its tree's
 // cleanup is confirmed, as A3 moves a recorded root to the backlog and takes it back: the daemon
 // admits it as a new generation and launches its architect again, whose session the rig registers
-// as admit does. It answers the operator's view of that claim, whose pending task is the new
-// generation's start task (none where the start names nothing), and the state the re-admission
-// left.
-func (r *personHandoverRig) readmit(key string) (api.OperatorClaim, api.State) {
+// as admit does. The rig holds the new generation's start task at its hand-over until the proof's
+// first read of the claim after that registration (handoverHold). It answers the task the claim
+// then holds (heldStartTask), and the state the re-admission left.
+func (r *personHandoverRig) readmit(key string) (storedTask, api.State) {
 	t := r.t
 	t.Helper()
 	before := r.record(key).Generation
+	r.handovers.hold(key, before+1)
 	r.setStatus(key, "backlog")
 	settled(t, r.d, "release the slot of "+key+" once the person moved it to the backlog", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Active, key)
@@ -295,38 +296,82 @@ func (r *personHandoverRig) readmit(key string) (api.OperatorClaim, api.State) {
 	launch := lastLaunch(t, r.rt, token)
 	session, secret := registerLaunch(t, r.d, launch)
 	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
-	return r.d.claim(token), state
+	return r.heldStartTask(key), state
 }
 
-// namesNoApprovalFrom fails unless task, key's start task after a re-admission, names no approval
-// of key's own document at version from or later: no `approved` field of its kept-decisions record
-// (texts.KeptDecisionsRecord, the kept approval) with N of from or more, and no decision on key's
-// spec that opened its step among the decisions kept for the tree (a row naming key's spec
-// document and a design-approved or carried-gate-opened decision). It answers the versions the
-// task names as approved.
-func (r *personHandoverRig) namesNoApprovalFrom(key, task string, from int) []int {
+// restsOn fails unless root alone rests on ancestor's approval and is still in the workflow, with
+// its spec step resting and standing in standing, as the record holds the roots that rest on it
+// (record.RestingRoots): the record the start task of ancestor's architect names them from
+// (workflow's restingRootsTask, through ArchitectStartOf).
+func (r *personHandoverRig) restsOn(ancestor, root string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
-	var approved []int
-	if named := taskFieldsOf(task)["approved"]; named != "" {
+	var resting []record.RestingRoot
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		resting, err = record.RestingRoots(ctx, tx, record.NewStore(), ancestor)
+		return err
+	}); err != nil {
+		t.Fatalf("read the roots resting on %s: %v", ancestor, err)
+	}
+	if len(resting) != 1 || resting[0].Key != root || resting[0].Phase != standing || !slices.Equal(resting[0].Steps, []record.DesignStep{record.DesignStepSpec}) {
+		t.Fatalf("the roots resting on the approval of %s = %+v, want %s alone, its spec step resting, in %s", ancestor, resting, root, standing)
+	}
+}
+
+// startTaskText is the text of the start task held, which the claim of key's architect holds as the
+// claim store keeps it (pending_task_deliveries.task): what the proof reads the fields of
+// (taskFieldsOf) and the records of (texts.Render) beside the structured record the claim store
+// keeps with it (storedTask.Kept). It fails unless the claim still holds that delivery, so no
+// other task's text is read for it.
+func (r *personHandoverRig) startTaskText(key string, held storedTask) string {
+	t := r.t
+	t.Helper()
+	var text string
+	if err := r.pool.QueryRow(t.Context(), `select task from pending_task_deliveries where claim_token = $1 and delivery_id = $2`,
+		string(r.architectToken(key)), held.ID).Scan(&text); err != nil {
+		t.Fatalf("read the text of the start task %s the claim of the architect of %s holds: %v", held.ID, key, err)
+	}
+	return text
+}
+
+// keepsNoApprovalFrom fails unless held, key's start task after a re-admission, names no approval
+// of key's own document at version from or later, in the decisions its tree keeps as the claim
+// store records them (held.Kept) and in the text the architect is given (startTaskText), which
+// can differ: the text leaves out a kept approval the told standing alone withholds. It fails on
+// a kept approval of version from or more, in the record or as the text's `approved` field, and
+// on a kept decision on key's spec that opened its step (a design-approved or
+// carried-gate-opened decision, which records no version the task names), in the record or on a
+// line of the text.
+func (r *personHandoverRig) keepsNoApprovalFrom(key string, held storedTask, from int) {
+	t := r.t
+	t.Helper()
+	if held.Kept.Approved >= from {
+		t.Fatalf("the start task of %s after its re-admission keeps the approval %+v, want no approval of its document at version %d or later", key, held.Kept.KeptApproval, from)
+	}
+	for _, decision := range held.Kept.Decisions {
+		if decision.Ref == "dispatch://"+key+"/spec" && (decision.Decision == record.DecisionDesignApproved || decision.Decision == record.DecisionCarriedGateOpened) {
+			t.Fatalf("the start task of %s after its re-admission keeps the decision %+v, want no approval of its own document kept", key, decision)
+		}
+	}
+	text := r.startTaskText(key, held)
+	if named := taskFieldsOf(text)["approved"]; named != "" {
 		version, err := strconv.Atoi(named)
 		if err != nil {
-			t.Fatalf("the start task of %s names approved version %q, which is no number: %v", key, named, err)
+			t.Fatalf("the start task %s of %s names approved version %q, which is no number: %v", held.ID, key, named, err)
 		}
 		if version >= from {
-			t.Fatalf("the start task of %s after its re-admission names approved version %d, want no approval of its document at version %d or later: %q",
-				key, version, from, task)
+			t.Fatalf("the start task %s of %s after its re-admission names approved version %d, want no approval of its document at version %d or later: %q",
+				held.ID, key, version, from, text)
 		}
-		approved = append(approved, version)
 	}
-	for line := range strings.SplitSeq(task, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		for _, decision := range []record.DecisionKind{record.DecisionDesignApproved, record.DecisionCarriedGateOpened} {
 			if strings.Contains(line, "dispatch://"+key+"/spec") && strings.Contains(line, string(decision)) {
-				t.Fatalf("the start task of %s after its re-admission names the kept decision %q, want no approval of its own document kept: %q", key, line, task)
+				t.Fatalf("the start task %s of %s after its re-admission names the kept decision %q, want no approval of its own document kept: %q", held.ID, key, line, text)
 			}
 		}
 	}
-	return approved
 }
 
 // stayingOptions shape one run of k3: P admitted as a live Legion root whose own gate names its
@@ -518,10 +563,11 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 // person's changes request on it closes it and reaches R's architect as design-changes-requested;
 // the person's approval of it leaves it open on that approval with no basis; a registration of it
 // with no basis leaves it closed until the person approves; and a new version of it followed by a
-// re-admission leaves R with no gate and a start task naming no approval of R's document at the
-// version the basis opened or later, neither as an approved version nor as a kept decision, once
-// with no earlier approval of R and once from the fourth run's R, whose start task names the
-// person's approval of v2, asks for a request of the latest version and names R1's path.
+// re-admission leaves R with no gate and a start task, the new generation's own delivery
+// (readmit), that keeps no approval of R's document at the version the basis opened or later,
+// neither as a kept approval nor as a kept decision, once with no earlier approval of R and once
+// from the fourth run's R, whose start task keeps the person's approval of v2 beside the latest
+// version.
 func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
 	held := &outboxHold{}
@@ -716,39 +762,39 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 		t.Fatalf("after the re-admission %s holds the gates %+v and the state serves %+v, want none: a new generation keeps no gate", readmitted.root.Key, gates,
 			stepOf(state, readmitted.root.Key))
 	}
-	var task string
-	if started.Pending != nil {
-		task = started.Pending.Task
+	if started.Kept.KeptApproval != (record.KeptApproval{}) {
+		t.Fatalf("the start task of %s after its re-admission keeps the approval %+v, want none: no person approved its document", readmitted.root.Key, started.Kept.KeptApproval)
 	}
-	if taskFieldsOf(task)["approved"] != "" {
-		t.Fatalf("the start task of %s after its re-admission = %q, want no approval of its document named", readmitted.root.Key, task)
+	if named := taskFieldsOf(r.startTaskText(readmitted.root.Key, started))["approved"]; named != "" {
+		t.Fatalf("the start task %s of %s after its re-admission names the approved version %s, want no approval of its document named", started.ID, readmitted.root.Key, named)
 	}
-	r.namesNoApprovalFrom(readmitted.root.Key, task, readmitted.rootVersion)
-	t.Logf("%s re-admitted with no gate; its start task %+v names no approval, and no kept decision of its own document",
-		readmitted.root.Key, started.Pending)
+	r.keepsNoApprovalFrom(readmitted.root.Key, started, readmitted.rootVersion)
+	t.Logf("%s re-admitted with no gate; its start task %s of generation %d keeps no approval, and no decision of its own document",
+		readmitted.root.Key, started.ID, started.Generation)
 
-	// The fourth run's R: its start task names the person's approval of v2 and R1's path.
+	// The fourth run's R: its start task keeps the person's approval of v2 beside the latest version.
 	latest := r.editDocument(four.root.PrimaryArtifactID, insertParagraph("The polisher stops at the rim."))
 	r.quiet(four.root.Key)
 	started, state = r.readmit(four.root.Key)
 	if gates := r.gates(four.root.Key); len(gates) != 0 || stepOf(state, four.root.Key).Status != api.GatedStepUnregistered {
 		t.Fatalf("after the re-admission %s holds the gates %+v, want none", four.root.Key, gates)
 	}
-	// The kept approval is the kept-decisions record's approved and latest, and the way of a view on
-	// an approved ancestor is the architect's prompt's (roles/architect-root.md), beside the first
-	// act the task names: claim, request approval, register the gate.
-	var fields map[string]string
-	if started.Pending != nil {
-		fields = taskFieldsOf(started.Pending.Task)
+	want := record.KeptApproval{Step: record.DesignStepSpec, Artifact: four.root.PrimaryArtifactID, Approved: four.ownApproval.Version, Latest: latest}
+	if got := started.Kept.KeptApproval; got.Step.OrSpec() != want.Step || got.Artifact != want.Artifact || got.Approved != want.Approved || got.Latest != want.Latest {
+		t.Fatalf("the start task of %s after its re-admission keeps the approval %+v, want %+v", four.root.Key, got, want)
 	}
-	if started.Pending == nil || fields["approval_step"] != "spec" || fields["approved"] != fmt.Sprint(four.ownApproval.Version) || fields["latest"] != fmt.Sprint(latest) ||
+	// The task's text names that approval as its kept-decisions record's approved and latest, and the
+	// way of a view on an approved ancestor is the architect's prompt's (roles/architect-root.md),
+	// beside the first act the task names: claim, request approval, register the gate.
+	fields := taskFieldsOf(r.startTaskText(four.root.Key, started))
+	if fields["approval_step"] != "spec" || fields["approved"] != fmt.Sprint(four.ownApproval.Version) || fields["latest"] != fmt.Sprint(latest) ||
 		fields["first_act[3]"] != "claim,request_approval,register_gate" {
-		t.Fatalf("the start task of %s after its re-admission = %+v, want its kept-decisions record to name approved: %d and latest: %d of the spec step, and the first act that requests approval and registers the gate",
-			four.root.Key, started.Pending, four.ownApproval.Version, latest)
+		t.Fatalf("the start task %s of %s after its re-admission has the fields %v, want its kept-decisions record to name approved: %d and latest: %d of the spec step, and the first act that requests approval and registers the gate",
+			started.ID, four.root.Key, fields, four.ownApproval.Version, latest)
 	}
-	approved := r.namesNoApprovalFrom(four.root.Key, started.Pending.Task, four.rootVersion)
-	t.Logf("%s re-admitted with no gate; its start task names approved versions %v, each below its version %d registered on the basis (latest %d), and no kept decision of its own document: %q",
-		four.root.Key, approved, four.rootVersion, latest, started.Pending.Task)
+	r.keepsNoApprovalFrom(four.root.Key, started, four.rootVersion)
+	t.Logf("%s re-admitted with no gate; its start task %s of generation %d keeps the person's approval %+v, below its version %d registered on the basis, and no decision of its own document",
+		four.root.Key, started.ID, started.Generation, started.Kept.KeptApproval, four.rootVersion)
 }
 
 // applyAsTheDaemon applies fact under source and id through an engine of the daemon's own
@@ -856,9 +902,9 @@ func (r *personHandoverRig) resolveAsk(ask string, identity scratchIdentity) {
 }
 
 // launchedArchitect waits for the daemon to admit key and launch its architect, registers that
-// launch's session as admit does, and answers the operator's view of the claim, whose pending
-// task is the start task.
-func (r *personHandoverRig) launchedArchitect(key string) api.OperatorClaim {
+// launch's session as admit does, and answers the start task its claim then holds
+// (heldStartTask). The caller holds that start (handovers.hold) before the act that admits key.
+func (r *personHandoverRig) launchedArchitect(key string) storedTask {
 	t := r.t
 	t.Helper()
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool { return slices.Contains(s.Admission.Active, key) })
@@ -867,7 +913,7 @@ func (r *personHandoverRig) launchedArchitect(key string) api.OperatorClaim {
 	launch := lastLaunch(t, r.rt, token)
 	session, secret := registerLaunch(t, r.d, launch)
 	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
-	return r.d.claim(token)
+	return r.heldStartTask(key)
 }
 
 // pendingPlace is where a run of k11 places P: a live Legion root of its own tree, a member issue
@@ -1228,7 +1274,8 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, reason string, told b
 //   - The pending registration and the approval again with R's step opened before on P's v3 and
 //     R implementing; with a member of R's tree in its planning; with P a member issue of another
 //     live tree; and with P a Legion root on the backlog the daemon has not recorded, whose
-//     re-admission by that approval starts it with a task naming R.
+//     admission by that approval hands its architect the start task of its first generation while
+//     the record names R as resting on P.
 //   - The daemon stopped after the pending registration and its seed, the person's approval of v4
 //     given while it is down and dropped from its consumer when it starts again: the boot's
 //     pending-basis read alone opens the step.
@@ -1447,18 +1494,21 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	onBacklog := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorOnBacklog})
 	r.registerOn(onBacklog.basisRun)
 	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, false, phase.Admitted)
+	r.handovers.hold(onBacklog.parent.Key, 1)
 	r.approve(onBacklog.parent.PrimaryArtifactID)
-	r.openedOnBasis(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
 	started := r.launchedArchitect(onBacklog.parent.Key)
+	r.openedOnBasis(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
 	restingTask, err := texts.Render(texts.RestingRootsRecord{TaskHead: texts.TaskHead{Kind: texts.RestingRoots, Issue: onBacklog.parent.Key},
 		Resting: []texts.RestingRootStep{{Root: onBacklog.root.Key, Step: "spec", Phase: phase.Planning}}})
 	if err != nil {
 		t.Fatalf("render the resting-roots task: %v", err)
 	}
-	if started.Pending == nil || !strings.Contains(started.Pending.Task, restingTask) {
-		t.Fatalf("the start task of %s, which the person's approval re-admitted, = %+v, want it naming %q", onBacklog.parent.Key, started.Pending, restingTask)
+	if text := r.startTaskText(onBacklog.parent.Key, started); !strings.Contains(text, restingTask) {
+		t.Fatalf("the start task %s of %s, which the person's approval admitted, = %q, want it naming %q", started.ID, onBacklog.parent.Key, text, restingTask)
 	}
-	t.Logf("the person's approval of %s on the backlog opened %s and re-admitted %s, whose start task names it", onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key)
+	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Planning)
+	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
+		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
 
 	// The daemon stopped after the pending seed ran; the approval while it is down, its event
 	// dropped when it starts again.
