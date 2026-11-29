@@ -277,13 +277,24 @@ func (r refusingCall) Delete(key string, opts ...natsgo.DeleteOpt) error {
 	return r.KeyValue.Delete(key, opts...)
 }
 
-// removeBucketOnRedelivery makes GitHub's answer to a redelivery request remove the sweep's bucket
-// before it answers with status: the sweep has read the delivery's record and claimed it before the
-// request, so the bucket refuses the write after it, the one that records GitHub's answer.
-func (h *harness) removeBucketOnRedelivery(status int) {
+// sealBucketOnRedelivery seals the sweep's bucket stream before GitHub answers with status.
+// The sweep has already claimed the delivery, so the seal refuses the writes that record the
+// outcome. A sealed stream refuses every write immediately (nats-server's stream.go). Deleting
+// the stream instead leaves nats.go to retry on no responders, with two 250 ms waits on the wall
+// clock (DefaultPubRetryWait and DefaultPubRetryAttempts in js.go).
+func (h *harness) sealBucketOnRedelivery(status int) {
+	ctx := testwait.Context(h.t)
 	h.webhook.SetRedeliver(func(githubapptest.Attempt) int {
-		if err := h.state.Streams().DeleteKeyValue(context.Background(), h.state.Bucket()); err != nil {
-			h.t.Errorf("remove the sweep's bucket while GitHub redelivers: %v", err)
+		js := h.state.Streams()
+		stream, err := js.Stream(ctx, "KV_"+h.state.Bucket())
+		if err != nil {
+			h.t.Errorf("read the sweep's bucket stream while GitHub redelivers: %v", err)
+			return status
+		}
+		config := stream.CachedInfo().Config
+		config.Sealed = true
+		if _, err := js.UpdateStream(ctx, config); err != nil {
+			h.t.Errorf("seal the sweep's bucket while GitHub redelivers: %v", err)
 		}
 		return status
 	})
@@ -308,16 +319,16 @@ func TestTheSweepsDecisionLinesShowGitHubsTextToABound(t *testing.T) {
 
 // A record write the bucket refuses after GitHub has answered the request is logged with the GUID
 // it was for, and the claim that write was to end is logged with every text of the delivery. Here
-// GitHub answers that it no longer has the delivery, which closes the record: a closed record has
-// no index entry, so the record is the first thing the sweep writes after the request, and the
-// bucket is gone by then. A write the bucket refused is no error of the sweep's: it leaves the
-// sweep incomplete, and the delivery to the sweep after it (errNotWritten).
+// GitHub answers that it no longer has the delivery, which closes the record. A closed record has
+// no index entry, so the record is the first thing the sweep writes after the request. The bucket
+// refuses every write by then. A refused write leaves the sweep incomplete without an error.
+// The next sweep decides the delivery again (errNotWritten).
 func TestARecordWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	texts := textsOf("record")
 	failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
-	h.removeBucketOnRedelivery(http.StatusServiceUnavailable)
+	h.sealBucketOnRedelivery(http.StatusServiceUnavailable)
 	h.webhook.AnswerAfterRedelivering(failed.ID, http.StatusNotFound)
 
 	report, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
@@ -343,15 +354,16 @@ func TestARecordWriteFailureShowsTheGUIDToABound(t *testing.T) {
 // it was for and the entry's key, which holds the GUID, and the claim that write was to end is
 // logged with every text of the delivery. Here GitHub takes the request: the delivery's next
 // request is due on a later minute than its claim's end, so its index entry moves, and the new
-// entry is the first thing the sweep writes after the request. The clock is taken to half a
-// minute past the minute so that the two minutes differ whatever second the test starts on.
+// entry is the first thing the sweep writes after the request. The bucket refuses every write by
+// then. The test advances its clock to half a minute past the minute so that the two minutes
+// differ whatever second the test starts on.
 func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.clock.Advance(time.Duration((90-h.clock.Now().Second())%60) * time.Second)
 	texts := textsOf("entry")
 	h.failText(texts, http.StatusServiceUnavailable, time.Minute)
-	h.removeBucketOnRedelivery(http.StatusOK)
+	h.sealBucketOnRedelivery(http.StatusOK)
 
 	report, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
