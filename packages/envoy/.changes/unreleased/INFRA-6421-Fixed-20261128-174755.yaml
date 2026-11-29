@@ -20,7 +20,9 @@ body: |-
   seconds as 60, and one call with no deadline of its own tries for at most 2 minutes, then fails
   naming the outage, never a refusal. Dispatch's broker-token check answers
   `503 BROKER_UNAVAILABLE` with the broker's `Retry-After`, Dispatch's credential pages relay the
-  broker's `503` with it, the listener answers a `Retry-After` no shorter than the broker's, and
+  broker's `503` with it, `/api/v2`'s credential routes answer that `503` as
+  `503 ISSUER_UNAVAILABLE` with the broker's `Retry-After`, the listener answers a `Retry-After` no
+  shorter than the broker's, and
   the edge listener's repository refresh skips a project until the wait has passed, while its
   `503 repositories_unknown` to a registration carries the wait. The broker also refuses to start
   with a cluster audience setting (`BROKER_K8S_OIDC_AUDIENCE`, `BROKER_EXCHANGE_K8S_AUDIENCE`,
