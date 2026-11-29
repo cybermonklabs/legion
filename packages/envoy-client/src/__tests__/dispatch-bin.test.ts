@@ -117,7 +117,10 @@ const server = Bun.serve({
         },
       });
     }
-    return Response.json({ error: `unexpected ${request.method} ${url.pathname}` }, { status: 500 });
+    return Response.json(
+      { error: `unexpected ${request.method} ${url.pathname}` },
+      { status: 500 }
+    );
   },
 });
 

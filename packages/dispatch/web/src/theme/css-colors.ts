@@ -248,7 +248,8 @@ const ANNOTATION_PATTERN =
 
 const HEX_DIGIT_PATTERN = /[0-9a-fA-F]/;
 /** Read a whole value token, including the non-ASCII and escaped characters of an identifier. */
-const VALUE_TOKEN_PATTERN = /(?:[\w\-\u0080-\uFFFF]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\n\f\r]))+/y;
+const VALUE_TOKEN_PATTERN =
+  /(?:[\w\-\u0080-\uFFFF]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\n\f\r]))+/y;
 const IDENT_ESCAPE_PATTERN = /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[\t\n\f\r ])?|([^\n\f\r]))/g;
 const HASH_SUFFIX_PATTERN = /[\w\\\-\u0080-\uFFFF]/;
 
@@ -444,7 +445,6 @@ function readValue(text: string): ValueContents {
       index = readString(text, index);
       continue;
     }
-
 
     if (char === "#" || (char === "%" && text.startsWith("%23", index))) {
       const prefix = char === "#" ? 1 : 3;

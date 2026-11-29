@@ -43,7 +43,13 @@ describe("dispatch issue-update --clear-parent", () => {
   });
 
   test("an empty --parent still sends null and reports the parent cleared", async () => {
-    const { code, stdout, stderr } = await run(["issue-update", "--issue", "DSP-1", "--parent", ""]);
+    const { code, stdout, stderr } = await run([
+      "issue-update",
+      "--issue",
+      "DSP-1",
+      "--parent",
+      "",
+    ]);
 
     expect(stderr).toBe("");
     expect(code).toBe(0);

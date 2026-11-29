@@ -5,6 +5,6 @@ body: |-
   The CLI's `--parent ''` still clears it too, its executor mapping `""` to `null`; the going
   catalogue sends `""` unchanged, and the server refuses it with `400 PARENT_INPUT`.
   `packages/envoy/internal/contracts/dispatch_tools_generated.go` carries the field as nullable.
-time: 2026-11-15T00:21:53Z
+time: 2026-11-29T15:52:42Z
 custom:
-    Issue: pr2697
+    Issue: pr6295
