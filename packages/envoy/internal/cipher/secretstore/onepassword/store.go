@@ -69,8 +69,6 @@ type Store struct {
 	vault  string
 	budget Budget
 	now    func() time.Time
-	// readLag is ReadLag, which only the contract's mutant (export_test.go) lengthens.
-	readLag time.Duration
 
 	// refreshing is held across each List of the vault and the Get that follows it, and across a
 	// Describe's Get, so the kept items and the last List move together.
@@ -91,7 +89,7 @@ func New(client Client, vault string, budget Budget, now func() time.Time) *Stor
 	if now == nil {
 		now = time.Now
 	}
-	return &Store{client: client, vault: vault, budget: budget, now: now, readLag: ReadLag, kept: map[string]Item{}, listed: map[string]Overview{}}
+	return &Store{client: client, vault: vault, budget: budget, now: now, kept: map[string]Item{}, listed: map[string]Overview{}}
 }
 
 // ListLag is none: a Describe merges what it reads into what the next List answers, and the
@@ -406,7 +404,7 @@ func (s *Store) Read(ctx context.Context, source string, opts secretstore.ReadOp
 func (s *Store) held(id string, fresh bool) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if fresh && (s.listedAt.IsZero() || s.now().Sub(s.listedAt) >= s.readLag) {
+	if fresh && (s.listedAt.IsZero() || s.now().Sub(s.listedAt) >= ReadLag) {
 		return "", false, nil
 	}
 	o, listed := s.listed[id]

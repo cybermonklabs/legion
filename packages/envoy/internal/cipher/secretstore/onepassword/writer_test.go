@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
 // testSettings are a broker's settings on the 1Password store over testVault, under testPrefix,
@@ -43,49 +42,6 @@ func openWriter(t *testing.T, o onepassword.Options) secretstore.Writer {
 	}
 	t.Cleanup(func() { _ = w.Close() })
 	return w
-}
-
-// fakeCalls are the fake's calls each writer contract call names.
-var fakeCalls = map[string]string{
-	"create": onepasswordtest.CallCreate, "set": onepasswordtest.CallPut, "tags": onepasswordtest.CallPut,
-	"delete": onepasswordtest.CallArchive,
-}
-
-// TestOnePasswordRunsTheWriterContract (c-op-contract, the writer half) runs the writer contract
-// on the writer OpenWriter opens, over the fake vault, signed in as a person through op.
-// Restore has no call on 1Password, so "restore" names no call of the fake: the contract's
-// restore case meets ErrNoRestore, which keeps the archived item.
-func TestOnePasswordRunsTheWriterContract(t *testing.T) {
-	secretstoretest.WriterContract(t, "onepassword", func(t *testing.T) secretstoretest.WriterRig {
-		fake := &onepasswordtest.Fake{}
-		opts := onepasswordtest.Failing(t)
-		signedInAs(t, &opts, fake, ada)
-		return secretstoretest.WriterRig{
-			Writer: openWriter(t, opts), Prefix: testPrefix,
-			LoseNextAnswer: func(call string) func() bool {
-				c, ok := fakeCalls[call]
-				if !ok {
-					return func() bool { return false }
-				}
-				return fake.LoseNextAnswer(c)
-			},
-			DenyNext: func(call, message string) {
-				if c, ok := fakeCalls[call]; ok {
-					fake.DenyNext(c, message)
-				}
-			},
-			Retag: func(t *testing.T, id string, tags map[string]string) {
-				for _, item := range fake.Items() {
-					if item.Title == id && item.State == onepassword.StateActive {
-						maps.Copy(item.Cipher, tags)
-						fake.Hold(item)
-						return
-					}
-				}
-				t.Fatalf("the other writer's retag: the vault holds no active item %s", id)
-			},
-		}
-	})
 }
 
 // itemsTitled is the vault's items titled title.

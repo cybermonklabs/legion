@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -27,7 +28,7 @@ const (
 // budgetRig is a vault every replica of a deployment reads, one Postgres count they share, and
 // one fake clock, at a daily budget of limit.
 type budgetRig struct {
-	clock *clock
+	clock *clocktest.Fake
 	fake  *onepasswordtest.Fake
 	// db is the broker's database as cipherd hands it to a store, and pool the test's own reads
 	// of the count beside it.
@@ -43,7 +44,7 @@ type budgetRig struct {
 // spending what budget.go's costs say.
 func newBudgetRig(t *testing.T, limit int) *budgetRig {
 	t.Helper()
-	at := &clock{now: time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)}
+	at := clocktest.New(time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC))
 	st := storetest.Open(t)
 	r := &budgetRig{
 		clock: at,
@@ -132,7 +133,7 @@ func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, check f
 			value, err := replicas[k%2].Read(ctx, sources[r.titles[i]], secretstore.ReadOptions{})
 			check(dayStep{what: "read " + r.titles[i], value: value, want: item.Credential, err: err})
 		}
-		r.clock.Add(30 * time.Second)
+		r.clock.Advance(30 * time.Second)
 	}
 }
 
@@ -194,7 +195,7 @@ func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 	if !strings.Contains(r.log.Lines(heldLine), "reserve=60") {
 		t.Errorf("the hold's line names no reserve of 60: %s", r.log.Lines(heldLine))
 	}
-	r.clock.Add(24 * time.Hour)
+	r.clock.Advance(24 * time.Hour)
 	before := r.fake.Calls()[onepasswordtest.CallList]
 	if _, err := replicas[0].List(context.Background(), testPrefix, secretstore.ReadOptions{}); err != nil {
 		t.Fatalf("List a day later: %v", err)
@@ -221,7 +222,7 @@ func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	// Mid-hour, so the oldest row of the window is the one the day's edge falls inside.
-	r.clock.now = time.Date(2026, 11, 23, 9, 50, 0, 0, time.UTC)
+	r.clock.Set(time.Date(2026, 11, 23, 9, 50, 0, 0, time.UTC))
 	store := r.replica()
 	ctx := context.Background()
 
@@ -236,7 +237,7 @@ func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 
 	// The next day, at 09:00, those 720 were spent at 09:50 the day before, 23 hours 10 minutes
 	// ago: not yet a day, so they must still count, and a metadata call must hold.
-	r.clock.now = time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	r.clock.Set(time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC))
 	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
 		t.Fatalf("the List an hour-boundary later: %v", err)
 	}
@@ -248,7 +249,7 @@ func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	}
 
 	// Once they are a full day old, the window lets them go and the call runs.
-	r.clock.now = time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	r.clock.Set(time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC))
 	before := r.fake.Calls()[onepasswordtest.CallList]
 	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
 		t.Fatalf("the List once the hour had passed: %v", err)
@@ -291,7 +292,7 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	// Outside a hold, the first reload after an archive stops serving it: that is the one an
 	// operator counts on, and the control for the held case below.
 	r.fake.Remove(r.ids[0])
-	r.clock.Add(onepassword.ReadLag + time.Minute)
+	r.clock.Advance(onepassword.ReadLag + time.Minute)
 	after, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatalf("the reload after the archive: %v", err)
@@ -305,7 +306,7 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	// Under a held budget it does not. The item is back, read once so the replica holds it, then
 	// archived with the hour's count at the budget, so every list and reread is held.
 	held := r.fake.Hold(onepassword.Item{Title: id, Credential: "a-key-value", Cipher: owned()})
-	r.clock.Add(onepassword.ReadLag + time.Minute)
+	r.clock.Advance(onepassword.ReadLag + time.Minute)
 	heldList, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatalf("the List that holds the item again: %v", err)
@@ -323,7 +324,7 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	if got, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || got != "a-key-value" {
 		t.Fatalf("inside the read lag the Read = %q, %v; want the kept a-key-value", got, err)
 	}
-	r.clock.Add(onepassword.ReadLag + time.Minute)
+	r.clock.Advance(onepassword.ReadLag + time.Minute)
 
 	stillServed, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
 	if err != nil {
@@ -351,7 +352,7 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	// the 25th. The value read above already refreshed what the store lists, so a List that leaves
 	// the archive out proves nothing about the hold: the hold has lifted only when the List makes
 	// a call of 1Password again and the replica logs that it resumed.
-	r.clock.Add(25 * time.Hour)
+	r.clock.Advance(25 * time.Hour)
 	before := r.fake.Calls()[onepasswordtest.CallList]
 	resumed, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
 	if err != nil {
@@ -418,7 +419,7 @@ func TestValueReadsPastTheReserveAreCountedAndLogged(t *testing.T) {
 	r.setCount(t, 300)
 	calls := r.fake.Requests()
 	for i := range 3 {
-		r.clock.Add(onepassword.ReadLag)
+		r.clock.Advance(onepassword.ReadLag)
 		if value, err := replica.Read(ctx, listings[i].Source, secretstore.ReadOptions{}); err != nil || value == "" {
 			t.Fatalf("a value read past the budget = %q, %v; want its value", value, err)
 		}
@@ -432,7 +433,7 @@ func TestValueReadsPastTheReserveAreCountedAndLogged(t *testing.T) {
 	if _, err := replica.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
 		t.Fatalf("a held List: %v", err)
 	}
-	r.clock.Add(time.Hour)
+	r.clock.Advance(time.Hour)
 	if _, err := replica.Read(ctx, listings[0].Source, secretstore.ReadOptions{}); err != nil {
 		t.Fatal(err)
 	}

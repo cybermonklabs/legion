@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // testVault is the vault the store tests read: an id of 1Password's form, and no real vault's.
@@ -29,61 +27,6 @@ const testPrefix = "cipher-"
 // owned is the tags of a secret a person owns at the agent tier.
 func owned() map[string]string {
 	return map[string]string{"owner": "ada@example.com", "tier": "agent"}
-}
-
-// readTrustMutant names, in the variable of that name, the contract's mutant of the 1Password
-// store: one whose value reads trust their kept items a minute longer than ReadLag documents.
-const readTrustMutant = "ONEPASSWORD_READ_TRUST_MUTANT"
-
-// TestOnePasswordRunsTheStoreContract runs the store contract on the 1Password store over the fake
-// vault: each fixture is an API Credential item another writer made, its value the credential
-// and its tags the cipher section's fields, an archived item for one scheduled for deletion. Every
-// item of the vault is on the vault's own encryption, and no create leaves an item waiting for its
-// value, so the rig holds neither an off-key nor an Unfilled secret. The store's reads answer the
-// items it keeps for its ReadLag, which the rig's Pass lets go by on the clock the vault and the
-// store share.
-func TestOnePasswordRunsTheStoreContract(t *testing.T) {
-	secretstoretest.StoreContract(t, "onepassword", func(t *testing.T) secretstoretest.StoreRig {
-		at := &clock{now: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)}
-		fake := &onepasswordtest.Fake{Now: at.Now}
-		store := onepassword.New(fake, testVault, onepassword.Unlimited, at.Now)
-		if os.Getenv(readTrustMutant) != "" {
-			onepassword.SetReadLag(store, onepassword.ReadLag+time.Minute)
-		}
-		ids := map[string]string{}
-		return secretstoretest.StoreRig{
-			Store: store, Prefix: testPrefix, ReadLag: onepassword.ReadLag,
-			Pass: func(_ *testing.T, d time.Duration) { at.Add(d) },
-			Put: func(_ *testing.T, f secretstoretest.Fixture) {
-				title := testPrefix + f.Slug
-				if f.Outside {
-					title = "x" + title
-				}
-				state := onepassword.StateActive
-				if f.Deleted {
-					state = onepassword.StateArchived
-				}
-				ids[f.Slug] = fake.Hold(onepassword.Item{ID: ids[f.Slug], Title: title, State: state, Credential: f.Value, Cipher: maps.Clone(f.Tags)}).ID
-			},
-			Remove: func(_ *testing.T, slug string) { fake.Remove(ids[slug]) },
-		}
-	})
-}
-
-// TestTheContractRefusesAReadTrustLongerThanReadLag: the contract's mutant 1Password store, whose
-// value reads trust their kept items a minute past ReadLag, fails "Read of a source the store no
-// longer holds is ErrNotFound", run in a child whose deadline cuts the case's wait to seconds.
-func TestTheContractRefusesAReadTrustLongerThanReadLag(t *testing.T) {
-	const failing = "TestOnePasswordRunsTheStoreContract/onepassword/Read_of_a_source_the_store_no_longer_holds_is_ErrNotFound"
-	cmd := exec.Command(os.Args[0], "-test.run", "^TestOnePasswordRunsTheStoreContract$", "-test.count=1", "-test.timeout=40s")
-	cmd.Env = append(os.Environ(), readTrustMutant+"=1")
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		t.Fatalf("the contract passed a store whose reads trust their kept items past ReadLag; want it to fail %s\n%s", failing, out)
-	}
-	if !strings.Contains(string(out), "--- FAIL: "+failing) {
-		t.Fatalf("the mutant's run does not fail %s\n%s", failing, out)
-	}
 }
 
 // recordingClient is a Client that records the ids of each Get it passes on.
@@ -206,31 +149,13 @@ func TestTwoActiveItemsOfOneTitleAreMarked(t *testing.T) {
 	}
 }
 
-// clock is a clock a test moves.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
 // TestAValueReadUsesTheKeptItem: a value read right after a List answers the kept item, with no
 // call; one once that List is older than the store trusts it for lists the vault again and reads
 // no item whose UpdatedAt has not moved; and one after the item changed reads that item.
 func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	client := &recordingClient{Client: fake}
-	at := &clock{now: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)}
+	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	store := onepassword.New(client, testVault, onepassword.Unlimited, at.Now)
 	item := fake.Hold(onepassword.Item{Title: testPrefix + "deel-api-key", Credential: "first", Cipher: owned()})
 	source := list(t, store, secretstore.ReadOptions{})[item.Title].Source
@@ -244,7 +169,7 @@ func TestAValueReadUsesTheKeptItem(t *testing.T) {
 		t.Fatalf("a Read right after the List made %d Lists and Gets %v; want no call", n, got)
 	}
 
-	at.Add(time.Hour)
+	at.Advance(time.Hour)
 	lists, gets = client.mark()
 	if value, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || value != "first" {
 		t.Fatalf("Read(%s) = %q, %v; want first", source, value, err)
@@ -254,7 +179,7 @@ func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	}
 
 	fake.Hold(onepassword.Item{ID: item.ID, Title: item.Title, Credential: "second", Cipher: owned()})
-	at.Add(time.Hour)
+	at.Advance(time.Hour)
 	lists, gets = client.mark()
 	if value, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || value != "second" {
 		t.Fatalf("Read(%s) after a change = %q, %v; want second", source, value, err)
@@ -264,7 +189,7 @@ func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	}
 
 	fake.Remove(item.ID)
-	at.Add(time.Hour)
+	at.Advance(time.Hour)
 	if _, err := store.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(%s) of a removed item = %v, want ErrNotFound", source, err)
 	}
@@ -391,7 +316,7 @@ func TestTheSourcesAreTheFormAGrantStores(t *testing.T) {
 // asks the refusing service on its first read and fails at once.
 func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testing.T) {
 	t.Parallel()
-	at := &clock{now: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)}
+	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
 	item := fake.Hold(onepassword.Item{Title: testPrefix + "deel-api-key", Credential: "the-kept-value", Cipher: owned()})
 	source := onepassword.Source(testVault, item.ID)
@@ -412,7 +337,7 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 	}
 
 	// The warm store answers its kept value inside ReadLag, with no call at all.
-	at.Add(time.Minute)
+	at.Advance(time.Minute)
 	calls := fake.Calls()
 	if got, err := warm.Read(ctx, source, secretstore.ReadOptions{}); err != nil || got != "the-kept-value" {
 		t.Fatalf("a minute after the service began refusing, the warm Read = %q, %v; want the kept value", got, err)
@@ -422,7 +347,7 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 	}
 
 	// Past ReadLag the kept copy has expired, so the read asks the service and fails.
-	at.Add(onepassword.ReadLag)
+	at.Advance(onepassword.ReadLag)
 	if got, err := warm.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrDenied) {
 		t.Fatalf("past ReadLag the warm Read = %q, %v; want onepassword.ErrDenied, since the kept copy has expired", got, err)
 	}

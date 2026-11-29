@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -30,13 +29,4 @@ func NewSetWithGroups(secrets map[string]Secret, groups record.Directory) *Set {
 // tags, for a test of the reader itself.
 func GrantAndType(s *Secret, tags map[string]string, typeOf func() string) (secretType, reason string) {
 	return grantAndType(s, tags, typeOf)
-}
-
-// RefuseDuplicatesForTest turns the loader's refusal of a name more than one secret holds
-// (ReasonNameDuplicated) on or off for the rest of t, so a test can show what the refusal
-// prevents: with it off, the loader serves one of the two, which is the fault it exists to stop.
-func RefuseDuplicatesForTest(t *testing.T, on bool) {
-	was := refuseDuplicates
-	refuseDuplicates = on
-	t.Cleanup(func() { refuseDuplicates = was })
 }

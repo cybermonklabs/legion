@@ -3,7 +3,6 @@ package backends_test
 import (
 	"maps"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // storeRigs are the rigs the store contract runs on, by Backend.ID(): each store over its fake. A
@@ -167,14 +167,14 @@ const onePasswordVault = "vault0000000000000000000aa"
 // which Pass lets go by on the clock the fake vault and the store share.
 func onePasswordRig(*testing.T) secretstoretest.StoreRig {
 	const prefix = "cipher-"
-	at := &movingClock{now: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)}
+	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
 	ids := map[string]string{}
 	return secretstoretest.StoreRig{
 		Store:   onepassword.New(fake, onePasswordVault, onepassword.Unlimited, at.Now),
 		Prefix:  prefix,
 		ReadLag: onepassword.ReadLag,
-		Pass:    func(_ *testing.T, d time.Duration) { at.Add(d) },
+		Pass:    func(_ *testing.T, d time.Duration) { at.Advance(d) },
 		Put: func(_ *testing.T, f secretstoretest.Fixture) {
 			title := prefix + f.Slug
 			if f.Outside {
@@ -188,22 +188,4 @@ func onePasswordRig(*testing.T) secretstoretest.StoreRig {
 		},
 		Remove: func(_ *testing.T, slug string) { fake.Remove(ids[slug]) },
 	}
-}
-
-// movingClock is the clock the 1Password rigs share with their fake vault, which Pass moves.
-type movingClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *movingClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *movingClock) Add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
 }

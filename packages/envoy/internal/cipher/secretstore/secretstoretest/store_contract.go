@@ -56,8 +56,8 @@ type StoreRig struct {
 	// asks its service each time, and so for the AWS, GCP and memory stores. The cases that read
 	// a secret another writer changed or removed wait it out with Pass before they wait for the
 	// read to show the change, so a declared lag relaxes those cases by exactly what the store
-	// documents and no more: TestTheContractRefusesAReadTrustLongerThanReadLag, in the 1Password
-	// store, fails the contract for a store that answers a read older than the lag it declares.
+	// documents and no more: the reference store's read-trust-past-lag mutant
+	// (TestStoreContractOnMutants), which answers a read a minute past the lag it declares, fails.
 	ReadLag time.Duration
 	// Pass lets d go by on the store's clock: a fake's clock moves, and a live rig sleeps. A rig
 	// with a ReadLag must set it.
