@@ -29,9 +29,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"session ses_capture_holder (capture holder) does not advertise steer\",\"reason\":\"capability\",\"holder\":\"ses_capture_holder\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9001-architect: listener returned 403 Forbidden: {\"error\":\"session ses_capture_holder (capture holder) does not advertise steer\",\"reason\":\"capability\",\"holder\":\"ses_capture_holder\"}: the role's holder \"ses_capture_holder\" does not advertise the delivery mode"
   }
 }

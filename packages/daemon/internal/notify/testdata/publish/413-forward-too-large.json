@@ -22,9 +22,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"too large to publish whole: an envelope of 1573394 bytes against the server's max payload of 1048576 bytes\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9001-architect: listener returned 413 Request Entity Too Large: {\"error\":\"too large to publish whole: an envelope of 1573394 bytes against the server's max payload of 1048576 bytes\"}: the listener refused the message itself (413: too large to publish whole: an envelope of 1573394 bytes against the server's max payload of 1048576 bytes)"
   }
 }

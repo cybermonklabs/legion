@@ -29,9 +29,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"service starting\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9001-architect: listener returned 503 Service Unavailable: {\"error\":\"service starting\"}"
   }
 }

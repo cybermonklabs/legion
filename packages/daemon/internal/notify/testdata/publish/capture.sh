@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# capture.sh makes the fixtures of the answers the Envoy listener's publish route gives the request
-# the daemon's owner-step publishes, one <id>.json per answer (README.md beside it lists the
-# answers, the fixture layout and the run that made the fixtures). It builds
-# packages/envoy/cmd/listener at the commit it is given, with the nats-server that commit's
-# packages/envoy/go.mod requires, runs them on this machine, puts the role, the registry, the
-# stream and NATS in each state through the listener's own routes, the nats CLI and the NATS
-# servers' processes, and makes each request through the capture program
-# (packages/daemon/internal/notify/publishcapture), built at the commit this script is checked out
-# at, whose notify.HTTPPublisher.Publish sends the request and whose own http.RoundTripper saves it
-# beside the answer.
+# capture.sh makes the fixtures of the answers the Envoy listener's publish route gives a role
+# publish request, one <id>.json per answer (README.md beside it lists the answers and the fixture
+# layout, and says how to run this script). It builds packages/envoy/cmd/listener at the commit it
+# is given, with the nats-server that commit's packages/envoy/go.mod requires, runs them on this
+# machine's loopback, puts the role, the registry, the stream and NATS in each state through the
+# listener's own routes, the nats CLI and the NATS servers' processes, and makes each request
+# through the capture program (packages/daemon/internal/notify/publishcapture), built at the
+# commit this script is checked out at, whose notify.HTTPPublisher.Publish sends an owner-step
+# notice and whose own http.RoundTripper saves the request beside the answer.
 #
-#   capture.sh <listener commit> [<answer id>...]
+#   CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]
 #
 # With no answer id it makes every answer of a listener that confirms a role message before it
 # answers. 504-receipt-timeout is the answer of an older listener, which waits for its holder's
@@ -20,23 +19,28 @@
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
-# once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl, jq,
-# a non-loopback address of this machine, and the loopback ports 4221-4251, 6231-6233, 8221-8251
-# and 19020-19059 free; it installs the nats CLI it uses (natscli v0.5.2).
+# once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl and
+# jq, and the loopback ports 4221-4251, 6231-6233, 8221-8251 and 19020-19059 free; it installs the
+# nats CLI it uses (natscli v0.5.2). Every listener and NATS server it starts listens on loopback
+# alone.
 #
 # Environment:
+#   CAPTURE_RUN   required: what each fixture's run holds, a placeholder for the run that made it
+#                 (job/<capture-job>), which names no host and no private name
 #   CAPTURE_OUT   where the fixtures are written (default: this directory)
 #   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d)
-#   CAPTURE_RUN   the Job or run each fixture names as the one that made it
 #
-# Each fixture is written whatever the listener answered. The run exits 1 when an answer is not
-# the one its id names, after it has written that fixture, so a run against a listener that
-# answers otherwise leaves what it answered for TestEveryAnswerOfThePublishRouteHasACapturedFixture
-# to refuse.
+# Each fixture is written whatever the listener answered, and then judged by the rules of
+# ../../publish_answers_test.go, their one copy: the notify test binary, built once from this
+# checkout, runs TestEveryAnswerOfThePublishRouteHasACapturedFixture's subtest of the fixture's id
+# over a directory that holds that fixture alone (judge). The run exits 0 when every fixture
+# passed; 1 when one did not, after it has written every fixture it could; 2 without a listener
+# commit or CAPTURE_RUN; and, when a step of the run fails, 1 where the script stops the run itself
+# (die), else the status of the command that failed (set -e).
 set -euo pipefail
 
 usage() {
-	echo "usage: capture.sh <listener commit> [<answer id>...]" >&2
+	echo "usage: CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]" >&2
 }
 
 die() {
@@ -48,6 +52,11 @@ die() {
 	usage
 	exit 2
 }
+[ -n "${CAPTURE_RUN:-}" ] || {
+	echo "capture.sh: CAPTURE_RUN is required: what each fixture's run holds, a placeholder for the run that made it (job/<capture-job>), which names no host and no private name" >&2
+	usage
+	exit 2
+}
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
@@ -55,29 +64,35 @@ listener_commit=$(git -C "$repo" rev-parse --verify "$1^{commit}") || die "$1 is
 shift
 base_commit=$(git -C "$repo" rev-parse HEAD)
 command="capture.sh $listener_commit${*:+ $*}"
+run=$CAPTURE_RUN
 out=${CAPTURE_OUT:-$here}
 work=${CAPTURE_WORK:-$(mktemp -d)}
-run=${CAPTURE_RUN:-"a local run on $(hostname)"}
 bin=$work/bin
 logs=$work/logs
 mkdir -p "$bin" "$logs" "$work/setup" "$out"
 
-# The answers, by id. confirming are the answers of a listener that confirms a role message before
-# it answers; receipt is the older listener's.
-confirming=(
-	503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body
-	200-holder 200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone
-	403-capability 403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
-	503-bus-unanswered 503-maybe-stored-in-process 503-stored-copy-unreadable
-	503-stored-copy-unreadable-maybe-stored 504-delivery-failed
-)
+# The answers this script makes, each listed once, under the listener that makes it: main_ids
+# the main listener's and those of the listeners started beside it, cluster_ids the frozen
+# cluster's and full_ids the full stream's, which together, confirming, are every answer of a
+# listener that confirms a role message before it answers and 400-forward-refused, which the run
+# tries (forward_refused); and receipt_ids the older listener's. Which answers the route gives,
+# and what each must hold, is the test's list (capturedAnswerRules), which judges each fixture and
+# refuses one of an id it does not hold.
+main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
+	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
+	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
+	503-bus-unanswered 503-stored-copy-unreadable)
+cluster_ids=(503-maybe-stored-in-process)
+full_ids=(504-delivery-failed 503-stored-copy-unreadable-maybe-stored)
+receipt_ids=(504-receipt-timeout)
+confirming=("${main_ids[@]}" "${cluster_ids[@]}" "${full_ids[@]}")
 if [ $# -eq 0 ]; then
 	wanted=("${confirming[@]}")
 else
 	wanted=("$@")
 fi
 for id in "${wanted[@]}"; do
-	case " ${confirming[*]} 504-receipt-timeout " in
+	case " ${confirming[*]} ${receipt_ids[*]} " in
 	*" $id "*) ;;
 	*) die "$id is no answer this script makes" ;;
 	esac
@@ -100,10 +115,21 @@ wants_any() {
 }
 
 # The bearers. token is the one every listener but the OIDC one takes; the JWT is shaped as a
-# projected token is (three base64url parts), which is what sends the OIDC listener to its issuer.
+# projected token is (three base64url parts), which is what sends the OIDC listener to its issuer;
+# capture-wrong-token is one no listener takes. The capture program reads each from its file in
+# the work directory (-token-file), so its arguments never hold one.
 token=capture-token
 b64url() { base64 | tr -d '\n=' | tr '+/' '-_'; }
 jwt="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url).$(printf '{"iss":"http://127.0.0.1:19059","sub":"system:serviceaccount:capture:daemon","aud":"envoy-capture"}' | b64url).$(printf 'capture-signature' | b64url)"
+bearer=$work/bearer
+jwt_bearer=$work/bearer.jwt
+wrong_bearer=$work/bearer.wrong
+(
+	umask 077
+	printf '%s\n' "$token" >"$bearer"
+	printf '%s\n' "$jwt" >"$jwt_bearer"
+	printf '%s\n' capture-wrong-token >"$wrong_bearer"
+)
 
 pids=()
 cleanup() {
@@ -153,7 +179,8 @@ nats_server_version=$(cd "$work/listener/packages/envoy" && go list -m -f '{{.Ve
 (cd "$work" && GOBIN="$bin" go install "github.com/nats-io/nats-server/v2@$nats_server_version")
 (cd "$work" && GOBIN="$bin" go install github.com/nats-io/natscli/nats@v0.5.2)
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
-echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2 and the capture program"
+(cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
+echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2, the capture program and the notify test binary"
 
 # --- NATS and the listener -----------------------------------------------------------------------
 
@@ -177,12 +204,15 @@ nats_login_url() {
 	printf '@127.0.0.1:%s' "$3"
 }
 
-# listener <name> <port> <VAR=value...> starts the listener built at the commit with those
-# settings, and leaves its pid in started.
+# listener <name> <port> <VAR=value...> starts the listener built at the commit on 127.0.0.1:<port>
+# with those settings and no others: env -i passes it none of this run's environment, but an
+# explicit PATH and a HOME of its own under the work directory. It leaves its pid in started.
 listener() {
 	local name=$1 port=$2
 	shift 2
-	start "$name" env ENVOY_MACHINE_ID="capture-$name" PORT="$port" "$@" "$bin/listener"
+	mkdir -p "$work/home/$name"
+	start "$name" env -i PATH=/usr/bin:/bin HOME="$work/home/$name" \
+		ENVOY_LISTEN_HOST=127.0.0.1 PORT="$port" ENVOY_MACHINE_ID="capture-$name" "$@" "$bin/listener"
 }
 
 # answers_http <port> <path> is whether anything answers HTTP on the port, whatever its status: a
@@ -194,7 +224,7 @@ answers_http() {
 # v1_answers <port> <status> [bearer] is whether GET /v1/sessions answers status, sent with the
 # capture's bearer when the third word is `bearer` and with no Authorization header otherwise: the
 # listener's /v1 gate is open once it answers anything but its starting 503. curl reads the
-# bearer's header on its standard input (`-H @-`), so no process's arguments hold it.
+# bearer's header on its standard input (`-H @-`), so curl's arguments never hold it.
 v1_answers() {
 	local port=$1 want=$2 url="http://127.0.0.1:$1/v1/sessions"
 	if [ "${3:-}" = bearer ]; then
@@ -239,9 +269,10 @@ register_receipt() {
 		'{session_id: $s, title: "capture holder", topics: ["notifications.team.capture"], port: 0, self_subscribed: true}')" >/dev/null
 }
 
-# role <issue> is the role of the issue's owner by rule (record.OwnerClaim): its architect's token.
+# role <issue> is the role of the issue's owner, its architect's token, which the capture program
+# prints (-print-role) by the rule its publish names that role by (record.OwnerClaim).
 role() {
-	printf 'legion-acme-%s-architect' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+	"$bin/capture" -print-role -issue "$1"
 }
 
 # claim <port> <session> <issue> gives the session the role of the issue's owner: a claim that is
@@ -250,11 +281,12 @@ claim() {
 	api "$1" POST /v1/roles/set "$(jq -nc --arg s "$2" --arg r "$(role "$3")" '{session_id: $s, role: $r}')" >/dev/null
 }
 
-# capture <id> <listener URL> [capture flags...] makes one publish and writes its fixture.
+# capture <id> <listener URL> [capture flags...] makes one publish with the capture's bearer and
+# writes its fixture; a -token-file among the flags sends that file's bearer instead.
 capture() {
 	local id=$1 url=$2
 	shift 2
-	"$bin/capture" -listener "$url" -token "$token" -answer "$id" -out "$out" \
+	"$bin/capture" -listener "$url" -token-file "$bearer" -answer "$id" -out "$out" \
 		-listener-commit "$listener_commit" -base-commit "$base_commit" -command "$command" -run "$run" "$@"
 }
 
@@ -263,74 +295,46 @@ capture() {
 setup_publish() {
 	local url=$1
 	shift
-	"$bin/capture" -listener "$url" -token "$token" -answer setup -out "$work/setup" "$@" >/dev/null
+	"$bin/capture" -listener "$url" -token-file "$bearer" -answer setup -out "$work/setup" "$@" >/dev/null
 	jq -e '.response.status == 200' "$work/setup/setup.json" >/dev/null ||
 		die "a setup publish was answered $(jq -c '.response' "$work/setup/setup.json")"
 }
 
-# The checks of an answer, each a jq filter over its fixture: the rules of capturedAnswerRules in
-# ../../publish_answers_test.go, read as that test reads them, so no fixture this script calls
-# captured is one the test refuses. answer(status; Retry-After; members; error words) is the status;
-# the Retry-After header, "" for none; the members of the JSON body that name the answer, each
-# equal to its value, where null asks that the member be absent and `named` that it hold some
-# session; and the words the body's error holds. A change of a rule there is a change here.
-rules='def named: "\u0000named";
-def answer($status; $retry_after; $members; $error_has):
-	(.response.body | fromjson) as $body
-	| .response.status == $status
-	and (.response.headers["Retry-After"] // "") == $retry_after
-	and ($body | type) == "object"
-	and all($members | to_entries[]; .key as $member | .value as $want
-		| if $want == null then ($body | has($member) | not)
-		elif $want == named then ($body[$member] | type == "string" and . != "")
-		else $body[$member] == $want end)
-	and (($body.error | strings) // "" | contains($error_has));'
-declare -A checks=(
-	[503-starting]='answer(503; ""; {error: "service starting"}; "")'
-	[401-unauthorized]='answer(401; ""; {error: "unauthorized"}; "")'
-	[503-identity-unchecked]='answer(503; "1"; {}; "this identity token could not be checked")'
-	[421-host]='answer(421; ""; {}; "is not a host this listener serves")'
-	[413-body]='answer(413; ""; {}; "body too large")'
-	[200-holder]='answer(200; ""; {holder: named, holder_state: "live", duplicate: null}; "")'
-	[200-duplicate]='answer(200; ""; {holder: named, holder_state: "live", duplicate: true}; "")'
-	[404-unclaimed]='answer(404; ""; {reason: "unclaimed"}; "")'
-	[404-lapsed-unresponsive]='answer(404; ""; {reason: "holder_lapsed", holder_state: "unresponsive", holder: named}; "")'
-	[404-lapsed-gone]='answer(404; ""; {reason: "holder_lapsed", holder_state: "gone", holder: named}; "")'
-	[403-capability]='answer(403; ""; {reason: "capability", holder: named}; "")'
-	[403-publish-denied]="answer(403; \"\"; {}; \"envoy: the message bus denied the publish under this listener's own permissions\")"
-	[413-forward-too-large]='answer(413; ""; {}; "max payload")'
-	[500-claim-unreadable]='answer(500; ""; {}; "malformed role claim")'
-	[503-bus-unanswered]='answer(503; "1"; {code: null}; "envoy: the message bus did not answer")'
-	[503-maybe-stored-in-process]='answer(503; "1"; {code: "maybe_stored"}; "envoy: an earlier attempt of this message is still being stored")'
-	[503-stored-copy-unreadable]="answer(503; \"1\"; {code: null}; \"envoy: the stream already knows this message's id, and no stored copy of it was read\")"
-	[503-stored-copy-unreadable-maybe-stored]="answer(503; \"1\"; {code: \"maybe_stored\"}; \"envoy: the stream already knows this message's id, and no stored copy of it was read\")"
-	[504-delivery-failed]='answer(504; ""; {reason: "delivery_failed"}; "")'
-	[504-receipt-timeout]='answer(504; ""; {reason: "receipt_timeout"}; "")'
-)
-
 mismatched=()
 
-# is_answer <id> is whether the fixture of id holds the answer id names.
-is_answer() {
-	[ -f "$out/$1.json" ] && jq -e "$rules ${checks[$1]}" "$out/$1.json" >/dev/null 2>&1
+# judge <id> is whether the fixture of id holds the answer id names, as the test judges it: the
+# notify test binary runs TestEveryAnswerOfThePublishRouteHasACapturedFixture's subtest of id over
+# judged/<id>, a directory that holds that fixture and its gzipped body alone, which
+# LEGION_TEST_PUBLISH_FIXTURES names, so a fixture of an id the test's list does not hold is
+# refused too. The test's output goes to logs/<id>.judged.log.
+judge() {
+	local id=$1 dir=$work/judged/$1
+	rm -rf "$dir"
+	mkdir -p "$dir"
+	if [ -f "$out/$id.json" ]; then
+		cp "$out/$id.json" "$dir/"
+	fi
+	if [ -f "$out/$id.request.json.gz" ]; then
+		cp "$out/$id.request.json.gz" "$dir/"
+	fi
+	LEGION_TEST_PUBLISH_FIXTURES=$dir "$bin/notify.test" \
+		-test.run "^TestEveryAnswerOfThePublishRouteHasACapturedFixture\$/^$id\$" >"$logs/$id.judged.log" 2>&1
 }
 
-# expect <id> records whether the fixture of id holds the answer id names.
+# expect <id> records whether the fixture of id holds the answer id names (judge), and prints the
+# test's judgment where it does not.
 expect() {
-	if is_answer "$1"; then
+	if judge "$1"; then
 		echo "capture.sh: $1: captured"
 	else
 		echo "capture.sh: MISMATCH: $1 answered $(jq -c '.response | {status, body}' "$out/$1.json" 2>/dev/null | cut -c1-800)"
+		cut -c1-800 "$logs/$1.judged.log"
 		mismatched+=("$1")
 	fi
 }
 
 # --- The main listener: one server, two NATS users ------------------------------------------------
 
-main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
-	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
-	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
-	503-bus-unanswered 503-stored-copy-unreadable)
 main_port=19020
 main_url=http://127.0.0.1:$main_port
 main_nats() { "$bin/nats" --server nats://127.0.0.1:4221 --user admin --password capture-admin "$@"; }
@@ -370,9 +374,9 @@ authorization {
 	# said it answers, and the registry names a session for each role, gone, so that without the
 	# request's "handoff": false either would be handed off.
 	api "$main_port" PUT /v1/legion/projects/acme "$(jq -nc '{answering: true, updated_at: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))}')" >/dev/null
-	api "$main_port" PUT /v1/legion/agents "$(jq -nc '(now - 7200 | strftime("%Y-%m-%dT%H:%M:%SZ")) as $t | {entries: [
-		{session_id: "ses_capture_long_gone", legion_project: "acme", issue: "ACME-9002", role: "architect", role_token: "legion-acme-acme-9002-architect", title: "capture", harness: "omp", started_at: $t},
-		{session_id: "ses_capture_deleted", legion_project: "acme", issue: "ACME-9003", role: "architect", role_token: "legion-acme-acme-9003-architect", title: "capture", harness: "omp", started_at: $t}]}')" >/dev/null
+	api "$main_port" PUT /v1/legion/agents "$(jq -nc --arg gone "$(role ACME-9002)" --arg deleted "$(role ACME-9003)" '(now - 7200 | strftime("%Y-%m-%dT%H:%M:%SZ")) as $t | {entries: [
+		{session_id: "ses_capture_long_gone", legion_project: "acme", issue: "ACME-9002", role: "architect", role_token: $gone, title: "capture", harness: "omp", started_at: $t},
+		{session_id: "ses_capture_deleted", legion_project: "acme", issue: "ACME-9003", role: "architect", role_token: $deleted, title: "capture", harness: "omp", started_at: $t}]}')" >/dev/null
 	register "$main_port" ses_capture_deleted
 	claim "$main_port" ses_capture_deleted ACME-9003
 }
@@ -390,7 +394,7 @@ main_answers() {
 		expect 503-starting
 	fi
 	if wants 401-unauthorized; then
-		capture 401-unauthorized "$main_url" -token capture-wrong-token -issue ACME-9001 -row 102
+		capture 401-unauthorized "$main_url" -token-file "$wrong_bearer" -issue ACME-9001 -row 102
 		expect 401-unauthorized
 	fi
 	if wants 503-identity-unchecked; then
@@ -400,21 +404,18 @@ main_answers() {
 			ENVOY_OIDC_ISSUER=http://127.0.0.1:19059 ENVOY_OIDC_AUDIENCE=envoy-capture
 		local oidc=$started
 		until_true 180 "the OIDC listener opening /v1" v1_answers 19022 401
-		capture 503-identity-unchecked http://127.0.0.1:19022 -token "$jwt" -issue ACME-9001 -row 103
+		capture 503-identity-unchecked http://127.0.0.1:19022 -token-file "$jwt_bearer" -issue ACME-9001 -row 103
 		stop "$oidc"
 		expect 503-identity-unchecked
 	fi
 	if wants 421-host; then
-		# An open listener on every interface that serves loopback and capture.invalid alone,
-		# reached by this machine's own address.
-		local address
-		address=$(hostname -i 2>/dev/null | tr ' ' '\n' | grep -v -e '^127\.' -e ':' | head -n1 || true)
-		[ -n "$address" ] || die "421-host needs a non-loopback address of this machine"
-		listener open 19023 NATS_URLS="$(nats_login_url listener capture-listener 4221)" \
-			ENVOY_LISTEN_HOST=0.0.0.0 ENVOY_API_ALLOW_UNAUTHENTICATED=1 ENVOY_ALLOWED_HOSTS=capture.invalid
+		# An open listener, one that takes no bearer, which serves loopback and capture.invalid
+		# alone (ENVOY_ALLOWED_HOSTS), sent the Host 192.0.2.1:19023, a documentation address
+		# (RFC 5737), on a connection to 127.0.0.1: the listener judges the request's Host.
+		listener open 19023 NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_ALLOWED_HOSTS=capture.invalid
 		local open=$started
 		await_v1 19023
-		capture 421-host "http://$address:19023" -issue ACME-9001 -row 104
+		capture 421-host http://127.0.0.1:19023 -host 192.0.2.1:19023 -issue ACME-9001 -row 104
 		stop "$open"
 		expect 421-host
 	fi
@@ -492,16 +493,16 @@ stored_forward() {
 	jq -r '.seq' <<<"$stored"
 }
 
-# forward_refused tries 400-forward-refused, which the list settled out (capturedAnswerRules holds
-# no such answer): a live holder whose session id makes an invalid agent subject (an empty token),
-# which no route of the listener registers, so its session record and its claim are copies of a
-# real holder's, written with the nats CLI. nats.go refuses such a key itself (its keyValid refuses
+# forward_refused tries 400-forward-refused, which the test's list (capturedAnswerRules) does not
+# hold: a live holder whose session id makes an invalid agent subject (an empty token), which no
+# route of the listener registers, so its session record and its claim are copies of a real
+# holder's, written with the nats CLI. nats.go refuses such a key itself (its keyValid refuses
 # ".."), so where nats kv put refuses it the record is published to the key's subject with nats pub
 # --jetstream, and the NATS server decides. Where the server takes no such record, or the listener
-# answers the publish with anything but the 400, it stays settled: no fixture is written, and the
-# evidence stays in the logs (400-forward-refused.*). Where the listener answers the 400, the
-# fixture is written and the run fails, since the test refuses a fixture of no answer of its list:
-# the answer goes back in the list, and in the test's rules.
+# answers the publish with anything but the 400, no fixture is written, and the evidence stays in
+# the logs (400-forward-refused.*). Where the listener answers the 400, the fixture is written and
+# the run fails, since the test refuses a fixture of no answer of its list: that answer then
+# belongs in the list.
 forward_refused() {
 	local dotted=ses_capture..dotted now record held
 	now=$(($(date +%s) * 1000))
@@ -509,7 +510,7 @@ forward_refused() {
 	if ! main_nats kv put envoy_sessions "$dotted" "$record" >"$logs/400-forward-refused.kv-put.log" 2>&1; then
 		echo "capture.sh: 400-forward-refused: nats kv put refused the key $dotted: $(cat "$logs/400-forward-refused.kv-put.log")"
 		if ! main_nats pub --jetstream "\$KV.envoy_sessions.$dotted" "$record" >"$logs/400-forward-refused.pub.log" 2>&1; then
-			echo "capture.sh: SETTLED: 400-forward-refused leaves the list: the NATS server took no record under $dotted: $(cat "$logs/400-forward-refused.pub.log")"
+			echo "capture.sh: 400-forward-refused is no answer of the list: the NATS server took no record under $dotted: $(cat "$logs/400-forward-refused.pub.log")"
 			return
 		fi
 		echo "capture.sh: 400-forward-refused: the NATS server stored the record under $dotted: $(cat "$logs/400-forward-refused.pub.log")"
@@ -526,7 +527,7 @@ forward_refused() {
 		mismatched+=(400-forward-refused)
 	else
 		mv "$out/400-forward-refused.json" "$logs/400-forward-refused.json"
-		echo "capture.sh: SETTLED: 400-forward-refused leaves the list: the listener answered $(jq -c '.response | {status, body}' "$logs/400-forward-refused.json" | cut -c1-600)"
+		echo "capture.sh: 400-forward-refused is no answer of the list: the listener answered $(jq -c '.response | {status, body}' "$logs/400-forward-refused.json" | cut -c1-600)"
 	fi
 }
 
@@ -657,7 +658,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		kill -STOP "${cluster_pids[1]}" "${cluster_pids[2]}"
 		capture 503-maybe-stored-in-process http://127.0.0.1:19030 -issue ACME-9008 -row "$row" || true
 		kill -CONT "${cluster_pids[1]}" "${cluster_pids[2]}"
-		is_answer 503-maybe-stored-in-process && break
+		judge 503-maybe-stored-in-process && break
 		echo "capture.sh: 503-maybe-stored-in-process: try $try answered $(jq -c '.response | {status, body}' "$out/503-maybe-stored-in-process.json" 2>/dev/null | cut -c1-400)"
 		for i in 1 2 3; do
 			until_true 120 "n$i's JetStream answering again" nats_healthy "823$i"
@@ -782,16 +783,16 @@ if wants_any "${main_ids[@]}"; then
 	main_open
 	main_answers
 fi
-if wants 503-maybe-stored-in-process; then
+if wants_any "${cluster_ids[@]}"; then
 	cluster_answer
 fi
-if wants_any 504-delivery-failed 503-stored-copy-unreadable-maybe-stored; then
+if wants_any "${full_ids[@]}"; then
 	full_answers
 fi
 if wants_any "${main_ids[@]}"; then
 	main_close
 fi
-if wants 504-receipt-timeout; then
+if wants_any "${receipt_ids[@]}"; then
 	receipt_answer
 fi
 

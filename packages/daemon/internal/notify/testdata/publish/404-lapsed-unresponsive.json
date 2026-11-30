@@ -29,9 +29,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"role legion-acme-acme-9004-architect holder ses_capture_silent lapsed; claim retained (last seen 1795946375355)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_silent\",\"holder_state\":\"unresponsive\",\"claim_revision\":1,\"last_seen\":1795946375355,\"claim_released\":false}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9004-architect: listener returned 404 Not Found: {\"error\":\"role legion-acme-acme-9004-architect holder ses_capture_silent lapsed; claim retained (last seen 1795946375355)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_silent\",\"holder_state\":\"unresponsive\",\"claim_revision\":1,\"last_seen\":1795946375355,\"claim_released\":false}: the role's holder is unresponsive"
   }
 }

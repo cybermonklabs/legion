@@ -30,9 +30,5 @@
       "Retry-After": "1"
     },
     "body": "{\"error\":\"envoy: the message bus did not answer: read role legion-acme-acme-9001-architect's claim: bus: NATS is reconnecting: context deadline exceeded\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9001-architect: listener returned 503 Service Unavailable: {\"error\":\"envoy: the message bus did not answer: read role legion-acme-acme-9001-architect's claim: bus: NATS is reconnecting: context deadline exceeded\"}"
   }
 }
