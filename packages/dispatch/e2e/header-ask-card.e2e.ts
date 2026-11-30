@@ -45,7 +45,9 @@ const WIDTHS = [1440, 1024, 390] as const;
 
 /** The widths a row reads in the running project: the three with a mouse, and on the `iphone`
  *  project, which takes the rows tagged `@phone`, the phone's 390 px alone, with touch
- *  (dispatch://INFRA-6758 c-fixes: "each row at 390 px @pr @phone"). */
+ *  (dispatch://INFRA-6758 c-fixes: each row at 390 px is tagged `@phone`). No row of this file
+ *  carries `@pr`: the pull-request lane is at its cap of real-stack rows
+ *  (`e2e/__tests__/pull-request-lane.test.ts`; INFRA-6758's Verification v11). */
 function widths(): readonly (typeof WIDTHS)[number][] {
   return test.info().project.name === "iphone" ? [390] : WIDTHS;
 }
@@ -84,7 +86,7 @@ async function heightOf(page: Page, selector: string): Promise<number | null> {
   return (await element.boundingBox())?.height ?? null;
 }
 
-test("row 1: the card head and the Inbox controls are lower than on main @pr @phone", async ({
+test("row 1: the card head and the Inbox controls are lower than on main @phone", async ({
   page,
 }) => {
   const seed = await seedOpenAsk({ replies: 2 });
@@ -129,7 +131,7 @@ test("row 1: the card head and the Inbox controls are lower than on main @pr @ph
   expect(threadsHead, "the Threads head at 1440 px").toBeLessThan(MAIN.threadsHead1440);
 });
 
-test("row 2: the header title is drawn at the page title size @pr @phone", async ({ page }) => {
+test("row 2: the header title is drawn at the page title size @phone", async ({ page }) => {
   const key = await seedRootIssue();
   for (const address of [`/issues/${key}`, `/issues/${key}?issue_page=new`]) {
     for (const width of widths()) {
@@ -146,7 +148,7 @@ test("row 2: the header title is drawn at the page title size @pr @phone", async
   }
 });
 
-test("row 3: priority and urgency stand side by side in the card @pr", async ({ page }) => {
+test("row 3: priority and urgency stand side by side in the card", async ({ page }) => {
   const seed = await seedOpenAsk({ priority: 1, urgency: "high" });
   for (const width of [1440, 1024]) {
     await at(page, width);
@@ -168,7 +170,7 @@ test("row 3: priority and urgency stand side by side in the card @pr", async ({ 
   }
 });
 
-test("row 4: each issue status draws one compact icon with no word @pr", async ({ page }) => {
+test("row 4: each issue status draws one compact icon with no word", async ({ page }) => {
   const seeded = await seedEachStatus();
   for (const set of ["rings", "glyphs", "track"]) {
     await page.addInitScript((chosen) => {
@@ -204,7 +206,7 @@ test("row 4: each issue status draws one compact icon with no word @pr", async (
   }
 });
 
-test("row 5: an approval in the Inbox shows its thread under the request @pr @phone", async ({
+test("row 5: an approval in the Inbox shows its thread under the request @phone", async ({
   page,
 }) => {
   const seed = await seedApprovalWithReplies(3);
@@ -320,7 +322,7 @@ async function assertFits(page: Page): Promise<void> {
   expect(past, `${page.url()}: boxes past the window's edge`).toEqual([]);
 }
 
-test("row 6: at 1024 px the header and the card fit @pr", async ({ browser }) => {
+test("row 6: at 1024 px the header and the card fit", async ({ browser }) => {
   const seeds = await seedR1Shapes();
   for (const touch of [false, true]) {
     const context = await browser.newContext({
@@ -349,7 +351,7 @@ test("row 6: at 1024 px the header and the card fit @pr", async ({ browser }) =>
 
 // The owner's finding of 2026-11-30 01:39Z, item 4 (plan v10): on a phone the card's own actions
 // stand in the card, and the reading view's More neither holds them all nor repeats the title.
-test("on a phone the card holds its own actions and More repeats no title @pr @phone", async ({
+test("on a phone the card holds its own actions and More repeats no title @phone", async ({
   page,
 }) => {
   const title = "The mirror waits a week behind the ledger";
@@ -422,7 +424,7 @@ async function overTheTitle(page: Page, head: string, title: string): Promise<st
 
 // The owner's finding of 2026-11-30 01:39Z, item 5 (plan v10): at every width no badge of the
 // head, the approval's state among them, stands over the title.
-test("no badge of the head overlaps the title @pr @phone", async ({ page }) => {
+test("no badge of the head overlaps the title @phone", async ({ page }) => {
   const question = await seedOpenAsk({ priority: 1, urgency: "high" });
   const approval = await seedApprovalWithReplies(1);
   for (const width of widths()) {
@@ -478,8 +480,8 @@ const AUDITED =
 for (const width of WIDTHS) {
   // The audits at 390 px run on the phone project too, with touch (c-quality: "with touch at
   // 390 px").
-  const tags = width === 390 ? "@pr @phone" : "@pr";
-  test(`audit: every control's height is the design language's control height for its width at ${width} ${tags}`, async ({
+  const tags = width === 390 ? " @phone" : "";
+  test(`audit: every control's height is the design language's control height for its width at ${width}${tags}`, async ({
     page,
   }) => {
     const seeds = await seedR1Shapes();
@@ -496,7 +498,7 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`audit: every gap and padding is on the spacing scale at ${width} ${tags}`, async ({
+  test(`audit: every gap and padding is on the spacing scale at ${width}${tags}`, async ({
     page,
   }) => {
     const seeds = await seedR1Shapes();
@@ -543,7 +545,7 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`audit: every text size is one of the design language's at ${width} ${tags}`, async ({
+  test(`audit: every text size is one of the design language's at ${width}${tags}`, async ({
     page,
   }) => {
     const seeds = await seedR1Shapes();
@@ -571,7 +573,7 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`audit: no surface scrolls sideways at ${width} ${tags}`, async ({ page }) => {
+  test(`audit: no surface scrolls sideways at ${width}${tags}`, async ({ page }) => {
     const seeds = await seedR1Shapes();
     await at(page, width);
     for (const open of await surfaces(page, seeds, width)) {
@@ -584,7 +586,7 @@ for (const width of WIDTHS) {
   });
 }
 
-test("the header failure to pin draws the word list sentence @pr", async ({ page }) => {
+test("the header failure to pin draws the word list sentence", async ({ page }) => {
   const key = await seedRootIssue();
   await at(page, 1440);
   await page.route(`**/api/v1/me/issues/${key}/state`, (route) =>
@@ -599,9 +601,7 @@ test("the header failure to pin draws the word list sentence @pr", async ({ page
   await expect(page.getByText(STATE_LINES.header_pin_failed, { exact: true })).toBeVisible();
 });
 
-test("the header failure to update the issue draws the word list sentence @pr", async ({
-  page,
-}) => {
+test("the header failure to update the issue draws the word list sentence", async ({ page }) => {
   const key = await seedRootIssue();
   await at(page, 1440);
   await page.route(`**/api/v1/issues/${key}`, (route) =>
