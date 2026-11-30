@@ -249,6 +249,7 @@ test("a row's fields hold the value now and the new value; a claim's new holder 
       namesNewIssue: false,
       next: 1,
       now: null,
+      priorityNext: { from: null, level: 1, own: 1 },
       priorityNow: { from: null, level: null, own: null },
     },
   ]);
@@ -308,6 +309,7 @@ test("a change of a priority holds the priority its issue works at beside its ow
       namesNewIssue: false,
       next: 2,
       now: null,
+      priorityNext: { from: null, level: 2, own: 2 },
       priorityNow: { from: "ACME-1", level: 1, own: null },
     },
   ]);
@@ -332,6 +334,49 @@ test("a change of a priority holds the priority its issue works at beside its ow
   expect([...once.unticked]).toEqual([0]);
   const ticked = { ...once, unticked: new Set<number>() };
   expect(withChangesUnticked(ticked, cleared(3))).toBe(ticked);
+});
+
+// The plan's read of an issue whose priority a row writes also answers the priority the issue
+// works at with none of its own and the issue that comes from (`inherited_priority`,
+// `inherited_priority_from`; going_plan.go `goingReadInheritedPriority`). A clear of the issue's
+// own priority draws that one as its new value, "P0 · from ACME-1", where the issue then takes one
+// from above, and none where it takes none or the read said neither; a change that sets an own
+// priority draws that one. A change of the inherited one alone, the issue above it moving its
+// priority, unticks no row again, as the server waits no row again for it.
+test("a clear of an issue's own priority draws the one the issue then takes from above as its new value", () => {
+  const priority = (
+    next: number | null,
+    now: Record<string, unknown>,
+    changed = false
+  ): GoingPlanRow =>
+    row(0, {
+      arguments: { issue: "ACME-3", priority: next },
+      changed,
+      fields: ["priority"],
+      issue: "ACME-3",
+      item: "ACME-3",
+      now,
+    });
+  const own = { priority: 3, priority_from: null, resolved_priority: 3 };
+  const underP0 = { ...own, inherited_priority: 0, inherited_priority_from: "ACME-1" };
+  const nextOf = (next: number | null, now: Record<string, unknown>) =>
+    rowChanges(priority(next, now), undefined, new Map()).map((change) => change.priorityNext);
+  expect(nextOf(null, underP0)).toEqual([{ from: "ACME-1", level: 0, own: null }]);
+  expect(nextOf(1, underP0)).toEqual([{ from: null, level: 1, own: 1 }]);
+  const takesNone = { ...own, inherited_priority: null, inherited_priority_from: null };
+  expect(nextOf(null, takesNone)).toEqual([{ from: null, level: null, own: null }]);
+  // A read of a Dispatch that answered neither draws no priority.
+  expect(nextOf(null, own)).toEqual([{ from: null, level: null, own: null }]);
+
+  const moved = (inherited: number): GoingPlanAnswer => ({
+    ...plan,
+    rows: [priority(null, { ...underP0, inherited_priority: inherited }, true)],
+  });
+  const empty: PlanDraft = { edits: new Map(), plan: 1, run: "run-1", unticked: new Set() };
+  const once = withChangesUnticked(empty, moved(0));
+  expect([...once.unticked]).toEqual([0]);
+  const ticked = { ...once, unticked: new Set<number>() };
+  expect(withChangesUnticked(ticked, moved(2))).toBe(ticked);
 });
 
 test("a row that closes, deletes or removes something is told apart from one that adds", () => {

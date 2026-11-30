@@ -71,6 +71,8 @@ const GroupNone = "none"
 //     or missing counted in count alone; the column is named As, else the step. Before any group
 //     they read every row as one group.
 //   - sort orders the rows by Field, asc by default or desc (Order), a row with no value last.
+//
+// Every step reads an issue's priority as the one the issue works at (chainValue).
 type Transform struct {
 	Op      string    `json:"op"`
 	Field   string    `json:"field,omitempty"`
@@ -262,7 +264,7 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 // keeps reports whether row meets the filter's one condition; bound is the condition's time, read
 // from Since or Before, where it is one of those.
 func (t Transform) keeps(row map[string]any, bound time.Time) bool {
-	value, _ := fieldValue(row, t.Field)
+	value, _ := chainValue(row, t.Field)
 	text, isText := valueText(value)
 	operand := Operand(text)
 	switch {
@@ -353,7 +355,7 @@ func (t Transform) group(table []chainRow) ([]chainRow, error) {
 // groupsHold reports whether a row of a group of table holds field.
 func groupsHold(table []chainRow, field string) bool {
 	return slices.ContainsFunc(table, func(group chainRow) bool {
-		return slices.ContainsFunc(group.members, func(row map[string]any) bool { _, held := fieldValue(row, field); return held })
+		return slices.ContainsFunc(group.members, func(row map[string]any) bool { _, held := chainValue(row, field); return held })
 	})
 }
 
@@ -371,7 +373,7 @@ func (t Transform) unheldField(table []chainRow) error {
 // groupKeys is each group row belongs to: GroupNone for no value and for an empty list, each
 // value of a list, and its period where the step has one.
 func (t Transform) groupKeys(row map[string]any) ([]any, error) {
-	value, _ := fieldValue(row, t.Field)
+	value, _ := chainValue(row, t.Field)
 	values := []any{value}
 	if list, isList := value.([]any); isList {
 		if len(list) == 0 {
@@ -429,7 +431,7 @@ func (t Transform) aggregate(members []map[string]any) (any, error) {
 	}
 	var numbers []json.Number
 	for _, member := range members {
-		value, _ := fieldValue(member, t.Field)
+		value, _ := chainValue(member, t.Field)
 		switch number := value.(type) {
 		case nil:
 		case json.Number:
@@ -507,7 +509,7 @@ func (t Transform) sort(table []chainRow) {
 	}
 	rows := make([]placed, len(table))
 	for index, row := range table {
-		value, _ := fieldValue(row.columns, t.Field)
+		value, _ := chainValue(row.columns, t.Field)
 		rows[index] = placed{row: row, order: orderOf(value)}
 	}
 	slices.SortStableFunc(rows, func(a, b placed) int {
@@ -582,6 +584,23 @@ func fieldValue(row map[string]any, path string) (any, bool) {
 		}
 	}
 	return value, true
+}
+
+// chainValue is the value a step of a chain reads of field in row (fieldValue), an issue's
+// priority read as the one the issue works at: a row whose priority is null or missing and that
+// holds a resolved_priority, as an issue read does beside it, reads that one, so an issue that
+// takes P0 from an issue above it is filtered, grouped, counted and ordered as P0, as every
+// surface of Dispatch does (the web's issuePriority), and not as none. An own priority, and a
+// group's column of a priority, are read as they are.
+func chainValue(row map[string]any, field string) (any, bool) {
+	value, held := fieldValue(row, field)
+	if field != FieldPriority || value != nil {
+		return value, held
+	}
+	if resolved := row[FieldResolvedPriority]; resolved != nil {
+		return resolved, true
+	}
+	return value, held
 }
 
 // valueText is a value as text a filter compares: text itself, a number as JSON writes it, true

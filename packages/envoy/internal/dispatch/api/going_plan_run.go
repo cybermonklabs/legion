@@ -968,9 +968,11 @@ func goingCarryWrite(seen goingRowShown, after goingObservation) (goingRowShown,
 // priority the issue works at and of the issue that comes from (goingPriorityNow), and reports
 // whether that changed now. A write of the issue's priority or of its parent moves both, so where
 // its answer does not say one of them, now holds none of it rather than the one the write made
-// untrue; any other write whose answer says neither, such as an edit of an ask on the issue,
-// leaves them as the row read them. A member now holds and one after says are each decoded from
-// JSON into any (the row's read, goingPriorityNowOf), so they are compared as decoded.
+// untrue; an answer never says the priority the issue would work at with no priority of its own,
+// so such a write leaves the later row none of that either. Any other write whose answer says
+// none of them, such as an edit of an ask on the issue, leaves them as the row read them. A member
+// now holds and one after says are each decoded from JSON into any (the row's read,
+// goingPriorityNowOf), so they are compared as decoded.
 func goingCarryPriorityNow(now map[string]any, fields []string, after goingObservation) bool {
 	moves := slices.Contains(after.fields, goingPriority) || slices.Contains(after.fields, "parent")
 	if !slices.Contains(fields, goingPriority) || (after.priorityNow == nil && !moves) {

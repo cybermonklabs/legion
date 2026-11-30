@@ -553,11 +553,13 @@ func goingJSONEqual(a, b json.RawMessage) bool {
 // (login): the call prepared as its write will be, and what the plan shows of its item - the
 // item, the issue it is or belongs to, the fields the change writes and their value now (an
 // issue's priority with the priority the issue works at and the issue that comes from beside it,
-// from the same read, goingObservation.shownValue), the holder of that issue's claim, why the row
-// waits in every mode (a row that sets its issue's route by the route it sets, goingRouteSet),
-// and, for a comment or an issue message, whether its author deleted it. sendIssue is the issue a
-// send to an agent session is posted on (going_messages.go), "" for none. A call the tool's schema
-// or translation refuses, and a read the person may not make, answers its error.
+// from the same read, and the priority it would work at with none of its own,
+// goingReadInheritedPriority; goingObservation.shownValue), the holder of that issue's claim, why
+// the row waits in every mode (a row that sets its issue's route by the route it sets,
+// goingRouteSet), and, for a comment or an issue message, whether its author deleted it.
+// sendIssue is the issue a send to an agent session is posted on (going_messages.go), "" for
+// none. A call the tool's schema or translation refuses, and a read the person may not make,
+// answers its error.
 func (s *server) goingReadRow(ctx context.Context, doer GoingDoer, login, tool string, arguments map[string]any, sendIssue string) (goingRowShown, error) {
 	caller := GoingCaller{Catalogue: s.going, Doer: doer, knownSession: s.goingKnownSession, sendIssue: sendIssue}
 	prepared, err := caller.prepare(ctx, tool, arguments)
@@ -567,6 +569,9 @@ func (s *server) goingReadRow(ctx context.Context, doer GoingDoer, login, tool s
 	observer := goingObserver{read: caller.reader(), s: s}
 	before, err := observer.observe(ctx, prepared, nil, 0, goingObservation{})
 	if err != nil {
+		return goingRowShown{}, err
+	}
+	if before, err = s.goingReadInheritedPriority(ctx, before); err != nil {
 		return goingRowShown{}, err
 	}
 	shown := goingRowShown{Item: before.target, Issue: before.issue, Fields: before.fields, Token: before.token, Deleted: before.deleted}
@@ -593,6 +598,39 @@ func (s *server) goingReadRow(ctx context.Context, doer GoingDoer, login, tool s
 		return goingRowShown{}, err
 	}
 	return shown, nil
+}
+
+// goingReadInheritedPriority is observed, the read of a plan row's item, with, where the row
+// writes an issue's priority, the priority the issue would work at with no priority of its own
+// and the issue that comes from (goingInheritedPriority, goingInheritedPriorityFrom), which the
+// row draws as its new value where the change clears the own priority: what the issue's parent
+// passes down, as the p0 check of a clear reads it (readPriorityMove), and none for an issue with
+// no parent. No read of the issue says it where the issue has a priority of its own, so it is read
+// from the store, as rankPlace reads a place, over the whole chain, as every priority walk is.
+func (s *server) goingReadInheritedPriority(ctx context.Context, observed goingObservation) (goingObservation, error) {
+	if observed.issue == "" || !slices.Contains(observed.fields, goingPriority) {
+		return observed, nil
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return observed, err
+	}
+	cleared, err := readPriorityMove(ctx, pool, observed.issue, p0Write{namesPriority: true})
+	if err != nil {
+		return observed, err
+	}
+	var level, from any
+	if cleared.after.priority != nil {
+		level = *cleared.after.priority
+	}
+	if cleared.after.from != nil {
+		from = *cleared.after.from
+	}
+	priorityNow := make(map[string]any, len(observed.priorityNow)+2)
+	maps.Copy(priorityNow, observed.priorityNow)
+	priorityNow[goingInheritedPriority], priorityNow[goingInheritedPriorityFrom] = level, from
+	observed.priorityNow = priorityNow
+	return observed, nil
 }
 
 // goingRowArguments decodes a row's arguments, an object or nothing.

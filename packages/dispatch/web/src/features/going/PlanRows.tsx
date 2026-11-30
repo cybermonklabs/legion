@@ -421,8 +421,8 @@ function LabelChips({ marks }: { readonly marks: readonly LabelMark[] }): ReactN
 
 /** A value as the issue page shows it: labels as its chips, marked against the labels `against`
  *  where given; a priority as its badge (`PriorityValue`), the one the issue works at where
- *  `priority` gives it (`RowChange.priorityNow`), else `value` itself; a session holding a claim by
- *  its name; anything else in words (`valueWords`). */
+ *  `priority` gives it (`RowChange.priorityNow`, `RowChange.priorityNext`), else `value` itself; a
+ *  session holding a claim by its name; anything else in words (`valueWords`). */
 function FieldValue({
   against,
   field,
@@ -491,11 +491,12 @@ const VALUE_BUTTON = `rounded text-left underline decoration-dotted underline-of
  * priority → P2"), each value in one look - a priority as its badge, a status by its word, labels
  * as chips - whatever the field, a priority's value now the one the issue works at, with the
  * issue it comes from where it inherits it ("Priority: P1 · from DEMO-1 → P2"), as the issue page
- * draws it, that issue a link to it as there, and its new value the own priority the change
- * writes; as a new issue's title, the value alone; as a part of a new issue's line, the value
- * with the word that says what it is ("under CORE-1"); as a post's body (`diff`), the body once
- * with the words the edit changes marked (`BodyDiff`) and no field name, since the row already
- * says it is a comment (review a3).
+ * draws it, that issue a link to it as there, and its new value the one the issue works at once
+ * the change lands: the own priority the change writes, or, where it clears that one, the one the
+ * issue then takes from above ("Priority: P2 → P1 · from DEMO-1"); as a new issue's title, the
+ * value alone; as a part of a new issue's line, the value with the word that says what it is
+ * ("under CORE-1"); as a post's body (`diff`), the body once with the words the edit changes
+ * marked (`BodyDiff`) and no field name, since the row already says it is a comment (review a3).
  * While the row waits, each line the person may edit has one Edit, whatever its field, which
  * swaps the new value for the field's own control from the issue page and opens it: the priority
  * menu, the label picker, the status menu, the assignee picker, or a box of text; a pick puts the
@@ -562,7 +563,15 @@ function FieldChange({
     onEdit(value);
     setEditing(false);
   };
-  const nextValue = <FieldValue against={now} field={field} newIssues={shown} value={next} />;
+  const nextValue = (
+    <FieldValue
+      against={now}
+      field={field}
+      newIssues={shown}
+      priority={change.priorityNext}
+      value={next}
+    />
+  );
   // A post's body that is not being edited is drawn with its line's Edit and "Edited" in it, where
   // its length puts them (`BodyDiff`); every other value has them after it.
   const inBody = shape === "diff" && !editing;
@@ -602,7 +611,7 @@ function FieldChange({
             failed: false,
             pending: false,
             retry: undefined,
-            shown: issuePriorityOf({ priority: next }),
+            shown: change.priorityNext ?? issuePriorityOf({ priority: next }),
             stopped: undefined,
             submit,
           }}

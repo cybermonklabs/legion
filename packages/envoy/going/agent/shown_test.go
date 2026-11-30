@@ -18,21 +18,27 @@ import (
 )
 
 // shownRow is one row of packages/contracts/fixtures/shown-values.json: a value of a kind, a
-// priority, a status or a time, and the words the web writes for it at now.
+// priority, a status or a time, and the words the web writes for it at now. A priority's value is
+// the issue's own, and a row of a priority the issue takes from an issue above it holds beside it
+// the issue's resolved_priority and priority_from, as an issue read does.
 type shownRow struct {
-	Kind  string          `json:"kind"`
-	Now   time.Time       `json:"now"`
-	Value json.RawMessage `json:"value"`
-	Shown string          `json:"shown"`
+	Kind             string          `json:"kind"`
+	Now              time.Time       `json:"now"`
+	Value            json.RawMessage `json:"value"`
+	ResolvedPriority json.RawMessage `json:"resolved_priority"`
+	PriorityFrom     json.RawMessage `json:"priority_from"`
+	Shown            string          `json:"shown"`
 }
 
 // TestTheModelIsGivenEachValueInTheWebsWords: packages/contracts/fixtures/shown-values.json holds
-// the words the web writes for each priority, 0 to 3 and null, and for a time relative to now
-// across each threshold of its relativeTimeLabel; the web's Timestamp.test.tsx holds the web to
-// it. The agent gives its model the same words beside each such value of a result, in the field
-// after it named for it with _shown, so the answer the model writes from them and the page say
-// each value alike: a priority of 1, 0 and null reads P1, P0 and "No priority", and a time 13
-// days before now reads as the web writes it, "2 weeks ago".
+// the words the web writes for each priority, 0 to 3 and null, and one an issue with none of its
+// own takes from an issue above it, and for a time relative to now across each threshold of its
+// relativeTimeLabel; the web's Timestamp.test.tsx holds the web to it. The agent gives its model
+// the same words beside each such value of a result, in the field after it named for it with
+// _shown, so the answer the model writes from them and the page say each value alike: a priority
+// of 1, 0 and null reads P1, P0 and "No priority", a null one beside a resolved_priority of 0
+// from ACME-1 "P0 · from ACME-1", and a time 13 days before now reads as the web writes it, "2
+// weeks ago".
 func TestTheModelIsGivenEachValueInTheWebsWords(t *testing.T) {
 	raw, err := os.ReadFile("../../../contracts/fixtures/shown-values.json")
 	if err != nil {
@@ -45,6 +51,7 @@ func TestTheModelIsGivenEachValueInTheWebsWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	kinds := map[string]int{}
+	inherited := 0
 	for _, row := range fixture.Rows {
 		kinds[row.Kind]++
 		// The agent gives no words beside a status: the web's board-model.test.ts holds the
@@ -56,23 +63,34 @@ func TestTheModelIsGivenEachValueInTheWebsWords(t *testing.T) {
 		if field == "" {
 			t.Fatalf("a row of the fixture is of the kind %q, neither priority, status nor time", row.Kind)
 		}
-		body := []byte(`{"key":"A-1","` + field + `":` + string(row.Value) + `,"title":"A title"}`)
+		// The issue read writes resolved_priority and priority_from after the issue's own priority.
+		var beside string
+		if len(row.ResolvedPriority) > 0 {
+			inherited++
+			beside = `,"resolved_priority":` + string(row.ResolvedPriority) + `,"priority_from":` + string(row.PriorityFrom)
+		}
+		body := []byte(`{"key":"A-1","` + field + `":` + string(row.Value) + beside + `,"title":"A title"}`)
 		members := shownMembers(body, row.Now)
 		want := "," + jsonString(field+shownSuffix) + ":" + jsonString(row.Shown)
 		if len(members) != 1 || members[0].text != want || string(body[members[0].at-len(row.Value):members[0].at]) != string(row.Value) {
-			t.Errorf("the %s %s at %s is followed by %+v, want %s after it, as the web writes it", row.Kind, row.Value, row.Now.Format(time.RFC3339), members, want)
+			t.Errorf("the %s %s%s at %s is followed by %+v, want %s after it, as the web writes it", row.Kind, row.Value, beside, row.Now.Format(time.RFC3339), members, want)
 		}
 	}
-	if kinds["priority"] != 5 || kinds["time"] == 0 {
-		t.Errorf("the fixture holds %d priorities and %d times, want each of 0 to 3 and null, and times", kinds["priority"], kinds["time"])
+	if kinds["priority"] != 6 || inherited != 1 || kinds["time"] == 0 {
+		t.Errorf("the fixture holds %d priorities, %d of them taken from above, and %d times, want each of 0 to 3 and null, one taken from above, and times",
+			kinds["priority"], inherited, kinds["time"])
 	}
 }
 
 // TestOnlyAPriorityOrATimeOfAFieldTakesWords: the words follow a field of an object at any depth,
 // in a list's objects too, and only a priority that holds 0 to 3 or null and a field that holds an
 // RFC 3339 time: a priority past 3, written as text or with a fraction, a date with no time, a time
-// in a list, which names no field, and a null time take none. A body cut short gives the words of
-// the values before its cut, and a body that is no JSON none.
+// in a list, which names no field, and a null time take none. A priority's words are those of the
+// priority its issue works at, read from its whole object, whose resolved_priority and
+// priority_from follow it: its own where it has one, else the one it takes from above with the
+// issue that comes from, "P0 · from ACME-1", else none. A body cut short gives the words of the
+// values before its cut, but for a priority whose object the cut leaves open, and a body that is
+// no JSON none.
 func TestOnlyAPriorityOrATimeOfAFieldTakesWords(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	words := func(body string) string {
@@ -88,6 +106,10 @@ func TestOnlyAPriorityOrATimeOfAFieldTakesWords(t *testing.T) {
 		`{"labels":["2026-11-18T11:00:00Z"],"ok":true,"count":2}`:                                                         ``,
 		`[{"updated_at":"2026-11-17T12:00:00Z"},{"updated_at":"2026-11-1`:                                                 `,"updated_at_shown":"yesterday"`,
 		`The issue is P1 and closed 2026-11-17T12:00:00Z.`:                                                                ``,
+		`{"priority":null,"updated_at":"2026-11-18T11:00:00Z","resolved_priority":0,"priority_from":"ACME-1"}`:            `,"priority_shown":"P0 · from ACME-1","updated_at_shown":"1 hour ago"`,
+		`{"priority":2,"resolved_priority":0,"priority_from":"ACME-1"}`:                                                   `,"priority_shown":"P2"`,
+		`{"priority":null,"resolved_priority":null,"priority_from":null}`:                                                 `,"priority_shown":"No priority"`,
+		`[{"priority":null,"resolved_priority":1,"priority_from":"ACME-1"},{"priority":null,"resolved_pri`:                `,"priority_shown":"P1 · from ACME-1"`,
 	} {
 		if got := words(body); got != want {
 			t.Errorf("%s takes the words %q, want %q", body, got, want)
@@ -177,14 +199,16 @@ func TestTheWordsStayWithinTheBoundOfAResult(t *testing.T) {
 // (Config.Now, DISPATCH_TEST_AGENT_NOW under a test's server) tells its model that time in the
 // person's message, and gives it each priority and time of a result in the page's words beside
 // the value, the times relative to that now: priority 1, 0 and null read P1, P0 and "No
-// priority", a closed_at 13 days before now "2 weeks ago". Each time's words follow the time
-// itself, as the result holds it, which the answer writes as its time link's address. The step
-// saves the result as the server answered it, which ReadSavedResult reads, and a draw_block over
-// that list counts its raw values.
+// priority", a null one beside a resolved_priority of 0 from ACME-1 "P0 · from ACME-1", as the
+// issue page draws a priority an issue takes from an issue above it, and a closed_at 13 days
+// before now "2 weeks ago". Each time's words follow the time itself, as the result holds it,
+// which the answer writes as its time link's address. The step saves the result as the server
+// answered it, which ReadSavedResult reads, and a draw_block over that list counts each issue at
+// the priority it works at, A-4 under the P0 it takes from ACME-1.
 func TestTheModelReadsEachPriorityAndTimeAsThePageShowsIt(t *testing.T) {
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	const list = `[{"key":"A-1","priority":1,"closed_at":"2026-11-10T12:00:00Z"},{"key":"A-2","priority":0,"closed_at":null},` +
-		`{"key":"A-3","priority":null,"updated_at":"2026-11-23T11:55:00Z"}]`
+		`{"key":"A-3","priority":null,"updated_at":"2026-11-23T11:55:00Z"},{"key":"A-4","priority":null,"resolved_priority":0,"priority_from":"ACME-1"}]`
 	fake := agenttest.New(t, func(request *agenttest.Request) agenttest.Reply {
 		if len(request.ToolResults()) == 0 {
 			return agenttest.Reply{Calls: []agenttest.Call{{Name: toolSearch, Arguments: map[string]any{"query": "closed issues"}}}}
@@ -213,7 +237,8 @@ func TestTheModelReadsEachPriorityAndTimeAsThePageShowsIt(t *testing.T) {
 	for _, want := range []string{
 		`"priority":1,"priority_shown":"P1"`,
 		`"priority":0,"priority_shown":"P0"`,
-		`"priority":null,"priority_shown":"No priority"`,
+		`"priority":null,"priority_shown":"No priority","updated_at"`,
+		`"priority":null,"priority_shown":"P0 · from ACME-1","resolved_priority":0,"priority_from":"ACME-1"`,
 		`"closed_at":"2026-11-10T12:00:00Z","closed_at_shown":"2 weeks ago"`,
 		`"updated_at":"2026-11-23T11:55:00Z","updated_at_shown":"5 minutes ago"`,
 	} {
@@ -250,7 +275,7 @@ func TestTheModelReadsEachPriorityAndTimeAsThePageShowsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, _ := json.Marshal(drawn.Rows)
-	if want := `[{"issues":1,"priority":0},{"issues":1,"priority":1},{"issues":1,"priority":"none"}]`; string(rows) != want {
-		t.Errorf("a block over the saved list counts %s, want the raw priorities counted, %s", rows, want)
+	if want := `[{"issues":2,"priority":0},{"issues":1,"priority":1},{"issues":1,"priority":"none"}]`; string(rows) != want {
+		t.Errorf("a block over the saved list counts %s, want each issue counted at the priority it works at, %s", rows, want)
 	}
 }

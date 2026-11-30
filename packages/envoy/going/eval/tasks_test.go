@@ -711,7 +711,7 @@ func chartRows(seed *Seed, chart Chart) ([]ChartRow, error) {
 			if !issueKept(seed, issue, where) {
 				continue
 			}
-			labels, err := issueGroups(issue, chart.GroupBy, titles)
+			labels, err := issueGroups(seed, issue, chart.GroupBy, titles)
 			if err != nil {
 				return nil, err
 			}
@@ -767,15 +767,37 @@ func issueKept(seed *Seed, issue Issue, where Where) bool {
 			return false
 		}
 	}
-	if len(where.Priorities) > 0 && (issue.Priority == nil || !slices.Contains(where.Priorities, *issue.Priority)) {
-		return false
+	if len(where.Priorities) > 0 {
+		priority := resolvedPriority(seed, issue)
+		if priority == nil || !slices.Contains(where.Priorities, *priority) {
+			return false
+		}
 	}
 	return true
 }
 
-// issueGroups is the labels an issue counts under in a chart grouped by group; titles is each
-// roster session's title by its id, which names a claim's holder.
-func issueGroups(issue Issue, group GroupBy, titles map[string]string) ([]string, error) {
+// resolvedPriority is the priority issue works at, as Dispatch resolves it and as a chart's chain
+// filters and groups an issue by it: its own, else that of the nearest issue above it on its
+// parent chain that has one, else none. The climb stops at a parent the seed does not hold, and
+// after as many links as the seed holds issues, so parents that loop read none.
+func resolvedPriority(seed *Seed, issue Issue) *int {
+	for range len(seed.Issues) {
+		if issue.Priority != nil {
+			return issue.Priority
+		}
+		parent, held := seed.Issue(issue.Parent)
+		if !held {
+			return nil
+		}
+		issue = parent
+	}
+	return nil
+}
+
+// issueGroups is the labels an issue of seed counts under in a chart grouped by group, its
+// priority the one it works at (resolvedPriority); titles is each roster session's title by its
+// id, which names a claim's holder.
+func issueGroups(seed *Seed, issue Issue, group GroupBy, titles map[string]string) ([]string, error) {
 	orNone := func(s string) []string {
 		if s == "" {
 			return []string{"none"}
@@ -792,10 +814,11 @@ func issueGroups(issue Issue, group GroupBy, titles map[string]string) ([]string
 	case GroupAssignee:
 		return orNone(issue.Assignee), nil
 	case GroupPriority:
-		if issue.Priority == nil {
+		priority := resolvedPriority(seed, issue)
+		if priority == nil {
 			return []string{"none"}, nil
 		}
-		return []string{fmt.Sprintf("P%d", *issue.Priority)}, nil
+		return []string{fmt.Sprintf("P%d", *priority)}, nil
 	case GroupLabel:
 		return issue.Labels, nil
 	case GroupProject:

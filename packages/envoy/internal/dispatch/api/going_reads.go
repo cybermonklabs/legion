@@ -906,11 +906,16 @@ func goingStatusCounts(ctx context.Context, q queryer, project, parent, scope st
 	return table, nil
 }
 
-// issueRows is the issues as a read's table rows.
+// issueRows is the issues as a read's table rows, each issue's own priority beside the priority
+// it works at and the issue that comes from, as the issue read gives them, so a block draws, and
+// a chain counts, an issue with none of its own at the priority it takes from an issue above it.
 func issueRows(issues []model.IssueSummary) []map[string]any {
 	rows := make([]map[string]any, 0, len(issues))
 	for _, issue := range issues {
-		rows = append(rows, map[string]any{going.FieldKey: issue.Key, going.FieldTitle: issue.Title, going.FieldStatus: issue.Status, "priority": issue.Priority})
+		rows = append(rows, map[string]any{
+			going.FieldKey: issue.Key, going.FieldTitle: issue.Title, going.FieldStatus: issue.Status,
+			going.FieldPriority: issue.Priority, going.FieldResolvedPriority: issue.ResolvedPriority, going.FieldPriorityFrom: issue.PriorityFrom,
+		})
 	}
 	return rows
 }

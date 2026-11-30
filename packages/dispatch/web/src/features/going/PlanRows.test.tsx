@@ -331,6 +331,57 @@ test("a priority's value now is the one the issue works at, with the issue it co
   }
 });
 
+// The plan's read of an issue whose priority a row writes also answers the priority the issue
+// works at with none of its own and the issue that comes from (`inherited_priority`,
+// `inherited_priority_from`). A clear of the issue's own priority draws as its new value the one
+// the issue then takes from the issue above it, as the issue page draws the issue after the
+// clear: its badge and the issue it comes from, a link to that issue - "P0 · from ACME-1" - and
+// none in the page's words where the issue then takes none.
+test("a clear of a priority draws the one the issue then takes from above as its new value", async () => {
+  const cleared = (number: number, key: string, now: Record<string, unknown>): GoingPlanRow =>
+    row(number, {
+      arguments: { issue: key, priority: null },
+      fields: ["priority"],
+      issue: key,
+      item: key,
+      now,
+    });
+  const restore = await openPlan(
+    planOf([
+      cleared(0, "ACME-3", {
+        inherited_priority: 0,
+        inherited_priority_from: "ACME-1",
+        priority: 3,
+        priority_from: null,
+        resolved_priority: 3,
+      }),
+      cleared(1, "ACME-1", {
+        inherited_priority: null,
+        inherited_priority_from: null,
+        priority: 0,
+        priority_from: null,
+        resolved_priority: 0,
+      }),
+    ])
+  );
+  try {
+    renderWithQueries(
+      <MemoryRouter>
+        <Card />
+      </MemoryRouter>
+    );
+    await screen.findByTestId("going-plan-card-rows");
+    const child = fieldOf(drawnRow(0), "priority");
+    expect(child).toHaveTextContent(/^Priority: P3 → P0 · from ACME-1/u);
+    expect(
+      within(within(child).getByTestId("going-plan-next")).getByRole("link", { name: "ACME-1" })
+    ).toHaveAttribute("href", "/issues/ACME-1");
+    expect(fieldOf(drawnRow(1), "priority")).toHaveTextContent(/^Priority: P0 → No priority/u);
+  } finally {
+    restore();
+  }
+});
+
 // A change of a document's text names the issue whose document it changes by that issue's chip,
 // as a change row names its item: in place of the issue's key where the row's words write it,
 // and after them where they do not (design v3, state 6).

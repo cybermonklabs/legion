@@ -219,10 +219,11 @@ func issuesOf(project string, count int, status string, priority any) []map[stri
 }
 
 // openIssues is the saved lists of DEMO (step 4) and OPS (step 5): 10 open issues of DEMO at P0
-// or P1 and 6 of OPS, beside open issues at other priorities and done ones at P0 and P1.
-func openIssues(t *testing.T) []going.Result {
+// or P1 and 6 of OPS, beside open issues at other priorities and done ones at P0 and P1, and each
+// of more among DEMO's.
+func openIssues(t *testing.T, more ...map[string]any) []going.Result {
 	demo := slices.Concat(issuesOf("DEMO", 4, "todo", 0), issuesOf("DEMO", 6, "in_progress", 1), issuesOf("DEMO", 3, "todo", 2),
-		issuesOf("DEMO", 2, "done", 0), issuesOf("DEMO", 1, "triage", nil))
+		issuesOf("DEMO", 2, "done", 0), issuesOf("DEMO", 1, "triage", nil), more)
 	ops := slices.Concat(issuesOf("OPS", 2, "in_progress", 0), issuesOf("OPS", 4, "todo", 1), issuesOf("OPS", 3, "done", 1), issuesOf("OPS", 2, "todo", 3))
 	return []going.Result{issueList(t, 4, "DEMO", demo), issueList(t, 5, "OPS", ops)}
 }
@@ -326,6 +327,48 @@ func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
 	}
 }
 
+// TestAnInheritedPriorityIsCountedAndDrawnAsTheOneItsIssueWorksAt: every issue read answers,
+// beside an issue's own priority, the priority it works at and the issue that comes from
+// (resolved_priority, priority_from), and every surface draws, filters, groups and orders an issue
+// by the first. A chain does too: a chart grouped by priority counts DEMO-2, which has none of its
+// own and takes P0 from DEMO-1, under P0, a filter of priority 0 keeps it, and a sort puts it
+// beside DEMO-1. A table of a run's results that draws priority keeps both beside it, though its
+// columns name only key and priority, so the web draws DEMO-2's as "P0 · from DEMO-1".
+func TestAnInheritedPriorityIsCountedAndDrawnAsTheOneItsIssueWorksAt(t *testing.T) {
+	issues := issueList(t, 2, "DEMO", []map[string]any{
+		{"key": "DEMO-4", "status": "todo", "priority": nil, "resolved_priority": nil, "priority_from": nil},
+		{"key": "DEMO-3", "status": "todo", "priority": 2, "resolved_priority": 2, "priority_from": nil},
+		{"key": "DEMO-1", "status": "todo", "priority": 0, "resolved_priority": 0, "priority_from": nil},
+		{"key": "DEMO-2", "status": "todo", "priority": nil, "resolved_priority": 0, "priority_from": "DEMO-1"},
+	})
+	const steps = `"steps":[{"step":2,"call":1}]`
+	for _, row := range []struct{ name, spec, want string }{
+		{
+			name: "a chart grouped by priority",
+			spec: `{"kind":"chart","title":"Issues by priority",` + steps +
+				`,"chain":[{"op":"group","field":"priority"},{"op":"count","as":"issues"},{"op":"sort","field":"priority"}],"x":"priority","y":"issues"}`,
+			want: `[{"issues":2,"priority":0},{"issues":1,"priority":2},{"issues":1,"priority":"none"}]`,
+		},
+		{
+			name: "a metric of the P0 issues",
+			spec: `{"kind":"metric","title":"P0 issues",` + steps + `,"chain":[{"op":"filter","field":"priority","is":0},{"op":"count"}],"field":"count"}`,
+			want: `[{"count":2}]`,
+		},
+		{
+			name: "a table of the issues by priority",
+			spec: `{"kind":"table","title":"Issues by priority",` + steps + `,"chain":[{"op":"sort","field":"priority"}],"columns":["key","priority"]}`,
+			want: `[{"key":"DEMO-1","priority":0,"priority_from":null,"resolved_priority":0},{"key":"DEMO-2","priority":null,"priority_from":"DEMO-1","resolved_priority":0},` +
+				`{"key":"DEMO-3","priority":2,"priority_from":null,"resolved_priority":2},{"key":"DEMO-4","priority":null,"priority_from":null,"resolved_priority":null}]`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got, err := draw(t, row.spec, issues); err != nil || got != row.want {
+				t.Errorf("the block drew %s, %v; want %s", got, err, row.want)
+			}
+		})
+	}
+}
+
 // TestAOnePointChartIsToldWhatToDrawInstead: chart-17 of the eval drew open P0 issues by project,
 // which one project held, and was refused a chart of one point with no word of what to draw; at
 // 59e2a6ec, told to chart a field with more values, it kept only its chart of P1 issues. The
@@ -348,14 +391,17 @@ var eachStatus = []struct {
 
 // TestTheChartTasksChainsDrawTheirRows: the chains the system prompt gives for the words of
 // chart-17, "P0 and P1 open issues per project", and of chart-19, "how many issues in each status
-// across DEMO and OPS", draw the rows going/eval/tasks.json grades them by. At 59e2a6ec the model
-// grouped each by project and then by a second field, which drew no block. A count split by two
-// fields, each status per project, is a table with a column for each and one row for each pair
-// of values; a chart of two groups, as chart-17 wrote it, is refused, saying to draw a table.
+// across DEMO and OPS", draw the rows going/eval/tasks.json grades them by: chart-17 counts
+// DEMO-10, open with no priority of its own under DEMO-1 at P1, among DEMO's P1 issues. At
+// 59e2a6ec the model grouped each by project and then by a second field, which drew no block. A
+// count split by two fields, each status per project, is a table with a column for each and one
+// row for each pair of values; a chart of two groups, as chart-17 wrote it, is refused, saying to
+// draw a table.
 func TestTheChartTasksChainsDrawTheirRows(t *testing.T) {
 	const openP0AndP1 = `"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"filter","field":"priority","in":[0,1]},{"op":"group","field":"project"}%s,{"op":"count","as":"issues"}]`
-	got, err := draw(t, `{"kind":"chart","title":"Open P0 and P1 issues per project","steps":[{"step":4,"call":1},{"step":5,"call":1}],`+fmt.Sprintf(openP0AndP1, "")+`}`, openIssues(t)...)
-	if want := `[{"issues":10,"project":"DEMO"},{"issues":6,"project":"OPS"}]`; err != nil || got != want {
+	demo10 := map[string]any{"project": "DEMO", "status": "triage", "priority": nil, "resolved_priority": 1, "priority_from": "DEMO-1"}
+	got, err := draw(t, `{"kind":"chart","title":"Open P0 and P1 issues per project","steps":[{"step":4,"call":1},{"step":5,"call":1}],`+fmt.Sprintf(openP0AndP1, "")+`}`, openIssues(t, demo10)...)
+	if want := `[{"issues":11,"project":"DEMO"},{"issues":6,"project":"OPS"}]`; err != nil || got != want {
 		t.Errorf("chart-17's chain drew %s, %v; want %s", got, err, want)
 	}
 

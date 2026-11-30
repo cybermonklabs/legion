@@ -1,11 +1,19 @@
 {
-  "description": "Each value the Dispatch web writes in words, with the words it writes: a priority (kind priority), 0 to 3 or null, as the command bar's blocks write one (columnText in packages/dispatch/web/src/features/search/blocks/block-cells.ts), an issue's status (kind status), as the board and the issue page write one (statusLabels in packages/dispatch/web/src/features/project/board-model.ts), and a time (kind time), an RFC 3339 string, relative to now as every Timestamp writes it (relativeTimeLabel in packages/dispatch/web/src/features/refs/Timestamp.tsx), across each of its thresholds: within a minute either side, then the longest unit of a year, a month (30 days), a week, a day, an hour and a minute that fits, rounded as Math.round rounds, a half toward the later time. Written by hand from the web's rules, not from either side's code. The command bar's agent gives its model the words of a priority and a time beside each such value of a tool result (packages/envoy/going/agent/shown.go), so the agent's answer and the page say each value alike: Timestamp.test.tsx holds the web to those rows and shown_test.go holds the agent to them. The command bar's eval reads a status's count in an answer's prose by its value or by its words (packages/envoy/going/eval/answer.go): board-model.test.ts holds the web to the status rows and going/eval's grade_test.go holds the eval to them.",
+  "description": "Each value the Dispatch web writes in words, with the words it writes: a priority (kind priority), 0 to 3 or null, as the command bar's blocks write one (columnText in packages/dispatch/web/src/features/search/blocks/block-cells.ts), and, where the row holds an issue's resolved_priority and priority_from beside its own priority (value), the priority the issue works at as every surface of the bar draws it (PriorityValue in packages/dispatch/web/src/features/going/PriorityValue.tsx), one it takes from an issue above it with that issue, \"P0 · from ACME-1\", an issue's status (kind status), as the board and the issue page write one (statusLabels in packages/dispatch/web/src/features/project/board-model.ts), and a time (kind time), an RFC 3339 string, relative to now as every Timestamp writes it (relativeTimeLabel in packages/dispatch/web/src/features/refs/Timestamp.tsx), across each of its thresholds: within a minute either side, then the longest unit of a year, a month (30 days), a week, a day, an hour and a minute that fits, rounded as Math.round rounds, a half toward the later time. Written by hand from the web's rules, not from either side's code. The command bar's agent gives its model the words of a priority and a time beside each such value of a tool result (packages/envoy/going/agent/shown.go), so the agent's answer and the page say each value alike: Timestamp.test.tsx holds the web to those rows and shown_test.go holds the agent to them. The command bar's eval reads a status's count in an answer's prose by its value or by its words (packages/envoy/going/eval/answer.go): board-model.test.ts holds the web to the status rows and going/eval's grade_test.go holds the eval to them.",
   "rows": [
     { "kind": "priority", "now": "2026-11-18T12:00:00Z", "value": 0, "shown": "P0" },
     { "kind": "priority", "now": "2026-11-18T12:00:00Z", "value": 1, "shown": "P1" },
     { "kind": "priority", "now": "2026-11-18T12:00:00Z", "value": 2, "shown": "P2" },
     { "kind": "priority", "now": "2026-11-18T12:00:00Z", "value": 3, "shown": "P3" },
     { "kind": "priority", "now": "2026-11-18T12:00:00Z", "value": null, "shown": "No priority" },
+    {
+      "kind": "priority",
+      "now": "2026-11-18T12:00:00Z",
+      "value": null,
+      "resolved_priority": 0,
+      "priority_from": "ACME-1",
+      "shown": "P0 · from ACME-1"
+    },
     { "kind": "status", "now": "2026-11-18T12:00:00Z", "value": "triage", "shown": "Triage" },
     { "kind": "status", "now": "2026-11-18T12:00:00Z", "value": "icebox", "shown": "Icebox" },
     { "kind": "status", "now": "2026-11-18T12:00:00Z", "value": "backlog", "shown": "Backlog" },

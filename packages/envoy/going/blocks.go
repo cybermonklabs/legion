@@ -63,21 +63,32 @@ const (
 
 // The fields of those tables' rows a block draws: an issue list's issues, an agent status's
 // sessions, a timeline's events and a progress block's bars by default. A read writes each of its
-// rows' fields under these names.
+// rows' fields under these names. An issue's row holds its own priority, the priority it works at
+// and the issue that comes from (FieldPriority, FieldResolvedPriority, FieldPriorityFrom), as an
+// issue read does.
 const (
-	FieldKey          = "key"
-	FieldTitle        = "title"
-	FieldStatus       = "status"
-	FieldSessionID    = "session_id"
-	FieldState        = "state"
-	FieldOpenAsks     = "open_asks"
-	FieldLastActivity = "last_activity"
-	FieldAt           = "at"
-	FieldLane         = "lane"
-	FieldLabel        = "label"
-	FieldDone         = "done"
-	FieldTotal        = "total"
+	FieldKey              = "key"
+	FieldTitle            = "title"
+	FieldStatus           = "status"
+	FieldPriority         = "priority"
+	FieldResolvedPriority = "resolved_priority"
+	FieldPriorityFrom     = "priority_from"
+	FieldSessionID        = "session_id"
+	FieldState            = "state"
+	FieldOpenAsks         = "open_asks"
+	FieldLastActivity     = "last_activity"
+	FieldAt               = "at"
+	FieldLane             = "lane"
+	FieldLabel            = "label"
+	FieldDone             = "done"
+	FieldTotal            = "total"
 )
+
+// priorityNow is the fields of an issue's row that say the priority the issue works at and the
+// issue that comes from, beside its own priority: a table that draws an issue's priority keeps
+// them beside it (fillTable), so it draws the priority as every surface does, "P0 · from ACME-1"
+// for an issue with none of its own that takes P0 from ACME-1.
+var priorityNow = []string{FieldResolvedPriority, FieldPriorityFrom}
 
 var (
 	issueListFields   = []string{FieldKey, FieldTitle, FieldStatus}
@@ -314,7 +325,9 @@ func (s *blockSpec) settle(kind string) error {
 
 // BlockData is the block frame's data (contracts GoingBlockEvent): the kind, the title, the spec
 // as the server settled it - the read, the table and the fields drawn, with every default filled
-// - and the rows of the read's table that the block shows, each holding only the fields drawn.
+// - and the rows of the read's table that the block shows, each holding only the fields drawn,
+// and beside a table's priority what its row holds of the priority the issue works at
+// (fillTable).
 type BlockData struct {
 	Kind  string           `json:"kind"`
 	Title string           `json:"title"`
@@ -337,7 +350,7 @@ func (b Block) Fill(read Read) (BlockData, error) {
 	case BlockChart:
 		drawn, err = fillChart(b.spec, rows)
 	case BlockTable:
-		drawn, err = project(rows, b.spec.Columns, tableRowMax, nil)
+		drawn, err = fillTable(rows, b.spec.Columns)
 	case BlockMetric:
 		drawn, err = fillMetric(b.spec, rows)
 	case BlockProgress:
@@ -406,6 +419,27 @@ func project(rows []map[string]any, fields []string, max int, numeric []string) 
 			kept[field] = row[field]
 		}
 		drawn = append(drawn, kept)
+	}
+	return drawn, nil
+}
+
+// fillTable is rows cut to columns, at most tableRowMax of them (project), each row that a
+// priority column draws keeping beside it the fields of priorityNow its row holds: the web draws
+// a row's priority from all three (TableBlock's issuePriorityOf), so an issue with no priority of
+// its own reads as the one it takes from an issue above it, with that issue, and not as none.
+func fillTable(rows []map[string]any, columns []string) ([]map[string]any, error) {
+	drawn, err := project(rows, columns, tableRowMax, nil)
+	if err != nil || !slices.Contains(columns, FieldPriority) {
+		return drawn, err
+	}
+	// With no numeric field, project keeps the first rows in their order, so each drawn row is
+	// the row of rows at its place.
+	for place, row := range drawn {
+		for _, field := range priorityNow {
+			if value, held := rows[place][field]; held {
+				row[field] = value
+			}
+		}
 	}
 	return drawn, nil
 }
@@ -789,7 +823,7 @@ func (b RunBlock) Draw(results []Result) (BlockData, error) {
 	case BlockChart:
 		drawn, err = fillChart(blockSpec{X: b.X, Y: b.Y}, flattened(answer, b.X, b.Y))
 	case BlockTable:
-		drawn, err = project(flattened(answer, b.Columns...), b.Columns, tableRowMax, nil)
+		drawn, err = fillTable(flattened(answer, b.Columns...), b.Columns)
 	case BlockMetric:
 		drawn, err = fillMetric(blockSpec{Table: "the chain's answer", Field: b.Field, Compare: b.Compare}, flattened(answer, b.Field, b.Compare))
 	}

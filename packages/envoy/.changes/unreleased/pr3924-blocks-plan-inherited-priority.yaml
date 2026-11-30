@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The command bar's tables, charts and plan rows now use the priority an issue works at, as the
+  issue page does: its own, else that of the nearest issue above it that has one
+  (`resolved_priority`, with the issue it comes from in `priority_from`). The issue rows of a read
+  (`read_progress`'s issues) carry both beside `priority`, and a table that draws `priority`, from
+  a read or from a run's saved results, keeps both beside it, so the bar draws an issue with none
+  of its own as "P0 · from ACME-1" rather than "No priority". A `draw_block` chain filters,
+  groups, counts and sorts an issue by the priority it works at, so a chart by priority counts a
+  child that takes P0 from its parent under P0, not under none. A plan row that clears an issue's
+  own priority draws as its new value the priority the issue then takes from the issue above it,
+  "P3 → P0 · from ACME-1", where it drew "No priority": the plan's read of the issue answers it as
+  `inherited_priority` and `inherited_priority_from` beside the priority the issue works at now,
+  and a change of either alone makes the row wait again no more than a change of those does. The
+  eval's chart floors count each seed issue at the priority it works at too: chart-08 counts
+  DEMO-10, which has none of its own under DEMO-1 at P1, under P1, and chart-17 counts it among
+  DEMO's open P1 issues.

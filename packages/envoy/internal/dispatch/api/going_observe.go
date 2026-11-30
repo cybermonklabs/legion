@@ -263,18 +263,28 @@ type goingAdvancesValue struct {
 }
 
 // goingPriority is the field an issue's own priority is recorded under: the one an update writes
-// and its undo writes back. goingPriorityNow are the members of an issue's read that say the
-// priority the issue works at - its own, else that of the nearest issue above it that has one -
-// and the key of the issue that comes from (resolved_priority, priority_from; #5854). Every
-// surface draws a priority with them, and a plan row of an issue's priority shows them beside it
-// (goingObservation.shownValue); no write sets them, so neither is a field a write changes or its
+// and its undo writes back. goingPriorityNow are the members of a plan row's value now that say
+// the priority the issue works at - its own, else that of the nearest issue above it that has one -
+// and the key of the issue that comes from (resolved_priority, priority_from), which an issue's
+// read and an update's answer say, and the priority the issue would work at with no priority of
+// its own and the issue that comes from (goingInheritedPriority, goingInheritedPriorityFrom), which
+// no read of the issue says and the plan reads beside them (goingReadInheritedPriority). Every
+// surface draws a priority with the first two, and a plan row of an issue's priority shows them
+// beside it (goingObservation.shownValue), and the last two as its new value where the change
+// clears the own priority; no write sets any of them, so none is a field a write changes or its
 // undo writes back.
 const goingPriority = "priority"
 
-var goingPriorityNow = []string{"resolved_priority", "priority_from"}
+const (
+	goingInheritedPriority     = "inherited_priority"
+	goingInheritedPriorityFrom = "inherited_priority_from"
+)
+
+var goingPriorityNow = []string{"resolved_priority", "priority_from", goingInheritedPriority, goingInheritedPriorityFrom}
 
 // goingPriorityNowOf is each member of goingPriorityNow that issue, an issue's read or an
-// update's answer, says, as it says it; nil where it says neither.
+// update's answer, says, as it says it; nil where it says none. Neither says the priority the
+// issue would work at with no priority of its own.
 func goingPriorityNowOf(issue map[string]json.RawMessage) map[string]any {
 	var said map[string]any
 	for _, member := range goingPriorityNow {

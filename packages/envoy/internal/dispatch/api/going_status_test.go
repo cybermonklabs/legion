@@ -504,6 +504,33 @@ func TestGoingUnassignedProjectReadsRespectTheAuthorScope(t *testing.T) {
 	})
 }
 
+// TestAReadsIssueRowSaysThePriorityItsIssueWorksAt: a read's issue rows (issueRows) carry, beside
+// each issue's own priority, the priority it works at and the issue that comes from, as the issue
+// read answers them, and a short answer's table that draws the priority keeps both beside it
+// though its columns name only priority: the web draws ACME-2, with no priority of its own under
+// ACME-1's P0, as "P0 · from ACME-1", and ACME-3 as its own P2.
+func TestAReadsIssueRowSaysThePriorityItsIssueWorksAt(t *testing.T) {
+	t.Parallel()
+	rows := issueRows([]model.IssueSummary{
+		{Key: "ACME-2", Title: "Fit a motor", Status: "todo", ResolvedPriority: new(0), PriorityFrom: new("ACME-1")},
+		{Key: "ACME-3", Title: "Polish the eyepiece", Status: "todo", Priority: new(2), ResolvedPriority: new(2)},
+	})
+	block, err := going.ParseBlock(going.FinalBlock{Kind: going.BlockTable, Title: "Dome work",
+		Spec: `{"source":"read_progress","params":{"issue":"ACME-1"},"table":"issues","columns":["key","title","priority"]}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := block.Fill(going.Read{Tables: map[string][]map[string]any{going.TableIssues: rows}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawn, _ := json.Marshal(data.Rows)
+	if want := `[{"key":"ACME-2","priority":null,"priority_from":"ACME-1","resolved_priority":0,"title":"Fit a motor"},` +
+		`{"key":"ACME-3","priority":2,"priority_from":null,"resolved_priority":2,"title":"Polish the eyepiece"}]`; string(drawn) != want {
+		t.Errorf("the table of ACME-1's children draws %s, want each issue's priority beside the one it works at and where from: %s", drawn, want)
+	}
+}
+
 // goingSearchIDs is the ids of what the run's search finds for query as author, asked of no
 // project, sorted.
 func goingSearchIDs(t *testing.T, rig blockRig, author model.Actor, query string) []string {

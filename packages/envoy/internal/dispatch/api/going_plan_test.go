@@ -2467,6 +2467,63 @@ func TestAPriorityRowShowsThePriorityItsIssueWorksAt(t *testing.T) {
 	}
 }
 
+// TestAClearRowShowsThePriorityItsIssueTakesOnceItLands: a plan row that clears an issue's own
+// priority shows, beside the priority the issue works at now, the one it works at once the clear
+// lands (inherited_priority, inherited_priority_from), which no read of the issue says while it
+// has a priority of its own: what its parent passes down, as the clear's own p0 check reads it.
+// The bar draws it as the row's new value, as the issue page draws the issue after the clear. A
+// sub-issue at P3 of its own under a parent at P1 takes P1 from the parent; the parent, a root,
+// takes none.
+func TestAClearRowShowsThePriorityItsIssueTakesOnceItLands(t *testing.T) {
+	t.Parallel()
+	rig := newGoingPlanRig(t)
+	parent := rig.issue(t, "Build the observatory")
+	rig.fixture(t, "alice", http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"priority": 1})
+	child := decodeBody[model.Issue](t, rig.fixture(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "DEMO", "title": "Raise the dome", "parent": parent, "priority": 3, "force": true,
+	})).Key
+	const words = "clear the priorities of Raise the dome and Build the observatory"
+	rig.loop.script.set(words, func(n int) agenttest.Reply {
+		if n == 1 {
+			return proposing(goingChange("dispatch_issue_update", map[string]any{"issue": child, "priority": nil}),
+				goingChange("dispatch_issue_update", map[string]any{"issue": parent, "priority": nil}))
+		}
+		return answered("Done.")
+	})
+	run := rig.begin(t, goingLoopRun{login: "alice", words: words})
+	rows := rig.waiting(t, run).Rows
+	if len(rows) != 2 {
+		t.Fatalf("the plan holds %d rows, want the clear of %s's priority and of %s's", len(rows), child, parent)
+	}
+	for index, want := range []struct {
+		item      string
+		own       int
+		inherited *int
+		from      *string
+	}{
+		{child, 3, new(1), &parent},
+		{parent, 1, nil, nil},
+	} {
+		row := rows[index]
+		var members map[string]json.RawMessage
+		var read struct {
+			Priority  *int    `json:"priority"`
+			Inherited *int    `json:"inherited_priority"`
+			From      *string `json:"inherited_priority_from"`
+		}
+		if err := json.Unmarshal(row.Now, &members); err != nil || json.Unmarshal(row.Now, &read) != nil {
+			t.Fatalf("row %d reads the value now %s (%v), want an issue's priority", index, row.Now, err)
+		}
+		_, saysLevel := members[goingInheritedPriority]
+		_, saysFrom := members[goingInheritedPriorityFrom]
+		if row.Item != want.item || read.Priority == nil || *read.Priority != want.own || !saysLevel || !saysFrom ||
+			!intPointersEqual(read.Inherited, want.inherited) || !stringPointersEqual(read.From, want.from) {
+			t.Errorf("row %d clears %s's priority over the value now %s, want %s at P%d of its own, taking %s from %q once it is cleared",
+				index, row.Item, row.Now, want.item, want.own, priorityName(want.inherited), deref(want.from))
+		}
+	}
+}
+
 // TestALaterRowKeepsNoInheritedPriorityAnEarlierRowsWriteMadeUntrue: where an earlier row of a
 // plan writes the priority of the issue a later row changes the priority of, the later row's read
 // (goingCarryWrite) takes the priority the issue works at and the issue that comes from off that

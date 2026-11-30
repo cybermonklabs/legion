@@ -300,6 +300,13 @@ export interface RowChange {
    *  now draws, "P1 · from ACME-1" where the issue inherits it. `now` is the own priority alone,
    *  the one the change replaces and its Undo writes back. */
   readonly priorityNow?: PriorityView;
+  /** Of a change of an issue's priority, the priority the issue works at once the change lands:
+   *  the own priority it writes, else, where it clears that one, the priority the issue then takes
+   *  from the issue above it and the issue that comes from, as the plan's read answered them
+   *  (`inherited_priority`, `inherited_priority_from`; going_plan.go
+   *  `goingReadInheritedPriority`): what the new value draws, "P0 · from ACME-1", and "No
+   *  priority" where the issue then takes none or the read said neither. */
+  readonly priorityNext?: PriorityView;
 }
 
 /** The tools whose row writes the fields its read names, each with a value now: an issue's
@@ -324,14 +331,14 @@ function editOf(field: string, value: unknown): FieldEdit {
  *  and the new value, an update's rank the move its before and after make (`moveText`, which
  *  shows a new issue of the plan by its title in `newIssues`), an update's labels where it adds
  *  labels (`labels_add`) the labels now with those it adds (`withLabelsAdded`), an update's
- *  priority beside its own value now the priority the issue works at (`priorityNow`), a claim's
- *  holder now and after; a new issue's title, project, parent, priority and labels, none of which
- *  has a value now; an edit of a comment or an issue message its body, whose value now is the body
- *  the plan read (`postRead`), and a delete of one nothing; a project's proven-sessions setting
- *  its value now and, as the call asks it, on or off as a yes or no. A row that names no field
- *  shows its item alone. The person's edit of the labels a row adds is the whole set they chose,
- *  which the approval writes as labels in place of labels_add (going_plan.go
- *  `goingEditReplaces`). */
+ *  priority beside its own value now the priority the issue works at (`priorityNow`) and beside
+ *  its new value the one the issue works at after it (`priorityNext`), a claim's holder now and
+ *  after; a new issue's title, project, parent, priority and labels, none of which has a value
+ *  now; an edit of a comment or an issue message its body, whose value now is the body the plan
+ *  read (`postRead`), and a delete of one nothing; a project's proven-sessions setting its value
+ *  now and, as the call asks it, on or off as a yes or no. A row that names no field shows its
+ *  item alone. The person's edit of the labels a row adds is the whole set they chose, which the
+ *  approval writes as labels in place of labels_add (going_plan.go `goingEditReplaces`). */
 export function rowChanges(
   row: GoingPlanRow,
   edits: Arguments | undefined,
@@ -369,9 +376,14 @@ export function rowChanges(
   const fields = row.fields ?? [];
   const now = objectOf(row.now);
   // Beside an issue's priority, its read answers the priority the issue works at and the issue
-  // that comes from; a read that says neither, a plan's from a Dispatch before they were answered,
-  // works at its own alone.
-  const { priority_from: priorityFrom, resolved_priority: resolvedPriority } = now;
+  // that comes from, and the ones it works at with none of its own; a read that says neither, a
+  // plan's from a Dispatch before they were answered, works at its own alone.
+  const {
+    inherited_priority: inheritedPriority,
+    inherited_priority_from: inheritedFrom,
+    priority_from: priorityFrom,
+    resolved_priority: resolvedPriority,
+  } = now;
   return fields
     .filter((field) => VALUE_TOOLS[row.tool] === true || args[field] !== undefined)
     .map((field) => {
@@ -410,6 +422,11 @@ export function rowChanges(
         now: valueNow,
         ...(field === "priority"
           ? {
+              priorityNext: issuePriorityOf({
+                priority: next,
+                priority_from: inheritedFrom,
+                resolved_priority: inheritedPriority,
+              }),
               priorityNow: issuePriorityOf({
                 priority: valueNow,
                 priority_from: priorityFrom,
@@ -1740,9 +1757,11 @@ interface CardDraft extends PlanDraft {
 }
 
 /** The members of a row's value now that the row writes none of: beside an issue's priority, the
- *  priority the issue works at and the issue that comes from (going_observe.go
- *  `goingPriorityNow`). */
+ *  priority the issue works at and the issue that comes from, and the ones it works at with no
+ *  priority of its own (going_observe.go `goingPriorityNow`). */
 const PRIORITY_NOW: Readonly<Record<string, true>> = {
+  inherited_priority: true,
+  inherited_priority_from: true,
   priority_from: true,
   resolved_priority: true,
 };

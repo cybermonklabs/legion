@@ -1,21 +1,23 @@
 package agent
 
 // shown.go gives the model each value of a tool result that the issue page writes in words, beside
-// the value as the result holds it: a priority, 0 to 3 or null, as P0 to P3 or "No priority", and
-// a time, an RFC 3339 string, relative to the run's time now, as the web's relativeTimeLabel
-// (packages/dispatch/web/src/features/refs/Timestamp.tsx) writes it. The answer writes that form,
-// so the answer and the page say each value alike and the model does no sum of its own. The time
-// itself stays beside its words, as the result holds it: the answer writes a time as a link whose
-// words are these and whose address is that time (dispatch-time:2026-11-18T11:35:00Z), which the
-// page draws with the full date on hover. packages/contracts/fixtures/shown-values.json holds both
-// rules, written by hand from the web's, and a test of the web and one of this package each hold
-// their side to it.
+// the value as the result holds it: an issue's priority as the one the issue works at, its own, 0
+// to 3, as P0 to P3, else the one it takes from an issue above it with that issue, "P0 · from
+// ACME-1", else "No priority", and a time, an RFC 3339 string, relative to the run's time now, as
+// the web's relativeTimeLabel (packages/dispatch/web/src/features/refs/Timestamp.tsx) writes it.
+// The answer writes that form, so the answer and the page say each value alike and the model does
+// no sum of its own. The time itself stays beside its words, as the result holds it: the answer
+// writes a time as a link whose words are these and whose address is that time
+// (dispatch-time:2026-11-18T11:35:00Z), which the page draws with the full date on hover.
+// packages/contracts/fixtures/shown-values.json holds both rules, written by hand from the web's,
+// and a test of the web and one of this package each hold their side to it.
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +30,20 @@ const shownSuffix = "_shown"
 
 // noPriority is the words of a priority that holds none.
 const noPriority = "No priority"
+
+// The members of an issue a result holds that say its priority: its own (priority, 0 to 3 or
+// null), the one it works at (resolved_priority), and the issue that one comes from
+// (priority_from), null where it is the issue's own or there is none.
+const (
+	priorityKey         = "priority"
+	resolvedPriorityKey = "resolved_priority"
+	priorityFromKey     = "priority_from"
+)
+
+// priorityFromWords joins a priority an issue takes from an issue above it to that issue's key,
+// as the issue page draws the two (PrioritySource in
+// packages/dispatch/web/src/features/issue/PrioritySource.tsx): "P0 · from ACME-1".
+const priorityFromWords = " · from "
 
 // The lengths, in milliseconds, of the units relativeTime writes in.
 const (
@@ -108,29 +124,50 @@ func grouped(n int64) string {
 // (time.RFC3339Nano) and the web reads it (packages/dispatch/web/src/lib/timestamps.ts).
 var timeShape = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
 
-// shownWords is the words the issue page writes for value, a token of a decoder that reads
-// numbers as json.Number, the value of the field named key, and whether it writes any: for a
-// priority that holds 0 to 3 or null, P0 to P3 or "No priority"; for any field that holds an RFC
-// 3339 time, the time relative to now.
-func shownWords(key string, value any, now time.Time) (string, bool) {
-	switch value := value.(type) {
-	case nil:
-		if key == "priority" {
-			return noPriority, true
-		}
-	case json.Number:
-		if key == "priority" && (value == "0" || value == "1" || value == "2" || value == "3") {
-			return "P" + string(value), true
-		}
-	case string:
-		if !timeShape.MatchString(value) {
-			return "", false
-		}
-		if at, err := time.Parse(time.RFC3339Nano, value); err == nil {
-			return relativeTime(at, now), true
-		}
+// priorityLevel is value, a token of a decoder that reads numbers as json.Number, as the level of
+// a priority, "0" to "3", and whether it is one.
+func priorityLevel(value any) (string, bool) {
+	number, _ := value.(json.Number)
+	if number == "0" || number == "1" || number == "2" || number == "3" {
+		return string(number), true
 	}
 	return "", false
+}
+
+// priorityWords is the words the issue page writes for the priority of an issue whose priority,
+// resolved_priority and priority_from are own, resolved and from, each a token of a decoder that
+// reads numbers as json.Number, nil where its object holds none. It reads the three as the web's
+// issuePriority does (packages/dispatch/web/src/features/issue/issue-priority.ts): an own
+// priority as P0 to P3; else the priority the issue takes from above, with the issue it comes
+// from where priority_from names one, "P0 · from ACME-1"; else "No priority", as for a result
+// of a Dispatch that answers no resolved_priority.
+func priorityWords(own, resolved, from any) string {
+	if level, set := priorityLevel(own); set {
+		return "P" + level
+	}
+	level, set := priorityLevel(resolved)
+	if !set {
+		return noPriority
+	}
+	if key, named := from.(string); named {
+		return "P" + level + priorityFromWords + key
+	}
+	return "P" + level
+}
+
+// timeWords is the words the issue page writes for value, a token of a decoder that reads
+// numbers as json.Number, and whether it writes any: for an RFC 3339 time, the time relative to
+// now.
+func timeWords(value any, now time.Time) (string, bool) {
+	text, isText := value.(string)
+	if !isText || !timeShape.MatchString(text) {
+		return "", false
+	}
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return "", false
+	}
+	return relativeTime(at, now), true
 }
 
 // shownMember is one field shownMembers writes into a body: text, a JSON member, which follows the
@@ -142,26 +179,36 @@ type shownMember struct {
 }
 
 // shownMembers is the field that follows each value of body, a tool result's JSON, that the issue
-// page writes in words (shownWords): `,"priority_shown":"P1"` after a priority of 1, and
-// `,"closed_at_shown":"2 days ago"` after a closed_at two days before now. A value in a list names
-// no field and is followed by none. Body is read as far as it is JSON, so a body cut short
-// (shortenedNote) gives the members of the values before its cut, and one that is no JSON none.
+// page writes in words: `,"priority_shown":"P1"` after a priority of 1, `,"priority_shown":"P0 ·
+// from ACME-1"` after a priority of null whose object takes P0 from ACME-1 (priorityWords), and
+// `,"closed_at_shown":"2 days ago"` after a closed_at two days before now (timeWords). A
+// priority's words are written once its whole object is read, since its resolved_priority and
+// priority_from follow it. A value in a list names no field and is followed by none. Body is read
+// as far as it is JSON, so a body cut short (shortenedNote) gives the members of the values
+// before its cut, but for a priority whose object the cut leaves open, and one that is no JSON
+// none.
 func shownMembers(body []byte, now time.Time) []shownMember {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	// open is the objects and lists the decoder is inside, the innermost last: whether each is
-	// an object, and, for an object, the key of the value it reads next, where it has read one.
+	// an object, and, for an object, the key of the value it reads next, where it has read one,
+	// and what it holds of an issue's priority: the place in members of the words of its
+	// priority, -1 where it holds no priority that takes words, and its priority,
+	// resolved_priority and priority_from as read.
 	type container struct {
-		object bool
-		key    string
-		keyed  bool
+		object              bool
+		key                 string
+		keyed               bool
+		words               int
+		own, resolved, from any
 	}
 	var open []container
 	var members []shownMember
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			return members
+			// A priority whose object the body ends inside of was given no words.
+			return slices.DeleteFunc(members, func(member shownMember) bool { return member.text == "" })
 		}
 		var inner *container
 		if len(open) > 0 {
@@ -173,8 +220,11 @@ func shownMembers(body []byte, now time.Time) []shownMember {
 				if inner != nil {
 					inner.keyed = false
 				}
-				open = append(open, container{object: delim == '{'})
+				open = append(open, container{object: delim == '{', words: -1})
 			default:
+				if inner.words >= 0 {
+					members[inner.words].text = "," + jsonString(priorityKey+shownSuffix) + ":" + jsonString(priorityWords(inner.own, inner.resolved, inner.from))
+				}
 				open = open[:len(open)-1]
 			}
 			continue
@@ -187,9 +237,20 @@ func shownMembers(body []byte, now time.Time) []shownMember {
 			continue
 		}
 		inner.keyed = false
-		if words, shown := shownWords(inner.key, token, now); shown {
-			members = append(members, shownMember{at: int(decoder.InputOffset()), text: "," + jsonString(inner.key+shownSuffix) + ":" + jsonString(words),
-				priority: inner.key == "priority"})
+		switch inner.key {
+		case priorityKey:
+			if _, set := priorityLevel(token); set || token == nil {
+				inner.words, inner.own = len(members), token
+				members = append(members, shownMember{at: int(decoder.InputOffset()), priority: true})
+			}
+			continue
+		case resolvedPriorityKey:
+			inner.resolved = token
+		case priorityFromKey:
+			inner.from = token
+		}
+		if words, shown := timeWords(token, now); shown {
+			members = append(members, shownMember{at: int(decoder.InputOffset()), text: "," + jsonString(inner.key+shownSuffix) + ":" + jsonString(words)})
 		}
 	}
 }

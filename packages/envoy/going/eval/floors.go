@@ -345,7 +345,8 @@ func (f *From) UnmarshalJSON(data []byte) error {
 
 // Where is the filter of a chart's chain, and an item is kept when each field that is set holds:
 // Project, the item's project; Status, one of these statuses; Open, a status other than done;
-// Labels, every one of these labels; Priorities, one of these priorities; Parent, this parent;
+// Labels, every one of these labels; Priorities, the priority the issue works at, its own else
+// that of the nearest issue above it that has one, is one of these; Parent, this parent;
 // HasParent, a parent; ClosedSince and CreatedSince, a time at or after this one; State, the
 // state of an ask. An ask is kept by Project and State alone.
 type Where struct {
@@ -364,12 +365,12 @@ type Where struct {
 // GroupBy is what a chart's chain groups its items by, and so what its labels are.
 type GroupBy string
 
-// The groups. An issue's: its status; its assignee's login, or "none"; its priority as P0 to P3,
-// or "none"; each of its labels, so an issue counts once for each label it holds; its project;
-// the ISO week of its closed_at or its created_at in UTC, written 2026-W45; the title on the
-// roster of the session holding its claim, which a claim's actor.origin.session_title gives and
-// the agent names the holder by, or "none"; its parent. An ask's: its state, its project, or the
-// issue it is on.
+// The groups. An issue's: its status; its assignee's login, or "none"; the priority it works at,
+// as Priorities reads it, as P0 to P3, or "none"; each of its labels, so an issue counts once for
+// each label it holds; its project; the ISO week of its closed_at or its created_at in UTC,
+// written 2026-W45; the title on the roster of the session holding its claim, which a claim's
+// actor.origin.session_title gives and the agent names the holder by, or "none"; its parent. An
+// ask's: its state, its project, or the issue it is on.
 const (
 	GroupStatus      GroupBy = "status"
 	GroupAssignee    GroupBy = "assignee"

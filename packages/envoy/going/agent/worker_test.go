@@ -1345,7 +1345,9 @@ func TestAReadTheRulesNameNeedsNoLookup(t *testing.T) {
 // wrote a comment's words as the words of its link (c13 at 9ae5605b), so the prompt names comments
 // and messages in the rule that puts every fact outside the link too. At 8fc4d59f an answer wrote
 // P3 as "no priority above the default", so the rule asks for the priority_shown value word for
-// word; and the bar draws a second link to an item as its words, with no chip.
+// word; and the bar draws a second link to an item as its words, with no chip. A priority an
+// issue with none of its own takes from an issue above it is written as the page draws it, "P0 ·
+// from ACME-1", as its priority_shown gives it.
 func TestTheAnswerReadsAsTheIssuePageShowsIt(t *testing.T) {
 	for _, said := range []string{
 		"the direct answer in one or two sentences, then at most a short list",
@@ -1358,6 +1360,7 @@ func TestTheAnswerReadsAsTheIssuePageShowsIt(t *testing.T) {
 		"Say each fact once: never say again, in other words, what the answer or its list already said",
 		"without saying what you read or how",
 		"a priority as P0, P1, P2 or P3",
+		`one an issue with none of its own takes from an issue above it as that priority and that issue, such as "P0 · from ACME-1"`,
 		"The reads give each priority and each time also as the page shows it, in the field after it named for it with _shown",
 		"as its priority_shown says, never its raw value",
 		`that value word for word: "P3", never "no priority above the default" or "no priority above P3"`,
