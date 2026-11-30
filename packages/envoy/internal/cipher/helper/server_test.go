@@ -902,8 +902,9 @@ func TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff(t
 	r.fake.revokeFailFirst = failAlways
 	r.fake.mu.Unlock()
 	of := operatorFile(t, "ada@example.com")
+	fake2 := clocktest.New(time.Now())
 	srv2 := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New(r.fake.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: r.fake.srv.Client()},
-		Hostname: "testhost", PeerOf: PeerOf, Log: slog.Default(), MinRenew: time.Second}
+		Hostname: "testhost", PeerOf: PeerOf, Log: slog.Default(), MinRenew: time.Second, Clock: fake2}
 	if _, err := srv2.Broker.Login(context.Background(), "testhost"); err != nil {
 		t.Fatalf("srv2 login: %v", err)
 	}
@@ -915,10 +916,8 @@ func TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff(t
 	if sess == nil {
 		t.Fatal("the live process must be re-pinned")
 	}
-	// Wait for the first (failing) revoke attempt to land, then end the re-pinned session —
-	// Registry.Remove, exactly what retire/unregister would do — while revokeLapsed is still
-	// retrying: every attempt fails until the fault is cleared, so it cannot have succeeded
-	// meanwhile.
+	// Wait for the first revoke attempt to arrive and for revokeLapsed to arm its retry.
+	// End the re-pinned session while that retry is still pending.
 	testwait.Until(t, "the re-pinned session's first revoke attempt of the old enrollment", func() (int, bool) {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
@@ -927,9 +926,10 @@ func TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff(t
 	if id := sess.identity().EnrollmentID; id != "" {
 		t.Fatalf("the re-pinned session must not have reached its own first enroll yet: %q", id)
 	}
+	fake2.AwaitArmedAt(t, "the re-pinned session's revoke retry, a second after its first try failed", fake2.Now().Add(time.Second))
 	// The independent fallback must still revoke the old enrollment even though the session that
 	// was supposed to revoke it is gone.
-	endSessionThenReleaseRevokes(t, r, srv2, sess, first.EnrollmentID)
+	endSessionThenReleaseRevokes(t, r, srv2, fake2, sess, first.EnrollmentID)
 	srv2.Registry.Close()
 	srv2.Broker.Close()
 }

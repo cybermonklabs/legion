@@ -16,41 +16,51 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lapseRig is a logged-in rig whose one session (this test process) enrolls and then has its
 // first renew refused (the fake's refuseRenewNext: 401 ENROLLMENT_NOT_LIVE, whenever that renew
-// comes). Nothing here races a lease's wall clock. The first enrollment's lease is short (the
-// fake's nextLease) only so that its renew comes soon (at MinRenew, 50 ms), and every later
-// enrollment gets the fake's 900 s default, so the re-enrollment a test waits for can never lapse
-// again underneath it. The fake holds that renew at its renew gate until the register answer is
-// in, so the lapse cannot reach the session before register reads it, however slow the host is.
-// The fake then answers failRevokes revokes of the lapsed id with a 503.
+// comes). The Server's timers run on the rig's fake clock (newRigOn), and the fake broker reads
+// its leases on that clock too (fakeBroker.clock), so no lease ends while the row holds the clock
+// still. The first enrollment's lease is short (the fake's nextLease, 150 ms) only so that its
+// renew comes soon, at MinRenew (50 ms), which the rig fires, and every later enrollment gets the
+// fake's 900 s default, so the re-enrollment a test waits for can never lapse again underneath
+// it. The fake holds that renew at its renew gate until the register answer is in, so the lapse
+// cannot reach the session before register reads it, however slow the host is. The fake then
+// answers failRevokes revokes of the lapsed id with a 503.
 //
-// lapseRig returns once the first of those revokes has been answered. It returns the rig, the
-// enrollment id the session had before the lapse, and the state path its records are saved to.
-// Its register waits until the session has enrolled (startRegister), and it waits for that revoke
-// until it comes, each bounded only by the test binary's deadline.
+// lapseRig returns once the first of those revokes has arrived and, when failRevokes is not 0,
+// once revokeLapsed has armed its retry a second after that try failed: the fake counts a DELETE
+// as it arrives, so only the armed retry says the try has failed. The row fires that retry (the
+// rig's clock a second on) where it wants the next try. It returns the rig, the enrollment id the
+// session had before the lapse, and the state path its records are saved to.
 func lapseRig(t *testing.T, failRevokes int) (*rig, string, string) {
 	t.Helper()
 	state := filepath.Join(t.TempDir(), "sessions.json")
-	r := startRig(t, state)
+	r := newRigOn(t, state)
+	r.login(t)
 	gate, release := testGate(t)
 	r.fake.mu.Lock()
+	r.fake.clock = r.clock.Now
 	r.fake.nextLease = 150 * time.Millisecond
 	r.fake.refuseRenewNext = 1
 	r.fake.revokeFailFirst = failRevokes
 	r.fake.renewGate = gate
 	r.fake.mu.Unlock()
 	reg := registerEnrolled(t, r)
+	fireArmedAt(t, r.clock, r.clock.Now().Add(50*time.Millisecond), "the first enrollment's renew, at MinRenew")
 	release() // the refused renew; the gate stays open for every later one
 	testwait.Until(t, "the first revoke of the lapsed id", func() (int, bool) {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.revokeAttempts, r.fake.revokeAttempts >= 1
 	})
+	if failRevokes != 0 {
+		r.clock.AwaitArmedAt(t, "the lapsed id's revoke retry, a second after its first try failed", r.clock.Now().Add(time.Second))
+	}
 	return r, reg.EnrollmentID, state
 }
 
@@ -61,18 +71,21 @@ func revoked(r *rig, id string) bool {
 
 // endSessionThenReleaseRevokes ends sess while every revoke is failing (srv.Registry.Remove, as
 // retire and unregister do), waits until the session's own revoke loop has handed its lapsed id,
-// id, to the bounded revoke, then clears the fake's revoke fault and waits for that revoke to
-// return, and fails t unless it revoked id. The hand-off is read from revokesIdle: goRevoke, which
-// revokeLapsed fires the bounded revoke off through, makes it a new channel when the count of
-// revokes in flight steps from 0 to 1, so a channel other than the one read before the session
-// ended says a revoke was fired off since, a fact that, unlike the count, never goes back. The
-// session's loop tries only before it hands off, and every try before the release fails, so id
-// revoked before the hand-off fails t at once, naming it: then something other than the hand-off
-// landed it. No revoke may be in flight before the session ends, or the hand-off could not be told
-// apart from it; that fails t at once too. A loop that never hands id on fails t at testwait's
-// margin, naming the wait. The bounded revoke makes three tries 2 s apart, so a test held past its
-// last try before the release fails here, naming that revoke, though the hand-off happened.
-func endSessionThenReleaseRevokes(t *testing.T, r *rig, srv *Server, sess *Session, id string) {
+// id, to the bounded revoke, and waits for that revoke's retry to be armed on fake, srv's clock,
+// two seconds after its first try failed. Then it clears the fake's revoke fault, fires the
+// retry, waits for the revoke to return, and fails t unless it revoked id. The session's own 1 s
+// retry is never fired by itself: the session ended, so its loop has returned through stop, and
+// the fire reaches its abandoned timer harmlessly. The hand-off is read from revokesIdle:
+// goRevoke, which revokeLapsed fires the bounded revoke off through, makes it a new channel when
+// the count of revokes in flight steps from 0 to 1, so a channel other than the one read before
+// the session ended says a revoke was fired off since, a fact that, unlike the count, never goes
+// back. The session's loop tries only before it hands off, and every try before the release
+// fails, so id revoked before the hand-off fails t at once, naming it: then something other than
+// the hand-off landed it. No revoke may be in flight before the session ends, or the hand-off
+// could not be told apart from it; that fails t at once too. A loop that never hands id on, or a
+// bounded revoke that arms no retry two seconds after its failed try, fails t at testwait's
+// margin, naming the wait.
+func endSessionThenReleaseRevokes(t *testing.T, r *rig, srv *Server, fake *clocktest.Fake, sess *Session, id string) {
 	t.Helper()
 	idle := func() (chan struct{}, int) {
 		srv.revokesMu.Lock()
@@ -94,13 +107,16 @@ func endSessionThenReleaseRevokes(t *testing.T, r *rig, srv *Server, sess *Sessi
 		now, _ := idle()
 		return now, now != before
 	})
+	at := fake.Now().Add(2 * time.Second)
+	fake.AwaitArmedAt(t, "the bounded revoke's retry, two seconds after its first try failed", at)
 	r.fake.mu.Lock()
 	r.fake.revokeFailFirst = 0
 	r.fake.mu.Unlock()
+	fake.Set(at)
 	var returned <-chan struct{} = handedOff
 	testwait.Receive(t, "the bounded revoke the session handed its lapsed id to, to return", returned)
 	if _, deletes, _ := r.fake.snapshot(); !slices.Contains(deletes, id) {
-		t.Fatalf("the bounded revoke returned without revoking %s (revoked: %q): its three tries, 2 s apart, all came before the test cleared the fault", id, deletes)
+		t.Fatalf("the bounded revoke returned without revoking %s (revoked: %q) after the test cleared the fault and fired the retry", id, deletes)
 	}
 }
 
@@ -196,6 +212,7 @@ func TestALapsedEnrollmentStopsSigningWhileItsRevokeRetries(t *testing.T) {
 	r.fake.mu.Lock()
 	r.fake.revokeFailFirst = 0
 	r.fake.mu.Unlock()
+	r.clock.Set(r.clock.Now().Add(time.Second))
 	testwait.Until(t, "the session to enroll afresh once its lapsed id is revoked", func() (string, bool) {
 		id := r.srv.Registry.Get(os.Getpid()).identity().EnrollmentID
 		return id, id != "" && id != lapsed
@@ -217,7 +234,7 @@ func TestALapsedEnrollmentStopsSigningWhileItsRevokeRetries(t *testing.T) {
 func TestASessionThatEndsWhileItsLapsedRevokeRetriesStillRevokesIt(t *testing.T) {
 	t.Parallel()
 	r, lapsed, _ := lapseRig(t, failAlways)
-	endSessionThenReleaseRevokes(t, r, r.srv, r.srv.Registry.Get(os.Getpid()), lapsed)
+	endSessionThenReleaseRevokes(t, r, r.srv, r.clock, r.srv.Registry.Get(os.Getpid()), lapsed)
 }
 
 // TestRegisterWaitWaitsForTheReEnrollmentAfterALapse: a lapse reopens the session's ready
@@ -235,6 +252,7 @@ func TestRegisterWaitWaitsForTheReEnrollmentAfterALapse(t *testing.T) {
 	r.fake.revokeFailFirst = 0 // the lapsed id's next revoke lands; the re-enrollment then waits at the gate
 	r.fake.mu.Unlock()
 	replies := registerWaitBlocked(t, r, nil)
+	r.clock.Set(r.clock.Now().Add(time.Second))
 	open()
 	freshEnrollment(t, replies, lapsed)
 }
@@ -261,12 +279,14 @@ func TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs(t *testing.T) {
 	r.fake.mu.Lock()
 	r.fake.revokeFailFirst = 0 // the first lapsed id's revoke lands, and the session enrolls again
 	r.fake.mu.Unlock()
+	r.clock.Set(r.clock.Now().Add(time.Second))
 	second := freshEnrollment(t, replies, first)
 
 	enrollGate, releaseEnroll := testGate(t)
 	r.fake.mu.Lock()
 	r.fake.enrollGate = enrollGate // the third enrollment gets the fake's 900 s default lease
 	r.fake.mu.Unlock()
+	fireArmedAt(t, r.clock, r.clock.Now().Add(50*time.Millisecond), "the second enrollment's renew")
 	releaseRenew() // the second lapse
 	testwait.Until(t, "the second lapsed id's revoke", func() ([]string, bool) {
 		_, deletes, _ := r.fake.snapshot()
@@ -492,6 +512,7 @@ func TestARegisterWaitIsReadOnTheRigsOwnServer(t *testing.T) {
 		return false, false
 	})
 	bFired()
+	a.clock.Set(a.clock.Now().Add(time.Second))
 	open()
 	freshEnrollment(t, replies, lapsed)
 }
