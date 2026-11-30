@@ -2790,56 +2790,36 @@ func noticeFailure(fact intake.ClaimFailed) *record.NoticeFailure {
 // hold is from and starts its role again (retryPhase), and an escalation records the reason
 // `escalated` and tells the controller (escalateHold). A hold its plan holds the issue in, a
 // stopped task or a parent held for its children, is neither one's to release, and both are
-// refused (planHoldRefusal) with nothing changed. The decision is of the held tasks (heldScopes),
-// each read on the copy of the issue read for it, whatever the plan's count of tasks: the task whose
-// step the claim it names works, where it names one, else each held task of the run, in task id
-// order. So an issue of one task decides its one hold as before tasks were held, and an issue of
-// several releases or escalates each task its failed claims held and moves no task that runs. A
-// decision where no task stands held changes nothing. Each held task after the first is read again
-// from the record the decision on the task before it wrote (scopeAgain).
+// refused (planHoldRefusal) with nothing changed. The decision is of one held task (heldScope),
+// read on the copy of the issue read for it, whatever the plan's count of tasks: the task it
+// names, else the task whose step the claim it names works, else the one held task of the run.
+// A decision that names no task while two or more are held is refused TASK_REQUIRED, and one that
+// names a task that does not stand held is refused TASK_NOT_AT_PHASE, each changing nothing. A
+// decision where no task stands held changes nothing.
 func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.RetryOrEscalate) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	held, err := e.heldScopes(ctx, tx, *issue, fact.Claim)
-	if err != nil || len(held) == 0 {
-		return intake.Result{}, err
+	s, refusal, err := e.heldScope(ctx, tx, *issue, fact.Task, fact.Claim)
+	if err != nil || refusal != nil || !standsHeld(s.issue) {
+		return intake.Result{Refusal: refusal}, err
 	}
-	for _, s := range held {
-		if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
-			return intake.Result{Refusal: refusal}, err
-		}
+	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	switch fact.Decision {
 	case intake.EscalateDecision:
+		return intake.Result{}, e.escalateHold(ctx, tx, s, fact.Reason)
 	case intake.RetryDecision:
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
+		refusal, err := e.retryHold(ctx, tx, s, fact)
+		return intake.Result{Refusal: refusal}, err
 	default:
 		return intake.Result{}, nil
 	}
-	for i, s := range held {
-		if i > 0 {
-			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
-				return intake.Result{}, err
-			}
-			if !standsHeld(s.issue) {
-				continue
-			}
-		}
-		var refusal *intake.Refusal
-		if fact.Decision == intake.EscalateDecision {
-			err = e.escalateHold(ctx, tx, s, fact.Reason)
-		} else {
-			refusal, err = e.retryHold(ctx, tx, s, fact)
-		}
-		if err != nil || refusal != nil {
-			return intake.Result{Refusal: refusal}, err
-		}
-	}
-	return intake.Result{}, nil
 }
 
 // escalateHold records the owner's escalation of the hold of s's task, why being its own words.
@@ -3185,9 +3165,9 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// of this handler reads the copy of the issue read for that task, which stands in its own phase,
 	// and its walk, read once, for the refusal of a parent waiting on its children
 	// (waitingRefusal) and for the table below.
-	s, err := e.backwardScope(ctx, tx, *issue, fact)
-	if err != nil {
-		return intake.Result{}, err
+	s, refusal, err := e.backwardScope(ctx, tx, *issue, fact)
+	if err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	view, w := s.issue, s.walk
 	issue = &view
@@ -3233,7 +3213,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// A merged pull request refuses the move in every phase: in merging, where a root's close can
 	// wait on the rest of its tree (closeMerged), and in an earlier phase whose pull request merged
 	// early, which the architect is told of (merged).
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3556,8 +3536,10 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // The wait is the issue's own and is read first, before any task: a parent in awaiting_children is
 // refused with the wait's code whatever its tasks stand at. Then an issue no task of which stands
 // at accepting is refused SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's phase; a run with no plan
-// rows stands at accepting only in that phase (actScope). The sign-off is of the task that stands
-// at accepting, read on the copy of the issue read for it, whatever the plan's count of tasks.
+// rows stands at accepting only in that phase (actScope). The sign-off is of the task it names or
+// the one task at accepting, read on the copy of the issue read for it, whatever the plan's count
+// of tasks; a call naming no task while two or more stand there is refused TASK_REQUIRED, and one
+// naming a task not at accepting is refused TASK_NOT_AT_PHASE, each changing nothing.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -3570,9 +3552,9 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 		}
 		return e.waitingRefusal(ctx, tx, *issue, waiting.walk, actSignOff, claim.RoleArchitect)
 	}
-	s, ok, err := e.actScope(ctx, tx, *issue, phase.Accepting)
-	if err != nil {
-		return intake.Result{}, err
+	s, ok, refusal, err := e.actScope(ctx, tx, *issue, fact.Task, phase.Accepting)
+	if err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	if !ok {
 		return refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)), nil
@@ -3595,7 +3577,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}

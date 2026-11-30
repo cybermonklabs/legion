@@ -19,13 +19,16 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // Each mutating architecture operation must be explicitly registered. A 404 here silently turns
@@ -552,7 +555,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 
 	retryGrant := architect.grant(t)
 	retry := h.request(http.MethodPost, "/legion/v1/phase/retry", map[string]any{
-		"grantId": retryGrant, "issue": "LEGION-209", "decision": "retry",
+		"grantId": retryGrant, "issue": "LEGION-209", "decision": "retry", "task": "b",
 	}, nil)
 	if retry.Code != http.StatusOK {
 		t.Fatalf("phase retry = %d: %s", retry.Code, retry.Body)
@@ -560,7 +563,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 
 	signoffGrant := architect.grant(t)
 	signoff := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
-		"grantId": signoffGrant, "issue": "LEGION-208",
+		"grantId": signoffGrant, "issue": "LEGION-208", "task": "a",
 	}, nil)
 	if signoff.Code != http.StatusOK {
 		t.Fatalf("signoff = %d: %s", signoff.Code, signoff.Body)
@@ -594,10 +597,10 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 		t.Fatalf("gate fact = %#v", got[0])
 	}
 	if fact, ok := got[1].(intake.RetryOrEscalate); !ok || fact.Issue != "LEGION-209" ||
-		fact.Decision != intake.RetryDecision {
+		fact.Decision != intake.RetryDecision || fact.Task != "b" {
 		t.Fatalf("retry fact = %#v", got[1])
 	}
-	if fact, ok := got[2].(intake.SignOff); !ok || fact.Issue != "LEGION-208" {
+	if fact, ok := got[2].(intake.SignOff); !ok || fact.Issue != "LEGION-208" || fact.Task != "a" {
 		t.Fatalf("signoff fact = %#v", got[2])
 	}
 	if fact, ok := got[3].(intake.BackwardMove); !ok || fact.Issue != "LEGION-208" ||
@@ -1405,4 +1408,440 @@ func outboxRowsOf(t *testing.T, h *harness, issue string) int {
 		t.Fatalf("count the outbox rows of %s: %v", issue, err)
 	}
 	return rows
+}
+
+// ownerActTaskSeed describes one task seeded in TestOwnerActsNameTheirTask.
+type ownerActTaskSeed struct {
+	id    string
+	steps []struct {
+		role, key string
+		typ       plan.Type
+		agent     claim.Agent
+	}
+	needs []string
+	state record.TaskState
+	place int
+	hold  record.HoldReason
+}
+
+// seedOwnerActPlan writes tasks of key at generation 1 through the store directly: plans of
+// several tasks stay refused by register_plan in this release.
+func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTaskSeed) {
+	t.Helper()
+	ctx, records := context.Background(), record.NewStore()
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, seed := range seeds {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: seed.id, PlanVersion: 1,
+			BlockText: "Task " + seed.id + ".", Needs: seed.needs, State: record.TaskWaiting})
+		for i, step := range seed.steps {
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: seed.id, Position: i + 1,
+				Role: step.role, AgentKey: step.key, Type: step.typ, Agent: step.agent})
+		}
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, seed := range seeds {
+			if seed.place == 0 {
+				continue
+			}
+			if err := records.MoveTask(ctx, tx, key, 1, seed.id, record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
+				return err
+			}
+			if seed.state == record.TaskHeld {
+				if err := records.HoldTask(ctx, tx, key, 1, seed.id, seed.hold); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+}
+
+// planTasksOf reads the stored plan tasks of key at generation 1, keyed by task id.
+func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTask {
+	t.Helper()
+	var stored *record.StoredPlan
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = record.NewStore().Plan(ctx, tx, key, 1)
+		return err
+	}); err != nil {
+		t.Fatalf("read the plan of %s: %v", key, err)
+	}
+	byID := make(map[string]record.PlanTask, len(stored.Tasks))
+	for _, row := range stored.Tasks {
+		byID[row.Task] = row
+	}
+	return byID
+}
+
+// TestOwnerActsNameTheirTask is the table test of the three owner routes — POST /legion/v1/signoff,
+// POST /legion/v1/phase/backward and POST /legion/v1/phase/retry (retry and escalate) — across the
+// four task cases:
+//   - no task named with one task at the act: taken;
+//   - no task named with two tasks at the act: refused 409 TASK_REQUIRED, naming both tasks, nothing moved;
+//   - a named task not at the act (standing elsewhere or absent from the plan): refused 409
+//     TASK_NOT_AT_PHASE, naming where it stands, nothing moved;
+//   - a named task at the act: taken on that task alone, leaving the other task at the act.
+//
+// It also covers a phase worker's move back naming its own task (taken) vs another task (refused
+// 400 TASK_NOT_GRANTS).
+func TestOwnerActsNameTheirTask(t *testing.T) {
+	acceptingSteps := func(impl, test claim.Agent) []struct {
+		role, key string
+		typ       plan.Type
+		agent     claim.Agent
+	} {
+		return []struct {
+			role, key string
+			typ       plan.Type
+			agent     claim.Agent
+		}{
+			{role: "implementer", typ: plan.TypeImplementation, agent: impl},
+			{role: "acceptance", key: "owner", typ: plan.TypeReview, agent: ""},
+			{role: "tester", typ: plan.TypeTesting, agent: test},
+		}
+	}
+	heldSteps := func(impl, rev claim.Agent) []struct {
+		role, key string
+		typ       plan.Type
+		agent     claim.Agent
+	} {
+		return []struct {
+			role, key string
+			typ       plan.Type
+			agent     claim.Agent
+		}{
+			{role: "implementer", typ: plan.TypeImplementation, agent: impl},
+			{role: "reviewer", typ: plan.TypeReview, agent: rev},
+		}
+	}
+	deployment := func() plan.Deployment {
+		roles := plan.BuiltinRoles()
+		for name, base := range map[string]string{
+			"implementer-2": "implementer", "implementer-3": "implementer",
+			"tester-2": "tester", "reviewer-2": "reviewer",
+		} {
+			roles[name] = plan.RoleDef{Name: name, Type: roles[base].Type}
+		}
+		return plan.Deployment{Roles: roles}
+	}
+	newActHarness := func(t *testing.T, key string, issuePhase phase.Phase, hold *record.Hold, seeds ...ownerActTaskSeed) (*harness, liveClaim) {
+		t.Helper()
+		h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+			Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment()})
+		h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: key, Project: testProject, Title: key, Phase: issuePhase, Hold: hold, Generation: 1, Status: "in_progress", Rank: "U"})
+		seedOwnerActPlan(t, h, key, seeds...)
+		return h, newLiveClaim(t, h, key, claim.RoleArchitect)
+	}
+
+	type actSpec struct {
+		name      string
+		route     string
+		atPhase   phase.Phase
+		body      func(grant, issue, task string) map[string]any
+		seedOne   func(t *testing.T, key string) (*harness, liveClaim)
+		seedTwo   func(t *testing.T, key string) (*harness, liveClaim)
+		checkA    func(t *testing.T, h *harness, key string)
+		checkHeld func(t *testing.T, h *harness, key string, ids ...string)
+	}
+	acts := []actSpec{
+		{
+			name:    "sign_off",
+			route:   "/legion/v1/signoff",
+			atPhase: phase.Accepting,
+			body: func(grant, issue, task string) map[string]any {
+				b := map[string]any{"grantId": grant, "issue": issue}
+				if task != "" {
+					b["task"] = task
+				}
+				return b
+			},
+			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Accepting, nil,
+					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+			},
+			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Implementing, nil,
+					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+					ownerActTaskSeed{id: "b", steps: acceptingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
+					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer"), state: record.TaskRunning, place: 1},
+					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "reviewer-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+			},
+			checkA: func(t *testing.T, h *harness, key string) {
+				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 3}) {
+					t.Fatalf("task a after sign_off = %+v, want running at step 3", got)
+				}
+			},
+			checkHeld: func(t *testing.T, h *harness, key string, ids ...string) {
+				tasks := planTasksOf(t, h, key)
+				for _, id := range ids {
+					if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+						t.Fatalf("task %s = %+v, want still running at step 2", id, got)
+					}
+				}
+			},
+		},
+		{
+			name:    "request_backward_move",
+			route:   "/legion/v1/phase/backward",
+			atPhase: phase.Accepting,
+			body: func(grant, issue, task string) map[string]any {
+				b := map[string]any{"grantId": grant, "issue": issue, "to": "implementing", "reason": "needs another pass"}
+				if task != "" {
+					b["task"] = task
+				}
+				return b
+			},
+			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Accepting, nil,
+					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+			},
+			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Implementing, nil,
+					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+					ownerActTaskSeed{id: "b", steps: acceptingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
+					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer"), state: record.TaskRunning, place: 1},
+					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "reviewer-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+			},
+			checkA: func(t *testing.T, h *harness, key string) {
+				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+					t.Fatalf("task a after backward move = %+v, want running at step 1", got)
+				}
+			},
+			checkHeld: func(t *testing.T, h *harness, key string, ids ...string) {
+				tasks := planTasksOf(t, h, key)
+				for _, id := range ids {
+					if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+						t.Fatalf("task %s = %+v, want still running at step 2", id, got)
+					}
+				}
+			},
+		},
+		{
+			name:    "retry_or_escalate/retry",
+			route:   "/legion/v1/phase/retry",
+			atPhase: phase.Held,
+			body: func(grant, issue, task string) map[string]any {
+				b := map[string]any{"grantId": grant, "issue": issue, "decision": "retry", "reason": "try again"}
+				if task != "" {
+					b["task"] = task
+				}
+				return b
+			},
+			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Held, &record.Hold{From: phase.Reviewing},
+					ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskHeld, place: 2})
+			},
+			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Implementing, nil,
+					ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskHeld, place: 2},
+					ownerActTaskSeed{id: "b", steps: heldSteps("implementer-2", "reviewer-2"), state: record.TaskHeld, place: 2},
+					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "tester"), state: record.TaskRunning, place: 1},
+					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "tester-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+			},
+			checkA: func(t *testing.T, h *harness, key string) {
+				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+					t.Fatalf("task a after retry = %+v, want running at step 2", got)
+				}
+			},
+			checkHeld: func(t *testing.T, h *harness, key string, ids ...string) {
+				tasks := planTasksOf(t, h, key)
+				for _, id := range ids {
+					if got := tasks[id]; got.State != record.TaskHeld || got.HoldReason != "" {
+						t.Fatalf("task %s = %+v, want still held with no reason", id, got)
+					}
+				}
+			},
+		},
+		{
+			name:    "retry_or_escalate/escalate",
+			route:   "/legion/v1/phase/retry",
+			atPhase: phase.Held,
+			body: func(grant, issue, task string) map[string]any {
+				b := map[string]any{"grantId": grant, "issue": issue, "decision": "escalate", "reason": "controller must look"}
+				if task != "" {
+					b["task"] = task
+				}
+				return b
+			},
+			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Held, &record.Hold{From: phase.Reviewing},
+					ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskHeld, place: 2})
+			},
+			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Implementing, nil,
+					ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskHeld, place: 2},
+					ownerActTaskSeed{id: "b", steps: heldSteps("implementer-2", "reviewer-2"), state: record.TaskHeld, place: 2},
+					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "tester"), state: record.TaskRunning, place: 1},
+					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "tester-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+			},
+			checkA: func(t *testing.T, h *harness, key string) {
+				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskHeld || got.HoldReason != record.HoldEscalated {
+					t.Fatalf("task a after escalate = %+v, want held with reason escalated", got)
+				}
+			},
+			checkHeld: func(t *testing.T, h *harness, key string, ids ...string) {
+				tasks := planTasksOf(t, h, key)
+				for _, id := range ids {
+					if got := tasks[id]; got.State != record.TaskHeld || got.HoldReason != "" {
+						t.Fatalf("task %s = %+v, want still held with no reason", id, got)
+					}
+				}
+			},
+		},
+	}
+
+	const key = "LEGION-208"
+	for _, act := range acts {
+		t.Run(act.name+"/one task, no task named", func(t *testing.T) {
+			h, architect := act.seedOne(t, key)
+			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s = %d: %s", act.name, resp.Code, resp.Body)
+			}
+			act.checkA(t, h, key)
+		})
+		t.Run(act.name+"/two tasks, no task named refused TASK_REQUIRED", func(t *testing.T) {
+			h, architect := act.seedTwo(t, key)
+			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil),
+				http.StatusConflict, "TASK_REQUIRED")
+			if want := fmt.Sprintf("tasks a, b of %s each stand at %s: name the task with task.", key, act.atPhase); msg != want {
+				t.Fatalf("TASK_REQUIRED message = %q, want %q", msg, want)
+			}
+			act.checkHeld(t, h, key, "a", "b")
+		})
+		t.Run(act.name+"/named task not at act refused TASK_NOT_AT_PHASE", func(t *testing.T) {
+			h, architect := act.seedTwo(t, key)
+			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "c"), nil),
+				http.StatusConflict, "TASK_NOT_AT_PHASE")
+			if want := fmt.Sprintf("task c of %s stands at implementing, not at %s.", key, act.atPhase); msg != want {
+				t.Fatalf("TASK_NOT_AT_PHASE message = %q, want %q", msg, want)
+			}
+			unknown := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "z"), nil),
+				http.StatusConflict, "TASK_NOT_AT_PHASE")
+			if want := fmt.Sprintf("the plan of %s holds no task z, so it stands at no %s.", key, act.atPhase); unknown != want {
+				t.Fatalf("TASK_NOT_AT_PHASE unknown message = %q, want %q", unknown, want)
+			}
+			act.checkHeld(t, h, key, "a", "b")
+		})
+		t.Run(act.name+"/named task at act taken", func(t *testing.T) {
+			h, architect := act.seedTwo(t, key)
+			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "a"), nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s for task a = %d: %s", act.name, resp.Code, resp.Body)
+			}
+			act.checkA(t, h, key)
+			act.checkHeld(t, h, key, "b")
+		})
+	}
+
+	t.Run("phase worker backward move names its own task or is refused TASK_NOT_GRANTS", func(t *testing.T) {
+		testingSteps := func(impl, test claim.Agent) []struct {
+			role, key string
+			typ       plan.Type
+			agent     claim.Agent
+		} {
+			return []struct {
+				role, key string
+				typ       plan.Type
+				agent     claim.Agent
+			}{
+				{role: "implementer", typ: plan.TypeImplementation, agent: impl},
+				{role: "tester", typ: plan.TypeTesting, agent: test},
+			}
+		}
+		seedWorkerTwo := func(t *testing.T) (*harness, *factRecorder, liveClaim) {
+			t.Helper()
+			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment()})
+			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedOwnerActPlan(t, h, key,
+				ownerActTaskSeed{id: "a", steps: testingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+				ownerActTaskSeed{id: "b", steps: testingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
+				ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer-2"), needs: []string{"a", "b"}, state: record.TaskWaiting})
+			return h, facts, newLiveClaim(t, h, key, claim.RoleTester)
+		}
+
+		t.Run("worker of a naming b is refused TASK_NOT_GRANTS", func(t *testing.T) {
+			h, facts, tester := seedWorkerTwo(t)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "wrong task", "task": "b",
+			}, nil)
+			tasks := planTasksOf(t, h, key)
+			if got := tasks["b"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Errorf("task b after refused move = %+v, want unchanged at step 2 (response %d: %s)", got, resp.Code, resp.Body)
+			}
+			if got := tasks["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Errorf("task a after refused move = %+v, want unchanged at step 2", got)
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Errorf("the refused backward move applied %#v, want no fact recorded", got)
+			}
+			refused(t, resp, http.StatusBadRequest, "TASK_NOT_GRANTS")
+		})
+
+		t.Run("worker of a naming a moves a", func(t *testing.T) {
+			h, _, tester := seedWorkerTwo(t)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed", "task": "a",
+			}, nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("worker backward move naming its own task = %d: %s", resp.Code, resp.Body)
+			}
+			tasks := planTasksOf(t, h, key)
+			if got := tasks["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+				t.Fatalf("task a after worker backward move = %+v, want running at step 1", got)
+			}
+			if got := tasks["b"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Fatalf("task b = %+v, want unchanged at step 2", got)
+			}
+		})
+
+		t.Run("worker of a naming no task moves a", func(t *testing.T) {
+			h, _, tester := seedWorkerTwo(t)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed",
+			}, nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("worker backward move naming no task = %d: %s", resp.Code, resp.Body)
+			}
+			tasks := planTasksOf(t, h, key)
+			if got := tasks["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+				t.Fatalf("task a after worker backward move = %+v, want running at step 1", got)
+			}
+			if got := tasks["b"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Fatalf("task b = %+v, want unchanged at step 2", got)
+			}
+		})
+	})
+
+	t.Run("merger backward move from merging without task moves the task to implementing", func(t *testing.T) {
+		h, _ := newActHarness(t, key, phase.Merging, nil,
+			ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskRunning, place: 1})
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		}); err != nil {
+			t.Fatalf("move task a to merge: %v", err)
+		}
+		merger := newLiveClaim(t, h, key, claim.RoleMerger)
+		resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+			"grantId": merger.grant(t), "to": "implementing", "reason": "merge needs a logic fix",
+		}, nil)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("merger backward move = %d: %s", resp.Code, resp.Body)
+		}
+		if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+			t.Fatalf("task a after merger backward move = %+v, want running at step 1", got)
+		}
+	})
 }
