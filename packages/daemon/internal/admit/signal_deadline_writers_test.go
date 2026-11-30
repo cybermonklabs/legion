@@ -162,8 +162,7 @@ func deadlineWriters() []deadlineWriter {
 // signalFactMoved, afterSignalPass anywhere but promoteHolds, the store's write of the deadline's
 // row (record.Store.PutSignalDeadline) anywhere but commitDeadline, where one of the five is taken
 // as a value rather than called, and where a call of promoteHolds or signalFactMoved names its
-// kind or input other than as signals.<Name>. It reads the daemon module's other packages too, but
-// their tests and testdata (moduleWritesOfTheDeadline).
+// kind or input other than as signals.<Name>.
 func deadlineWriterSites(t *testing.T) map[writerSite][]string {
 	t.Helper()
 	callers := map[string][]string{
@@ -239,7 +238,6 @@ func deadlineWriterSites(t *testing.T) map[writerSite][]string {
 	if read == 0 || len(sites) == 0 {
 		t.Fatalf("read %d files of admission's source and found %d calls of promoteHolds and signalFactMoved, want the package's", read, len(sites))
 	}
-	moduleWritesOfTheDeadline(t)
 	return sites
 }
 
@@ -249,7 +247,6 @@ func deadlineWriterSites(t *testing.T) map[writerSite][]string {
 // the deadline's row. It parses only a file that spells the name, so the walk reads each file's
 // bytes and parses a few, and it fails where no file spells it, since record declares it.
 func moduleWritesOfTheDeadline(t *testing.T) {
-	t.Helper()
 	const write = "PutSignalDeadline"
 	root := filepath.Join("..", "..")
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
@@ -311,7 +308,9 @@ func moduleWritesOfTheDeadline(t *testing.T) {
 // firing, and the root has started. A row that keeps finds T committed after its writer, and T's
 // firing runs its pass, which starts the root; a row that replaces finds the root started by its
 // writer's own pass and T no longer committed, so T's firing is stale and runs no pass. It fails
-// where a call in admission's source that writes the deadline has no row, naming the call.
+// where a call in admission's source that writes the deadline has no row, naming the call, and
+// where a package of the daemon module other than admission writes the deadline's row
+// (moduleWritesOfTheDeadline).
 func TestSignalDeadlineWriterInventory(t *testing.T) {
 	rows := deadlineWriters()
 	t.Run("every writer has a row", func(t *testing.T) {
@@ -332,21 +331,13 @@ func TestSignalDeadlineWriterInventory(t *testing.T) {
 			}
 		}
 	})
+	t.Run("no other package writes the deadline", moduleWritesOfTheDeadline)
 	started := "the trees open of [ACME-301] are [ACME-301]"
 	waiting := "the trees open of [ACME-301] are []"
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			lt, _ := idleHolderTest(t, pool, on(map[string]float64{signals.Kills: 1}), writersHolder)
-			acmeQueuedRoot(t, pool, gateQueued, "b")
-			lt.kill(t, pool, 1, clockAt(11, 25, 0))
-			if got := openedWord(t, pool, gateQueued); got != waiting {
-				t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
-			}
-			due := committedDeadline(t, pool)
-			if !due.Set || !due.Due.Equal(clockAt(12, 25, 0)) {
-				t.Fatalf("the committed deadline is %+v, want 12:25:00, where the kill leaves its hour", due)
-			}
+			lt, due := killDeadlineTest(t, pool, writersHolder)
 			lt.at(due.Due)
 			run := &writerRun{lt: lt, due: due}
 			if row.arrange != nil {

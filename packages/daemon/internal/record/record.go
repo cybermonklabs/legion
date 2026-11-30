@@ -3625,8 +3625,7 @@ type Store interface {
 	// provider's headroom reads.
 	ProviderMinutes(ctx context.Context, tx pgx.Tx, project string, from, to time.Time, reporting int) (ProviderMinutes, error)
 	// SignalDeadline is project's one deadline of admission by signals as committed, and
-	// PutSignalDeadline writes it, in the transaction of the fact whose pass computed it (admit's
-	// commitDeadline).
+	// PutSignalDeadline writes it in the transaction tx (admit's commitDeadline states when).
 	SignalDeadline(ctx context.Context, tx pgx.Tx, project string) (SignalDeadline, error)
 	PutSignalDeadline(ctx context.Context, tx pgx.Tx, project string, deadline SignalDeadline) error
 }

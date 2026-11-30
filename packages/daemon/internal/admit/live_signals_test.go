@@ -538,7 +538,8 @@ func TestLiveSignalGate(t *testing.T) {
 		}
 	})
 	// tick: with admission by signals on and every series under its limit, a tick starts no issue
-	// below P0, and gives the waiter's slot back and starts the P0 root as the tick does with it off.
+	// below P0 that takes a slot, and gives the waiter's slot back and starts the P0 root as the
+	// tick does with it off.
 	t.Run("tick", func(t *testing.T) {
 		outcome := func(sw SignalSwitch) string {
 			t.Helper()

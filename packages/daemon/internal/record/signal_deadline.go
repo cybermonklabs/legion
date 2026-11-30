@@ -9,10 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// SignalDeadline is a project's one deadline of admission by signals as committed: Due, the moment
-// a signal with a limit would next cross it with no event, where Set says there is one, and Fence,
-// which rises by one at each change of the deadline, so a firing of an earlier deadline is told
-// from the newest one (admit's deadlineFires). The zero value is a project no pass gave a deadline.
+// SignalDeadline is a project's one deadline of admission by signals as committed: Due, its
+// moment, where Set says there is one, and Fence, the fence it was written under. admit's
+// commitDeadline states what each means and when each is written. The zero value is a project
+// whose deadline was never written.
 type SignalDeadline struct {
 	Due   time.Time
 	Set   bool
@@ -36,9 +36,9 @@ func (s *Postgres) SignalDeadline(ctx context.Context, tx pgx.Tx, project string
 	return deadline, nil
 }
 
-// PutSignalDeadline writes deadline as project's, in the fact's own transaction. It keeps no mark
-// of a write admission reads (RecordsWritten): the deadline is what a pass computed, not an input
-// of one.
+// PutSignalDeadline writes deadline as project's, in the transaction tx. It keeps no mark of a
+// write admission reads (RecordsWritten): the deadline is admission's own output, not an input of
+// a pass (admit's commitDeadline states when it is written).
 func (s *Postgres) PutSignalDeadline(ctx context.Context, tx pgx.Tx, project string, deadline SignalDeadline) error {
 	var due *time.Time
 	if deadline.Set {

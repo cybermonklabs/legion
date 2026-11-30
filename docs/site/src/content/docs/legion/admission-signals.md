@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Admission by signals is a rule of the daemon's admission pass for the issues below P0.
-While it is on, the next issue below P0 in the waiting line starts only while each signal that has a limit reads under that limit and the cap has room, so the cap is then a ceiling only.
+While it is on, the next issue below P0 in the waiting line that takes a slot starts only while each signal that has a limit reads under that limit and the cap has room, so the cap is then a ceiling only.
 While it is off, the daemon admits as it always has, under the cap alone.
 Every project starts with it off and with no limit, and only a person turns it on, sets a limit or clears one.
 
@@ -41,17 +41,17 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
 - While the rule is on, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it with no event, as when a kill leaves its hour.
   At that moment the timer fires and runs an admission pass, which can start the issues below P0 that the crossing lets start.
   Each pass of a project that is not paused sets the timer again, and so does a report or a turn's start or end that runs no pass.
-  A crossing's firing runs its pass even where a tick, or a report or a turn's start or end that runs no pass, comes between the crossing's moment and the firing: none of them can start an issue below P0, so none of them sets the timer again once its moment has come.
-  A pass that can start an issue below P0 at or after that moment, such as an event's, takes the firing's place: it starts those issues itself and sets the timer for the next crossing, and the firing it replaced runs no pass.
+  A crossing's firing runs its pass even where a tick, or a report or a turn's start or end that runs no pass, comes between the crossing's moment and the firing: none of them can start an issue below P0 that takes a slot, so none of them sets the timer again once its moment has come.
+  A pass that can start such an issue at or after that moment, such as an event's, takes the firing's place: it starts those issues itself and sets the timer for the next crossing, and the firing it replaced runs no pass.
   A pass judges at the moment it read the signals, not when it ends: a pass that read them before the crossing's moment leaves the timer to its firing, and it reads the next crossing at that same moment, from what it left.
   The firing's own pass reads the signals at the firing's moment or later, so a wall clock that steps back after the firing comes still lets that pass start what the crossing lets start.
   The daemon sets the timer again at each boot from the moment it stored, and for the same moment where a firing comes before it.
   The timer never fires on a period.
   While the project is paused, no pass, report or turn sets the timer, a firing starts nothing, and the resume's own pass sets the timer again.
   When the rule is turned off, the next pass of a project that is not paused clears the timer.
-  `legion replay` keeps its deadline by the same rules.
+  `legion replay` keeps a due deadline by the same rule (`signals.KeepsDue`); [Replaying a recorded window](/legion/legion/replay/#signals-and-signals-backoff) says where its deadline differs from the daemon's.
 
-- While the rule is on, the controller's tick does everything it did before, except start an issue below P0.
+- While the rule is on, the controller's tick does everything it did before, except start an issue below P0 that takes a slot.
 
 - The rule is the one that `legion replay` runs as `signals`, so a replay of a recorded window gives the daemon's own decisions.
 

@@ -565,16 +565,17 @@ its end in place of the caps its record shows (0, the default, keeps the record'
 names it.
 --limit <signal>=<value>, given once for each signal, sets that signal's limit (legion replay
 signals names them); under a rule that admits below P0 by signals (signals, signals-backoff) a
-pass then starts an issue below P0 only while each signal with a limit reads under it, and the
-run keeps the project's one deadline, the next moment a signal would cross its limit with no
-event, whose pass is a deadline's. A signal whose load model gives no limit has none in the run,
-which says so, and a signal rule's run with no limit is one in which no signal binds. --idle-after
-is d, how long a slot holder has been idle before the idle signal counts it. --probe, given once
-for each moment, has run.json give each limited signal's value there. --token-limit is the
-project's token limit in uncached input tokens a minute, which the replay takes in each minute
-whose provider record holds no limit of the project's own (assumption 49); a limit the record
-holds stands. The tokens model then limits the provider's headroom where it passes R11's daily
-test or gives no test only because the window records no limit of the project's own.
+pass then starts an issue below P0 that takes a slot only while each signal with a limit reads
+under it, and the run keeps the project's one deadline, the next moment a signal would cross its
+limit with no event, whose pass is a deadline's. A signal whose load model gives no limit has none
+in the run, which says so, and a signal rule's run with no limit is one in which no signal
+binds. --idle-after is d, how long a slot holder has been idle before the idle signal counts it.
+--probe, given once for each moment, has run.json give each limited signal's value there.
+--token-limit is the project's token limit in uncached input tokens a minute, which the replay
+takes in each minute whose provider record holds no limit of the project's own (assumption 49); a
+limit the record holds stands. The tokens model then limits the provider's headroom where it
+passes R11's daily test or gives no test only because the window records no limit of the
+project's own.
 Nothing outside is asked: no Dispatch, no GitHub, no NATS.
 
 --out receives log.jsonl (the daemon's lines on the simulated clock), scorecard.json (the

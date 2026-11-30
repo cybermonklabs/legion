@@ -117,18 +117,19 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 // again, which arms nothing, so the start would wait for the next event.
 //
 // A committed deadline that is set and due at its writer's moment stands, at its moment and under
-// its fence, unless its writer may start an issue below P0 (signals.KeepsDue, with startsBelowP0:
-// the pass's own, which promoteHolds computes, and false for a writer that runs no pass). The
-// firing's own pass and every event's pass may, and write over it. A tick's pass while admission
-// by signals is on, which starts nothing below P0 (signals.Decide), and a report or a turn edge
-// that runs no pass leave it, and the firing they leave it to is applied after them under the fact
-// lock by the timer's worker. The crossing's pass is the firing's, which runs the crossing's
-// start. Computed again at such a writer once the crossing has passed, as where a kill has left
-// its hour, the deadline would differ from the committed one, be written under a fence one higher
-// and leave the firing stale, running no pass, and the issue the crossing lets start would wait
-// for the next event. A pass that may start an issue below P0 runs that start itself, and computes
-// the next deadline. A deadline not yet due is computed again by every writer. A replay of a
-// recorded window keeps its deadline by the same rule (replay's recomputeDeadline).
+// its fence, unless its writer may start an issue below P0 that takes a slot (signals.KeepsDue,
+// with startsBelowP0: the pass's own, which promoteHolds computes, and false for a writer that
+// runs no pass). The firing's own pass and every event's pass may, and write over it. A tick's
+// pass while admission by signals is on, which starts no issue below P0 that takes a slot
+// (signals.Decide), and a report or a turn edge that runs no pass leave it, and the firing they
+// leave it to is applied after them under the fact lock by the timer's worker. The crossing's pass
+// is the firing's, which runs the crossing's start. Computed again at such a writer once the
+// crossing has passed, as where a kill has left its hour, the deadline would differ from the
+// committed one, be written under a fence one higher and leave the firing stale, running no pass,
+// and the issue the crossing lets start would wait for the next event. A pass that may start such
+// an issue runs that start itself, and computes the next deadline. A deadline not yet due is
+// computed again by every writer. A replay of a recorded window keeps its deadline by the same
+// rule (replay's recomputeDeadline).
 //
 // The deadline is compared, written and armed at its moment rounded up to the microsecond
 // (signals.DeadlineAt, in nextDeadline; the replay keeps its deadline at the same moment), the
@@ -143,9 +144,9 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 // it judges the line (promoteHolds), and a report or a turn edge of a paused project writes nothing
 // (signalFactMoved). A firing while the project is paused is spent with no start, the deadline
 // it fired for still committed, and the resume's own pass (intake.ProjectResumed) computes the
-// deadline again. That pass is the one that runs a crossing that came while the project was
-// paused, as no firing will, so the daemon tries it again until it lands (daemon's
-// applyResumePass).
+// deadline again. That pass runs a crossing that came while the project was paused, as no firing
+// will; so would any later event's pass, but none is sure to come, so the daemon tries the
+// resume's pass again until it lands (daemon's applyResumePass).
 //
 // The timer (DeadlineTimer) is armed for the deadline written once the fact commits
 // (store.OnCommit, with the arm UseLiveSignals registered), so a fact rolled back neither writes

@@ -38,11 +38,12 @@ func (h *failsFirstResume) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) 
 }
 
 // S5 and decision 22 of dispatch://INFRA-3759: the resume's one admission pass lands though its
-// first apply fails. While admission by signals is on, the tick starts nothing below P0, and a
-// firing of the signal deadline during the pause was spent with no start, so a resume's pass that
-// never landed would leave a crossing that came during the pause to no pass at all. The daemon
-// applies it again, on the daemon's context, until it lands: the pass of an event commits once,
-// and the same pause's resume applies nothing a second time.
+// first apply fails. While admission by signals is on, the tick starts no issue below P0 that
+// takes a slot, and a firing of the signal deadline during the pause was spent with no start, so a
+// resume's pass that never landed would leave a crossing that came during the pause to the next
+// event's pass, and no event is sure to come (admit's commitDeadline). The daemon applies it
+// again, on the daemon's context, until it lands: the pass of an event commits once, and the same
+// pause's resume applies nothing a second time.
 func TestAResumesPassWhoseFirstApplyFailedIsAppliedAgain(t *testing.T) {
 	t.Parallel()
 	r := newSignalRig(t, map[string]float64{signals.Kills: 1})

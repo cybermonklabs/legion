@@ -22,29 +22,27 @@ import (
 // must stay committed, at its moment and under its fence, and its firing must run the pass that
 // starts the root. Judged at the pass's end, the deadline would be replaced by the next crossing,
 // none, under a fence one higher, and T's firing would be stale. The admission's clock answers
-// T-1s at its first reading in the pass, the gate's, and T+1s after it.
+// T-1s until the pass's gate has read the signals, and T+1s after it.
 func TestSignalDeadlineAPassJudgesAtTheMomentItsGateRead(t *testing.T) {
 	pool := migratedPool(t)
-	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
-	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
-	acmeQueuedRoot(t, pool, gateQueued, "b")
-	lt.kill(t, pool, 1, clockAt(11, 25, 0))
+	lt, committed := killDeadlineTest(t, pool, "")
 	waiting, started := "the trees open of [ACME-301] are []", "the trees open of [ACME-301] are [ACME-301]"
-	if got := openedWord(t, pool, gateQueued); got != waiting {
-		t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
-	}
-	committed := committedDeadline(t, pool)
-	if !committed.Set || !committed.Due.Equal(clockAt(12, 25, 0)) {
-		t.Fatalf("the committed deadline is %+v, want 12:25:00, where the kill leaves its hour", committed)
-	}
-	var readings atomic.Int32
+	var gateRead atomic.Bool
 	lt.admission.now = func() time.Time {
-		if readings.Add(1) == 1 {
-			return committed.Due.Add(-time.Second)
+		if gateRead.Load() {
+			return committed.Due.Add(time.Second)
 		}
-		return committed.Due.Add(time.Second)
+		return committed.Due.Add(-time.Second)
+	}
+	read := lt.admission.signalRead
+	lt.admission.signalRead = func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error) {
+		defer gateRead.Store(true)
+		return read(ctx, tx, at)
 	}
 	lt.resume(t, pool, "resume-across-the-deadline")
+	if !gateRead.Load() {
+		t.Fatal("the resume's pass read no signals at its gate, so the clock never moved past 12:25:00")
+	}
 	if got := openedWord(t, pool, gateQueued); got != waiting {
 		t.Fatalf("after the resume's pass, whose gate read the signals at 12:24:59: %s, want the root still held by the kills at their limit", got)
 	}
@@ -72,17 +70,7 @@ func TestSignalDeadlineAPassJudgesAtTheMomentItsGateRead(t *testing.T) {
 // the firing's check, and T-1s after it.
 func TestSignalDeadlineAFiringsPassJudgesAtItsMomentThoughTheClockStepsBack(t *testing.T) {
 	pool := migratedPool(t)
-	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
-	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
-	acmeQueuedRoot(t, pool, gateQueued, "b")
-	lt.kill(t, pool, 1, clockAt(11, 25, 0))
-	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-		t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
-	}
-	committed := committedDeadline(t, pool)
-	if !committed.Set || !committed.Due.Equal(clockAt(12, 25, 0)) {
-		t.Fatalf("the committed deadline is %+v, want 12:25:00, where the kill leaves its hour", committed)
-	}
+	lt, committed := killDeadlineTest(t, pool, "")
 	var stepped atomic.Bool
 	lt.admission.now = func() time.Time {
 		if stepped.Load() {

@@ -30,7 +30,7 @@ func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 			projectSetP0Bound, stdout, stderr),
 		projectCommand("clear-p0-bound", "return the P0 bound to legion.yaml's admission_p0_bound", projectClearP0Bound, stdout, stderr),
 		group(&cobra.Command{Use: "signals", Short: "turn admission by signals on or off, or set or clear a signal's limit, on a person's cited word"},
-			projectCommand("on", "turn admission by signals on: an issue below P0 starts only while each signal with a limit reads under it", projectSignals(api.SignalsOn), stdout, stderr),
+			projectCommand("on", "turn admission by signals on: an issue below P0 that takes a slot starts only while each signal with a limit reads under it", projectSignals(api.SignalsOn), stdout, stderr),
 			projectCommand("off", "turn admission by signals off: the cap alone admits, as before", projectSignals(api.SignalsOff), stdout, stderr),
 			projectCommand("set-limit", "set one signal's limit, which it holds admission at or over", projectSignals(api.SignalsSetLimit), stdout, stderr),
 			projectCommand("clear-limit", "clear one signal's limit, so it holds nothing", projectSignals(api.SignalsClearLimit), stdout, stderr),

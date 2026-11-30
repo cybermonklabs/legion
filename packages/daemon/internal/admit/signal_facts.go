@@ -69,10 +69,9 @@ import (
 //   - intake.ModelRequests: one report of a host's model requests, each kept once by the claim,
 //     its launch generation and the request's own id, marked counted where the configured model
 //     selector takes its model (record.Store.KeepModelRequests), with no mark of a write of its
-//     own: the series-moved pass rule decides whether the report runs the pass (signalFactMoved),
-//     which hands the deadline to commitDeadline where it runs none; commitDeadline states the
-//     rule. The fact keeps no processed mark (intake's keepsMark): the request's own key keeps it
-//     once.
+//     own: the series-moved pass rule (signalFactMoved) decides whether the report runs the pass,
+//     and what it hands to commitDeadline where it runs none. The fact keeps no processed mark
+//     (intake's keepsMark): the request's own key keeps it once.
 //   - intake.TurnEdge: the start or end of a turn of a claim, which the claim itself records, so
 //     nothing is kept, nor any processed mark; where the claim's issue holds a slot, the
 //     series-moved pass rule decides whether it runs the pass, as for a report. A claim of an

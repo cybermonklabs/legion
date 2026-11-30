@@ -28,11 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// signalRig is the daemon's workflow runtime over an isolated pool, its admission built and
-// registered with the live signals and the signal deadline's timer as openWorkflow registers them
+// signalRig is the daemon's workflow runtime over a pool, its admission built and registered with
+// the live signals and the signal deadline's timer as openWorkflow registers them
 // (admit.LiveSignals over the store's settings, admit.UseLiveSignals, workflowRuntime.signalTimer),
-// the project's settings admission by signals on at limits, written as a person's changes before
-// the rig's first fact. Each committed pass's kind is in passes.
+// its admission's clock the rig's clock. Each committed pass's kind is in passes.
 type signalRig struct {
 	t      *testing.T
 	pool   *store.Pool
@@ -52,10 +51,22 @@ func (s signalSettings) SignalSwitch(context.Context, pgx.Tx, string) (admit.Sig
 	return admit.SignalSwitch{On: true, Limits: s}, nil
 }
 
+// newSignalRig is a signalRig over an isolated pool, the project's settings admission by signals
+// on at limits, written as a person's changes before the rig's first fact.
 func newSignalRig(t *testing.T, limits map[string]float64) *signalRig {
 	t.Helper()
-	r := &signalRig{t: t, pool: isolatedOutboxPool(t), kills: &memoryGuardKills{}, clock: time.Now}
-	records := record.NewStore()
+	r := signalRigOver(t, isolatedOutboxPool(t), record.NewStore())
+	r.seed(limits)
+	return r
+}
+
+// signalRigOver is a signalRig over pool, whose runtime, admission and handlers read and write
+// through records, its clock the wall clock until a test sets it (at), and its timer stopped at
+// the test's end. It writes nothing to pool, so a test also builds with it a second daemon over
+// the database of a first.
+func signalRigOver(t *testing.T, pool *store.Pool, records record.Store) *signalRig {
+	t.Helper()
+	r := &signalRig{t: t, pool: pool, kills: &memoryGuardKills{}, clock: time.Now}
 	engine := workflow.New(records, workflow.Config{Project: killsProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	admission := admit.New(records, engine, 2, killsProject, quietLogger())
 	admission.UseClock(func() time.Time {
@@ -76,7 +87,6 @@ func newSignalRig(t *testing.T, limits map[string]float64) *signalRig {
 	r.w.handlers = admit.Handlers(records, killsProject, engine, admission)
 	r.kills.bind(r.pool, r.w.handlers)
 	t.Cleanup(r.w.signalTimer.Stop)
-	r.seed(limits)
 	return r
 }
 
@@ -726,9 +736,10 @@ func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
 	r.mu.Lock()
 	r.clock = time.Now
 	r.mu.Unlock()
+	killAt := time.Now().Add(-signals.KillSpan + 3*time.Second)
 	if err := r.kills.killed(context.Background(), memoryGuardIssue, hostToken(t, memoryGuardIssue, claim.RoleTester), "pod-1",
 		shimwire.LauncherMemoryKill{Guard: "guard-1", Sequence: 1, PID: 4242, Executable: "python3", LimitBytes: 4 << 30,
-			At: time.Now().Add(-signals.KillSpan + 3*time.Second)}); err != nil {
+			At: killAt}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
 	}
 	committed := r.committed()
@@ -738,48 +749,38 @@ func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
 	// The first daemon stops, and its timer with it.
 	r.w.signalTimer.Stop()
 
-	// The second daemon, over the same database, built as newSignalRig builds one, with a store
-	// whose first read of the deadline, the boot's, fails.
-	records := record.NewStore()
-	reads := &failsFirstDeadlineRead{Store: records, first: make(chan struct{})}
-	engine := workflow.New(records, workflow.Config{Project: killsProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	admission := admit.New(records, engine, 2, killsProject, quietLogger())
-	admission.UseClock(time.Now)
-	admission.UseModelRequests(6000, nil)
-	w := &workflowRuntime{pool: r.pool, records: reads, admission: admission, dispatchProject: killsProject, log: quietLogger(),
-		signalDue: make(chan record.SignalDeadline, 1)}
-	w.signalTimer = admit.NewDeadlineTimer(w.signalDeadlineDue)
-	admission.UseLiveSignals(admit.StoreSignalSettings{}, api.ModelRequestsContract(), w.signalTimer.Arm)
-	var mu sync.Mutex
-	var passes []signals.PassKind
-	admission.UsePassObserver(func(view admit.PassView) {
-		mu.Lock()
-		defer mu.Unlock()
-		passes = append(passes, view.Kind)
-	})
-	w.handlers = admit.Handlers(records, killsProject, engine, admission)
+	// The second daemon, over the same database, built as the first, with a store whose first read
+	// of the deadline, the boot's, fails. Its clock stands at the kill's own moment, before the
+	// deadline, while its boot applies, so its boot's pass computes the same deadline however late
+	// that pass runs, and it reads the wall clock again before the wait for the firing.
+	reads := &failsFirstDeadlineRead{Store: record.NewStore(), first: make(chan struct{})}
+	second := signalRigOver(t, r.pool, reads)
+	second.at(killAt)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		w.runSignalDeadline(store.ForConcurrentWorker(ctx))
+		second.w.runSignalDeadline(store.ForConcurrentWorker(ctx))
 	}()
 	defer func() {
 		stop()
 		testwait.Receive(t, "the second daemon's signal deadline runtime to end at its stop", done)
 	}()
 	testwait.Receive(t, "the second daemon's boot read of the signal deadline", reads.first)
-	if _, err := intake.ApplyFact(context.Background(), r.pool, "daemon", "boot-again", intake.DaemonBooted{Boot: 2}, w.handlers...); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "daemon", "boot-again", intake.DaemonBooted{Boot: 2}, second.w.handlers...); err != nil {
 		t.Fatalf("apply the second daemon's boot: %v", err)
 	}
 	if got := r.committed(); got != committed {
 		t.Fatalf("after the second boot's pass the committed deadline is %+v, want %+v as it stood", got, committed)
 	}
+	second.mu.Lock()
+	second.clock = time.Now
+	second.mu.Unlock()
 	testwait.WithinPolling(t, time.Until(committed.Due)+10*time.Second, 50*time.Millisecond,
 		fmt.Sprintf("the deadline's pass at the committed deadline %s, after a boot whose read of it failed once", committed.Due.Format(time.RFC3339)),
 		func() bool {
-			mu.Lock()
-			defer mu.Unlock()
-			return slices.Contains(passes, signals.PassDeadline)
+			second.mu.Lock()
+			defer second.mu.Unlock()
+			return slices.Contains(second.passes, signals.PassDeadline)
 		})
 }

@@ -90,21 +90,22 @@ body: |-
   keeps, with the replay's one definition of each: the idle share of the slot holders, the merge
   queue's wait, the provider's headroom, the kills and the approvals. A series counted over a span
   reads as not recorded, with its reason, until its span is whole after the first boot that kept
-  its input. While a project's settings turn admission by signals on, an issue below P0
-  starts only while every series that has a limit reads under it and the cap has room; a P0 issue,
-  every other hold and every holder's slot stand as with it off, and the tick starts no issue below
-  P0. Each start a signal held is logged once its fact commits as `admission: a signal held a
-  start`, with the issue, the signal and part, its value and its limit. Until a person sets them,
-  every project is off with no limit.
+  its input. While a project's settings turn admission by signals on, an issue below P0 that takes
+  a slot starts only while every series that has a limit reads under it and the cap has room; a P0
+  issue, every other hold and every holder's slot stand as with it off, and the tick starts no
+  issue below P0 that takes a slot. Each start a signal held is logged once its fact commits as
+  `admission: a signal held a start`, with the issue, the signal and part, its value and its limit.
+  Until a person sets them, every project is off with no limit.
 
   Each fact that keeps an input runs the pass only where it changed a row, so the same input
   brought again runs none. A report of model requests and the start or end of a slot holder's turn
   (a new supervision fact, `TurnEdge`) run the pass only where a series' hold moved against the last
   committed pass's, or a series but the headroom moved by its step against the last value a pass
   recorded. While the rule is on, each project has one timer that runs an admission pass at the
-  next moment a series with a limit would cross it with no new event, and `legion replay` keeps its
-  deadline by the same rules; the page "Admission by signals" of the docs says when the timer is
-  set, kept and fired. A migration adds `signal_deadlines`; its header carries the way back.
+  next moment a series with a limit would cross it with no new event, and `legion replay` keeps a
+  due deadline by the same rule (`signals.KeepsDue`); the page "Admission by signals" of the docs
+  says when the timer is set, kept and fired. A migration adds `signal_deadlines`; its header
+  carries the way back.
 
   A person turns admission by signals on or off and sets or clears each signal's limit while the
   daemon runs: `legion project signals on|off --reason …`, `set-limit --signal … [--part …] --limit

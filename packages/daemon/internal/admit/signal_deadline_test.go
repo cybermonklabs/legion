@@ -39,6 +39,34 @@ func clockAt(hh, mm, ss int) time.Time {
 	return time.Date(fixedNow.Year(), fixedNow.Month(), fixedNow.Day(), hh, mm, ss, 0, time.UTC)
 }
 
+// killDeadlineTest is the start of each test of the deadline T that a memory kill commits: a live
+// test of acmeProject with a slot free under the kills' limit of 1, booted, where holder, unless
+// it is "", holds a slot idle since 10:30 (idleHolderTest). The root gateQueued waits, and the
+// kill at 11:25 holds it, which commits T, 12:25:00, where the kill leaves its hour. It answers
+// the live test and T, and fails where the kill's pass started the root or committed another
+// deadline.
+func killDeadlineTest(t *testing.T, pool *pgxpool.Pool, holder string) (*liveTest, record.SignalDeadline) {
+	t.Helper()
+	sw := on(map[string]float64{signals.Kills: 1})
+	var lt *liveTest
+	if holder == "" {
+		lt = newLiveTest(t, 2, nil, sw)
+		lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
+	} else {
+		lt, _ = idleHolderTest(t, pool, sw, holder)
+	}
+	acmeQueuedRoot(t, pool, gateQueued, "b")
+	lt.kill(t, pool, 1, clockAt(11, 25, 0))
+	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
+		t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
+	}
+	committed := committedDeadline(t, pool)
+	if !committed.Set || !committed.Due.Equal(clockAt(12, 25, 0)) {
+		t.Fatalf("the committed deadline is %+v, want 12:25:00, where the kill leaves its hour", committed)
+	}
+	return lt, committed
+}
+
 // The project's one deadline (plan section 4, the table's rows of TestSignalDeadline): from the
 // committed inputs, the earliest next crossing of the series with a limit, written with a rising
 // fence in the transaction of each fact whose pass computed another, armed once that fact commits,
@@ -570,24 +598,14 @@ func TestASignalFactKeepsNoMarkAndReadsOnlyWhatItCanMove(t *testing.T) {
 }
 
 // S5: where a signal crosses its limit with no event, the firing of the project's one deadline
-// runs an admission pass, and the tick starts no issue below P0. A tick whose pass runs at the
-// deadline's moment, before the firing applies, starts nothing below P0, and the firing that
-// comes after it still runs the pass that starts the root the kills held at their limit: the
-// tick's pass does not take the firing's pass away, which would leave the root waiting for the
-// next event that runs a pass.
+// runs an admission pass, and the tick starts no issue below P0 that takes a slot. A tick whose
+// pass runs at the deadline's moment, before the firing applies, starts no such issue, and the
+// firing that comes after it still runs the pass that starts the root the kills held at their
+// limit: the tick's pass does not take the firing's pass away, which would leave the root waiting
+// for the next event that runs a pass.
 func TestATicksPassBeforeADueDeadlinesFiringLeavesTheFiringItsPass(t *testing.T) {
 	pool := migratedPool(t)
-	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
-	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
-	acmeQueuedRoot(t, pool, gateQueued, "b")
-	lt.kill(t, pool, 1, clockAt(11, 25, 0))
-	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-		t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
-	}
-	committed := committedDeadline(t, pool)
-	if !committed.Set || !committed.Due.Equal(clockAt(12, 25, 0)) {
-		t.Fatalf("the committed deadline is %+v, want 12:25:00, where the kill leaves its hour", committed)
-	}
+	lt, committed := killDeadlineTest(t, pool, "")
 	lt.at(committed.Due)
 	tickThrough(t, pool, lt.admission, "tick-at-the-deadline")
 	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
@@ -605,25 +623,15 @@ func TestATicksPassBeforeADueDeadlinesFiringLeavesTheFiringItsPass(t *testing.T)
 }
 
 // S5: where a signal crosses its limit with no event, the firing of the project's one deadline
-// runs an admission pass. A tick's pass at the deadline's moment starts nothing below P0 and
-// records what it read of each series, the crossing among them. A report of model requests that
-// then arrives before the firing applies finds no series moved against that pass, so it runs no
-// pass of its own. The root the kills held at their limit must still start once the firing
-// applies: neither the tick nor the report may take the firing's pass away, which would leave the
-// root waiting for the next event that runs a pass.
+// runs an admission pass. A tick's pass at the deadline's moment starts no issue below P0 that
+// takes a slot and records what it read of each series, the crossing among them. A report of
+// model requests that then arrives before the firing applies finds no series moved against that
+// pass, so it runs no pass of its own. The root the kills held at their limit must still start
+// once the firing applies: neither the tick nor the report may take the firing's pass away, which
+// would leave the root waiting for the next event that runs a pass.
 func TestAReportBetweenATicksPassAndADueDeadlinesFiringLeavesTheRootToStart(t *testing.T) {
 	pool := migratedPool(t)
-	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
-	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
-	acmeQueuedRoot(t, pool, gateQueued, "b")
-	lt.kill(t, pool, 1, clockAt(11, 25, 0))
-	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-		t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
-	}
-	committed := committedDeadline(t, pool)
-	if !committed.Set || !committed.Due.Equal(clockAt(12, 25, 0)) {
-		t.Fatalf("the committed deadline is %+v, want 12:25:00, where the kill leaves its hour", committed)
-	}
+	lt, committed := killDeadlineTest(t, pool, "")
 	lt.at(committed.Due)
 	tickThrough(t, pool, lt.admission, "tick-at-the-deadline")
 	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {

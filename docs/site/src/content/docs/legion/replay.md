@@ -937,7 +937,7 @@ Nothing that moves an issue's work reads what a holder took, but the merger's st
 | `--seed <n>` | The seed of every draw (1 by default). |
 | `--slowdown <f>` | The factor f for each 42 issues in flight above the record's number (1 by default). |
 | `--cap <n>` | The admission cap that the replay serves under from the window's start to its end, in place of the caps that its record shows (0, the default, keeps the record's), which `run.json` names as `cap`. |
-| `--limit <signal>=<value>` | A signal's limit, given once for each signal that has one: `idle`, `queue`, `provider`, `kills` or `approvals`, each in the range that its limit takes ([The signals](#the-signals)), under which `signals` and `signals-backoff` start an issue below P0 only while each signal that has a limit reads under it. |
+| `--limit <signal>=<value>` | A signal's limit, given once for each signal that has one: `idle`, `queue`, `provider`, `kills` or `approvals`, each in the range that its limit takes ([The signals](#the-signals)), under which `signals` and `signals-backoff` start an issue below P0 that takes a slot only while each signal that has a limit reads under it. |
 | `--idle-after <duration>` | d, how long a slot holder has been idle before the idle signal counts it (1h by default). |
 | `--probe <time>` | A moment, in RFC 3339, at which `run.json` gives the value of each signal that `--limit` names, given once for each moment. |
 | `--token-limit <tokens a minute>` | The project's token limit in uncached input tokens a minute, a whole number above zero, which the replay takes in each minute whose provider record holds no limit of the project's own, a limit that the record holds standing (assumption 49). |
@@ -2221,7 +2221,7 @@ A comparison needs a run of `main` on each window, so it makes none of such a wi
 ### `signals` and `signals-backoff`
 
 The tool's spec asks whether signals can regulate admission in place of the cap, so these two candidates are `main` with R10's start of a P0 issue outside the cap and a mode of admission by signals.
-Below P0, the next issue in the line's priority order starts only while each signal that has a limit reads under it and the holders below P0 are fewer than the ceiling, which the cap becomes.
+Below P0, the next issue in the line's priority order that takes a slot starts only while each signal that has a limit reads under it and the holders below P0 are fewer than the ceiling, which the cap becomes.
 A signal that has no limit holds no start, and neither does a signal that has no record at the moment of the pass.
 No pass takes a slot from a holder because a signal is over its limit, and every other hold on a start and every release stand as under `main`.
 
@@ -2230,7 +2230,7 @@ An admission pass reads the signals once, from a snapshot that its caller suppli
 Where the caller supplies none, or says that admission by signals is off, the pass admits under the cap, whatever rule it judges by.
 The daemon's own rule admits by signals in the same way: the daemon supplies its live signals as the snapshot, which names the rule's mode once a person turns admission by signals on ([Admission by signals](/legion/legion/admission-signals/)).
 The kind of the pass is an event for every fact but two: the controller's tick, and the signal deadline, `intake.SignalDeadline`, which is the moment at which a signal would cross its limit with no event.
-At the pass of a tick, the rule gives back each slot that `main` gives back, applies the P0 bound and starts each P0 issue that R10 starts, and starts no issue below P0 and returns none to a slot.
+At the pass of a tick, the rule gives back each slot that `main` gives back, applies the P0 bound and starts each P0 issue that R10 starts, and starts no issue below P0 that takes a slot and returns none to a slot.
 At the pass of an event or of a deadline, it starts the next issue below P0 as the paragraph above says.
 The daemon applies the deadline fact when its timer fires ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)).
 A replay supplies the signals to the passes of a run under either rule (`legion replay run --limit`), from its own course and never from the record.
@@ -2258,6 +2258,7 @@ A deadline whose moment has come is kept or replaced by the daemon's rule ([Admi
 At its moment the deadline applies `intake.SignalDeadline`, whose pass is a deadline's (`fired`).
 The timer is the daemon's memory, so a deadline that falls while the daemon is down does not fire.
 A boot drops the deadline that stands, and the boot's first pass computes it again.
+Here the replay differs from the daemon, whose boot arms its timer again for the deadline that its store holds ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)).
 `run.json` gives each change of the deadline under `deadlines`, and each slot each pass gave out or took back, with the kind of its pass, under `slotPasses`.
 
 `signals-backoff` replaces the ceiling by an allowance.
