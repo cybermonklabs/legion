@@ -2,12 +2,11 @@
 // any point of the connection: proof that a peer took the connection and answered, as against a
 // dial that reached nothing.
 //
-// The daemon module keeps the same file at packages/daemon/internal/tlsalert/tlsalert.go. The
-// daemon reads every TLS alert through that copy's In, internal/cipher's daemonSideFault included.
-// The two are copies, not one package imported twice, for the reason
-// packages/envoy/internal/testtmp gives: Go's internal rule keeps each module from importing the
-// other's. Change one and change the other, except this package comment and the paragraph of
-// In's comment that names its callers, which each module writes for itself.
+// The daemon module uses fault.TLSAlert in packages/daemon/internal/fault/tlsalert.go.
+// Go's internal rule keeps each module from importing the other's copy (see
+// packages/envoy/internal/testtmp). Keep the detection and error-tree walk in sync.
+// The package declaration and comment, function name (including recursive calls),
+// and the paragraph listing callers are specific to each module.
 package tlsalert
 
 import (

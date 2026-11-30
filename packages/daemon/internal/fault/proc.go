@@ -18,10 +18,10 @@ const ProcBoundary Boundary = "proc"
 const (
 	// ProcRead is the volume guard's rule for refused reads of a process.
 	ProcRead Op = "proc_read"
-	// ProcAlive carries registry.Alive, tmux.processGone, procgroup.groupOutlivedGrace,
-	// the launcher, subreaper and repocache Wait4 rules, and memoryguard.Guest.gone.
+	// ProcAlive covers /proc liveness reads and Wait4.
 	ProcAlive Op = "proc_alive"
-	// ProcSignal carries the launcher and procgroup signal rules and memoryguard.Guard.killFailed.
+	// ProcSignal covers raw kills (including signal-zero probes), process-handle
+	// signals and pidfd operations.
 	ProcSignal Op = "proc_signal"
 )
 
@@ -31,9 +31,9 @@ const (
 //
 // For a liveness read, ENOENT means the process's directory has been reaped
 // and ESRCH can arrive while the entry lingers. Anything else is a host
-// failure, not evidence about the process (tmux's former processGone,
-// runtime-tmux.ts:213-219). A readable zombie can still have its original start
-// time until reaped; the guest memory watch checks that time separately.
+// failure, not evidence about the process. A readable zombie can still have
+// its original start time until reaped; the guest memory watch checks that
+// time separately.
 //
 // For a pidfd operation, lack of pidfd support stops the memory guard, even
 // when the error also matches ESRCH. ESRCH alone lets it decide again; any
@@ -53,7 +53,7 @@ func ProcError(op Op, err error) *Error {
 		case errors.Is(err, syscall.ESRCH):
 			class, code = Gone, "ESRCH"
 		default:
-			return procPermissionError(op, err, false)
+			return procPermissionError(op, err)
 		}
 	}
 	return &Error{Boundary: ProcBoundary, Op: op, Class: class, Code: code, Err: err}
@@ -77,7 +77,7 @@ func ProcWaitError(err error) *Error {
 	case errors.Is(err, syscall.EINTR):
 		return nil
 	default:
-		return procPermissionError(ProcAlive, err, false)
+		return procPermissionError(ProcAlive, err)
 	}
 }
 
@@ -86,17 +86,13 @@ func ProcWaitError(err error) *Error {
 // An exec.Cmd.Cancel maps Gone to os.ErrProcessDone so a command that finished
 // before Cancel ran keeps its own exit rather than a cancellation failure.
 func ProcKillError(err error) *Error {
-	return procKillError(err, false)
-}
-
-func procKillError(err error, skipEPERM bool) *Error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, syscall.ESRCH) {
 		return &Error{ProcBoundary, ProcSignal, Gone, "ESRCH", err}
 	}
-	return procPermissionError(ProcSignal, err, skipEPERM)
+	return procPermissionError(ProcSignal, err)
 }
 
 // ProcHandleSignalError also treats a reaped os.Process handle as gone. The
@@ -108,12 +104,9 @@ func ProcHandleSignalError(err error) *Error {
 	return ProcKillError(err)
 }
 
-func procPermissionError(op Op, err error, skipEPERM bool) *Error {
+func procPermissionError(op Op, err error) *Error {
 	switch {
 	case errors.Is(err, syscall.EPERM):
-		if skipEPERM {
-			return nil
-		}
 		return &Error{ProcBoundary, op, Permanent, "EPERM", err}
 	case errors.Is(err, syscall.EACCES):
 		return &Error{ProcBoundary, op, Permanent, "EACCES", err}
@@ -122,8 +115,8 @@ func procPermissionError(op Op, err error, skipEPERM bool) *Error {
 	}
 }
 
-// ProcProbeExists carries registry.Alive and workspace.codegraph's signal-zero
-// rules. EPERM proves a process exists but is not permission to signal it.
+// ProcProbeExists reports whether a signal-zero probe proves a process exists.
+// EPERM proves existence but is not permission to signal it.
 func ProcProbeExists(err error) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
@@ -132,7 +125,11 @@ func ProcProbeExists(err error) bool {
 // kill(-1), the broadcast passes over processes that are gone or that it may
 // not signal, and ends on any other error.
 func ProcSignalEachError(err error) *Error {
-	return procKillError(err, true)
+	classified := ProcKillError(err)
+	if classified != nil && classified.Code == "EPERM" {
+		return nil
+	}
+	return classified
 }
 
 // ProcStat is the part of /proc/<pid>/stat that the volume guard reads.
@@ -181,11 +178,11 @@ const (
 	procExitPoll = 5 * time.Millisecond
 )
 
-// ProcReadError sorts a refused volume-guard read of a process in dir. As in
-// the former procProcess.refuse, a process that exited under the pass is no
-// refusal: its paths went with it. Linux can answer ENOENT for the whole
-// directory and ESRCH for a file in it. A descriptor closed between listing
-// and readlink can also answer ENOENT; the other reads can still find paths.
+// ProcReadError sorts a refused volume-guard read of a process in dir.
+// A process that exited under the pass is no refusal: its paths went with it.
+// Linux can answer ENOENT for the whole directory and ESRCH for a file in it.
+// A descriptor closed between listing and readlink can also answer ENOENT;
+// the other reads can still find paths.
 // The guard records at most the first refusal of each process.
 //
 // gVisor answers EACCES from cwd on a zombie and from exe once a dying process
@@ -214,16 +211,17 @@ func ProcReadError(dir string, err error, clock ProcReadClock) *Error {
 	var stat ProcStat
 	var statErr error
 	for {
-		var raw []byte
-		raw, statErr = os.ReadFile(statPath)
-		if statErr == nil {
+		raw, readErr := os.ReadFile(statPath)
+		if readErr != nil {
+			if _, dirErr := os.Stat(dir); errors.Is(dirErr, fs.ErrNotExist) {
+				return &Error{ProcBoundary, ProcRead, Gone, "ENOENT", err}
+			}
+			statErr = readErr
+		} else {
 			stat, statErr = ParseProcStat(raw)
 		}
 		if statErr == nil && (stat.State == 'Z' || stat.State == 'X') && stat.Threads == 1 {
 			return &Error{ProcBoundary, ProcRead, Gone, "exited", err}
-		}
-		if _, dirErr := os.Stat(dir); errors.Is(dirErr, fs.ErrNotExist) {
-			return &Error{ProcBoundary, ProcRead, Gone, "ENOENT", err}
 		}
 		if statErr != nil || stat.Flags&pfExiting == 0 || stat.State == 'Z' {
 			break
@@ -233,9 +231,6 @@ func ProcReadError(dir string, err error, clock ProcReadClock) *Error {
 			break
 		}
 		clock.Sleep(min(procExitPoll, left))
-		if clock.Now().After(deadline) {
-			break
-		}
 	}
 	code := "read_refused"
 	switch {

@@ -138,7 +138,7 @@ packages/daemon:
       - internal/testlog
       - internal/testnkeys
       - internal/testtypes
-      - internal/tlsalert
+      - internal/fault
       - internal/treelifecycle
       - internal/yamlerr
       - internal/repocache/fakegcs

@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -519,7 +518,7 @@ func (m controlClient) written(ctx context.Context, path string) (time.Time, boo
 	err := beforeOpenings(ctx, m.c, true, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", path).Scan(&mtime)
 	})
-	if err != nil && (fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone || errors.Is(err, pgx.ErrNoRows)) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -535,7 +534,7 @@ func (m controlClient) findByID(ctx context.Context, id string) (string, bool, e
 		return tx.QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 			utf8.RuneCountInString(suffix), suffix).Scan(&path)
 	})
-	if err != nil && (fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone || errors.Is(err, pgx.ErrNoRows)) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	return path, err == nil, err
@@ -565,7 +564,7 @@ func (m controlClient) read(ctx context.Context, path string) ([]byte, bool, err
 		}
 		return rows.Err()
 	})
-	if (err != nil && fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone) || (err == nil && !ok) {
+	if tableMissing(err) || (err == nil && !ok) {
 		return nil, false, nil
 	}
 	return buffer.Bytes(), err == nil, err

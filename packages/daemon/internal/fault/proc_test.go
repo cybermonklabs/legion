@@ -52,6 +52,8 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 		name, stat, next string
 		missingDir       bool
 		skipStat         bool
+		fdRead           bool
+		lastPoll         bool
 		readErr          error
 		class            fault.Class
 		code             string
@@ -70,11 +72,12 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 		{name: "missing stat in an existing directory", readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"unknown"`, "state=unknown", "threads=unknown"}},
 		{name: "malformed stat cannot prove death", stat: "5 (short) Z 0 0", readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"short"`, "threads=unknown"}},
 		{name: "exit completes during the wait", stat: exiting.stat, next: zombie.stat, readErr: exiting.linkError(), class: fault.Gone, code: "exited", wait: 5 * time.Millisecond},
+		{name: "exit completes on the last poll after a sleep overruns the deadline", stat: exiting.stat, next: zombie.stat, lastPoll: true, readErr: exiting.linkError(), class: fault.Gone, code: "exited", wait: 101 * time.Millisecond},
 		{name: "still exiting at the deadline", stat: exiting.stat, readErr: exiting.linkError(), class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-exiting"`, "state=R", "threads=2"}, wait: 100 * time.Millisecond},
 		{name: "process name with closing parenthesis", stat: replaceName("n) Z fake"), readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"n) Z fake"`, "state=S", "threads=1"}},
 		{name: "process name forges a status line", stat: replaceName("n\nState:\tZ"), readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"n\nState:\tZ"`, "state=S", "threads=1"}},
-		{name: "fd entry is not a directory", stat: live.stat, readErr: syscall.ENOTDIR, class: fault.Permanent, code: "read_refused", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
-		{name: "fd directory denies access", stat: live.stat, readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
+		{name: "fd entry is not a directory", stat: live.stat, fdRead: true, readErr: syscall.ENOTDIR, class: fault.Permanent, code: "read_refused", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
+		{name: "fd directory denies access", stat: live.stat, fdRead: true, readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "9366")
@@ -106,7 +109,10 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 					if now.Sub(start) > 100*time.Millisecond || wait <= 0 {
 						t.Fatalf("unbounded poll: slept %s, total %s", wait, now.Sub(start))
 					}
-					if row.next != "" {
+					if row.lastPoll && now.Sub(start) == 100*time.Millisecond {
+						now = now.Add(time.Millisecond)
+					}
+					if row.next != "" && (!row.lastPoll || now.Sub(start) > 100*time.Millisecond) {
 						write(row.next)
 					}
 				},
@@ -115,7 +121,7 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 				t.Fatal("the fixture did not give the refused read this case needs")
 			}
 			readErr := &fs.PathError{Op: "readlink", Path: filepath.Join(dir, "exe"), Err: row.readErr}
-			if row.name == "fd entry is not a directory" || row.name == "fd directory denies access" {
+			if row.fdRead {
 				readErr.Op, readErr.Path = "readdir", filepath.Join(dir, "fd")
 			}
 			got := fault.ProcReadError(dir, readErr, clock)

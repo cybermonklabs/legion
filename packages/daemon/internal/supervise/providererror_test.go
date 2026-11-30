@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -276,7 +277,7 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 
 	sent := 1
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: refusal, Code: codeCostCap})
+		h.errorTurn(StreamPromptResult{Error: refusal, Code: fault.CostCap})
 		message := h.climbs(sent, promptRetryDelay(turn+1))
 		sent++
 		if !strings.Contains(message, "the session's cost cap") {

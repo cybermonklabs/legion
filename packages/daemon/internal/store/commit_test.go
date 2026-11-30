@@ -541,13 +541,13 @@ func TestATransientCommitErrorIsRetriedOnTheFaultBackoff(t *testing.T) {
 			return &pgconn.PgError{Code: "40001"}
 		}
 		return nil
-	}, func(_ context.Context, got time.Duration) bool {
+	}, func(_ context.Context, got time.Duration) error {
 		if runs != waits+1 || got != fault.Backoff(waits) {
 			t.Fatalf("wait %d after %d runs = %s, want %s after run %d",
 				waits, runs, got, fault.Backoff(waits), waits+1)
 		}
 		waits++
-		return true
+		return nil
 	})
 	if err != nil || runs != failures+1 || waits != failures {
 		t.Fatalf("transactUntilCommitted ran %d times and waited %d times: %v; want %d runs, %d waits and no error",

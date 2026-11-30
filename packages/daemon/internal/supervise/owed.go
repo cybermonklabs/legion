@@ -587,7 +587,7 @@ func writeFailureOf(err error) WriteFailure {
 // (RowRefusedError), no code and RuleOtherDelivery for a retirement the store refused over another
 // delivery in the claim's row (ErrOtherDelivery, which a repair's retirement meets), and the
 // server's code and the constraint it names for one the server made. The store's type is read
-// first. The server's SQLSTATE comes from the ClaimWrite policy.
+// first; fault.SQLState and fault.ClaimWriteConstraint read the server's answer.
 func refusalOf(err error) (sqlstate, constraint string) {
 	var rowErr *RowRefusedError
 	if errors.As(err, &rowErr) {
@@ -595,10 +595,6 @@ func refusalOf(err error) (sqlstate, constraint string) {
 	}
 	if errors.Is(err, ErrOtherDelivery) {
 		return "", RuleOtherDelivery
-	}
-	classified := fault.Postgres(fault.ClaimWrite, err)
-	if classified != nil && classified.Class == fault.Permanent {
-		return classified.Code, fault.ClaimWriteConstraint(err)
 	}
 	return fault.SQLState(err), fault.ClaimWriteConstraint(err)
 }

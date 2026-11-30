@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // RegisterRequest is the first call an agent makes: the Oh My Pi plugin reads the boot token off
@@ -122,7 +124,7 @@ const (
 // (TurnOutcomeRequest.Code): OpenAI refused the session's content for cyber policy, or Oh My Pi
 // held a request after such a refusal. It is Oh My Pi's own word for the class, the `code` its
 // prompt_result carries for the same refusal.
-const TurnCodeCyberPolicy = "cyber_policy"
+const TurnCodeCyberPolicy = fault.CyberPolicy
 
 // TurnOutcomeCaller is one of the two identities a turn outcome is reported under, and the type
 // of whichever one its body named (TurnOutcomeRequest.Caller). They are two types rather than

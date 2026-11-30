@@ -512,8 +512,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if openFault != nil {
 			log.Error("daemon: could not open the store", "boundary", openFault.Boundary,
 				"class", openFault.Class.String(), "code", openFault.Code, "error", err)
-			return fmt.Errorf("%w [%s/%s: %s (%s)]", err,
-				openFault.Boundary, openFault.Op, openFault.Class, openFault.Code)
+			return fmt.Errorf("%w [%s]", err, openFault.Label())
 		}
 		return err
 	}

@@ -177,15 +177,25 @@ type procProcess struct {
 	paths   []string
 	held    []string
 	refusal string
+	exited  bool
 }
 
 // read fills the process's paths from its six /proc entries.
 func (p *procProcess) read() {
 	for _, name := range []string{"cwd", "exe", "root"} {
 		p.link(name, filepath.Join(p.dir, name))
+		if p.exited {
+			return
+		}
 	}
 	p.descriptors()
+	if p.exited {
+		return
+	}
 	p.mapped()
+	if p.exited {
+		return
+	}
 	p.threads()
 }
 
@@ -205,10 +215,11 @@ func (p *procProcess) link(what, path string) string {
 // listing and the reading of its link is gone rather than refused (fault.ProcReadError).
 func (p *procProcess) descriptors() {
 	dir := filepath.Join(p.dir, "fd")
-	if err := eachName(dir, func(name string) {
+	if err := eachName(dir, func(name string) bool {
 		if kept := p.link("fd/"+name, filepath.Join(dir, name)); slices.Contains(p.under, kept) && !slices.Contains(p.held, kept) {
 			p.held = append(p.held, kept)
 		}
+		return !p.exited
 	}); err != nil {
 		p.recordReadError("fd", err)
 	}
@@ -287,15 +298,16 @@ func (p *procProcess) mappedLine(line []byte, cut bool) {
 // thread may chdir on its own, and a program's worker threads routinely do.
 func (p *procProcess) threads() {
 	dir := filepath.Join(p.dir, "task")
-	if err := eachName(dir, func(name string) {
+	if err := eachName(dir, func(name string) bool {
 		p.link("task/"+name+"/cwd", filepath.Join(dir, name, "cwd"))
+		return !p.exited
 	}); err != nil {
 		p.recordReadError("task", err)
 	}
 }
 
-// eachName calls each for every name in dir, read procNamesBatch names at a time.
-func eachName(dir string, each func(name string)) error {
+// eachName calls each for names in dir until it returns false, reading procNamesBatch names at a time.
+func eachName(dir string, each func(name string) bool) error {
 	file, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -304,7 +316,9 @@ func eachName(dir string, each func(name string)) error {
 	for {
 		names, err := file.Readdirnames(procNamesBatch)
 		for _, name := range names {
-			each(name)
+			if !each(name) {
+				return nil
+			}
 		}
 		switch {
 		case errors.Is(err, io.EOF):
@@ -349,11 +363,13 @@ func (p *procProcess) keepsBytes(path []byte) bool {
 // recordReadError keeps the first refusal the policy finds. Linux can say ENOENT or ESRCH for
 // an exited process. gVisor can say EACCES, which needs a stat read to tell exit from refusal.
 func (p *procProcess) recordReadError(what string, err error) {
-	if p.refusal != "" {
+	if p.refusal != "" || p.exited {
 		return
 	}
 	if f := fault.ProcReadError(p.dir, err, p.clock); f.Class == fault.Permanent {
 		p.refusal = what + ": " + f.Err.Error()
+	} else if f.Class == fault.Gone && f.Code == "exited" {
+		p.exited = true
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -351,8 +352,8 @@ func TestOneClassificationNamesAProviderErrorAndDecidesItsFailure(t *testing.T) 
 	}{
 		{0, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content", CauseCyberPolicy},
 		{503, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 503)", CauseCyberPolicy},
-		{0, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", ""},
-		{400, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", CauseProviderError},
+		{0, fault.CostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", ""},
+		{400, fault.CostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", CauseProviderError},
 		{400, "", "a provider error (HTTP 400)", CauseProviderError},
 		{429, "", "a provider error (HTTP 429)", ""},
 		{401, "", "a provider error (HTTP 401)", ""},

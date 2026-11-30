@@ -32,18 +32,20 @@ type boundaryRead struct {
 // package walk. Each row names an input by its type or declaration, not by the
 // spelling of its import or of a local variable that holds it.
 var boundaryChecks = []struct {
-	name string
-	read func(*types.Info, ast.Node) []boundaryRead
+	name   string
+	read   func(*types.Info, ast.Node) []boundaryRead
+	exempt func(*types.Info, []ast.Node, boundaryRead) bool
 }{
-	{"PostgreSQL", postgresReads},
-	{"/proc", procErrnoReads},
-	{"provider", providerReads},
+	{name: "PostgreSQL", read: postgresReads},
+	{name: "/proc", read: procErrnoReads, exempt: exemptFileErrno},
+	{name: "provider", read: providerReads},
 }
 
 // TestNoCodeOutsideABoundaryPolicyReadsItsCodes checks every daemon package in
 // the current build against the compiler's export data (decision_senders_test.go).
 // The planted package is checked from source by the same code as the real ones.
 func TestNoCodeOutsideABoundaryPolicyReadsItsCodes(t *testing.T) {
+	t.Parallel()
 	lookup, err := testtypes.CompiledDependencies("../../...")
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +220,7 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 			}
 			for _, check := range boundaryChecks {
 				for _, r := range check.read(pkg.Info, n) {
-					if check.name == "/proc" && exemptFileErrno(pkg.Info, stack, r) {
+					if check.exempt != nil && check.exempt(pkg.Info, stack, r) {
 						continue
 					}
 					sites = append(sites, site{check.name, r})

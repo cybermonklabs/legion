@@ -3,7 +3,6 @@
 package fault
 
 import (
-	"errors"
 	"fmt"
 	"time"
 )
@@ -52,31 +51,18 @@ type Error struct {
 	Err      error
 }
 
-// Error names the classification followed by the original error, if any.
+// Label names the boundary, operation, class and code.
+func (e *Error) Label() string {
+	return fmt.Sprintf("%s/%s: %s (%s)", e.Boundary, e.Op, e.Class, e.Code)
+}
+
+// Error names the classification followed by the original error.
 func (e *Error) Error() string {
-	if e.Err == nil {
-		return fmt.Sprintf("%s/%s: %s (%s)", e.Boundary, e.Op, e.Class, e.Code)
-	}
-	return fmt.Sprintf("%s/%s: %s (%s): %v", e.Boundary, e.Op, e.Class, e.Code, e.Err)
+	return fmt.Sprintf("%s: %v", e.Label(), e.Err)
 }
 
 // Unwrap returns the original error.
 func (e *Error) Unwrap() error { return e.Err }
-
-// As returns the first fault error in err's chain, or nil.
-func As(err error) *Error {
-	var classified *Error
-	errors.As(err, &classified)
-	return classified
-}
-
-// ClassOf returns the first fault error's class, or zero if err carries none.
-func ClassOf(err error) Class {
-	if classified := As(err); classified != nil {
-		return classified.Class
-	}
-	return 0
-}
 
 // UnknownCode is the recorded code for a failure no policy knows.
 const UnknownCode = "unknown"
@@ -87,7 +73,7 @@ func Unknown(boundary Boundary, op Op, err error) *Error {
 }
 
 // BackoffMost is the longest wait Backoff gives: attempt six's and every later attempt's.
-const BackoffMost = 64 * time.Second
+const BackoffMost = time.Second << backoffDoublings
 
 // backoffDoublings is how often Backoff's one second doubles before it reaches BackoffMost.
 const backoffDoublings = 6

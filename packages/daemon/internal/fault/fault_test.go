@@ -22,19 +22,16 @@ func checkFault(t *testing.T, got *fault.Error, boundary fault.Boundary, op faul
 	}
 }
 
-// TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown also holds the chain
-// contract: wrapping a classification retains its fields and its original cause.
+// TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown also checks that a
+// wrapped classification retains its original cause.
 func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("the test's outside error")
 	got := fault.Unknown(fault.PostgresBoundary, fault.ClaimWrite, cause)
 	checkFault(t, got, fault.PostgresBoundary, fault.ClaimWrite, fault.Transient, "unknown", cause)
 	outer := fmt.Errorf("outer: %w", errors.Join(errors.New("another error"), got))
-	if fault.As(outer) != got || fault.ClassOf(outer) != fault.Transient || !errors.Is(outer, cause) {
-		t.Fatalf("could not read the classification and cause from %v", outer)
-	}
-	if fault.As(cause) != nil || fault.ClassOf(cause) != 0 || fault.ClassOf(nil) != 0 {
-		t.Fatal("unclassified errors must not have a class")
+	if !errors.Is(outer, cause) {
+		t.Fatalf("could not read the original cause from %v", outer)
 	}
 	checkPostgres(t, fault.ClaimWrite, cause, fault.Transient, "unknown")
 	checkFault(t, fault.ProcError(fault.ProcSignal, cause), fault.ProcBoundary, fault.ProcSignal, fault.Transient, "unknown", cause)

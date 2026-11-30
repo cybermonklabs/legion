@@ -139,8 +139,8 @@ func TestNoPhaseButTheMergeWaitsForDispatch(t *testing.T) {
 	r.merge()
 	want := stepRecordsSeven
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// the cap of fault.Backoff, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
+	// fault.BackoffMost, before it runs again, and the sweep finds a lease that lapsed within one
+	// more lease.
 	within := fault.BackoffMost + outboxLease
 	started := time.Now()
 	if !testwait.Holds(within, time.Second, func() bool { got, err := r.readSteps(); return err == nil && stepsHold(got, want) == nil }) {

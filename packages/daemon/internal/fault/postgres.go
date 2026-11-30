@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,9 +18,9 @@ import (
 const PostgresBoundary Boundary = "postgres"
 
 const (
-	// StoreOpen carries the former store.OpenRetryable rule (dispatch://INFRA-2597/spec R3).
-	// It retries only when the next attempt can clear the failure: the database gave no
-	// answer, or its answer tells the client to try again later. It reads types, not text.
+	// StoreOpen allows another attempt only when it can clear the failure: the
+	// database gave no answer, or its answer tells the client to try again later
+	// (dispatch://INFRA-2597/spec R3). It reads types, not text.
 	//
 	// A *pgconn.PgError anywhere in the chain is the server's answer, including inside
 	// either the *pgconn.ConnectError pgx wraps a refused connection in or pgdsn.ConnectError.
@@ -36,9 +35,9 @@ const (
 	// permanent configuration and TLS failures.
 	StoreOpen Op = "store_open"
 
-	// Transact carries the former store.retryable rule for a run that did not commit.
-	// The write can run again when the store proved that a run whose reply was lost did
-	// not commit (NotCommitted), when nothing reached the server (pgconn.SafeToRetry),
+	// Transact sorts the failure of a write that did not commit. The write can
+	// run again when the store proved that a run whose reply was lost did not
+	// commit (NotCommitted), when nothing reached the server (pgconn.SafeToRetry),
 	// or when the server refused the run for a reason of its own state. Those reasons
 	// are a connection failure (class 08), a serialization failure or a deadlock (40),
 	// too few resources (53), or a server stopping or starting (57P01, 57P02, 57P03).
@@ -46,13 +45,12 @@ const (
 	// do not justify rerunning the write. TransactCommitReply judges the COMMIT reply.
 	Transact Op = "transact"
 
-	// ClaimWrite carries the former supervise.SortClaimWriteFailure rule, and its
-	// classification supplies the SQLSTATE to supervise.refusalOf. A claim write
-	// records the claim's row or its pending delivery: PutClaim, PutDelivery,
-	// PutClaimAndDelivery, RetireDelivery, AdmitClaim, ReleaseHolds, or the pause's
-	// stop (Deps.PauseStopped). A transient failure is owed: the failure can end
-	// while memory stays as it is. A permanent error or caller fault is refused: the
-	// row memory holds is what failed, so the same write would fail again.
+	// ClaimWrite sorts failures to record a claim's row or its pending delivery:
+	// PutClaim, PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim,
+	// ReleaseHolds, or the pause's stop (Deps.PauseStopped). A transient failure
+	// is owed: the failure can end while memory stays as it is. A permanent error
+	// or caller fault is refused: the row memory holds is what failed, so the same
+	// write would fail again.
 	//
 	// This rule decides what is owed after Machine.write stops trying, not whether it
 	// first makes another attempt. Machine.write makes a deadline cut of a write the
@@ -140,15 +138,14 @@ const (
 	// judged the row. Using it here would drop even the refused dial and deadline cut.
 	ClaimWrite Op = "claim_write"
 
-	// SchemaProbe carries store.HasLegacySandboxClaims's rule: 42P01 means there
-	// is no claims table yet, so no legacy sandbox claims can exist.
+	// SchemaProbe reads 42P01 as an absent claims table, so no legacy sandbox
+	// claims can exist.
 	SchemaProbe Op = "schema_probe"
 
-	// SessionStoreRepair carries the former ompsessions.repairless, fatal, and
-	// isUndefinedTable rules. A server-side failure that makes the connection
-	// unusable is permanent for that connection. A 42P01 on a usable connection
-	// means the session table is absent. The caller owns the stage, connection
-	// state, and bound on attempts.
+	// SessionStoreRepair classifies a server-side failure that makes the
+	// connection unusable as permanent for that connection. A 42P01 on a usable
+	// connection means the session table is absent. The caller owns the stage,
+	// connection state, and bound on attempts.
 	SessionStoreRepair Op = "session_store_repair"
 )
 
@@ -190,7 +187,7 @@ func PostgresCode(op Op, code string, err error) *Error {
 	switch op {
 	case StoreOpen:
 		if answer != nil {
-			if strings.HasPrefix(sqlstate, "08") || sqlstate == "53300" || serverStartingOrStopping(sqlstate) {
+			if sqlClass(sqlstate, "08") || sqlstate == "53300" || serverStartingOrStopping(sqlstate) {
 				return classified(Transient, sqlstate)
 			}
 			return classified(Permanent, cmp.Or(sqlstate, "server_refused"))
@@ -266,9 +263,9 @@ func ClaimWriteConstraint(err error) string {
 	return ""
 }
 
-// SessionConnectionUnusable holds the server-error part of the former
-// ompsessions.repairless rule. Before COMMIT, the caller also discards a connection
-// pgx closed or one that failed during opening, regardless of the error.
+// SessionConnectionUnusable reports whether the server's answer requires a new
+// connection. Before COMMIT, the caller also discards a connection pgx closed
+// or one that failed during opening, regardless of the error.
 //
 // FATAL and PANIC mean the server ended the connection. SQLSTATE 25006 means the
 // session is read-only: Cloud SQL's cloudsql_session_read_only = locked leaves a
@@ -287,9 +284,9 @@ func sessionConnectionUnusable(answer *pgconn.PgError) bool {
 	return answer != nil && (sessionConnectionEnded(answer) || answer.Code == "25006" || answer.Code == "42501")
 }
 
-// SessionCommitAnswered carries ompsessions.commitFailed's test for a definite
-// rollback. It differs from TransactCommitReply: a nonfatal PostgreSQL answer
-// on a connection pgx kept proves the rollback, regardless of its severity text.
+// SessionCommitAnswered reports a definite rollback. Unlike TransactCommitReply,
+// it treats a nonfatal PostgreSQL answer on a connection pgx kept as proof of
+// rollback, regardless of its severity text.
 func SessionCommitAnswered(err error, closed bool) bool {
 	var answer *pgconn.PgError
 	return errors.Is(err, pgx.ErrTxCommitRollback) || (!closed && errors.As(err, &answer) && answer != nil && !sessionConnectionEnded(answer))
@@ -308,8 +305,7 @@ const (
 	CommitUnsent
 )
 
-// TransactCommitReply carries the former store.commitErrorKind and
-// store.answeredError rules. Call it for a failed COMMIT before acting on the
+// TransactCommitReply sorts a failed COMMIT before the caller acts on the
 // Transact operation's retry class.
 //
 // A ROLLBACK tag (pgx.ErrTxCommitRollback) or an ERROR proves the server answered
@@ -351,18 +347,18 @@ func serverStartingOrStopping(code string) bool {
 	return code == "57P01" || code == "57P02" || code == "57P03"
 }
 
-// openTransport holds the non-server-answer part of the former store.OpenRetryable
-// rule. A *pgconn.ParseConfigError means pgx cannot read the DSN. No attempt can
-// change it.
+// openTransport sorts store-open failures with no server answer.
+// A *pgconn.ParseConfigError means pgx cannot read the DSN. No attempt can change it.
 //
 // TLS failures stop attempts too: a certificate the client cannot verify, a peer
 // that does not answer in TLS (tls.RecordHeaderError), or an alert on the handshake
-// or a later record, sent by either the server or the client. Through pgx v5.13.0
-// on store.Open's path, a server that demanded a client certificate and one that
-// spoke only TLS 1.1 each gave a "remote error". A handshake message of a type TLS
-// does not define gave a "local error". TLSAlert reads those from the *net.OpError
-// operation. Check TLS before the network cases: an alert itself can be a
-// *net.OpError, and pgx can join the failure at each address it tried. With
+// or a later record, sent by either the server or the client.
+// TestTheStoreOpenPolicySortsEachConnectionErrorOfR3 measures what pgx v5.13.0
+// returns through store.Open. A server that demanded a client certificate and
+// one that spoke only TLS 1.1 each gave a "remote error". A handshake message
+// of a type TLS does not define gave a "local error". TLSAlert reads those
+// from the *net.OpError operation. Check TLS before the network cases: an alert
+// itself can be a *net.OpError, and pgx can join the failure at each address it tried. With
 // sslmode=verify-full at localhost, a certificate refusal at 127.0.0.1 came beside
 // a *net.OpError for the dial to ::1.
 //

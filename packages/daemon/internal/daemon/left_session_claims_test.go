@@ -682,7 +682,7 @@ func (r *leftRig) releases() {
 }
 
 // later moves the rig's clock past the longest backoff a waiting release takes
-// (the cap of fault.Backoff) and runs every release due then.
+// (fault.BackoffMost) and runs every release due then.
 func (r *leftRig) later() {
 	r.t.Helper()
 	r.clock.advance(fault.BackoffMost + time.Second)

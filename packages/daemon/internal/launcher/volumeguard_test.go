@@ -308,9 +308,11 @@ func TestADeadProcessIsNoRefusal(t *testing.T) {
 		flags, threads int
 		next           byte
 		forged, holds  bool
+		laterEntry     bool
 		wantRefused    int
 	}{
 		{name: "Z with one thread", state: 'Z', threads: 1},
+		{name: "Z with one thread skips a later descriptor", state: 'Z', threads: 1, laterEntry: true},
 		{name: "Z with two threads", state: 'Z', threads: 2, holds: true, wantRefused: 1},
 		{name: "S", state: 'S', threads: 1, wantRefused: 1},
 		{name: "missing stat", wantRefused: 1},
@@ -320,7 +322,7 @@ func TestADeadProcessIsNoRefusal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			process := fixtureProcess{pid: 325}
-			if tc.holds {
+			if tc.holds || tc.laterEntry {
 				process.fds = []string{held}
 			}
 			root, pids := writeProcFixture(t, process)
@@ -363,6 +365,9 @@ func TestADeadProcessIsNoRefusal(t *testing.T) {
 			}
 			if tc.holds && !used.Covers(held) {
 				t.Errorf("Covers(%q) = false for the fd of a leader with a live thread", held)
+			}
+			if tc.laterEntry && used.Covers(held) {
+				t.Errorf("Covers(%q) = true; the descriptor was read after cwd proved the process exited", held)
 			}
 			if tc.wantRefused != 0 && tc.state != 0 {
 				for _, fragment := range []string{strconv.Quote(name), fmt.Sprintf("state=%c", tc.state), fmt.Sprintf("threads=%d", tc.threads)} {

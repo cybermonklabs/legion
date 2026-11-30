@@ -29,9 +29,9 @@ const (
 	providerErrorRunTold = 6
 )
 
-// The two classes of a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code) and of
-// a refused turn's report (RequestTurnOutcome.Code) that decide something here. Oh My Pi declares
-// them on `RpcPromptError.code` (packages/coding-agent/src/modes/rpc/rpc-types.ts of
+// This code can arrive in a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code)
+// or in a refused turn's report (RequestTurnOutcome.Code). Oh My Pi declares it on
+// RpcPromptError.code (packages/coding-agent/src/modes/rpc/rpc-types.ts of
 // cybermonklabs/oh-my-pi at the pinned tag); pi-legion classifies a refused turn with the host's
 // own `isCyberPolicyRefusal`, the classifier that sets that code (packages/pi-legion/src/turn-outcome.ts).
 const (
@@ -54,13 +54,7 @@ const (
 	// the report lands. That prompt ends Oh My Pi's hold and costs one more refusal, and its own
 	// prompt result names cyber_policy, which fails the claim here: the race costs one send at most,
 	// never a second (TestARaceBetweenTheTurnsEndAndItsReportCostsOneSendAtMost).
-	codeCyberPolicy = claim.TurnCodeCyberPolicy
-	// codeCostCap is the session reaching Oh My Pi's `session.maxCost`: Oh My Pi sent no request,
-	// and every later one ends the same way until the cap is raised, which applies to the next
-	// request (cost-gate.ts there). It can clear, and a send that is refused costs nothing, so it
-	// goes on the ladder; it is named as the cause (classifyProviderError), so the controller's
-	// notice says what a person has to raise.
-	codeCostCap = fault.CostCap
+	codeCyberPolicy = fault.CyberPolicy
 )
 
 // promptRetryDelay is the wait before the attempt-th send of a task a provider error took back,

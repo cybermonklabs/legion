@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/puddle/v2"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -705,10 +706,10 @@ func runWatchedHooks(log *slog.Logger, xid string, hooks []func()) {
 // A run whose outcome was unknown and that the store then says committed returns nil while its
 // hooks are the watcher's (watchOutcome), which may run them after transactUntilCommitted returns.
 func transactUntilCommitted(ctx context.Context, pool TxPool, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return transactUntilCommittedOn(ctx, pool, write, waitToRetryTransaction)
+	return transactUntilCommittedOn(ctx, pool, write, backoff.Sleep)
 }
 
-func transactUntilCommittedOn(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error, wait func(context.Context, time.Duration) bool) error {
+func transactUntilCommittedOn(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error, wait func(context.Context, time.Duration) error) error {
 	for attempt := 0; ; attempt++ {
 		err := Transact(ctx, pool, write)
 		if err == nil {
@@ -726,20 +727,9 @@ func transactUntilCommittedOn(ctx context.Context, pool TxPool, write func(conte
 		case transactFault(err).Class != fault.Transient:
 			return err
 		}
-		if !wait(ctx, fault.Backoff(attempt)) {
+		if wait(ctx, fault.Backoff(attempt)) != nil {
 			return err
 		}
-	}
-}
-
-func waitToRetryTransaction(ctx context.Context, delay time.Duration) bool {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
 	}
 }
 

@@ -150,8 +150,8 @@ func (l *stepRecordsLive) outage() {
 	l.note("Dispatch started again on the same database and port")
 	want := []stepWant{stepRecordsTen[6], stepRecordsTen[7], stepRecordsTen[8], stepRecordsTen[9]}
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// the cap of fault.Backoff, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
+	// fault.BackoffMost, before it runs again, and the sweep finds a lease that lapsed within one
+	// more lease.
 	within := fault.BackoffMost + outboxLease
 	started := time.Now()
 	var last error

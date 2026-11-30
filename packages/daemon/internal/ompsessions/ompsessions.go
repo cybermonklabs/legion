@@ -370,7 +370,7 @@ func decide(s step) verdict {
 		return refuse
 	case s.at == atCommit:
 		return closeAndReturn
-	case s.at != atOpening && !s.closed && fault.Postgres(fault.SessionStoreRepair, s.err).Class != fault.Permanent:
+	case s.at != atOpening && !s.closed && !fault.SessionConnectionUnusable(s.err):
 		return rollBack
 	case s.try >= tries:
 		return giveUp
@@ -581,6 +581,10 @@ func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
 // DSNFileVariable points at, by no path (ReadDSN).
 const dsnFileSetting = "the database URL file"
 
+func tableMissing(err error) bool {
+	return err != nil && fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone
+}
+
 // Written is when the session the table holds at path was last written: the row's mtime_ms, which
 // Oh My Pi sets on every write, an append included, and Import sets to the copied file's. ok is false
 // when the table holds no such session; a database no Oh My Pi has opened has no table yet, and so
@@ -591,7 +595,7 @@ func Written(ctx context.Context, conn *Conn, path string) (at time.Time, ok boo
 		mtime = 0
 		return p.queryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", path).Scan(&mtime)
 	})
-	if err != nil && (fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone || errors.Is(err, pgx.ErrNoRows)) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -619,7 +623,7 @@ func FindByID(ctx context.Context, conn *Conn, id string) (path string, found bo
 			"SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 			utf8.RuneCountInString(suffix), suffix).Scan(&path)
 	})
-	if err != nil && (fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone || errors.Is(err, pgx.ErrNoRows)) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
@@ -658,7 +662,7 @@ func Read(ctx context.Context, conn *Conn, path string) (content []byte, ok bool
 		}
 		return rows.Err()
 	})
-	if err != nil && fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone {
+	if tableMissing(err) {
 		return nil, false, nil
 	}
 	if err != nil {

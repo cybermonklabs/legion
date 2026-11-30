@@ -502,9 +502,9 @@ var claimReleaseShapes = []claimReleaseShape{
 // whatever its shape, is ridden out and the next attempt releases the claim. A wait records
 // nothing, and a release leaves no entry.
 func testReleaseClaimAnswers(t *testing.T) {
-	// A claim release's backoff climbs to the cap of fault.Backoff, so one advance of the cap brings
+	// A claim release's backoff climbs to fault.BackoffMost, so one advance of the cap brings
 	// every attempt but the one the hour ends on due again.
-	capped := fault.BackoffMost
+	const capped = fault.BackoffMost
 	for _, shape := range claimReleaseShapes {
 		for _, tc := range []struct {
 			name string

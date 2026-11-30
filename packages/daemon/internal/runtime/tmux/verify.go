@@ -180,12 +180,16 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 	return verdict{reason: reasonVerified}, nil
 }
 
+func processGone(err error) bool {
+	return fault.ProcError(fault.ProcAlive, err).Class == fault.Gone
+}
+
 // startTicks is pid's start ticks, or alive=false when the process is gone. A malformed stat line
 // is an error: a guessed value could let a stale pane verify as ours (runtime-tmux.ts:693-709).
 func (r *Runtime) startTicks(pid int) (ticks uint64, alive bool, err error) {
 	stat, err := r.readProc(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		if fault.ProcError(fault.ProcAlive, err).Class == fault.Gone {
+		if processGone(err) {
 			return 0, false, nil
 		}
 		return 0, false, err
@@ -203,7 +207,7 @@ func (r *Runtime) startTicks(pid int) (ticks uint64, alive bool, err error) {
 func (r *Runtime) serverFork(pid int) (bool, error) {
 	stat, err := r.readProc(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		if fault.ProcError(fault.ProcAlive, err).Class == fault.Gone {
+		if processGone(err) {
 			return false, nil
 		}
 		return false, err
@@ -214,7 +218,7 @@ func (r *Runtime) serverFork(pid int) (bool, error) {
 	}
 	parentStat, err := r.readProc(fmt.Sprintf("/proc/%d/stat", parent))
 	if err != nil {
-		if fault.ProcError(fault.ProcAlive, err).Class == fault.Gone {
+		if processGone(err) {
 			return false, nil
 		}
 		return false, err
@@ -234,7 +238,7 @@ func (r *Runtime) serverFork(pid int) (bool, error) {
 func (r *Runtime) runsAgent(pid int) (bool, error) {
 	cmdline, err := r.readProc(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
-		if fault.ProcError(fault.ProcAlive, err).Class == fault.Gone {
+		if processGone(err) {
 			return false, nil
 		}
 		return false, err
