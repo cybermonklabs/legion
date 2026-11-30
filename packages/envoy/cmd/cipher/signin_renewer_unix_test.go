@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -518,8 +517,8 @@ func TestASlowBrokerReadDoesNotHoldTheRenewal(t *testing.T) {
 		<-r.Context().Done()
 	})
 	renewer, log := unitRenewer(t, clock, mux)
-	// A client with no Timeout of its own, so only need()'s bound can end a held read.
-	renewer.broker = &client{baseURL: renewer.broker.baseURL, http: redirects.Refused(&http.Client{})}
+	// With no Timeout of its own, only need()'s bound can end a held read.
+	renewer.broker.http.Timeout = 0
 	renewer.bounds = bounds
 	ctx, cancel := context.WithCancel(context.Background())
 	// A row that fails ends the renewer too, so its held read ends and the stand-in can close.

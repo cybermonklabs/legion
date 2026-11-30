@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -408,19 +407,12 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 	stores.gcp.Clock = clk
 	gcloud := gcptest.UseGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "", "hang")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	// The form runs each child through runChild, as main's does, and keeps how `gcloud config
-	// list` ended: killed by the read's bound, or exited by itself once the stub's sleep is over.
-	var settingsRead struct {
-		sync.Mutex
-		ended *os.ProcessState
-	}
+	var ended *os.ProcessState
 	opts := stores.env()
 	opts.Run = func(cmd *exec.Cmd) error {
 		err := runChild(cmd)
-		if slices.Contains(cmd.Args, "config") && slices.Contains(cmd.Args, "list") {
-			settingsRead.Lock()
-			settingsRead.ended = cmd.ProcessState
-			settingsRead.Unlock()
+		if strings.Join(cmd.Args[1:], " ") == "config list --format=json" {
+			ended = cmd.ProcessState
 		}
 		return err
 	}
@@ -459,13 +451,10 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 	}
 	clk.Advance(gcp.DefaultGcloudSettingsDeadline)
 	testwait.Receive(t, "the form whose gcloud settings read hangs to return", done)
-	settingsRead.Lock()
-	ended := settingsRead.ended
-	settingsRead.Unlock()
 	if ended == nil {
 		t.Fatal("the form returned, and `gcloud config list` never ran to its end through the form's runner")
 	}
-	if status, ok := ended.Sys().(syscall.WaitStatus); ended.Exited() || !ok || !status.Signaled() {
+	if status, ok := ended.Sys().(syscall.WaitStatus); !ok || !status.Signaled() {
 		t.Fatalf("`gcloud config list` ended with %s, want killed by a signal: the read's bound, not the stub's own end, must end the read", ended)
 	}
 	if armed := clk.Armed(); len(armed) != 0 {
