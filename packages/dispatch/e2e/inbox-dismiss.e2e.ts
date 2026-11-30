@@ -13,10 +13,9 @@ import {
 import { chooseShow, controlRow } from "./filters";
 import { typeFilterCount } from "./inbox-filter";
 import {
-  backToList,
-  headControls,
   inboxList,
   inboxPane,
+  paneScroller,
   readingView,
   selectedRow,
   selectRow,
@@ -239,6 +238,9 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
     expect(await typeFilterCount(page, "Reply")).toBe(1);
     expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    // The Type list closes on Escape, but its parent Filter panel stays open.
+    await page.getByRole("dialog", { exact: true, name: "Filter" }).press("Escape");
+    await expect(page.getByRole("dialog", { exact: true, name: "Filter" })).toHaveCount(0);
 
     // The selected row draws its Dismiss twice - on the short row and in the column's head -
     // and both name the thread.
@@ -313,14 +315,22 @@ test("on a phone a thread is marked from its short row, and replied to and dismi
       "Two hours from tonight, then."
     );
     expect(written.reply_to).toBe(seeded.reply);
+    // With the Agent row still marked, the selection bar replaces the reading strip and its More.
+    // Dismiss the open Reply with the Inbox's key without clearing the unrelated mark.
+    await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
+    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
+      0
+    );
+    await paneScroller(page).focus();
     const sent = nextDismiss(page);
-    await (await headControls(page))
-      .locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`)
-      .click();
+    await page.keyboard.press("e");
     expect((await sent).postDataJSON()).toMatchObject({ threads: [replyRowId(seeded.reply)] });
     await expect.poll(async () => dismissedThreads()).toBe(1);
 
-    await backToList(page);
+    // The selection bar still replaces Back. Escape from the reading scroller returns to the list.
+    await paneScroller(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(readingView(page)).toHaveCount(0);
     await expect(replyRow).toHaveCount(0);
     await expect(rows).toHaveCount(2);
     await expect(agentRow.getByRole("checkbox")).toBeChecked();

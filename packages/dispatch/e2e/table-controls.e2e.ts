@@ -99,6 +99,7 @@ import {
   assigneeFilter,
   assigneeOptions,
   closeAssigneeFilter,
+  hidePhoneOptions,
   pickAssignee,
   showPhoneOptions,
 } from "./inbox-filter";
@@ -897,7 +898,11 @@ async function settledChipsLine(
  *  row that reads the chips line reads the wide layout alone, and the Filter panel, which lists
  *  every chip below 640 px, is read by `k-bar`. */
 async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
-  await expect(control(row, CONTROL.panelTrigger)).toHaveAccessibleName(/^Filters? · \d+$/);
+  const page = row.page();
+  await showPhoneOptions(page);
+  await expect(
+    control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger)
+  ).toHaveAccessibleName(/^Filters? · \d+$/);
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
@@ -1440,24 +1445,27 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       );
     }
     // The bar never held the focus, so it is not the bar's to move: on a control of the page's
-    // own, Escape clears the selection and leaves the focus there. On a phone the filter trigger
-    // stands in the panel Inbox options opens (`ControlRow`'s `phone`), whose Escape is the
-    // panel's own, so the page's control there is Inbox options, in the bar, which holds it.
+    // own, Escape clears the selection and leaves the focus there. The phone selection bar
+    // replaces Inbox options, so use a band toggle outside the selection bar there.
     const trigger = isPhone(page)
-      ? page.getByRole("button", { exact: true, name: "Inbox options" })
+      ? page
+          .getByTestId("inbox-list")
+          .getByRole("heading", { level: 2 })
+          .getByRole("button")
+          .first()
       : control(controlRow(main), CONTROL.panelTrigger).first();
     await mark(inboxBox(1));
     await trigger.focus();
     await page.keyboard.press("Escape");
-    await expect(inboxBar, `${where}: Escape on the filter trigger left the bar up`).toHaveCount(0);
+    await expect(inboxBar, `${where}: Escape on a control outside the bar left it up`).toHaveCount(
+      0
+    );
     // The bar was waited gone above, and for a key press its hand-off lands with that commit, so
     // this reads where the Escape left the focus.
     if (!(await trigger.evaluate((node) => node === document.activeElement))) {
       // The check above found the focus off the trigger, and this names where it went instead.
       const focus = await focusNow();
-      wrong.push(
-        `${where}: Escape on the filter trigger moved the focus to ${focus.label}, off the trigger`
-      );
+      wrong.push(`${where}: Escape on a control outside the bar moved the focus to ${focus.label}`);
     }
     // And on a row: `x` takes the one mark off the row in hand, the bar goes, and the focus stays
     // on the row. Escape is not this case: on a row it steps off the row first. The row in hand
@@ -3542,7 +3550,9 @@ test("the Agents page's group, machine and role round-trip through the address, 
   const titles = shownAgentRows(page).locator("h2");
   await expect(titles).toHaveText(["Alpha", "Bravo", "Charlie"]);
   const params = () => new URL(page.url()).searchParams;
-  const chips = control(controlRow(main), CONTROL.chip);
+  const chips = page
+    .getByRole("dialog", { exact: true, name: "Filter" })
+    .getByRole("button", { name: REMOVE_CHIP });
 
   await pickAgentFilter(page, "group", "Quiet");
   await expect(titles, "group Quiet").toHaveText(["Charlie"]);
@@ -3552,10 +3562,12 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await pickAgentFilter(page, "machine", "box-2");
   expect(params().get("machine"), "?machine=").toBe("box-2");
   await expect(titles).toHaveText(["Charlie"]);
+  await openFilterPanel(page, main);
   await expect(chips).toHaveCount(3);
 
   await page.reload();
   await expect(titles, "the narrowing after a reload").toHaveText(["Charlie"]);
+  await openFilterPanel(page, main);
   await expect(chips, "the chips after a reload").toHaveCount(3);
   await expect(chips.nth(0)).toContainText("Group: Quiet");
   await expect(chips.nth(1)).toContainText("Machine: box-2");
@@ -3571,6 +3583,7 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await expect(page, "Back after the picks leaves the page").toHaveURL(/\/$/);
 
   await page.goto("/agents?group=bogus,quiet,needs-you");
+  await openFilterPanel(page, main);
   await expect(chips, "an unknown group is dropped").toHaveCount(2);
   await expect(chips.nth(0), "the groups in the page's order").toContainText("Group: Needs you");
   await expect(chips.nth(1)).toContainText("Group: Quiet");
@@ -4237,6 +4250,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
 
   // The keys over the rows: `f` and the Escape out of the box, `j`, `k` and the arrows.
+  // Scrolling can put a reference under the pointer left by View. Its hover preview takes
+  // Escape before the drawer does, so move the pointer off the rows for the keyboard walk.
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   const order = sortedIds(rows, "newest", at);
   // The drawer's search box, which stands in its header line beside its title.
   const search = peek.getByRole("searchbox", { name: "Search asks" });
@@ -9311,12 +9328,18 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     const plain = await topOf(firstRow);
     await page.goto(narrowed);
     await expect(firstRow).toBeVisible();
+    if (name === "Inbox") {
+      const options = page.getByRole("button", { exact: true, name: "Inbox options" });
+      await expect(options).toHaveAccessibleDescription("17 active filters");
+      await showPhoneOptions(page);
+    }
     // The List's bar and the Inbox's are on the slots (R8): below 640 px of the bar's width no
     // chip stands in its line, and the trigger's badge stands for every narrowing.
     await expect(
-      control(row, CONTROL.panelTrigger),
+      control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
       `${at}: the trigger does not count the narrowings`
     ).toHaveAccessibleName(name === "Inbox" ? "Filter · 17" : "Filters · 9");
+    if (name === "Inbox") await hidePhoneOptions(page);
     await expect(
       control(row, CONTROL.chip),
       `${at}: chips stand in the narrow bar's line`

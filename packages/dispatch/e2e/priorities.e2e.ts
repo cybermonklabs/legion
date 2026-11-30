@@ -29,6 +29,7 @@ import {
   patchPriority,
 } from "./api";
 import { actionBar, placeCaretAtEnd } from "./editor";
+import { barAction, controlRow } from "./filters";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
@@ -1871,14 +1872,10 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
   }
 });
 
-// The New priority form, opened in the priorities table's control row, takes a line of its own
-// there rather than run the row past its width (`NewPriority`, `ControlRow`). At 700 and 720 px
-// wide the row is just over 40rem, the width from which its first line is one line, and that line
-// cannot hold the search box, New priority, the form, Columns and View; at 1280 by 800 it can.
-// At each size, with the form open, the row's scroll width is its client width, and Cancel, the
-// form's last control, stands inside the row's box.
+// The New priority form stands under the priorities table's control row (R8). At each size
+// neither scrolls sideways, and Cancel stays within the bar's horizontal edges.
 // SLOW(>=2s): two priorities written, and the page loaded and its form opened at three sizes.
-test("with the New priority form open the priorities control row scrolls nothing sideways at 700, 720 and 1280 px, and Cancel stands inside it", async ({
+test("with the New priority form below the priorities control row neither scrolls sideways at 700, 720 and 1280 px, and Cancel fits the same width", async ({
   browser,
 }) => {
   const first = await createPriority({ owner: "alice", title: "Ship the daemon everywhere" });
@@ -1890,16 +1887,21 @@ test("with the New priority form open the priorities control row scrolls nothing
     const cancel = page
       .locator('form[aria-label="New priority"]')
       .getByRole("button", { exact: true, name: "Cancel" });
-    // How far the control row Cancel stands in runs past its own width, and whether Cancel's box
-    // lies inside the row's, to within half a pixel of rounding.
+    // Check the form's new place, both scroll widths, and Cancel within half a pixel of the
+    // row's horizontal edges.
     const fit = () =>
       cancel.evaluate((button) => {
-        const row = button.closest('[data-control="control-row"]');
-        if (row === null) throw new Error("Cancel stands in no control row");
+        const form = button.closest("form");
+        const row = form?.previousElementSibling;
+        if (form === null || !row?.matches('[data-control="control-row"]')) {
+          throw new Error("The form does not stand immediately below the control row");
+        }
         const box = row.getBoundingClientRect();
         const own = button.getBoundingClientRect();
         return {
           cancelInside: own.left >= box.left - 0.5 && own.right <= box.right + 0.5,
+          formBelow: form.getBoundingClientRect().top >= box.bottom - 0.5,
+          formPast: form.scrollWidth - form.clientWidth,
           past: row.scrollWidth - row.clientWidth,
         };
       });
@@ -1910,12 +1912,12 @@ test("with the New priority form open the priorities control row scrolls nothing
         `#1 ${first.title}`,
         `#2 ${second.title}`,
       ]);
-      await page.getByRole("button", { exact: true, name: "New priority" }).click();
+      await (await barAction(page, "New priority")).click();
       await expect(cancel).toBeVisible();
       soft(
         await settledValue(`at ${size.width} px: the control row with the form open`, fit),
-        `at ${size.width} px the control row with the New priority form open scrolls nothing sideways, and Cancel stands inside it`
-      ).toEqual({ cancelInside: true, past: 0 });
+        `at ${size.width} px the form stands below the bar, neither scrolls sideways, and Cancel fits`
+      ).toEqual({ cancelInside: true, formBelow: true, formPast: 0, past: 0 });
     }
   } finally {
     await context.close();
@@ -1935,10 +1937,11 @@ test("with the New priority form open the priorities control row scrolls nothing
 // the focus and Enter presses it, and the focus is on New priority; then the form is opened again,
 // a title of that size's own is typed and Enter in the title box adds it, and the focus is on New
 // priority once the form goes and still there once the new priority is listed.
+// Where the bar moves New priority into More, the closed More trigger is the return stop.
 // SLOW(>=2s): the first priority written through the empty page and a second through the API, and
 // the page loaded and its form opened and cancelled, and opened again and a priority added through
 // it, at six sizes.
-test("the empty page's first Add puts the keyboard focus on the table's New priority, and Cancel and Add priority of the New priority form put it back on New priority at 390, 600, 640, 680, 720 and 1280 px", async ({
+test("the empty page's first Add puts the keyboard focus on the table's New priority or More, and Cancel and Add priority return it there at 390, 600, 640, 680, 720 and 1280 px", async ({
   browser,
 }) => {
   // The row starts from the emptied database (`e2e/test.ts`), which holds no priority, so the
@@ -1952,10 +1955,18 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
     const cancel = form.getByRole("button", { exact: true, name: "Cancel" });
     const title = form.getByRole("textbox", { exact: true, name: "Title of the new priority" });
     const table = page.getByRole("table", { exact: true, name: "Priorities table" });
-    // The New priority the table's control row draws, which takes the empty state's place.
-    const tableOpener = section(page, "Priorities")
-      .locator('[data-control="control-row"]')
-      .getByRole("button", { exact: true, name: "New priority" });
+    const bar = controlRow(section(page, "Priorities"));
+    const more = bar.getByRole("button", { exact: true, name: "More" });
+    // Open the action where the bar draws it, and remember the stop the closed bar can offer.
+    const openForm = async () => {
+      const action = await barAction(page, "New priority");
+      const returnTo =
+        (await more.count()) === 0
+          ? bar.getByRole("button", { exact: true, name: "New priority" })
+          : more;
+      await action.click();
+      return returnTo;
+    };
 
     const first = "Ship the daemon everywhere";
     await page.setViewportSize(PHONE);
@@ -1966,8 +1977,8 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
     await title.press("Enter");
     await expectRowOrder(table, [`#1 ${first}`]);
     await soft(
-      tableOpener,
-      `at ${PHONE.width} px the empty page's first Add puts the keyboard focus on the table's New priority once the priority is listed`
+      more,
+      `at ${PHONE.width} px the empty page's first Add puts focus on the table's More trigger`
     ).toBeFocused();
 
     const second = await createPriority({ owner: "bob", title: "Cut the review queue" });
@@ -1985,29 +1996,29 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
       await page.setViewportSize(size);
       await page.goto(PRIORITIES_PATH);
       await expectRowOrder(table, listed);
-      await opener.click();
+      const afterCancel = await openForm();
       await cancel.focus();
       await expect(cancel).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(form).toHaveCount(0);
       await soft(
-        opener,
-        `at ${size.width} px Cancel puts the keyboard focus back on New priority`
+        afterCancel,
+        `at ${size.width} px Cancel returns focus to New priority or its More trigger`
       ).toBeFocused();
 
       const added = `Added at ${size.width} px`;
-      await opener.click();
+      const afterAdd = await openForm();
       await title.fill(added);
       await title.press("Enter");
       await expect(form).toHaveCount(0);
       await soft(
-        opener,
-        `at ${size.width} px Add priority puts the keyboard focus back on New priority`
+        afterAdd,
+        `at ${size.width} px Add priority returns focus to New priority or its More trigger`
       ).toBeFocused();
       listed.push(`#${listed.length + 1} ${added}`);
       await expectRowOrder(table, listed);
       await soft(
-        opener,
+        afterAdd,
         `at ${size.width} px the keyboard focus is still on New priority once the added priority is listed`
       ).toBeFocused();
     }
