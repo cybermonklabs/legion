@@ -46,14 +46,13 @@ import (
 // A test whose pair takes a reader - a connection (addConnection, which editAsConnectedPeer,
 // editAsBrowserPeer and so leaveTaskABehind and requireRoomStillWrites make) - crosses the
 // awareness relay's sends, each bounded by roomSyncSendTimeout on the service's clock
-// (relayClock), and that bound is a product timer, which INFRA-3149's rules keep out of every
-// test's reach. Such a test runs its pair on a clocktest fake (newProcessPairOnClock) that
-// nothing moves past the bound while a send is in flight: most never move it, and one that
-// moves it to run a settlement moves it once each reader it took has left, and only while the
-// settlement's timer is the one timer due at or before the move's target (settleOnFake). A
-// connection the test registers on a room already loaded carries no awareness and has the
-// relay ask the other process for none (RoomActivated), so the relay has no send in flight for
-// it by then.
+// (relayClock), and that bound is a product timer that no test may end. Such a test runs its pair
+// on a clocktest fake (newProcessPairOnClock) that nothing moves past the bound while a send is in
+// flight: most never move it, and one that moves it to run a settlement moves it once each reader
+// it took has left, and only while the settlement's timer is the one timer due at or before the
+// move's target (settleOnFake). A connection the test registers on a room already loaded carries
+// no awareness and has the relay ask the other process for none (RoomActivated), so the relay has
+// no send in flight for it by then.
 
 // roomBehind reports whether service's room for artifactID stands behind the document's head.
 func roomBehind(t *testing.T, service *Service, artifactID string) bool {
@@ -1227,7 +1226,7 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 			if start.byTimer {
 				settleOnFake(t, fake, "the edit's settlement", due)
 			} else {
-				browser.Close()
+				testwait.Returns(t, "the browser's reader to stop once it closed its socket", browser.Close)
 			}
 			// The write ended at the moment the fake stands at, the edit's settlement having
 			// started there, and arms the settlement it took over a settle delay on.
@@ -1749,16 +1748,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	}()
 	// The write has made its fork's decision once it waits on the document's advisory lock: for
 	// the confirmation that decision needs, or, having taken it without one, for its own append.
-	const advisoryLock = "%pg_advisory_xact_lock%"
-	testwait.Until(t, "the write to wait on the document's advisory lock (statements matching "+advisoryLock+" waiting on a lock)", func() (int, bool) {
-		select {
-		case err := <-written:
-			t.Fatalf("the write returned (%v) before any statement matching %s waited on a lock", err, advisoryLock)
-		default:
-		}
-		waits := lockWaits(t, context.Background(), service.store, advisoryLock)
-		return waits, waits > 0
-	})
+	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", written)
 	releaseWindow()
 	if err := testwait.Receive(t, "the write to return once the window was released", written); err != nil {
 		t.Fatalf("a mark projection made inside the window: %v", err)

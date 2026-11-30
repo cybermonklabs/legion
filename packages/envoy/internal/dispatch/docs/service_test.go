@@ -6044,17 +6044,23 @@ func seedServiceText(t *testing.T, service *Service, artifactID, markdown string
 	}
 }
 
-// joinedWrite runs write inside a transaction joined with Service.Join, as every caller of a
+// joinedWrite is joinedWriteOn on context.Background().
+func joinedWrite(service *Service, write func(ctx context.Context) error) error {
+	return joinedWriteOn(context.Background(), service, write)
+}
+
+// joinedWriteOn runs write inside a transaction joined with Service.Join, as every caller of a
 // document write does, and commits it when write succeeds. It returns write's own error, which
 // tests assert on, or the transaction's, and never fails the test itself, so a goroutine may call
-// it.
-func joinedWrite(service *Service, write func(ctx context.Context) error) error {
-	ctx := context.Background()
+// it. The transaction, the write and the commit run on ctx, so a write that waits on another
+// process's answer ends with ctx; the rollback does not, so the connection goes back to the pool
+// once ctx has ended.
+func joinedWriteOn(ctx context.Context, service *Service, write func(ctx context.Context) error) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the write's transaction: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.WithoutCancel(ctx))
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := write(joined); err != nil {
@@ -6141,8 +6147,13 @@ func joinedReplaceTextNaming(service *Service, artifactID, markdown string, acto
 }
 
 func joinedApplyOps(service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
+	return joinedApplyOpsOn(context.Background(), service, artifactID, ops, actor, precondition)
+}
+
+// joinedApplyOpsOn is joinedApplyOps on ctx (joinedWriteOn).
+func joinedApplyOpsOn(ctx context.Context, service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	var outcome EditOutcome
-	err := joinedWrite(service, func(ctx context.Context) (err error) {
+	err := joinedWriteOn(ctx, service, func(ctx context.Context) (err error) {
 		outcome, err = service.ApplyOps(ctx, artifactID, ops, actor, precondition)
 		return err
 	})

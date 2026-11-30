@@ -1609,15 +1609,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				})
 				answered := make(chan error, 1)
 				go func() { answered <- answerSource(ctx, service, original, source, nil) }()
-				testwait.Until(t, "the answer to wait on the copy lock the settlement holds", func() (int, bool) {
-					select {
-					case err := <-answered:
-						t.Fatalf("the answer returned (%v) before it waited on the copy lock the settlement holds", err)
-					default:
-					}
-					waiting := lockWaits(t, ctx, service.store, copyLockWait)
-					return waiting, waiting > 0
-				})
+				waitForLockWait(t, ctx, service.store, copyLockWait, answered)
 				letSettlementGo()
 				awaitDone(t, "the copy's settlement", settled)
 				service.afterSettleReconcile = nil

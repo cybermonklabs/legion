@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1224,7 +1224,7 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	// connection in the subtest's last cleanup.
 	// wedgedCommitChildGuard, the child's -timeout, is a hang guard only, which a child whose wait
 	// for the commit never gives up runs into, and never what decides the row. The child's whole run
-	// measured 5.8 s plain and 19.0 s under -race alone in this package's issue pod (INFRA-6389, two
+	// measured 5.8 s plain and 19.0 s under -race alone in this package's issue pod (two
 	// CPUs), almost all of it the template migration, and 36.7 s under -race beside this file's
 	// other tests; five minutes is eight times the slowest of them.
 	// A child stuck after its tests, where its -timeout no longer watches it (testing.go, M.Run's
@@ -1257,27 +1257,13 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	}
 }
 
-// goroutinesIn counts the goroutines whose stacks name every one of functions. The stacks are read
-// whole, in a buffer grown until they fit, as testwait's blockedInAWait reads them: a dump cut off
-// at a fixed size would leave the goroutines past the cut uncounted.
+// goroutinesIn counts the goroutines whose stacks name every one of functions.
 func goroutinesIn(functions ...string) int {
-	buffer := make([]byte, 1<<20)
-	for {
-		if n := runtime.Stack(buffer, true); n < len(buffer) {
-			buffer = buffer[:n]
-			break
-		}
-		buffer = make([]byte, 2*len(buffer))
-	}
-	names := make([][]byte, len(functions))
-	for index, function := range functions {
-		names[index] = []byte(function)
-	}
 	count := 0
-	for _, stack := range bytes.Split(buffer, []byte("\n\n")) {
+	for _, trace := range goroutinetest.Traces() {
 		matches := true
-		for _, name := range names {
-			matches = matches && bytes.Contains(stack, name)
+		for _, function := range functions {
+			matches = matches && strings.Contains(trace, function)
 		}
 		if matches {
 			count++

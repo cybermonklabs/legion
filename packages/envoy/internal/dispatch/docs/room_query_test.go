@@ -465,9 +465,10 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	logs, logger := testLogger(slog.LevelWarn)
 	pairClock := clocktest.New(time.Now())
 	pair := newQueryProcessesOn(t, logger, pairClock)
-	// Production's wait, which this test holds (zero is roomQueryWait): the pair's own is what is
-	// left of the shared wait (roomQueryTestWait, newSeededProcessPairOnClock).
-	pair.taskA.roomQueries.wait = 0
+	// Production's wait, which this test holds (roomQueryWait, where neither wait nor waitEach is
+	// set): the pair's own is what is left of the shared wait, read at each ask (roomQueryTestWait,
+	// newSeededProcessPairOnClock).
+	pair.taskA.roomQueries.waitEach = nil
 	silent := uuid.NewString()
 	conn, err := pair.database.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+silent)
 	if err != nil {
@@ -531,8 +532,9 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 	logs, logger := testLogger(slog.LevelWarn)
 	pairClock := clocktest.New(time.Now())
 	pair := newQueryProcessesOn(t, logger, pairClock)
-	// Production's wait (zero is roomQueryWait), the deadline a sent flush would arm.
-	pair.taskA.roomQueries.wait = 0
+	// Production's wait (roomQueryWait, where neither wait nor waitEach is set), the deadline a sent
+	// flush would arm.
+	pair.taskA.roomQueries.waitEach = nil
 	mark := logs.Len()
 	ctx := context.Background()
 	tx, err := pair.database.Pool.Begin(ctx)
@@ -637,14 +639,17 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 // the delete, and is refused as an edit whose target is gone. The write runs on a goroutine of its
 // own, and the gate opens once task B is seen answering the write's flush by waiting for the
 // append (answeringAFlush). Both processes run on a fake clock nothing moves, so the write's wait
-// for that answer cannot run out.
+// for that answer cannot run out. The write runs on the shared wait's context (testwait.Context),
+// so a flush task B never answers ends at the shared give-up and returns the write's connection to
+// its pool, where a write on context.Background() would hold it to the test binary's own timeout.
 func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutTopLevelBlock("Alpha paragraph."))
 	written := make(chan error, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		_, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph.", With: "Alpha edited."}}, lostEditAgent, nil)
+		_, err := joinedApplyOpsOn(ctx, pair.taskA, pair.artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph.", With: "Alpha edited."}}, lostEditAgent, nil)
 		written <- err
 	}()
 	awaitAnsweringAFlush(t, pair, "the agent's write through task A", written)
@@ -670,7 +675,9 @@ func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
 // delete and lets it go (letGo, which a test that ended first calls in its cleanup). The gate opens
 // once task B is seen answering the publish's flush by waiting for the delete's append
 // (answeringAFlush). Both processes run on a fake clock nothing moves, so neither the publish's
-// wait for that answer nor its loss check's bound (publishedLossTimeout) runs out.
+// wait for that answer nor its loss check's bound (publishedLossTimeout) runs out. The write runs
+// on the shared wait's context (testwait.Context), which ends a flush task B never answers at the
+// shared give-up.
 func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
@@ -686,8 +693,9 @@ func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(
 		})
 	}
 	edited := make(chan publishedEdit, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		lost, verdict, err := committedEdit(pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
+		lost, verdict, err := committedEdit(ctx, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
 		edited <- publishedEdit{lost: lost, verdict: verdict, err: err}
 	}()
 	testwait.Until(t, "the agent's edit through task A to commit (its afterLiveCommit hook to run)", func() (string, bool) {
@@ -733,16 +741,16 @@ type publishedEdit struct {
 	err     error
 }
 
-// committedEdit commits op as the agent's edit of artifactID through service and returns the
+// committedEdit commits op as the agent's edit of artifactID through service on ctx and returns the
 // published write's lost operations, whether it reached a verdict (Ledger.LostOps), and why the
-// edit failed. It touches no t, so it runs off the test goroutine.
-func committedEdit(service *Service, artifactID string, op model.EditOp) (lost []int, verdict bool, err error) {
-	ctx := context.Background()
+// edit failed. It touches no t, so it runs off the test goroutine. The rollback does not run on
+// ctx, so the connection goes back to the pool once ctx has ended.
+func committedEdit(ctx context.Context, service *Service, artifactID string, op model.EditOp) (lost []int, verdict bool, err error) {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("begin the edit: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.WithoutCancel(ctx))
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{op}, lostEditAgent, nil); err != nil {

@@ -146,7 +146,7 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	}
 
 	pause.armed.Store(true)
-	browser.Close()
+	testwait.Returns(t, "the browser's reader to stop once it closed its socket", browser.Close)
 	testwait.Receive(t, "the settlement the browser's leaving owed to stamp the room", pause.held)
 	shutdown := shutdownOnTheSide(ctx, service, pause.proceed)
 	budget := drainClock.Now().Add(ShutdownDrainBudget)
