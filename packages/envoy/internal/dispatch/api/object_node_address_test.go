@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -171,8 +170,9 @@ func TestADocumentALaterReleaseMarkedWhileItStandsIsComplete(t *testing.T) {
 }
 
 // A create's transaction can start while the removal of the document at its address is still
-// under way: the removal holds the issue's owner lock, the create queues behind it, and the
-// removal states the node gone and deletes the row before it commits. The create dates its row
+// under way, as a release before this one serves that removal while a release rolls: the removal
+// holds the issue's owner lock, the create queues behind it, and the removal states the node gone
+// and deletes the row before it commits. The create dates its row
 // and its node's live statement with one time it reads from the database's clock after it holds
 // the issue's owner lock (graphstore.StatementTime), so that time is later than the removal's gone
 // statement: the node's newest state statement, read by the order the store appends it in and by
@@ -205,7 +205,7 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	// taken for the create, since it runs no settlement while this test holds the lock.
 	waitForLockWait(t, database, `%public.owner_lock(%`)
 	// The create's transaction has begun. The removal states the node gone at its own time and
-	// deletes the row, as removeArtifact does, then commits.
+	// deletes the row, as the removal of a release before this one does, then commits.
 	goneAt, err := graphstore.StatementTime(ctx, removal, graphstore.KindArtifact, first.RefKey)
 	if err != nil {
 		t.Fatalf("read the removal's time: %v", err)
@@ -258,61 +258,6 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	requireProjectsComplete(t, database)
 }
 
-// This build removes a document, stating its node gone, and a build before this one makes another
-// at its address, which writes no node and dates its row at its transaction's start, here before
-// the gone statement. When this build removes that second document, its node is gone already and
-// the removal leaves it gone: it states nothing, rather than first moving the node live at the
-// second row's created_at, before the gone statement it would then follow. The node's state
-// history is the first document's live and gone, in time order, and the census names nothing.
-//
-// Its control is the removal's first-node write made whatever the store holds: the history then
-// gains a live statement dated before the gone one it follows.
-func TestARemovalLeavesTheGoneNodeOfAnEarlierBuildsDocumentGone(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	ctx := context.Background()
-	issue := createInteractionIssue(t, handler, "GNE", "A document an earlier build made where one was removed", "The spec.\n")
-	first := emptyDocument(t, handler, issue.Key, "Scratch.md")
-	removedDocument(t, handler, first.ID)
-	history, err := graphstore.History(ctx, database.Pool, graphstore.KindArtifact, first.RefKey, graphstore.AttributeState)
-	if err != nil || len(history) != 2 || history[1].ToID != graphstore.StateGone {
-		t.Fatalf("after the first removal the state history of %s is %+v, %v; want live then gone", first.RefKey, history, err)
-	}
-	goneAt := history[1].At
-	var second, ref string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
-		select a.issue_key, i.project_key, 'scratch-md', 'Scratch.md', 'doc', '{"kind":"user","id":"bob"}', $2
-		from (select $1::text as issue_key) a join issues i on i.key = a.issue_key
-		returning id::text, ref_key
-	`, issue.Key, goneAt.Add(-time.Second)).Scan(&second, &ref); err != nil {
-		t.Fatalf("make the second document as an earlier build does: %v", err)
-	}
-	if ref != first.RefKey {
-		t.Fatalf("the second document took the address %q, want the removed one's %q, so this test proves nothing", ref, first.RefKey)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, '', '[{"kind":"user","id":"bob"}]')
-	`, second); err != nil {
-		t.Fatalf("store the second document's empty first version: %v", err)
-	}
-	removedDocument(t, handler, second)
-	after, err := graphstore.History(ctx, database.Pool, graphstore.KindArtifact, first.RefKey, graphstore.AttributeState)
-	if err != nil {
-		t.Fatalf("read the state history of %s: %v", first.RefKey, err)
-	}
-	if len(after) != 2 {
-		t.Errorf("after the second removal the state history of %s holds %d statement(s), want the first document's two: %+v", first.RefKey, len(after), after)
-	}
-	for index := 1; index < len(after); index++ {
-		if after[index].At.Before(after[index-1].At) {
-			t.Errorf("the state history of %s is out of time order at %d: %s at %s after %s at %s", first.RefKey, index,
-				after[index].ToID, after[index].At, after[index-1].ToID, after[index-1].At)
-		}
-	}
-	requireProjectsComplete(t, database)
-}
-
 // removeAsAnEarlierBuild removes the untouched document as a build before this one does
 // (earlierBuildRemoval), failing the test where it cannot.
 func removeAsAnEarlierBuild(t *testing.T, database *store.Store, artifactID string) {
@@ -324,8 +269,8 @@ func removeAsAnEarlierBuild(t *testing.T, database *store.Store, artifactID stri
 
 // earlierBuildRemoval removes the untouched document as a build before this one does, in one
 // transaction: the document's owner lock first, as every writer of the store takes it
-// (events.LockOwnerRows, the order a settlement of the document takes it in), then the rows
-// removeArtifact clears and the artifact row, and no node written.
+// (events.LockOwnerRows, the order a settlement of the document takes it in), then the rows that
+// removal took away (deleteArtifactRows), and no node written.
 func earlierBuildRemoval(ctx context.Context, database *store.Store, artifactID string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		artifact, err := loadArtifactRowByID(ctx, tx, artifactID)
@@ -406,8 +351,9 @@ func removeBesideASettlement(t *testing.T, database *store.Store, issue, artifac
 	}
 }
 
-// clearAndDeleteArtifact runs, in tx, the statements removeArtifact runs to take an untouched
-// document's rows away (deleteArtifactRows), failing the test where one fails.
+// clearAndDeleteArtifact runs, in tx, the statements the removal of an untouched document ran in
+// the releases before this one to take its rows away (deleteArtifactRows), failing the test where
+// one fails.
 func clearAndDeleteArtifact(t *testing.T, ctx context.Context, tx pgx.Tx, artifactID string) {
 	t.Helper()
 	artifact, err := loadArtifactRowByID(ctx, tx, artifactID)
@@ -419,19 +365,35 @@ func clearAndDeleteArtifact(t *testing.T, ctx context.Context, tx pgx.Tx, artifa
 	}
 }
 
-// deleteArtifactRows runs, in tx, the statements removeArtifact runs to take an untouched
-// document's rows away: its clears, its reference rows and the artifact row.
+// earlierBuildRemovalStatements are, in their order, the statements the removal of an untouched
+// document ran in the releases before this one, whose delete keeps the row and marks it: the rows
+// of the document that its artifact row's own delete would leave behind or be refused by, the
+// reference rows package refs kept for it, and the artifact row, which cascades the keys that do.
+// This build runs none of them; the tests here play that removal with them, as a release before
+// this one serves it while a release rolls.
+var earlierBuildRemovalStatements = []string{
+	`delete from artifact_versions where artifact_id = $1`,
+	`delete from doc_updates where artifact_id = $1`,
+	`delete from doc_snapshots where artifact_id = $1`,
+	`delete from doc_checkpoints where artifact_id = $1`,
+	`delete from document_search where artifact_id = $1`,
+	`delete from doc_compaction_owed where artifact_id = $1`,
+	`delete from search_term_queue where artifact_id = $1`,
+	`delete from user_threads where artifact_id = $1`,
+	`delete from refs where from_kind = 'artifact' and from_id = $1::text`,
+	`with grammar as (delete from refs_grammar_owed where id = $1::uuid)
+	 delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid`,
+	`delete from reference_excerpt_backoff where artifact_id = $1`,
+	`delete from artifacts where id = $1`,
+}
+
+// deleteArtifactRows runs, in tx, the statements the removal of an untouched document ran in the
+// releases before this one (earlierBuildRemovalStatements).
 func deleteArtifactRows(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
-	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
-			return fmt.Errorf("clear the %s of document %s: %w", clear.what, artifact.ID, err)
+	for _, statement := range earlierBuildRemovalStatements {
+		if _, err := tx.Exec(ctx, statement, artifact.ID); err != nil {
+			return fmt.Errorf("remove document %s as an earlier build does: %s: %w", artifact.ID, statement, err)
 		}
-	}
-	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		return fmt.Errorf("forget the references of document %s: %w", artifact.ID, err)
-	}
-	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
-		return fmt.Errorf("delete document %s: %w", artifact.ID, err)
 	}
 	return nil
 }

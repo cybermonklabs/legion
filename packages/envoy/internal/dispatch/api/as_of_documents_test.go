@@ -38,16 +38,6 @@ func settleServed(t *testing.T, served *server) {
 	safeHorizon(t, served)
 }
 
-// requireRefusedAtCut fails the test unless answer is 404 with code.
-func requireRefusedAtCut(t *testing.T, what string, answer asOfAnswer, code string) {
-	t.Helper()
-	var refusal refusalAnswer
-	_ = json.Unmarshal(answer.body, &refusal)
-	if answer.status != http.StatusNotFound || refusal.Code != code {
-		t.Errorf("%s answers %d %s, want 404 %s", what, answer.status, abbreviateAnswer(answer.body), code)
-	}
-}
-
 // notesAtTheCut is the document TestADocumentReadAtACutIsTheVersionThen reads: a heading, a
 // paragraph, a requirement (a typed block, whose id its markdown names), two paragraphs of one
 // text and a table.
@@ -187,57 +177,52 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	}
 }
 
-// TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval: a document removed after the cut is absent
-// at the cut, as its removal left no row of it: each read of it by id or by slug answers 404
-// ARTIFACT_NOT_FOUND as of the cut, and the issue's document list and the issue read, as of the
-// cut, are the answers read at the cut without it.
-func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
+// TestADocumentDeletedAfterTheCutReadsAsItStoodAtTheCut: a document deleted after the cut keeps
+// its row, so at the cut it is the live document it was: each read of it by id or by slug as of
+// the cut answers what it answered at the cut, with no deleted mark, and the issue's document list
+// and the issue read, as of the cut, are the answers read at the cut, the document among them.
+func TestADocumentDeletedAfterTheCutReadsAsItStoodAtTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "ASDR", "A document removed after the cut", "The spec.\n")
+	issue := createInteractionIssue(t, handler, "ASDR", "A document deleted after the cut", "The spec.\n")
 	scratch := emptyDocument(t, handler, issue.Key, "Scratch")
-	lists := []struct{ route, target string }{
+	reads := []struct{ route, target string }{
 		{"GET /api/v1/issues/{key}/artifacts", "/api/v1/issues/" + issue.Key + "/artifacts"},
 		{"GET /api/v1/issues/{key}", "/api/v1/issues/" + issue.Key},
-	}
-	reads := []string{
-		"/api/v1/artifacts/" + scratch.ID,
-		"/api/v1/artifacts/" + scratch.ID + "/text",
-		"/api/v1/artifacts/" + scratch.ID + "/versions/1",
-		"/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug,
-		"/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug + "/blocks",
+		{"GET /api/v1/artifacts/{id}", "/api/v1/artifacts/" + scratch.ID},
+		{"GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/" + scratch.ID + "/text"},
+		{"GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/" + scratch.ID + "/versions/1"},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}", "/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}/blocks", "/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug + "/blocks"},
 	}
 	settleServed(t, served)
-	then := make([]asOfAnswer, len(lists))
-	for index, list := range lists {
-		then[index] = documentRead(t, handler, list.target)
-		doc, err := decodeAsOfBody(then[index].body)
-		if err != nil || then[index].status != http.StatusOK {
-			t.Fatalf("GET %s at the cut: status=%d body=%s", list.target, then[index].status, then[index].body)
-		}
-		if _, held := withoutElement(doc, scratch.ID); held != 1 {
-			t.Fatalf("GET %s at the cut lists the document %d times, want once: %s", list.target, held, abbreviateAnswer(then[index].body))
+	then := make([]asOfAnswer, len(reads))
+	for index, read := range reads {
+		then[index] = documentRead(t, handler, read.target)
+		if then[index].status != http.StatusOK {
+			t.Fatalf("GET %s at the cut: status=%d body=%s", read.target, then[index].status, then[index].body)
 		}
 	}
-	for _, target := range reads {
-		if answer := documentRead(t, handler, target); answer.status != http.StatusOK {
-			t.Fatalf("GET %s at the cut: status=%d body=%s", target, answer.status, answer.body)
+	for _, list := range then[:2] {
+		doc, err := decodeAsOfBody(list.body)
+		if err != nil {
+			t.Fatalf("decode a list read at the cut: %v", err)
+		}
+		if _, held := withoutElement(doc, scratch.ID); held != 1 {
+			t.Fatalf("a list read at the cut lists the document %d times, want once: %s", held, abbreviateAnswer(list.body))
 		}
 	}
 	cut := databaseCut(t, database)
 	time.Sleep(5 * time.Millisecond)
 	removedDocument(t, handler, scratch.ID)
 	settleServed(t, served)
+	requireDeletedBy(t, database, scratch.ID, "user", "alice")
 
-	for _, target := range reads {
-		requireRefusedAtCut(t, "GET "+target+" now", documentRead(t, handler, target), "ARTIFACT_NOT_FOUND")
-		requireRefusedAtCut(t, "GET "+target+" as of the cut", documentRead(t, handler, withAsOf(t, target, cut)), "ARTIFACT_NOT_FOUND")
-	}
-	for index, list := range lists {
-		asOf := documentRead(t, handler, withAsOf(t, list.target, cut))
-		comparison := asOfComparison{route: list.route, cut: cut, world: &asOfWorld{removed: scratch.ID}}
+	for index, read := range reads {
+		asOf := documentRead(t, handler, withAsOf(t, read.target, cut))
+		comparison := asOfComparison{route: read.route, cut: cut, world: &asOfWorld{}}
 		for _, problem := range comparison.problems(then[index], asOf) {
-			t.Errorf("GET %s as of the cut: %s", list.target, problem)
+			t.Errorf("GET %s as of the cut: %s", read.target, problem)
 		}
 	}
 }

@@ -22,19 +22,23 @@ import (
 // batch in the write phase.
 
 // ArtifactColumns is the canonical artifact column list ScanArtifact reads. role is read through
-// coalesce because model.Artifact carries it as "" when the document plays no role.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at`
+// coalesce because model.Artifact carries it as "" when the document plays no role. deleted_at and
+// deleted_by are a deleted document's mark (migration 20261130142332_artifacts_deleted), so every
+// read of an artifact row carries it, and a write that reads the row first sees whether its
+// document is deleted.
+const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, deleted_at, deleted_by`
 
 // ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
 // session-owned artifact's project is "".
 func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string
-	var createdBy []byte
-	targets := make([]any, 0, 12+len(extra))
+	var createdBy, deletedBy []byte
+	targets := make([]any, 0, 14+len(extra))
 	targets = append(targets,
 		&artifact.ID, &artifact.IssueKey, &project, &artifact.SessionID, &artifact.RefKey, &artifact.Slug,
 		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt,
+		&artifact.DeletedAt, &deletedBy,
 	)
 	targets = append(targets, extra...)
 	if err := row.Scan(targets...); err != nil {
@@ -45,6 +49,13 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	}
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, fmt.Errorf("decode artifact author: %w", err)
+	}
+	if deletedBy != nil {
+		var by model.Actor
+		if err := json.Unmarshal(deletedBy, &by); err != nil {
+			return model.Artifact{}, fmt.Errorf("decode the actor that deleted the artifact: %w", err)
+		}
+		artifact.DeletedBy = &by
 	}
 	return artifact, nil
 }

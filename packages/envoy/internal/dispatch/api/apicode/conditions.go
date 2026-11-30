@@ -82,8 +82,9 @@ var (
 	// DocumentOfConversation is a file of an agent's conversation on a route of a project
 	// document's comments, asks, events or subscribers, which a conversation has none of.
 	DocumentOfConversation = Condition{"file of an agent's conversation"}
-	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
-	ProjectDocumentRemoved = Condition{"removal of a project document"}
+	// DeletedNotDocument is the delete or the restore of an artifact that is a file or an image, or
+	// a file of an agent's conversation: only a document of an issue or a project is deleted.
+	DeletedNotDocument = Condition{"delete of an artifact that is no document"}
 	// SpecRenamed is the title correction of an issue's spec, whose name is fixed.
 	SpecRenamed = Condition{"title correction of the spec"}
 	// RenamedNotDocument is the title correction of an artifact that is a file or an image.
@@ -102,9 +103,12 @@ var (
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
-	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
-	// unsettled edit or anything that names it.
-	ArtifactTouched = Condition{"document touched"}
+	// DocumentDeleted is a request that reads or writes a document its delete marked, or that
+	// writes under the name or the slug a deleted document holds.
+	DocumentDeleted = Condition{"document deleted"}
+	// DocumentNotDeletable is the delete of an issue's primary document, or of a document that
+	// plays a role.
+	DocumentNotDeletable = Condition{"document not deletable"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}

@@ -9,23 +9,28 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
-		Description: "Remove a document of an issue that is still untouched: made by typing a title and never written " +
-			"in (the person scope). It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. " +
-			"A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, " +
-			"approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, " +
-			"saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no " +
-			"document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 " +
-			"ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
-		Handler:  s.removeArtifact,
+		Description: "Delete a document of an issue or of a project {actor?}, on an open or a closed issue, written in " +
+			"or not. A session names itself in actor where its credential proves none; a person's own credential - a " +
+			"browser cookie, or a personal token - is that person and names nothing. Dispatch keeps every row of it - " +
+			"its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it " +
+			"and when; it answers 204 and no body, and appends artifact.removed to the issue's history, or to a project " +
+			"document's own events. The delete withdraws each open block ask of the document and each open approval " +
+			"request of it; an answered ask stays answered. A second delete of a deleted document answers 204 and " +
+			"appends nothing. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who " +
+			"deleted it and when, but its events, comments, asks, reviews and references, which answer as for a live " +
+			"document; POST /api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers " +
+			"it and changes nothing. The issue's primary document and a document that plays a role are 409 " +
+			"ARTIFACT_NOT_DELETABLE, saying which; a file, an image and a file of an agent's conversation 400 " +
+			"ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token of another project 403 " +
+			"PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+		Handler:  s.removeArtifactV2,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
-		Shape:       routeShape{Status: http.StatusNoContent},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeProject, ProjectOf: projectPathArtifact,
+		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
+		Shape: routeShape{Status: http.StatusNoContent},
+		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal,
-			{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
-			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
+			undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal, notDeletableRefusal,
 		},
 	}
 })

@@ -335,8 +335,11 @@ func storeKinds() []StoreKind {
 		count:  `(select count(*) from artifacts where created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "artifact_removed", MovedBy: movedHere, Tuples: 1,
-		Driver: "artifact.removed events in the window: the removed document's node stated gone (api's removeArtifact)",
-		count:  `(select count(*) from events where type = 'artifact.removed' and created_at > ` + sizingWindow + `)`,
+		Driver: "artifact.removed events in the window whose document's row is gone: the node of a document a removal" +
+			" took away stated gone, by the release that removed it or by the block-index tick's orphan sweep" +
+			" (StateOrphanedGone); a delete that keeps the row and marks it states nothing of the node",
+		count: `(select count(*) from events e where e.type = 'artifact.removed' and e.created_at > ` + sizingWindow + `
+			and not exists (select 1 from artifacts a where a.id::text = e.payload->'artifact'->>'id'))`,
 	}, {
 		Name: "document_version", MovedBy: movedWithBlocks, Nodes: 1, Tuples: 2,
 		Driver: "artifact_versions.created_at: the document version node each accepted write appends, and its visibility" +

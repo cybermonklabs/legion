@@ -167,12 +167,11 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 }
 
 // answeredAsOfTheCut says how want, a read with as_of at cut, fails to be an answer a cut token
-// can be held to, and is empty when it is one: 404 for the document removed after the cut and
-// for what only the writes after the cut made, and otherwise 200 naming the cut in
-// Dispatch-As-Of.
+// can be held to, and is empty when it is one: 404 for what only the writes after the cut made,
+// and otherwise 200 naming the cut in Dispatch-As-Of.
 func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
 	switch {
-	case read.removed || read.missing:
+	case read.missing:
 		if want.status != http.StatusNotFound {
 			return fmt.Sprintf("answered %d %s, want 404", want.status, abbreviateAnswer(want.body))
 		}

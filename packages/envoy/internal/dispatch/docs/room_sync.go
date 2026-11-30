@@ -521,21 +521,21 @@ func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx has just deleted. The removal's transaction is package api's
-// (removeArtifact), so this is the seam it sends through: a package function taking that
-// transaction, as the other document work a removal or an upload runs inside its own transaction
+// document whose row tx has just marked deleted. The delete's transaction is package api's
+// (deleteArtifactAs), so this is the seam it sends through: a package function taking that
+// transaction, as the other document work a delete or an upload runs inside its own transaction
 // is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of
 // this process, which is what the API interface's methods are for.
 //
 // Inside that transaction, for the first of the two reasons announceDocumentChange gives:
-// Postgres delivers a notification only if the transaction that sent it commits, so a removal a
-// test refused, or one whose commit failed, closes nobody's room - nothing announces the removal
-// of a document the store still holds.
+// Postgres delivers a notification only if the transaction that sent it commits, so a delete
+// refused, or one whose commit failed, closes nobody's room - nothing announces the delete of a
+// document whose row is still live.
 //
-// The removing process hears its own announcement, and that is wanted rather than merely
-// tolerated: it needs no process id in the payload and no filter, and the removal evicts its own
-// room after the commit anyway (removeArtifact), which is the ordering the person at that process
-// is owed. Whichever close runs second finds the name holding no room and closes nothing
+// The deleting process hears its own announcement, and that is wanted rather than merely
+// tolerated: it needs no process id in the payload and no filter, and the delete evicts its own
+// room after the commit anyway (deleteArtifactAs), which is the ordering the person at that
+// process is owed. Whichever close runs second finds the name holding no room and closes nothing
 // (Service.documentRemoved).
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	if _, err := tx.Exec(ctx, announceDocumentRemovedStatement, artifactID); err != nil {

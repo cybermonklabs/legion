@@ -305,13 +305,15 @@ func isUnowedAppend(ctx context.Context) bool {
 //
 // One transaction would still need `for update` on these tables: one that deletes such a row or
 // changes a key column, which is what the weaker level does not cover. Nothing holding one of
-// these locks takes `for no key update` on a row it then deletes. One of them does delete a row,
-// and of another table: the removal of an untouched document deletes an artifacts row
-// (api.removeArtifact) while it holds this room's lock. That delete takes the artifacts row's
-// own lock, and nothing of the removal locks that row before it: the removal locks the issue the
-// document hangs from, which it does not delete and whose key columns it does not change, and
-// then this room's lock (LockDocumentRoom), under which it reads what the document holds and
-// deletes the row. It therefore waits for no room lock while it holds the artifacts row.
+// these locks takes `for no key update` on a row it then deletes. No writer of this build deletes
+// an artifacts row: the delete of a document marks it (api.deleteArtifactAs), an update of no key
+// column, while it holds this room's lock, and such an update's row lock blocks no key share a
+// durable writer's child insert takes. Nothing of the delete locks that row before the room's
+// lock: it takes the owner's lock first (the issue the document hangs from, or the project's
+// upload lock and the document's own), and then this room's lock (LockDocumentRoom), under which
+// it writes the mark. It therefore waits for no room lock while it holds the artifacts row. The
+// removal of an untouched document that a release before this one serves while a release rolls
+// deletes the row in the same order, under the same two locks.
 // The check refuses a `for update` if something starts to
 // spell one, and that red is the prompt to revisit this rule, not to reach for a weaker level
 // that would not hold.

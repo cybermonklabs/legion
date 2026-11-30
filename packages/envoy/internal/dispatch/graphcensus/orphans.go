@@ -25,14 +25,15 @@ var sweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 // table's unique index on ref_key and the issues table's key, so a read with nothing to find costs
 // an index scan of the document nodes alone (README's cost of the pass).
 //
-// A document is the one kind of the four whose row any build deletes: no build deletes an issue,
-// an ask or a message, and none of the four tables cascades a delete from another. Only an issue's
-// document is removable, by this build's removal and by the one before it. This build's removal
-// states the node gone in the transaction that deletes the row (api's removeArtifact); a build
-// before this one writes no node and states none gone, so a document it removes after this build
-// wrote the node leaves the node standing behind no row, which is all this read can find. No
-// writer of this build commits a node before its row: each writes it in the transaction that
-// writes its row.
+// A document is the one kind of the four whose row a build deletes: no build deletes an issue, an
+// ask or a message, and none of the four tables cascades a delete from another. This build
+// deletes no document's row either: its delete keeps the row and marks it, and states nothing of
+// the node (api's deleteArtifactAs). Only an issue's document is removable, by the removal of an
+// untouched document the releases before this one served. A release whose removal states the
+// node gone does so in the transaction that deletes the row; a build that writes no node states
+// none gone, so a document it removes after a later build wrote the node leaves the node standing
+// behind no row, which is all this read can find. No writer of this build commits a node before
+// its row: each writes it in the transaction that writes its row.
 func OrphanedDocumentNodes(ctx context.Context, q graphstore.Queryer, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select n.id from graph_nodes n
@@ -63,11 +64,11 @@ func orphanedDocumentNode(n string) string {
 // by the time the call reads under its lock of the node, or its address is no issue's document.
 var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 
-// StateOrphanedGone states the orphaned document node at ref gone, as this build's removal of the
-// document would have stated it (api's removeArtifact): the node as it stands, its state gone, at
-// the time the store dates the address's next statement (graphstore.StatementTime), caused by the
-// artifact.removed event the release before this one appended for the removal, the newest one of
-// its issue naming the address, and at the sentinel where there is none. Only who states it
+// StateOrphanedGone states the orphaned document node at ref gone, as a release whose removal
+// states the node gone would have stated it: the node as it stands, its state gone, at the time
+// the store dates the address's next statement (graphstore.StatementTime), caused by the
+// artifact.removed event the build that removed the row appended for the removal, the newest one
+// of its issue naming the address, and at the sentinel where there is none. Only who states it
 // differs, the block-index tick (sweepActor), since the person who removed it is the event's.
 //
 // It takes the store's lock order: the issue's owner lock first (events.LockOwnerRows), as the

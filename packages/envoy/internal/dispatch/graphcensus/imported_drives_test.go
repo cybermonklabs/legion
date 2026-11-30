@@ -62,9 +62,9 @@ type writersRig struct {
 	arrived chan struct{}
 	release func()
 	// The issue and its spec, the issue's notes document and the slug an anchor names it by, the
-	// comment whose held send the settle settles, the ask the follower follows, the targeted message
-	// the session's reply answers, and the untouched document the removal removes.
-	issue, spec, notes, notesSlug, mentioned, ask, message, removable string
+	// comment whose held send the settle settles, the ask the follower follows, and the targeted
+	// message the session's reply answers.
+	issue, spec, notes, notesSlug, mentioned, ask, message string
 }
 
 func newWritersRig(t *testing.T) *writersRig {
@@ -442,21 +442,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "", http.StatusCreated)).ID
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk)),
-	}, {
-		// The removal of an untouched document of the issue, made just before by typing a title:
-		// its node stated gone, which the term artifact_removed counts.
-		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
-		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
-		Ready: func(t *testing.T) {
-			r.removable = decoded[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts",
-				map[string]any{"name": "scratch.md"}, "alice", http.StatusCreated)).Artifact.ID
-		},
-		Drive: func(t *testing.T) {
-			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
-		},
-		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"}},
 	}, {
 		Name: "api/server.go#appendCausingEvent", Database: r.database,
 		Sites: []string{"api/server.go#appendCausingEvent", "asks/followers.go#queueFollow"},

@@ -2933,30 +2933,36 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 
 // beginArtifactWrite opens the transaction a write to one artifact runs in: it reads the
 // artifact the request names, takes its owner's lock and reads the row again under that lock. It
-// is the preamble the title correction and the removal share (renameArtifactTo, removeArtifact),
-// and each of them holds only its own refusals after it.
+// is the preamble of the title correction (renameArtifactTo), which holds only its own refusals
+// after it; the delete and the restore of a document take it without the closed issue's refusal
+// (beginDocumentMarkWrite). Both are openArtifactWrite.
+func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+	return s.openArtifactWrite(w, r, true)
+}
+
+// openArtifactWrite is the preamble beginArtifactWrite and beginDocumentMarkWrite share, which
+// refuses a closed issue's artifact where refusesClosed holds.
 //
-// Both writes are mounted on an artifact's id alone, /api/v1/artifacts/{id} (their route files)
-// and /api/v2/artifacts/{id} (route_api_v2_artifacts_{id}+patch.go and
-// route_api_v2_artifacts_{id}+delete.go), so the id the request names is what each read takes, and
-// each takes the row alone (loadArtifactRowByID): the versions and the approval an artifact read
-// carries cost a second round trip, which neither read here needs. The removal reads
-// them nowhere, and the correction reads them once, of the row it wrote, for its answer
-// (loadArtifactDetails in renameArtifactTo).
+// Each write is mounted on an artifact's id alone - the correction at /api/v1/artifacts/{id} and
+// /api/v2/artifacts/{id}, the delete there too, the restore at their /restores - so the id the
+// request names is what each read takes, and each takes the row alone (loadArtifactRowByID): the
+// versions and the approval an artifact read carries cost a second round trip, which neither read
+// here needs. Each write reads them once at most, of the row it wrote, for its answer
+// (loadArtifactDetails in renameArtifactTo and restoreArtifact).
 //
-// The owner's own refusals come first, as every write to an owner takes them: a closed issue is
-// refused once the document's row says which owner it hangs from, and before anything else of
-// the document is read. An agent's conversation takes no lock because it holds no document
-// (uploadArtifactFor), so the handler's own kind refusal is every answer an artifact of a
-// conversation gets.
+// The owner's own refusals come first, as every write to an owner takes them: a closed issue,
+// where refusesClosed holds, is refused once the document's row says which owner it hangs from,
+// and before anything else of the document is read. An agent's conversation takes no lock because
+// it holds no document (uploadArtifactFor), so the handler's own kind refusal is every answer an
+// artifact of a conversation gets.
 //
 // The row is read again under that lock, so every refusal of the handler, and the document its
-// event carries, read the row as it is now: the first read ran before the lock and a correction
-// or a removal of the same document may have committed since.
+// event carries, read the row as it is now, its deleted mark among it: the first read ran before
+// the lock and a correction, a delete or a restore of the same document may have committed since.
 //
 // The caller rolls back the transaction it is answered, as it commits it; a preamble that
 // refuses rolls its own transaction back and writes the refusal itself.
-func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, refusesClosed bool) (pgx.Tx, model.Artifact, artifactTarget, bool) {
 	ctx := r.Context()
 	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -2977,7 +2983,11 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 	switch {
 	case artifact.IssueKey != nil:
 		target = artifactTarget{IssueKey: artifact.IssueKey}
-		if _, err := s.requireOpenOwnerStatus(ctx, tx, issueOwner(*artifact.IssueKey)); err != nil {
+		_, open, err := ownerStatus(ctx, issueOwner(*artifact.IssueKey), lockedOwnerRead(tx))
+		if err == nil && refusesClosed {
+			err = refuseClosed(open, refusedWhenClosed)
+		}
+		if err != nil {
 			return refused(err)
 		}
 	case artifact.Project != "":

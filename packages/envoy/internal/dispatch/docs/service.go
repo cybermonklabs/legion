@@ -2851,33 +2851,31 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 }
 
 // documentRemoved is documentRemovedChannel's handler, on its room-sync lane (roomSync.handlers):
-// the document artifactID was removed, in a transaction of any process - this one's or another's
-// - whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass after a
-// LISTEN calls too, for each room whose row it reads gone (recheckRemovedRooms). The row has
-// gone, so a room of it here is a room over nothing: its next append would meet a foreign key
-// that no longer resolves, and a settlement would commit against a row that is not there. The
-// room is closed, through the same eviction the removing process runs over its own room after
-// the commit (api.removeArtifact).
+// the document artifactID was deleted - its row marked (api.deleteArtifactAs) - or, by a release
+// before this one, removed with its row, in a transaction of any process - this one's or
+// another's - whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass
+// after a LISTEN calls too, for each room whose row it reads gone (recheckRemovedRooms). A room of
+// a row that has gone is a room over nothing: its next append would meet a foreign key that no
+// longer resolves, and a settlement would commit against a row that is not there. The room is
+// closed, through the same eviction the deleting process runs over its own room after the commit
+// (api.deleteArtifactAs).
 //
 // A process holding no room of the document has nothing to close, which is read first
-// (residentLoadedRooms reads residence the same way): every process hears this, the removing
-// one included, and on all but the few holding a room there is no room to take a close's lock
-// for. A room this closes holds nothing that was stored: the removal reads the document's stored
-// updates under this room's lock (LockDocumentRoom) and is refused while any of them stands, so
-// every append this room made before the removal's read either refused the removal or waited
-// behind it. What such a room can still hold is an update it has not appended, typed after that
-// read; it is lost by this close, and it could not have been stored anyway, since its append
-// would meet an artifacts row that has gone.
+// (residentLoadedRooms reads residence the same way): every process hears this, the deleting one
+// included, and on all but the few holding a room there is no room to take a close's lock for.
+// The delete takes this room's lock (LockDocumentRoom) before it writes its mark, so every append
+// this room made before then committed before the mark or waited behind it. What such a room can
+// still hold is an update it has not appended; it is lost by this close.
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	if s.srv.GetDoc(artifactID) == nil {
 		return
 	}
 	if err := s.Evict(ctx, artifactID); err != nil && ctx.Err() == nil {
-		// The room stays open until this process's next close of it. The removal is
-		// announced once and the row it names is gone, so nothing notifies it again; what
-		// reads it again is the lane's pass after the next LISTEN (recheckRemovedRooms),
-		// which this process makes on a reconnect. Until one of those, the error is what
-		// anyone looking at this process has to go on.
+		// The room stays open until this process's next close of it. The delete is announced
+		// once, so nothing notifies it again; what reads a room of a row that has gone again is
+		// the lane's pass after the next LISTEN (recheckRemovedRooms), which this process makes
+		// on a reconnect. Until then, the error is what anyone looking at this process has to go
+		// on.
 		s.log().Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
 	}
 }

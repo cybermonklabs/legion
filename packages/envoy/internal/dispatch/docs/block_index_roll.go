@@ -396,10 +396,11 @@ type objectPassDebt struct {
 // process's first, and one an interval after the process's last pass. A
 // document node with no row behind it can mean nothing else: every writer of this build writes a
 // node in the transaction that writes its row, and the pass writes one only for a row that stands
-// under the owner locks it takes. The sweep states such a node gone as this build's own removal of
-// the document states it (api's removeArtifact), under the removal's own event, so the store keeps
-// every statement it held and the history of a removed document is one whichever build served the
-// removal; a node whose row a create of this build commits meanwhile is left, since the sweep
+// under the owner locks it takes. The sweep states such a node gone as a release whose removal
+// states the node gone states it (graphcensus.StateOrphanedGone), under the removal's own event,
+// so the store keeps every statement it held and the history of a removed document is one
+// whichever build served the removal; this build's delete keeps the row and leaves no such node.
+// A node whose row a create of this build commits meanwhile is left, since the sweep
 // reads under its lock of the node whether a row stands.
 //
 // It runs after the event read has committed and outside its transaction, each batch in a

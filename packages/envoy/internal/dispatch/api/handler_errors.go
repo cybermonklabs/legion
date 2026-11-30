@@ -166,6 +166,14 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, conflict.body(code))
 		return
 	}
+	// A request refused for a deleted document names who deleted it and when
+	// (artifactDeletedError, artifact_removal.go).
+	var deleted *artifactDeletedRefusal
+	if errors.As(err, &deleted) {
+		code, status := refusalPair(r, apicode.ArtifactDeleted)
+		WriteJSON(w, status, deleted.body(code))
+		return
+	}
 	// An acceptance write refused for an open child of another project names each such child
 	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError

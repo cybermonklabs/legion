@@ -15,15 +15,15 @@ import (
 )
 
 // TestEveryObjectNodeWriterTakesTheStoreLockOrder holds the create sites that write an ask's
-// and a message's node, in its project or between its parties, and the removal that states a
-// document's node gone, to the store's lock order, as TestEveryApiStoreWriterTakesTheStoreLockOrder
+// and a message's node, in its project or between its parties, to the store's lock order, as
+// TestEveryApiStoreWriterTakesTheStoreLockOrder
 // holds the comment paths, with the same machinery: each path lists its steps in the order it
 // takes them, the list is checked against the written order (requireTheWrittenOrderAdmits), and
 // each step is held in turn while the path's own backend is read at the statement it waits at and
 // the table locks it holds (requireEachStepIsWaitedAtInTurn). The paths are a question and a
 // message on an issue, an approval request (openApprovalAsk), the ask a settled document's new
 // ask block opens (createAskBlock), a broadcast's copy (writeBroadcast), a session's reply to a
-// message (insertSessionReply) and the removal of an untouched document (removeArtifact). The
+// message (insertSessionReply). The
 // issue create and a document's upload, which write their object's node before the block index
 // runs, are paths of TestEveryApiStoreWriterTakesTheStoreLockOrder, which holds that node step
 // with the block index's.
@@ -36,11 +36,10 @@ import (
 // written to.
 //
 // Its controls are the ask create's node write skipped (api/asks.go): held at the ask's node, the
-// path then waits at the author follow's node write rather than its own, or at none; the session
-// reply's node write moved after its row (api/message_delivery.go insertSessionReply): held at the
+// path then waits at the author follow's node write rather than its own, or at none; and the
+// session reply's node write moved after its row (api/message_delivery.go insertSessionReply): held at the
 // reply's node, the path then already holds the lock its row takes, and held at its row, it holds
-// no lock of its node; and the removal's gone statement moved after the row's delete
-// (api/artifact_removal.go), which fails the same two ways.
+// no lock of its node.
 func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -56,7 +55,6 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.askBlockSettle(t),
 		rig.broadcastCopy(),
 		rig.sessionReply(),
-		rig.documentRemoval(),
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheWrittenOrderAdmits(t, writer)
@@ -233,30 +231,6 @@ func (r *storeWriterRig) sessionReply() storeWriter {
 				return statusOrError(bearerRequest(t, r.call, http.MethodPost, "/api/v1/messages/"+answered+"/reply", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "It does.",
 				}), http.StatusCreated)
-			}}
-		},
-	}
-}
-
-// documentRemoval is the removal of an untouched document of the issue (removeArtifact), through
-// its route: it takes the issue's owner lock (beginArtifactWrite) and the document's room, clears
-// what the document's own delete would leave behind, states the document's node gone
-// (graphstore's PlanUncaused and QueueNodes, an update of the node its create wrote), deletes the
-// document's row, which names that node, and appends artifact.removed and the gone statement
-// under it in one batch (appendCausingEvent).
-// Each run removes a document of its own, made just before it by typing a title (emptyDocument).
-// The gone statement is the removal's first write of graph_nodes and the delete its first write of
-// artifacts, so each is held as its table, and so are the event and the tuples it causes.
-func (r *storeWriterRig) documentRemoval() storeWriter {
-	return storeWriter{
-		name: "removeArtifact",
-		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")...),
-		ready: func(t *testing.T, _ context.Context) storeWriterRun {
-			document := emptyDocument(t, r.handler, r.issue, r.fresh("Lock steps removal")+".md")
-			return storeWriterRun{write: func() error {
-				return statusOrError(dispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
-					http.StatusNoContent)
 			}}
 		},
 	}

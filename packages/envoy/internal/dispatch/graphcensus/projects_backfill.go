@@ -41,8 +41,8 @@ type objectKind struct {
 	rows string
 	// owners answers, for a kind some writer deletes rows of, the owner each row of the ids $1
 	// stands under, as (issue, document id): the owner whose lock that writer takes before anything
-	// else (api's removeArtifact takes its document's issue's). It is empty for a kind no writer
-	// deletes a row of.
+	// else (the removal of an untouched document, which the releases before this one serve, takes
+	// its document's issue's). It is empty for a kind no writer deletes a row of.
 	owners string
 }
 
@@ -535,15 +535,17 @@ func derefText(value *string) string {
 // The batch was read before this transaction opened, and a removal may commit in between: a node
 // written live then would stand behind no row. So for a kind a writer deletes rows of
 // (objectKind.owners) the transaction first takes the owner lock each of its rows stands under
-// (lockObjectOwners): api's removeArtifact takes the document's issue owner lock before it states
-// the node gone and deletes the row, and a removal of a build before this one takes it too and
-// states nothing. Under those locks it reads the stable identity of each row that still stands
-// (objectKind.rows), and writes only the node of the same row the batch read. A replacement
-// document has another UUID even when its created_at is identical; it is left for the next run,
-// which the report's remaining count names. A removal waiting for this batch removes a row whose
-// node is live, and this build's removal then states that node gone. The owner locks come first
-// and the nodes after them, the order every writer of these nodes takes (a document's create and
-// its removal). A kind no writer deletes a row of takes no lock and is read again the same way.
+// (lockObjectOwners): the removal of an untouched document, which the releases before this one
+// serve, takes the document's issue owner lock before it deletes the row, and states the node
+// gone under it in a release whose removal states one. Under those locks it reads the stable
+// identity of each row that still stands (objectKind.rows), and writes only the node of the same
+// row the batch read. A replacement document has another UUID even when its created_at is
+// identical; it is left for the next run, which the report's remaining count names. A removal
+// waiting for this batch removes a row whose node is live, and states that node gone where its
+// release states one, or leaves it standing behind no row, which the orphan sweep states gone
+// (OrphanedDocumentNodes, StateOrphanedGone). The owner locks come first and the nodes after
+// them, the order every writer of these nodes takes (a document's create and its removal). A kind
+// no writer deletes a row of takes no lock and is read again the same way.
 //
 // Under those locks it reads the nodes the store holds of the batch (heldNodes). One that is not
 // gone, its row's own (ownLiveStatement, for a document a removal can take; any such one for the

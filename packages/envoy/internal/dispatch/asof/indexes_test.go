@@ -20,9 +20,11 @@ import (
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
-// their renames through events_artifact_renamed; the projects read their settings through
-// events_project_setting; the repository mappings read their events through events_repo_project;
-// and the bound of an event log's page reads the ids at the cut through events_created_at. A
+// their renames through events_artifact_renamed and their deleted marks through
+// events_artifact_deleted, the one of these not measured on the copy; the projects read their
+// settings through events_project_setting; the repository mappings read their events through
+// events_repo_project; and the bound of an event log's page reads the ids at the cut through
+// events_created_at. A
 // partial index applies only when the planner can prove that the read's condition implies the
 // index's predicate. So a shadow whose
 // type list or expression drifts from its index still answers right, but reads each event of each
@@ -94,6 +96,12 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement: `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`,
 			arguments: []any{"IDX-7"},
 			index:     "events_artifact_renamed",
+		},
+		{
+			name:      "the deleted marks of an issue's documents",
+			statement: `select a.id, a.deleted_at, a.deleted_by from artifacts a where a.issue_key = $1 order by a.slug`,
+			arguments: []any{"IDX-7"},
+			index:     "events_artifact_deleted",
 		},
 		{
 			name:      "the repository mappings",
@@ -176,6 +184,7 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_comment_state", asof.CommentStateTypes()},
 		{"events_message_state", asof.MessageStateTypes()},
 		{"events_ask_follower", asof.AskFollowerTypes()},
+		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
 	} {
 		if types := indexedTypes(t, index.name); !slices.Equal(types, index.types) {
 			t.Errorf("%s indexes the types %v, want its shadow's %v", index.name, types, index.types)

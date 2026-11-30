@@ -164,10 +164,11 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			layer: "the drain, a body past the bound of a write that reads none", method: http.MethodDelete, pattern: "/artifacts/{id}",
-			code: "REQUEST_TOO_LARGE",
+			layer: "the drain, a body past the bound of a write that reads none", method: http.MethodDelete,
+			pattern: "/artifacts/{id}/subscribers/{session_id}", code: "REQUEST_TOO_LARGE",
 			request: func(*testing.T) *http.Request {
-				return asPerson(jsonRequest(http.MethodDelete, "/api/v2/artifacts/"+uuid.NewString(), bytes.Repeat([]byte(" "), 3<<20)))
+				return asPerson(jsonRequest(http.MethodDelete, "/api/v2/artifacts/"+uuid.NewString()+"/subscribers/session-layer",
+					bytes.Repeat([]byte(" "), 3<<20)))
 			},
 		},
 		{

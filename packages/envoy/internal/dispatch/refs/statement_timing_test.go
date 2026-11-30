@@ -112,9 +112,9 @@ import (
 //     dropped and built again). Both sides change the index, each in its own rolled-back
 //     transaction, because a side with no Setup runs just after the other side's rollback and
 //     reads slower whatever index it reads, so a pair with a Setup on one side alone measures the
-//     Setup, not the index: under such pairs refs.DocumentIsCited's after median reached 94% to
-//     98% of its bound in several rounds at --scale 1, and with a Setup on each side it was 0.095
-//     ms above the before median, inside main's own spread.
+//     Setup, not the index: under such pairs the after median of a bounded pair this test once
+//     ran on the probe fixture reached 94% to 98% of its bound in several rounds at --scale 1, and
+//     with a Setup on each side it was 0.095 ms above the before median, inside main's own spread.
 //   - heldByABlock's probe of block_refs is a strict pair on the probe fixture (writeProbeFixture):
 //     the in read of an issue that 1,000 documents mention, each in its own row and in two of its
 //     blocks, the text the same on both sides, the before side under main's index and the after
@@ -122,11 +122,6 @@ import (
 //     Through block_refs_to the probe read every block link into the issue and kept its
 //     document's by a filter; round 12 of the earlier measurement read 105.034 ms against 10.661
 //     ms.
-//   - refs.DocumentIsCited of the first of the fixture's documents, as api.artifactIsUntouched
-//     reads it, is a bounded pair on the same fixture, its text the same on both sides, the
-//     before side under main's index and the after side under the head's, each built by its
-//     side's Setup as the index pairs build them: its reads of block_refs use to_kind and to_id
-//     alone, and the new index is wider, so it is held to no loss rather than to a gain.
 //
 // Before the index pairs, and again once the fixture is written, the test reads the plan under
 // each of the two Setups and stops unless it reads the index that Setup builds
@@ -276,17 +271,6 @@ func TestStatementTimings(t *testing.T) {
 	runner.Pair(t, "refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
 		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: mainsTargetIndex},
 		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex})
-	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := DocumentIsCited(context.Background(), recorder, fixture.documentID, fixture.documentRefKey); err != nil {
-		t.Fatalf("read whether %s is cited: %v", fixture.documentRefKey, err)
-	}
-	if len(recorder.statements) != 1 {
-		t.Fatalf("DocumentIsCited sent %d statements; the pair measures its one", len(recorder.statements))
-	}
-	cited := recorder.statements[0]
-	runner.PairWithin(t, "refs.DocumentIsCited, a document that mentions that issue, under main's index of targets",
-		[]benchtime.Statement{{SQL: cited.sql, Args: cited.args, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: cited.sql, Args: cited.args, Setup: headsTargetIndex}})
 }
 
 // askPageSubject is every ask of the issue that carries the most, the set the ask page counts
@@ -836,11 +820,9 @@ func blockRefsScans(t *testing.T, plan json.RawMessage) []blockRefsScan {
 }
 
 // probeFixture is what writeProbeFixture wrote that its pairs read: the key of the issue X that
-// its documents mention, and the id and ref_key of the first of them.
+// its documents mention.
 type probeFixture struct {
-	issue          string
-	documentID     string
-	documentRefKey string
+	issue string
 }
 
 // probeFixtureDocuments is how many documents mention the fixture's issue.
@@ -931,18 +913,16 @@ func writeProbeFixture(t *testing.T) probeFixture {
 	var mentions, blockLinks int
 	if err := conn.QueryRow(ctx, `
 		select (select count(*) from refs where to_kind = 'issue' and to_id = $1)::int,
-		       (select count(*) from block_refs where to_kind = 'issue' and to_id = $1)::int,
-		       (select id::text from artifacts where project_key = 'E4855' and slug = 'x1000-doc-1'),
-		       (select ref_key from artifacts where project_key = 'E4855' and slug = 'x1000-doc-1')`,
-		fixture.issue).Scan(&mentions, &blockLinks, &fixture.documentID, &fixture.documentRefKey); err != nil {
+		       (select count(*) from block_refs where to_kind = 'issue' and to_id = $1)::int`,
+		fixture.issue).Scan(&mentions, &blockLinks); err != nil {
 		t.Fatalf("read the probe fixture back: %v", err)
 	}
 	if mentions != probeFixtureDocuments || blockLinks != 2*probeFixtureDocuments {
 		t.Fatalf("the probe fixture holds %d mentions of %s in refs and %d in block_refs; want %d and %d",
 			mentions, fixture.issue, blockLinks, probeFixtureDocuments, 2*probeFixtureDocuments)
 	}
-	t.Logf("probe fixture: %s, which %d documents mention in refs and %d of their blocks in block_refs; the first of them is %s (%s)",
-		fixture.issue, mentions, blockLinks, fixture.documentRefKey, fixture.documentID)
+	t.Logf("probe fixture: %s, which %d documents mention in refs and %d of their blocks in block_refs",
+		fixture.issue, mentions, blockLinks)
 	return fixture
 }
 

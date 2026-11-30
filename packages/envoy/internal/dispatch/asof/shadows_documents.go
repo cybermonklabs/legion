@@ -1,14 +1,18 @@
 package asof
 
+import "slices"
+
 // artifactsShadow is decision 2's artifacts: each row made at or before the cut (created_at, its
-// insert's now()). A document removed since has no row and is in no shadow: it answers 404 by id
-// and is left out of every list at the cut, as it is now.
+// insert's now()). A document a build before this one removed has no row and is in no shadow: it
+// answers 404 by id and is left out of every list at the cut, as it is now. A document this build
+// deletes keeps its row, whose mark is read at the cut (deleted_at, deleted_by below).
 //   - name: the previous_name of the first artifact.renamed after the cut, which records the
 //     name the correction replaced (renameArtifact, api/artifact_rename.go); else the row's. The
 //     rename names the document in its payload (artifact.id), by which events_artifact_renamed
 //     keys it.
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
+//   - deleted_at and deleted_by: the document's mark as it stood at the cut (artifactDeletedAt).
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
 //     first version a release with the column writes (api/artifacts.go).
@@ -36,7 +40,41 @@ func artifactsShadow(cut string) string {
 		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
-		a.role as role
+		a.role as role,
+		` + artifactDeletedAt("created_at", cut) + ` as deleted_at,
+		` + artifactDeletedAt("actor", cut) + ` as deleted_by
 	from public.artifacts a
 	where a.created_at <= ` + cut
+}
+
+// artifactDeletedTypes are the events that mark a document deleted and live again: its delete's
+// artifact.removed and its restore's artifact.restored (api/artifact_removal.go), each naming the
+// document in its payload (artifact.id). The predicate of the partial index
+// events_artifact_deleted (migration 20261130142333) names exactly these types, in this order, so
+// that the planner can prove that the index serves artifactDeletedAt's read: a change here needs
+// a new index.
+var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
+
+// ArtifactDeletedTypes are the event types the artifacts shadow reads a document's deleted mark
+// from, in the order of the predicate of events_artifact_deleted.
+func ArtifactDeletedTypes() []string { return slices.Clone(artifactDeletedTypes) }
+
+// artifactDeletedList is artifactDeletedTypes as a SQL list (sqlList).
+var artifactDeletedList = sqlList(artifactDeletedTypes)
+
+// artifactDeletedAt is column of the newest artifact.removed or artifact.restored of the document
+// aliased a at or before the cut, by id, where that event is artifact.removed, and SQL null where
+// it is artifact.restored or the document has neither: the document's mark as it stood at the
+// cut. The delete writes the row's deleted_at at its transaction's now() and deleted_by as the
+// actor it appends artifact.removed under, in the transaction that appends that event, so the
+// event's created_at and actor are the mark the row held from then until its restore, and the
+// restore clears it in the transaction that appends artifact.restored. A delete and a restore of
+// one document each hold its owner's lock, so their events' ids are in the order they committed.
+// It is a scalar subquery of the shadow's select list, one for each column, as issueClaimAt is,
+// so a statement that reads neither column reads no event of the document.
+func artifactDeletedAt(column, cut string) string {
+	return `(select case when d.type = 'artifact.removed' then d.` + column + ` end from public.events d
+			where d.payload->'artifact'->>'id' = a.id::text and d.type in ` + artifactDeletedList + `
+				and d.created_at <= ` + cut + `
+			order by d.id desc limit 1)`
 }

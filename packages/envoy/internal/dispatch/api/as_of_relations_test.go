@@ -367,9 +367,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 				}
 				sent := asOfProbeRead{route: row.route, caller: caller.name, target: target}
 				answer := probeRead(t, rig, caller, target, sent)
-				served := read
-				served.missing = read.missing || read.removed
-				if problem := servedAtTheCut(row.route, served, caller, answer); problem != "" {
+				if problem := servedAtTheCut(row.route, read, caller, answer); problem != "" {
 					t.Errorf("%s: %s", sent, problem)
 				}
 			}

@@ -152,19 +152,20 @@ var scopedRowsSQL = strings.NewReplacer(
 	"REMOVABLE_DOCUMENT", removableDocument("a"),
 ).Replace(scopedRows)
 
-// removableDocument is, for the artifacts row a, whether a removal can take it away: a document
-// of an issue that is not its spec, plays no role and is a document (api's artifactRowIsUntouched
-// refuses every other row, and every release that serves the removal refuses the same ones). Only
-// such a row gives up an address a later row takes again, so only its node can stand for a row
-// before it, and only its node is read by its row's own create event (ownLiveStatement). Every
-// other document - an issue's spec, a plan or a verification document, an image, a file, a
-// project's document, a conversation's file - keeps its address for as long as the store holds it,
-// so a node at that address that is not gone can stand for no other row, and that is enough. Not all of
+// removableDocument is, for the artifacts row a, whether a build's removal can have taken a row
+// away at its address: a document of an issue that is not its spec, plays no role and is a
+// document, the only rows the removal of an untouched document took in the releases before this
+// one, whose delete keeps a document's row and marks it. This build removes no row, but the store
+// holds the addresses of the documents those releases removed, and while a release rolls the
+// build before it still removes such documents, so the rule stays that removal's. Only such a
+// row gives up an address a later row takes again, so only its node can stand for a row before
+// it, and only its node is read by its row's own create event (ownLiveStatement). Every other
+// document - an issue's spec, a plan or a verification document, an image, a file, a project's
+// document, a conversation's file - keeps its address for as long as the store holds it, so a node
+// at that address that is not gone can stand for no other row, and that is enough. Not all of
 // them record an artifact.created of their own either (issue.created records the spec, and a
-// conversation's upload appends no event), so reading them by that event would name them gone
-// for ever. A document a removal is made to take must be added here, in the same change: api's
-// TestEveryDocumentARemovalCanTakeIsReadByItsCreateEvent writes every shape of row the store
-// holds and fails on a shape the removal takes that this reads by the node's state alone, or the reverse.
+// conversation's upload appends no event), so reading them by that event would name them gone for
+// ever.
 func removableDocument(a string) string {
 	return `(` + a + `.issue_key is not null and not ` + a + `.is_primary and ` + a + `.role is null and ` + a + `.kind = 'doc')`
 }

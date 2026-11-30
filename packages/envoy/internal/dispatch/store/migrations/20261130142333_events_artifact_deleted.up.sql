@@ -1,0 +1,48 @@
+-- pgmigrate:non-transactional
+-- 20261130142333_events_artifact_deleted.up.sql: the index on events through which a read at a
+-- cut finds whether each document was deleted at the cut, built concurrently.
+--
+-- Why it exists. A document's delete marks its row (artifacts.deleted_at and deleted_by,
+-- 20261130142332_artifacts_deleted) and appends artifact.removed, and its restore clears the mark
+-- and appends artifact.restored; each names the document in its payload (artifact.id). A read at
+-- a cut gives a document as deleted where the newest of those two events of it at or before the
+-- cut is artifact.removed, with that event's time and actor as the mark
+-- (internal/dispatch/asof, artifactsShadow). Without this index the only index that narrows that
+-- read is the owner's, so each document's read would read every event of its issue from the
+-- table, as the read of a document's renames did before 20261120140007_events_artifact_renamed.
+-- The index holds only the events of those two types, keyed by the document's id, in id order,
+-- so the read finds the newest one at or before the cut. The only artifact.removed events the log
+-- holds before this release are the removals of untouched documents, and no build before this
+-- one appends artifact.restored, so the index starts near empty.
+--
+-- The predicate must stay the shadow's word for word: artifactsShadow names the two types in its
+-- read, in this order (asof.ArtifactDeletedTypes). When the two do not agree, the answer stays
+-- correct, but the read does not use this index (asof.TestTheShadowsUseTheirIndexes,
+-- asof.TestEachEventIndexNamesTheTypesItsShadowReads).
+--
+-- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
+-- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
+-- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads all of
+-- events two times, as the build of events_artifact_renamed, an index of the same key over one
+-- type, did: that plain build took 1.0 s on the pod over a copy of production's event log whose
+-- table and indexes were 1,459 MB (2026-11-20).
+--
+-- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a
+-- migration may touch (pgmigrate.CensusTableLimit). A migration whose first line is
+-- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
+-- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
+-- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on events, which no
+-- ordinary read or write of events waits on. It waits for each older snapshot between its two
+-- reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
+-- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
+-- built. The runner records the version only after a build that finished. At the next boot it
+-- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
+-- hand.
+create index concurrently if not exists events_artifact_deleted
+    on events ((payload->'artifact'->>'id'), id)
+    where type in ('artifact.removed', 'artifact.restored');
