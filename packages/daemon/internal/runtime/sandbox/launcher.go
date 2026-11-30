@@ -17,10 +17,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -873,7 +873,7 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 			if err == nil {
 				break
 			}
-			if !apierrors.IsConflict(err) || retried {
+			if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 				return fmt.Errorf("bind launcher secret %s to pod UID: %w", name, err)
 			}
 			if secret, err = read(); err != nil {
@@ -905,7 +905,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 		name := roleSecretName(s.Name, role)
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
-		case apierrors.IsNotFound(err):
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 			return false, nil
 		case err != nil:
 			return false, fmt.Errorf("read launcher secret %s: %w", name, err)

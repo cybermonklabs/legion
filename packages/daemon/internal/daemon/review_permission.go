@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -225,20 +225,21 @@ func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.
 		if !errors.As(err, &refused) {
 			return false, fmt.Errorf("read %s's permission on %s: %w", login, repository.String(), err)
 		}
-		switch {
-		case refused.RateLimited:
+		if refused.RateLimited {
 			w.holdRateLimit(refused.RetryAfter)
 			return false, &intake.RetryLater{After: refused.RetryAfter,
 				Err: fmt.Errorf("read %s's permission on %s: GitHub's rate limit, retry in %s: %w", login, repository.String(), refused.RetryAfter, err)}
-		case refused.Status == http.StatusNotFound:
+		}
+		switch fault.GitHub(fault.GitHubReviewPermission, refused.Status, nil, "") {
+		case fault.Gone:
 			w.log.Info("workflow: GitHub gives the review's author no write access to the repository",
 				"repo", repository.String(), "login", login, "status", refused.Status)
 			return false, nil
-		case refused.Status == http.StatusForbidden:
+		case fault.Permanent:
 			w.log.Error("workflow: GitHub refuses the review App's installation a review author's repository permission, so the review decides nothing; while the installation may not read the repository's collaborators, no review but the review App's decides a round",
 				"app", appauth.Review, "bot", lease.Identity.Name, "installation_owner", repository.Owner(), "repo", repository.String(), "login", login, "status", refused.Status, "body", refused.Body)
 			return false, nil
-		case refused.Status == http.StatusUnauthorized:
+		case fault.CallerFault:
 			return false, w.tokenRefused(repository, lease, fmt.Errorf("read %s's permission on %s: %w", login, repository.String(), err))
 		}
 		return false, fmt.Errorf("read %s's permission on %s: %w", login, repository.String(), err)

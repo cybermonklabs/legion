@@ -746,8 +746,8 @@ func TestAReturnToTheRetroReachesDispatchAsPlaceZero(t *testing.T) {
 }
 
 // What a retry can change is retried: an outage, "come back later", a codeless answer from a
-// proxy, and a credential an operator restores, as the shared rule rides each of them out
-// (dispatch.PermanentRefusal). So is a handler's 404 NOT_FOUND "not found", which is not the
+// proxy, and a credential an operator restores, as fault.DispatchRecord retries each of them.
+// So does a handler's 404 NOT_FOUND "not found", which is not the
 // router's "no route for …" that a Dispatch older than the route answers (a wait, as
 // TestAStepRecordWaitsForADispatchThatHasNoRouteForIt shows), and an older Dispatch's refusal of
 // a field this daemon added. Each is the answer to a real PUT of the queued row: the row stays,
@@ -795,9 +795,10 @@ func TestAStepRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newStepRecordRig(t, answersInTurn(tc.err))
 			rig.run()
-			if left := rig.left(); left != 0 {
-				t.Fatalf("rows left after Dispatch refused the record = %d, want none", left)
+			if left := rig.left(); left != 1 {
+				t.Fatalf("rows left after Dispatch refused the record = %d, want only its notice", left)
 			}
+			checkQueuedBoundaryNotices(t, rig.pool, stepIssue, "publish_step_record", tc.err.Code)
 			if puts := rig.client.received(); len(puts) != 1 {
 				t.Fatalf("PUTs of the record = %d, want the one Dispatch refused", len(puts))
 			}

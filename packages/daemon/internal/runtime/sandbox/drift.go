@@ -9,12 +9,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -756,7 +756,7 @@ func podTaken(s *sandbox, pod *corev1.Pod, uid string) bool {
 // apiPod is the pod named name as the API server holds it now, nil where it holds none.
 func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) {
 	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
 		return nil, nil
 	}
 	if err != nil {

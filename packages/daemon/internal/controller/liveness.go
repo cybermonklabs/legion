@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -145,7 +146,8 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 	}
 	defer response.Body.Close()
 	body, readErr := io.ReadAll(response.Body)
-	if response.StatusCode == http.StatusNotFound {
+	answerKind, _ := fault.EnvoyStatus(fault.EnvoyControllerProbe, response.StatusCode)
+	if answerKind == fault.EnvoyRoleRefusal {
 		// A 404 whose body could not be read to its end may have named an unresponsive holder,
 		// which is not gone, so what it said is unknown: a reset mid-body is no answer that the
 		// controller is gone.
@@ -179,10 +181,9 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 			"url", p.shown, "session", session, "reason", refusal.Reason, "holderState", refusal.HolderState)
 		return Gone
 	}
-	if response.StatusCode != http.StatusOK {
-		// A redirect is an answer the client does not follow (NewProber), never a refusal.
+	if answerKind != fault.EnvoyWithBody {
 		reason := "the Envoy listener refused the controller role lookup"
-		if response.StatusCode >= 300 && response.StatusCode < 400 {
+		if answerKind == fault.EnvoyRedirect {
 			reason = "the Envoy listener answered the controller role lookup with a redirect, which the probe does not follow"
 		}
 		if p.token == "" {

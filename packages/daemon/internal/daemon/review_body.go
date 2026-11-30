@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
@@ -67,7 +67,7 @@ func (w *workflowRuntime) reviewBody(ctx context.Context, review intake.PullRequ
 			return "", &intake.RetryLater{After: refused.RetryAfter,
 				Err: fmt.Errorf("read review %d's body on %s#%d: GitHub's rate limit, retry in %s: %w", review.ID, repository.String(), review.Number, refused.RetryAfter, err)}
 		}
-		if errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
+		if errors.As(err, &refused) && fault.GitHub(fault.GitHubReviewBody, refused.Status, nil, "") == fault.CallerFault {
 			return "", w.tokenRefused(repository, lease, fmt.Errorf("read review %d's body on %s#%d: %w", review.ID, repository.String(), review.Number, err))
 		}
 		return "", fmt.Errorf("read review %d's body on %s#%d: %w", review.ID, repository.String(), review.Number, err)

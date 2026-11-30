@@ -1,0 +1,125 @@
+package fault_test
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
+)
+
+func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
+	t.Parallel()
+	// This listener returns each status unchanged to the client, including a
+	// redirect without a Location. The policy gets the status and body the
+	// HTTP client actually receives.
+	const denied = `{"error":"envoy: the message bus denied the publish under this listener's own permissions: test topic"}`
+	const holder = `{"reason":"holder_lapsed","holder_state":"unresponsive"}`
+	type envoyCase struct {
+		name   string
+		op     fault.Op
+		status int
+		body   string
+		answer fault.EnvoyAnswer
+		class  fault.Class
+		code   string
+	}
+	cases := []envoyCase{
+		{"published", fault.EnvoyPublish, 200, `{"holder":"ses_a"}`, fault.EnvoyWithBody, 0, ""},
+		{"delivered rather than kept", fault.EnvoyPublishKept, 200, `{"holder":"ses_a"}`, fault.EnvoyWithBody, 0, ""},
+		{"kept on request", fault.EnvoyPublishKept, 202, `{}`, fault.EnvoyKept, 0, ""},
+		{"unexpected accepted", fault.EnvoyPublish, 202, `{}`, 0, fault.Transient, "unknown"},
+		{"unclaimed", fault.EnvoyPublish, 404, `{"reason":"unclaimed"}`, 0, fault.Gone, "no_holder"},
+		{"old lapsed reason", fault.EnvoyPublish, 404, `{"reason":"holder_lapsed"}`, 0, fault.Gone, "no_holder"},
+		{"unresponsive, not gone", fault.EnvoyPublishKept, 404, holder, 0, fault.Transient, "holder_unresponsive"},
+		{"missing route", fault.EnvoyPublish, 404, `{"error":"not found"}`, 0, fault.Transient, "unknown"},
+		{"missing page", fault.EnvoyPublish, 404, `<html>not found</html>`, 0, fault.Transient, "unknown"},
+		{"no receipt", fault.EnvoyPublish, 504, `{"reason":"receipt_timeout","holder":"ses_a","event_id":"evt_1"}`, 0, fault.Transient, "receipt_timeout"},
+		{"no delivery", fault.EnvoyPublish, 504, `{"reason":"delivery_failed","holder":"ses_a","event_id":"evt_1"}`, 0, fault.Transient, "delivery_failed"},
+		{"proxy timed out", fault.EnvoyPublish, 504, `{"error":"timeout"}`, 0, fault.Transient, "unknown"},
+		{"holder refused", fault.EnvoyPublish, 403, `{"reason":"capability","holder":"ses_a","error":"envoy: the message bus denied the publish under this listener's own permissions"}`, 0, fault.CallerFault, "holder_capability"},
+		{"NATS denied publish", fault.EnvoyPublish, 403, denied, 0, fault.Permanent, "publish_denied"},
+		{"bearer refused", fault.EnvoyPublish, 403, `{"error":"forbidden"}`, 0, fault.Transient, "unknown"},
+		{"bad message", fault.EnvoyPublish, 400, `{"error":"bad topic"}`, 0, fault.Permanent, "message_refused"},
+		{"oversize message", fault.EnvoyPublish, 413, `{"error":"too large"}`, 0, fault.Permanent, "message_refused"},
+		{"proxy size limit", fault.EnvoyPublish, 413, `<html>too large</html>`, 0, fault.Transient, "unknown"},
+		{"no message error", fault.EnvoyPublish, 400, `{}`, 0, fault.Transient, "unknown"},
+		{"bus unavailable to publish", fault.EnvoyPublish, 503, `{"error":"bus failed"}`, 0, fault.Transient, "unknown"},
+		{"registration", fault.EnvoyRegistrationGet, 200, `{}`, fault.EnvoyWithBody, 0, ""},
+		{"registration gone", fault.EnvoyRegistrationGet, 404, `{}`, 0, fault.Gone, "404"},
+		{"registration read refused", fault.EnvoyRegistrationGet, 401, `{}`, 0, fault.Transient, "unknown"},
+		{"delete with report", fault.EnvoyRegistrationDelete, 200, `{"deleted":false}`, fault.EnvoyWithBody, 0, ""},
+		{"delete with no content", fault.EnvoyRegistrationDelete, 204, "", fault.EnvoyNoContent, 0, ""},
+		{"already gone", fault.EnvoyRegistrationDelete, 404, `{}`, 0, fault.Gone, "404"},
+		{"delete refused", fault.EnvoyRegistrationDelete, 401, `{}`, 0, fault.Transient, "unknown"},
+		{"role holder", fault.EnvoyRoleLookup, 200, `{"holder":"ses_a"}`, fault.EnvoyWithBody, 0, ""},
+		{"role lookup no live holder", fault.EnvoyRoleLookup, 404, holder, fault.EnvoyRoleRefusal, fault.Transient, "404"},
+		{"unreadable claim record", fault.EnvoyRoleLookup, 500, `{"error":"malformed record"}`, 0, fault.Permanent, "500"},
+		{"lookup unauthorized", fault.EnvoyRoleLookup, 401, `{}`, 0, fault.Permanent, "401"},
+		{"lookup forbidden", fault.EnvoyRoleLookup, 403, `{}`, 0, fault.Permanent, "403"},
+		{"controller live answer", fault.EnvoyControllerProbe, 200, `{"holder":"ses_a"}`, fault.EnvoyWithBody, 0, ""},
+		{"controller refusal body", fault.EnvoyControllerProbe, 404, holder, fault.EnvoyRoleRefusal, fault.Transient, "404"},
+		{"controller redirect", fault.EnvoyControllerProbe, 307, `{}`, fault.EnvoyRedirect, fault.Transient, "307"},
+		{"controller other refusal", fault.EnvoyControllerProbe, 500, `{}`, 0, fault.Transient, "unknown"},
+	}
+	for _, status := range []int{408, 429, 501, 502, 503, 504, 505} {
+		cases = append(cases, envoyCase{"lookup outage " + strconv.Itoa(status), fault.EnvoyRoleLookup, status, `{}`, 0, fault.Transient, strconv.Itoa(status)})
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.status)
+				if row.body != "" {
+					_, _ = io.WriteString(w, row.body)
+				}
+			}))
+			defer listener.Close()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, listener.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := listener.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, got := fault.EnvoyStatus(row.op, response.StatusCode)
+			if answer != row.answer {
+				t.Fatalf("answer = %v, want %v", answer, row.answer)
+			}
+			var cause error
+			if answer == 0 && (row.op == fault.EnvoyPublish || row.op == fault.EnvoyPublishKept) {
+				cause = errors.New("publish failed")
+				delivery := fault.EnvoyPublishFailure(row.op, response.StatusCode, body, cause)
+				got = delivery.Error
+				if row.code == "receipt_timeout" || row.code == "delivery_failed" {
+					if delivery.Holder != "ses_a" || delivery.EventID != "evt_1" {
+						t.Errorf("lost delivery fields: %+v", delivery)
+					}
+				}
+			}
+			checkFault(t, &got, fault.EnvoyBoundary, row.op, row.class, row.code, cause)
+		})
+	}
+	for _, row := range []struct {
+		err   error
+		class fault.Class
+		code  string
+	}{
+		{fault.EnvoyPublishDenied{Message: "topic"}, fault.Permanent, "publish_denied"},
+		{fault.EnvoyMessageRefused{Status: 413, Message: "size"}, fault.Permanent, "message_refused"},
+		{errors.New("listener could not be reached"), fault.Transient, "unknown"},
+	} {
+		cause := fmt.Errorf("publish state: %w", row.err)
+		got := fault.EnvoyStatePublishFailure(cause)
+		checkFault(t, &got, fault.EnvoyBoundary, fault.EnvoyStatePublish, row.class, row.code, cause)
+	}
+}

@@ -3544,9 +3544,8 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 
 // A Dispatch write queued while its issue was open, which Dispatch then refuses with 409
 // ISSUE_CLOSED because the issue was closed before the row ran, ends on that attempt instead of
-// retrying for ever. The code is not PARENT_CONTENDED, so dispatch.PermanentRefusal calls the
-// refusal permanent, and both Dispatch kinds take that reading (permanentRefusal): each row is
-// finished with its architect's notice written in the finish's own transaction. Before, one
+// retrying forever. The code is not PARENT_CONTENDED, so the shared Dispatch write rule calls the
+// refusal permanent. Each row finishes with its architect's notice in the same transaction. Before, one
 // dispatch_message row of a closed issue failed ISSUE_CLOSED once a minute for days with nobody
 // told. The issue's tree has finished here, which is how a Dispatch issue usually comes to be
 // closed, so neither notice reaches anyone either: the architect stopped with the tree
@@ -3755,12 +3754,12 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 
 // The router's 404 of a Dispatch with no route for a write ("no route for …", dispatch.NoRoute)
 // ends a status write, a message post and a claim release on their first attempt, each with its
-// follow-up, as any coded 404 does (dispatch.PermanentRefusal): their routes stand on every
-// Dispatch, so that answer means a dispatch_url that reaches no Dispatch of the project's, and a
-// status write left waiting would hold every later status write of its issue behind it (the
+// follow-up, under the shared rule of fault.DispatchStatus, fault.DispatchMessage and fault.DispatchRelease.
+// Their routes stand on every Dispatch. That answer means the dispatch_url reaches no Dispatch
+// of the project. A status write left waiting would hold every later status write of its issue behind it (the
 // store's outboxInOrder). The status write's finish queues the architect's notice that the status
 // is not set, the message post's the architect's notice of the message it did not post, and the
-// claim release's tells nobody; each logs its line. A step record that meets the same answer in the
+// claim release's queues its boundary_refused notice; each logs its line. A step record that meets the same answer in the
 // same run waits (waitsForTheRoute): it stays for its retry, logged as a wait and never as a
 // failure, since a Dispatch older than the record lane serves no route of it yet.
 func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.T) {
@@ -3849,8 +3848,10 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 				told = append(told, notice)
 			}
 			switch {
-			case tc.told == "" && len(told) != 0:
-				t.Errorf("notices queued = %+v, want none: the finish of %s tells nobody", told, tc.name)
+			case tc.kind == record.OutboxKindClaimRelease:
+				if len(told) != 1 || told[0].Kind != record.BoundaryRefusedNotice || !strings.Contains(told[0].Reason, "Code: NOT_FOUND.") {
+					t.Errorf("notices queued = %+v, want one boundary refusal of the claim release", told)
+				}
 			case tc.told != "" && (len(told) != 1 || told[0].Kind != "message-refused" || told[0].Role != claim.RoleArchitect ||
 				!strings.Contains(told[0].Reason, tc.told) || !strings.Contains(told[0].Reason, noRoute.Message)):
 				t.Errorf("notices queued = %+v, want the architect's one message-refused notice saying %q, naming %q", told, tc.told, noRoute.Message)

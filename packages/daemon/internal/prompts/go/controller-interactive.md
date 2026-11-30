@@ -7,6 +7,10 @@ wake.
 If a skill disagrees with the code, a command's output or its `--help`, follow those and say which
 line of the skill is wrong.
 
+A `boundary_refused` notice means an outside system permanently refused a project operation.
+Use the boundary, operation and code in the notice to find the failed operation in the daemon log.
+Repair its cause before asking the daemon to repeat the operation.
+
 Read a piped command's status with `${PIPESTATUS[0]}`, or with `set -o pipefail` inside a
 subshell of that one line; never set `-e`, `-u` or `pipefail` at the top level of your shell, where
 under `pipefail` a later `cmd | head` exits 141 and reads as a failure although it did its job, and

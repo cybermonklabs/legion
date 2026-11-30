@@ -2753,6 +2753,23 @@ This release adds no migration, so no dump and no `alter table` belong here.
 It records each refusal it told as a row of `processed_events`, whose id is `claim-write-refused:<claim>:<generation>:<SQLSTATE>:<constraint>`.
 An earlier release reads no such row, so the rollback needs no statement for those rows.
 
+#### Rolling back the release that reports a permanent boundary refusal
+
+This release queues a `boundary_refused` notice to an issue's architect or the project's controller.
+An earlier release cannot decode a notice of this kind.
+It retries the notice forever, and the notice can fail reads of the project's state.
+Stop the daemon before you run this statement.
+Run it before you pin the earlier image:
+
+```sql
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'boundary_refused';
+```
+
+Each deleted row removes one pending notice.
+The refusal stays in the daemon log.
+The release adds no database schema change.
+Leave the deduplication rows in `processed_events` in place.
+
 #### Rolling back the release that merges a conflicting head forward in its phase
 
 This release stops a conflict from sending an issue back to `implementing`.
@@ -3138,7 +3155,8 @@ A Dispatch without the route answers `404 NOT_FOUND` "no route for …", and the
 While it waits, each issue's row logs `outbox row waits` and no ERROR line: INFO at its first run, DEBUG after, and from its seventh retry, about two minutes after the first run, one WARN line at each run.
 That WARN line means a fault only once the Dispatch release that has the route is live: then the daemon reaches a Dispatch that does not serve the route.
 The daemon retries a `5xx` as a failure, with one ERROR line `outbox row failed` at each run.
-A refusal no retry changes ends the row (`recordRefused` in `internal/daemon/outbox.go`): `404 ISSUE_NOT_FOUND`, a coded `400` such as `STEP_INPUT`, `403 STEP_WRITER` and `409 STEP_OTHER_ISSUE`; the record keeps what reached Dispatch before it.
+The daemon ends the row on a refusal that a retry cannot change (`fault.DispatchRecord`): `404 ISSUE_NOT_FOUND`, a coded `400` such as `STEP_INPUT`, `403 STEP_WRITER` or `409 STEP_OTHER_ISSUE`.
+Dispatch keeps what it recorded before the refusal.
 
 The rollback needs no statement for the kind's rows: they stay in the outbox.
 An earlier release puts the kind in no outbox lane (`laneKinds` in `record/outbox.go`), so it never decodes or runs such a row, and a row left in place holds back no other row.
@@ -5993,7 +6011,9 @@ At boot an unreachable NATS or Dispatch delays the boot instead of exiting, retr
 transiently; waiting to run it again` with its `probe` (naming which:
 `connect Envoy NATS`, `list Dispatch issues for admission`, or `catch up the roots that run or wait on a person`), `attempt`, `retryIn` and `detail`.
 A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`fault.TLSAlert`).
-So does a certificate the daemon cannot verify, from NATS or Dispatch; a NATS URL whose port answers first with a line that is not INFO, such as an SSH server's; and an `https` Dispatch URL on a plain-HTTP port or on a port that answers in neither TLS nor HTTP (`dispatch.TransportRefusal`), at every boot probe of Dispatch, the catch-up of the roots that run or wait on a person included, which stops rather than skip the root.
+The daemon also stops at boot if it cannot verify the NATS or Dispatch certificate, or if the NATS port sends a line other than `INFO` first.
+At every Dispatch boot probe, `fault.DispatchTransport` also refuses an `https` URL on a plain-HTTP port or on a port that speaks neither TLS nor HTTP.
+During catch-up, these Dispatch refusals stop the boot instead of skipping the root.
 The two NATS refusals hold for one `nats_urls` entry: with several, nats.go answers with the last server's error, so a refusal from an earlier server followed by a refused dial on the last one reads as no servers available, and the boot waits (the LEGION-580 limit below).
 
 The daemon's own NATS connection can present the daemon's projected ServiceAccount token in place of a seed, to a hub whose connections the secrets broker's NATS auth service admits:
@@ -6024,8 +6044,11 @@ No launch carries the token or its variable, and a tmux pane's environment drops
 
 The store opens outside the 30-second budget the boot's first steps share, and the steps after the open get a budget of their own.
 A transient error under the PostgreSQL `fault.StoreOpen` policy is tried again: for example, a refused connection, a reset, a connection closed before an answer, a timeout, or a host name that does not resolve.
-The boot makes at most ten attempts of at most 10 s each, waiting on `fault.Backoff` between attempts (1 s doubling to 64 s, 5 min 55 s in all at worst). It logs each wait as `boot probe failed transiently; waiting to run it again` with `probe` `Postgres store`, `attempt` (`<n>/10`), `retryIn` and `detail`.
-When it gives up, the refusal and log name the last error, its boundary, class and code. They name the host and never the password.
+The boot also retries when PostgreSQL returns a SQLSTATE code from class 08 or one of these codes: 53300, 57P01, 57P02 and 57P03.
+The boot makes at most ten attempts of at most 10 s each, waiting on `fault.Backoff` between attempts (1 s doubling to 64 s, 5 min 55 s in all at worst).
+It logs each wait as `boot probe failed transiently; waiting to run it again` with `probe` `Postgres store`, `attempt` (`<n>/10`), `retryIn` and `detail`.
+When it gives up, the refusal and log name the last error, its boundary, class and code.
+They name the host and never the password.
 Every other error refuses the boot at once, as before: a refused password (28P01), a connection `pg_hba.conf` does not admit (28000), a database that does not exist (3D000), a TLS failure, and a DSN the driver cannot parse.
 A stop during the attempts ends the boot at once.
 
@@ -11164,7 +11187,7 @@ A request the server still answers overloaded at its deadline fails the launch w
 
 The rule an operator sees: a 429, a 5xx, or a timeout the server itself reports is waited out;
 a refusal of the request (a 403, a 409, a 422, an admission webhook's denial) and no answer at all (the client's own timeout, a connection that never reached the server) fail the launch, charged.
-`serverBusy` in `internal/runtime/sandbox/busy.go` is the one place that decides it.
+The `fault.KubeResend` rule in `internal/fault/kubernetes.go` decides which answers to wait out.
 A write sent again may have been applied the first time:
 a Secret create refused as already existing, or an update refused as a conflict, is read and written once more, and a fenced relabel of the Sandbox refused as invalid is read again, failing the try when the Sandbox has not changed since.
 While the API server refuses the informers' own lists or watches as overloaded, a launch waiting for its role launcher waits on, within its deadline, until the informers list and watch again.

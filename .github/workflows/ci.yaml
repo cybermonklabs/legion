@@ -28,12 +28,17 @@ on:
           the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
+      # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
+      formal-models-deep:
+        description: Run only the formal-models lane at its deep bounds on a branch other than main.
+        type: boolean
+        default: false
   workflow_call:
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'formal-models-deep-' || '' }}${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep && github.ref || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
 permissions:
@@ -82,7 +87,7 @@ env:
       "dispatch-two-builds": "dispatch_two_builds",
       "listener-server-change": "listener_server_change",
       "broker-multiprocess": "broker_multiprocess",
-      "airlock-lean": "airlock_lean",
+      "formal-models": "formal_models",
       "envoy-smoke": "envoy_smoke",
       "envoy-e2e-local": "envoy_e2e_local",
       "envoy-session-stall": "envoy_session_stall",
@@ -198,9 +203,8 @@ jobs:
       dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_multiprocess }}
-      # The Lean model's own job, which is minutes rather than tens of them: no `full-ci` term,
-      # so it comes back on every push that selects it, as the two suites above do.
-      airlock_lean: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.airlock_lean }}
+      # why: .github/ci-notes/ci.md#formal_models-the-formal-models-and-the-code-they-cover
+      formal_models: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.formal_models_deep && 'true' || steps.filter.outputs.formal_models }}
       envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')) && steps.filter.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_session_stall }}
@@ -230,15 +234,22 @@ jobs:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+          FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
             echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
             exit 1
           fi
-          [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
+          if [ -n "$d" ] && { [[ $IS_MAIN == true || $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; }; then
+            echo "::error::formal-models-deep runs alone: dispatch a branch other than main without every-job or two-builds-previous" >&2
+            exit 1
+          fi
+          [ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
           echo "every_job=$v" >> "$GITHUB_OUTPUT"
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
+          echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
@@ -301,7 +312,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         timeout-minutes: 3
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}
+        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep }}
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
@@ -309,7 +320,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
       # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
-        if: ${{ !steps.scope.outputs.two_builds_alone }}
+        if: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -900,17 +911,20 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes
-  airlock-lean:
+  # why: .github/ci-notes/ci.md#what-formal-models-runs
+  formal-models:
     needs: changes
-    if: needs.changes.outputs.airlock_lean == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: needs.changes.outputs.formal_models == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
       actions: read
       checks: write
-    uses: ./.github/workflows/ci-job-airlock-lean.yaml
+    uses: ./.github/workflows/ci-job-formal-models.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      depth: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'deep' || 'ci' }}
+      # A dispatched run has no pull request or merge group to measure against: it runs every model.
+      all-models: ${{ github.event_name == 'workflow_dispatch' }}
 
   # why: .github/ci-notes/ci.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:
@@ -1163,7 +1177,7 @@ jobs:
       - dispatch-two-builds
       - listener-server-change
       - broker-multiprocess
-      - airlock-lean
+      - formal-models
       - envoy-smoke
       - envoy-e2e-local
       - envoy-session-stall

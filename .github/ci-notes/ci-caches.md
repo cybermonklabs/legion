@@ -75,7 +75,7 @@ nothing.
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
-go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
+go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain, pi-legion and formal-models), go-envoy
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
 (envoy-go,
@@ -105,13 +105,11 @@ compiled them: an entry an x86_64 runner filled gives an arm64 job its modules a
 objects. So each family is filled on every architecture one of its readers runs on, one matrix
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
-ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
+ubuntu-24.04 both, since each has a reader on each (typecheck, formal-models and the envoy lanes but one on the
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
 envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
-envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
-runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
-runs typecheck's vet and leaves the test and race builds to the x86_64 leg.
+envoy-smoke, envoy-go-build and the binaries job run.
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -165,15 +163,16 @@ says) and builds from nothing.
 ## What the go-daemon fill builds on each leg
 
 go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, plugin-pack,
-step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
-ubuntu-24.04-arm and the other four on ubuntu-24.04, and the key carries the runner's
-architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
-test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
+step-models-chain, pi-legion and formal-models set Go up from it. The key carries the runner's architecture.
+Typecheck and formal-models read the arm64 entry. The other four jobs read the x86_64 entry.
+Both legs run typecheck's vet with the `e2e` tag (.github/workflows/ci-job-typecheck.yaml).
+Only the x86_64 leg warms daemon-go's plain and race test builds.
+go-daemon's arm64 leg does not prebuild the NATS executable or the formal-models test binaries;
+formal-models can still reuse modules and build objects.
 Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
-What typecheck builds is the vet behind the e2e tag. It is the one build of this family an arm64 job
-makes (.github/workflows/ci-job-typecheck.yaml), so both legs run it. typecheck's darwin vet is the
+Typecheck's darwin vet is the
 one build left out: its darwin objects, about 1.65 GB of build cache on a devbox, would ride in an
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes
 (run 43990864191).
@@ -530,7 +529,7 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
+Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
 whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
 the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
@@ -705,13 +704,13 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-The elan home ci.yaml's airlock-lean job restores, the Lean toolchain that job's `lake build` needs.
+The elan home ci.yaml's formal-models job restores, the Lean toolchain that job's `lake build` needs.
 The elan job runs no setup-go and fills no Go family: the key is the runner's architecture, since
 elan and the toolchain are binaries of it, and the content of the lean-toolchain the model names,
 since that file is what decides which toolchain elan installs, so the entry is refreshed when the
 model moves to another Lean and at no other time. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner airlock-lean runs on.
+The elan job runs on ubuntu-24.04-arm, the runner formal-models runs on at either depth.
 
 ## The two entries the changes job restores
 

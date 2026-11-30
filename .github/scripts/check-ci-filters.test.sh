@@ -161,8 +161,58 @@ def alone_held(root, alone, packages):
     return "held"
 
 
+def formal_model_paths(with_code):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    # Go test closures also read airlock.go in the real filter. Leave those out of both arms
+    # and remove replacement reads in the control to isolate the modelled code from the manifest.
+    gate = next(g for g in reads.GATES if g.filter == "formal_models")
+    if with_code == "without-code":
+        gate = replace(gate, reads=tuple(r for r in gate.reads
+                                         if "modelled code from the manifest" not in r.why
+                                         and "local Go replacement" not in r.why))
+    engine = ci_filter_coverage
+    files = sorted(engine.repo_files())
+    expander = engine.Expander(files)
+    data = SimpleNamespace(GATES=[replace(gate, runs=())], RULES={}, TAG_RUNS=[], EXCLUDED={}, PUSH_WORKFLOWS={})
+    reads_of, _ = engine.gate_read_sets(engine.Session(), data, files, expander, {})
+    computed = engine.compute_filters(data, reads_of, {}, files, expander, engine.Selection({}, {}, files))
+    return engine.render_filters(computed)
+
+
+def daemon_model_replay(root, scenario):
+    import re
+    import runpy
+    import shlex
+    import yaml
+    repo = Path.cwd()
+    expansion = runpy.run_path(str(repo / ".github/scripts/go-test-step-expansion.py"))
+    path, job, step = expansion["MODELS_WORKFLOW"], "formal-models", expansion["MODELS_STEP"]
+
+    steps = yaml.safe_load((repo / path).read_text())["jobs"][job]["steps"]
+    script = next(item["run"] for item in steps if item.get("name") == step)
+    expansion["model_steps"].__globals__["ROOT"] = Path(root)
+    from_root(root)
+    name = "TestFixtureModelAgreesWithTheCode"
+    try:
+        reads.hold_model_replay_tests([] if scenario == "unlisted" else [name])
+    except ValueError as refusal:
+        return f"RAISED: {refusal}"
+    plain, race = (words[words.index("-skip") + 1]
+                   for words in map(shlex.split, reads.daemon_test_scripts([name])))
+    commands = [command for entry in expansion["model_steps"](path, job, step, script)
+                for command in expansion["commands_of"](entry) if entry.workdir == reads.DAEMON]
+    run, = [command.run for command in commands if command.packages == ["./checks"]]
+    control = name + "Again"
+    return (f"plain={bool(re.fullmatch(plain, name))} race={bool(re.fullmatch(race, name))} "
+            f"formal-models={bool(re.fullmatch(run, name))} "
+            f"control={any(re.fullmatch(pattern, control) for pattern in (plain, race, run))}")
+
+
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
-             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held}
+             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
+             "formal_model_paths": formal_model_paths, "daemon_model_replay": daemon_model_replay}
 
 
 def field():
@@ -5951,6 +6001,70 @@ if [ -z "${CI_FILTERS_FILE:-}" ]; then
 fi
 check "the repository's filters are computed" \
   "$(is "$([ -s "$real_filters" ] && ! grep -q '^# FAIL-OPEN:' "$real_filters" && echo yes || echo no)" yes)"
+
+formal_model_cases() {
+  PYTHONPATH="$script_dir" PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+from workflow_paths import PathsFilter
+
+rule = PathsFilter(yaml.safe_load(sys.stdin)["formal_models"], "some-with-excludes")
+bad = False
+for path, expected in (
+    ("tests/models/manifest.json", True),
+    ("tests/models/fixture/fixture.qnt", True),
+    ("packages/daemon/go.mod", True),
+    ("packages/envoy/modelreplay/fixturelock/lock.go", True),
+    ("packages/envoy/internal/cipher/proxyrules/airlock.go", True),
+    ("scripts/nats-census/main.go", False),
+    ("packages/dispatch/README.md", False),
+):
+    actual = rule.covers(path)
+    bad |= actual != expected
+    print(f"{path}: selected={actual}, expected={expected}")
+sys.exit(bad)
+'
+}
+echo "case: formal_models selects the manifest, model directory and modelled code only where read"
+status=0
+out=$(formal_model_cases < "$real_filters") || status=$?
+printf '%s\n' "$out"
+check "the computed formal_models filter passes all seven cases" "$(is "$status" 0)"
+for variant in with-code without-code; do
+  model_filter=$(ask formal_model_paths "$variant")
+  status=0
+  out=$(formal_model_cases <<< "$model_filter") || status=$?
+  if [ "$variant" = with-code ]; then
+    check "the manifest reads alone still pass the same cases" "$(is "$status" 0)"
+  else
+    printf '%s\n' "$out"
+    check "without the modelled code paths, the same cases exit 1" "$(is "$status" 1)"
+    check "the control misses airlock.go" "$(contains "$out" 'airlock.go: selected=False, expected=True')"
+  fi
+done
+
+echo "case: a daemon replay is skipped by daemon-go and selected by its formal-models manifest"
+replays="$work/daemon-replay"
+mkdir -p "$replays/packages/daemon/checks" "$replays/tests/models"
+printf 'module example.com/daemon\n\ngo 1.18\n' > "$replays/packages/daemon/go.mod"
+cat > "$replays/tests/models/manifest.json" <<'JSON'
+{"models":[{"properties":[{"go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./checks","run":"^TestFixtureModelAgreesWithTheCode$"}]}]}
+JSON
+printf 'package checks\nimport "testing"\nfunc TestFixtureModelAgreesWithTheCode(t *testing.T) {}\n' \
+  > "$replays/packages/daemon/checks/replay_test.go"
+out=$(ask daemon_model_replay "$replays" listed)
+check "only formal-models runs the listed replay and no pattern matches the similar name" \
+  "$(is "$out" 'plain=True race=True formal-models=True control=False')"
+out=$(ask daemon_model_replay "$replays" unlisted)
+check "the manifest cannot select an unlisted daemon replay" "$(contains "$out" '^RAISED: .*daemon-go does not skip')"
+replace "$replays/tests/models/manifest.json" '"properties":[{"go_test":"replay"}]' '"properties":[]'
+out=$(ask daemon_model_replay "$replays" unreferenced)
+check "a listed replay must serve a model property" "$(contains "$out" '^RAISED: .*without a property referring to replay')"
+replace "$replays/tests/models/manifest.json" '"properties":[]' '"properties":[{"go_test":"replay"}]'
+printf 'package checks\nimport "testing"\nfunc TestUnrelated(t *testing.T) {}\n' \
+  > "$replays/packages/daemon/checks/replay_test.go"
+out=$(ask daemon_model_replay "$replays" missing)
+check "a listed replay must have a compiled declaration" "$(contains "$out" '^RAISED: .*no file of .* declares')"
+
 uncovered=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" "$script_dir/../.." <<'PY'
 import re, sys, tempfile, yaml, workflow_paths as wp
 from pathlib import Path

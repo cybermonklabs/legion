@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -31,6 +32,9 @@ func wantRefusedRow(t *testing.T, err error, rule string) {
 	}
 	if refusal.Rule != rule {
 		t.Fatalf("the refusal carries rule %q, want %q: %v", refusal.Rule, rule, err)
+	}
+	if got := fault.PostgresCode(fault.ClaimWrite, refusal.Rule, err).Class; got != fault.CallerFault {
+		t.Fatalf("the policy classifies the store's own refusal %v as %v, want %v", err, got, fault.CallerFault)
 	}
 }
 
@@ -196,6 +200,7 @@ func readOnlyStore(t *testing.T, st *Store) *Store {
 }
 
 // The real store's failed writes preserve the server's SQLSTATE and constraint.
+// The claim-write policy treats constraints as permanent and read-only or stale schema errors as transient.
 // An integer past its column is refused by the store before it sends a statement.
 //
 // The rows run in order on one database: the last two take the column and then the table away.
@@ -210,6 +215,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		write      func(t *testing.T) error
+		class      fault.Class
 		sqlstate   string
 		constraint string
 	}{
@@ -220,7 +226,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 				c.State = "napping"
 				return st.PutClaim(ctx, c)
 			},
-			sqlstate: "23514", constraint: "claims_state_check",
+			class: fault.Permanent, sqlstate: "23514", constraint: "claims_state_check",
 		},
 		{
 			name: "a boot token hash another claim carries",
@@ -229,7 +235,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 				c.Role, c.BootTokenHash = claim.RoleTester, seeded.BootTokenHash
 				return st.PutClaim(ctx, c)
 			},
-			sqlstate: "23505", constraint: "claims_boot_token_hash",
+			class: fault.Permanent, sqlstate: "23505", constraint: "claims_boot_token_hash",
 		},
 		{
 			name: "a server a failover left read-only",
@@ -238,7 +244,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 				c.State = supervise.StateWorking
 				return readOnlyStore(t, st).PutClaim(ctx, c)
 			},
-			sqlstate: "25006",
+			class: fault.Transient, sqlstate: "25006",
 		},
 		{
 			name: "an integer past its column",
@@ -256,7 +262,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 				}
 				return st.PutClaim(ctx, seeded)
 			},
-			sqlstate: "42703",
+			class: fault.Transient, sqlstate: "42703",
 		},
 		{
 			name: "a table the schema has not got",
@@ -266,7 +272,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 				}
 				return st.PutDelivery(ctx, seeded.Token, supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)})
 			},
-			sqlstate: "42P01",
+			class: fault.Transient, sqlstate: "42P01",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,6 +293,9 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			}
 			if answer.ConstraintName != tc.constraint {
 				t.Fatalf("the server's answer names constraint %q, want %q", answer.ConstraintName, tc.constraint)
+			}
+			if got := fault.Postgres(fault.ClaimWrite, err).Class; got != tc.class {
+				t.Fatalf("the policy classifies %v as %v, want %v", err, got, tc.class)
 			}
 		})
 	}

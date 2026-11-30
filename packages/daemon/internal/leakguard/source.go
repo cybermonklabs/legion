@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -224,22 +225,21 @@ func (s *Source) read(ctx context.Context, tag string, bound time.Duration) (Ser
 		return Served{}, s.readFailure(ctx, tag, bound, err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		// A 401 is GitHub no longer taking the token: a Source that forgets it mints a fresh one
-		// for the next read, so that read may succeed and the 401 is GitHub's trouble too.
-		forgot := response.StatusCode == http.StatusUnauthorized && s.Forget != nil
+	if class := fault.GitHub(fault.GitHubArchive, response.StatusCode, nil, ""); class != fault.NoFault {
+		forgot := class == fault.CallerFault && s.Forget != nil
 		if forgot {
 			s.Forget()
 		}
 		// A read its bound cut, or that ended on an error, can stop inside a URL before its "@",
 		// which redact.Read drops rather than quote.
 		read, cut, _ := redact.ReadBounded(response.Body, refusalBodyBytes)
-		body := redact.Read(string(read), cut)
+		text := string(read)
+		body := redact.Read(text, cut)
 		what := fmt.Sprintf("GitHub answered the read of %s at %s with HTTP %d", s.Repository, tag, response.StatusCode)
 		if strings.TrimSpace(body) != "" {
 			what += ": " + firstLine(body)
 		}
-		if forgot || response.StatusCode >= http.StatusInternalServerError || githubrest.RateLimited(response, read) {
+		if forgot || fault.GitHub(fault.GitHubArchive, response.StatusCode, response.Header, text) == fault.Transient {
 			return Served{}, troubled(Cause(what, nil), nil)
 		}
 		return Served{}, refused(Cause(what, nil), nil)

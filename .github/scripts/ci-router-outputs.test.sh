@@ -615,14 +615,32 @@ broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
   "steps.filter.outputs.dispatch_two_builds_go")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "no term on the Go output: the Go step's output is off" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
-broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
+broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
 broken=$(copy_with "$work/two-builds-filter-runs" ci.yaml \
-  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}" "if: \${{ !steps.scope.outputs.every_job }}")
+  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep }}" \
+  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.formal_models_deep }}")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --verdicts true)
 check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting" \
   "$(is "$(on_of "$got" | wc -w)" "$n_selecting")"
+
+echo "case: a branch dispatch with formal-models-deep selects only that lane without consulting the filters"
+for verdicts in true false; do
+  got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --verdicts "$verdicts")
+  check "filters $verdicts: only formal_models" "$(is "$(on_of "$got")" "formal_models ")"
+done
+check "the filter step is skipped" \
+  "$(contains "$(filter_step --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true)" '^runs=false ')"
+for refused in "--ref refs/heads/main" "--ref refs/tags/v1" \
+  "--ref refs/heads/feature --input every-job=true" "--ref refs/heads/feature --input two-builds-previous=$old"; do
+  status=0
+  # shellcheck disable=SC2086
+  said=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
+    --input formal-models-deep=true 2>&1) || status=$?
+  check "$refused: refused" "$(is "$status" 2)"
+  check "$refused: naming why" "$(contains "$said" 'step scope exited 1: ::error::formal-models-deep runs alone')"
+done
 
 # generate_step_of <workflow> <argument>...: the CI_FILTERS_BASE the filter generation is handed,
 # its env as the runner evaluates it when that step starts.
@@ -677,6 +695,9 @@ check "  while another branch is another group" \
   "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/other)" "group=ci-refs/heads/other cancel-in-progress=true ")"
 check "a branch spelled Main keys on its commit, since the expression ignores case, and is never cancelled" \
   "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/Main --sha "$old")" "group=ci-$old cancel-in-progress=false ")"
+check "a branch's deep dispatch is not cancelled and is in a group of its own" \
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$old" --input formal-models-deep=true)" \
+    "group=ci-formal-models-deep-$old cancel-in-progress=false ")"
 
 echo "case: two-build dispatches share a group only with the same ref and previous build"
 for ref in refs/tags/legion-envoy-v1.2.3 refs/heads/feature; do
@@ -730,7 +751,7 @@ check "  which a merge group with the same verdicts does not" \
   "$(is "$(on_of "$(outputs_of "$broken" --event merge_group --verdicts false)")" "")"
 
 echo "case: a cancel key without the dispatch arm fails the branch case"
-broken=$(copy_with "$work/no-dispatch-key" ci.yaml "github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || " "")
+broken=$(copy_with "$work/no-dispatch-key" ci.yaml "github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep && github.ref || " "")
 check "a dispatch of a branch then keys on its commit" \
   "$(contains "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/heads/feature --sha "$old")" "^group=ci-$old ")"
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"golang.org/x/sys/unix"
 )
 
@@ -126,7 +126,7 @@ func Scan(proc string) (*Table, error) {
 		}
 		p, err := readProcess(proc, pid, cmdline)
 		if err != nil {
-			if p == nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, errExited)) {
+			if p == nil && (fault.ProcScanClass(err) == fault.Gone || errors.Is(err, errExited)) {
 				continue
 			}
 			t.unread[pid] = err
@@ -156,15 +156,10 @@ func (t *Table) linkChildren() {
 var errExited = errors.New("the process has exited")
 
 // readProcess reads one process's stat, exe, ns/pid and cmdline, the last into the start of buf
-// and no further. A process whose stat reads it exited (exited) answers errExited, and
-// nothing more of it is read: what its other files answer differs by kernel, and a zombie's exe
-// link answers ENOENT on Linux and EACCES under gVisor, measured in a gVisor pod on 2026-11-14,
-// where the scan counted unread a pool worker the guard had just ended and its parent had not
-// reaped. Otherwise it answers the process with an error when stat was read and exe or ns/pid was
-// not, with any error, ENOENT among them (unreadOrEnded), so the caller keeps the process in the
-// tree and counts it unread, unless the process has ended since its stat was read, for which it
-// answers no process. A caller leaves out a pid it answers no process for with fs.ErrNotExist or
-// errExited, and counts unread a pid it answers any other error for. The arguments are best read:
+// and no further. It returns errExited without reading further when stat shows the process
+// has exited. If a later exe or ns/pid read fails, unreadOrEnded checks whether the process
+// exited in the meantime. A caller omits a PID when no process and a Gone error or errExited
+// come back, and counts every other error as unread. The arguments are best read:
 // a process that shows none is still a process.
 func readProcess(proc string, pid int, buf []byte) (*Process, error) {
 	dir := filepath.Join(proc, strconv.Itoa(pid))
@@ -197,18 +192,13 @@ func readProcess(proc string, pid int, buf []byte) (*Process, error) {
 	return p, nil
 }
 
-// unreadOrEnded is what readProcess answers for p, at dir, whose file what could not be read
-// after its stat was, with err, whatever err is. A process that has ended since its stat was read
-// (endedSince) is left out of the scan: it answers err where err is fs.ErrNotExist, and errExited
-// otherwise, either of which the callers (scan, startedSince) take for a process that holds no
-// memory. Every other process answers p with the error that counts it unread, ENOENT among them:
-// on Linux the exited leader of a process whose other threads run answers ENOENT on its exe, its
-// memory map cleared, while those threads hold all of the process's memory, and a scan that took
-// that ENOENT for the process's end dropped a live process with nothing logged (INFRA-3531 plan
-// version 31). The guard never ends a process it counts unread, and its stopped line names it.
+// unreadOrEnded checks whether p has ended since its stat was read. If so, it keeps the
+// original error when ProcScan classifies it as Gone, or returns errExited otherwise.
+// If the process has not ended, it keeps p in the tree and counts the failed read as unread.
+// The guard never ends a process it counts unread, and its stopped line names it.
 func unreadOrEnded(dir string, p *Process, what string, err error) (*Process, error) {
 	if endedSince(dir, p.StartTime) {
-		if errors.Is(err, fs.ErrNotExist) {
+		if fault.ProcScanClass(err) == fault.Gone {
 			return nil, err
 		}
 		return nil, errExited
@@ -218,17 +208,12 @@ func unreadOrEnded(dir string, p *Process, what string, err error) (*Process, er
 
 // endedSince is whether the process at dir, whose stat read the start time start, has ended
 // since: its stat is gone, reads another start time (a process that took its pid), or reads it
-// exited (exited), state Z or X with no thread left. A read of a process's exe or ns/pid that
-// fails, with any error, asks it before the process counts unread (unreadOrEnded), and so does a
-// read of its smaps that fails with anything but fs.ErrNotExist (assess), since a process can exit
-// between the read of its stat and that later read, and under gVisor a zombie answers that read
-// with EACCES (readProcess), which would count unread a process that has simply ended. A stat that
-// cannot be read for another reason, or does not parse, shows nothing ended, and the process counts
-// unread.
+// exited (exited), state Z or X with no thread left. An unreadable stat that ProcScan does
+// not classify as Gone, or a stat that does not parse, is not evidence of exit.
 func endedSince(dir string, start uint64) bool {
 	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
+		return fault.ProcScanClass(err) == fault.Gone
 	}
 	p, err := parseStat(stat)
 	if err != nil {

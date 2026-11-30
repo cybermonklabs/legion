@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/natsversion"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -392,13 +393,14 @@ func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec 
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
 		err := stream.DeleteConsumer(deleting, name)
 		cancel()
+		failure := fault.NATS(fault.NATSConsumerDelete, err)
 		switch {
 		case err == nil:
 			spec.Logger.Info("intake: an earlier release's durable consumer is deleted", "consumer", name)
-		case errors.Is(err, jetstream.ErrConsumerNotFound):
+		case failure.Class == fault.Gone:
 		case errors.Is(ctx.Err(), context.Canceled):
 			return
-		case errors.Is(err, context.DeadlineExceeded):
+		case failure.RecognizedTransient():
 			spec.Logger.Warn("intake: an earlier release's durable consumer's delete was not answered in time, and the daemon starts: NATS does not answer a delete the daemon's NATS user lacks the grant for, and a NATS that is only slow may still delete the consumer; the next start sends the delete again",
 				"consumer", name, "subject", consumerDeleteSubject(name), "bound", previousConsumerDeleteBound, "error", err)
 		default:
@@ -471,7 +473,7 @@ func (c *Consumers) Records() Records {
 // position starts at the next message.
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	existing, err := stream.Consumer(ctx, config.Durable)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return createConsumer(ctx, js, stream, pool, spec, remade, config)
 	}
 	if err != nil {
@@ -776,7 +778,7 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 	var first *jetstream.RawStreamMsg
 	for _, filter := range filters {
 		message, err := c.stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
 			continue
 		}
 		if err != nil {

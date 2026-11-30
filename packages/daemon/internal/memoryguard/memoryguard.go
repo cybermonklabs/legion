@@ -325,7 +325,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1739,7 +1738,7 @@ func (g *Guard) startedSince(sr *startedSearch, now time.Time, oneAtATime, goOn 
 			}
 			p, err := readProcess(g.proc, pid, cmdline)
 			if err != nil {
-				if p == nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, errExited)) {
+				if p == nil && (fault.ProcScanClass(err) == fault.Gone || errors.Is(err, errExited)) {
 					continue
 				}
 				t.unread[pid] = err
@@ -3061,7 +3060,7 @@ func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 		if !reread {
 			var err error
 			if size, err = g.size(p.PID, g.memfds); err != nil {
-				if !errors.Is(err, fs.ErrNotExist) && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
+				if fault.ProcScanClass(err) != fault.Gone && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
 					t.unread[p.PID] = fmt.Errorf("read the smaps: %w", err)
 				}
 				continue

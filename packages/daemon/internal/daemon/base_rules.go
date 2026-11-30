@@ -5,22 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
-	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// planRefusal is the part of GitHub's 403 message that refuses rulesets to a private repository
-// whose plan has none: "Upgrade to GitHub Pro or make this repository public to enable this
-// feature." on a user's repository, "Upgrade to GitHub Team or ..." on an organization's, each
-// ending with its period inside the JSON `message` (docs/solutions/legion/
-// controller-gate-2-required-checks-live-reads.md). It is matched as a substring of the message,
-// never as its suffix or the whole of it, so either plan's wording and its period match.
-const planRefusal = "make this repository public to enable this feature"
 
 // githubBranchRule is one rule GET /rules/branches/{branch} answers: every rule of every ruleset
 // that applies to the branch, its parameters read only for a `required_status_checks` rule
@@ -75,7 +66,7 @@ type githubBranch struct {
 // base is path-escaped with its slashes kept (ghbranch.RefPath), so a branch whose name holds a
 // `#`, a `?` or a `%` reads that branch and no other. Required holds each context once, sorted.
 //
-// GitHub's 403 whose message carries planRefusal, on either read, is the answer of a plan that
+// A 403 that fault.GitHubBaseRules recognizes on either read is the answer of a plan that
 // holds neither rulesets nor classic protection, so it reads as no rules: Required empty, Strict
 // false, Unread "". Any other failure of either read - another 403, a 404 (GitHub's answer for a
 // branch that does not exist), a 5xx, a read that runs out of issueRead, which bounds each read as
@@ -141,20 +132,20 @@ func baseRules(ctx context.Context, github githubrest.Client, base string) recor
 }
 
 // unreadRules is what a failed read of the base's rules comes to: no rules for GitHub's refusal of
-// rulesets to a plan that has none (planRefusal), and otherwise rules the daemon could not read,
-// Unread naming GitHub's answer - the request, its status and GitHub's message - or the error.
+// rulesets to a plan that has none (fault.GitHubBaseRules). Otherwise, Unread names GitHub's
+// answer — the request, its status and GitHub's message — or the error.
 func unreadRules(err error) record.BaseRules {
 	var answer *githubrest.Answer
 	if !errors.As(err, &answer) {
 		return record.BaseRules{Unread: err.Error()}
 	}
+	if !answer.RateLimited && fault.GitHub(fault.GitHubBaseRules, answer.Status, nil, answer.Body) == fault.Gone {
+		return record.BaseRules{}
+	}
 	var body struct {
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal([]byte(answer.Body), &body)
-	if answer.Status == http.StatusForbidden && !answer.RateLimited && strings.Contains(body.Message, planRefusal) {
-		return record.BaseRules{}
-	}
 	unread := fmt.Sprintf("GitHub answered %s %s with %d", answer.Method, answer.Path, answer.Status)
 	if body.Message != "" {
 		unread += ": " + body.Message

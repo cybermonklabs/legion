@@ -1,0 +1,253 @@
+package fault_test
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"google.golang.org/api/googleapi"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
+)
+
+func httpFixture(t *testing.T, boundary, name string) (*http.Response, []byte) {
+	t.Helper()
+	f, err := os.Open(filepath.Join("testdata", boundary, name+".http"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	reader := bufio.NewReader(f)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	// curl prints HTTP/2, while ReadResponse expects an explicit minor.
+	line = strings.Replace(line, "HTTP/2 ", "HTTP/2.0 ", 1)
+	response, err := http.ReadResponse(bufio.NewReader(io.MultiReader(strings.NewReader(line), reader)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response, body
+}
+
+func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		fixture string
+		op      fault.Op
+		class   fault.Class
+		code    string
+	}{
+		{"missing-issue", fault.DispatchDesignGates, fault.Permanent, "ISSUE_NOT_FOUND"},
+		{"missing-issue", fault.DispatchRead, fault.Gone, "ISSUE_NOT_FOUND"},
+		{"precondition-failed", fault.DispatchStatus, fault.Permanent, "PRECONDITION_FAILED"},
+		{"invalid", fault.DispatchStatus, fault.Permanent, "INVALID_QUERY"},
+		{"unavailable", fault.DispatchReach, fault.Transient, "503"},
+	} {
+		t.Run(row.fixture+"/"+string(row.op), func(t *testing.T) {
+			response, body := httpFixture(t, "dispatch", row.fixture)
+			err := &dispatch.Error{Status: response.StatusCode, Message: string(body)}
+			var answer struct {
+				Code  string
+				Error string
+			}
+			if json.Unmarshal(body, &answer) == nil && answer.Error != "" {
+				err.Code, err.Message = answer.Code, answer.Error
+			}
+			checkFault(t, fault.Dispatch(row.op, err), fault.DispatchBoundary, row.op, row.class, row.code, err)
+		})
+	}
+	for _, row := range []struct {
+		err  error
+		want bool
+	}{
+		{&dispatch.Error{Status: 404, Message: "not found"}, true},
+		{&dispatch.Error{Status: 408, Code: "TIMEOUT"}, true},
+		{&dispatch.Error{Status: 429, Code: "RATE_LIMITED"}, true},
+		{&dispatch.Error{Status: 401, Code: "UNAUTHORIZED"}, true},
+		{&dispatch.Error{Status: 403, Code: "FORBIDDEN"}, true},
+		{&dispatch.Error{Status: 409, Code: "PARENT_CONTENDED"}, true},
+		{&dispatch.Error{Status: 409, Code: "ISSUE_CLOSED"}, false},
+		{&dispatch.Error{Status: 404, Code: "NOT_FOUND"}, false},
+		{&dispatch.Error{Status: 400, Code: "BAD_REQUEST"}, false},
+		{&dispatch.TransientError{Err: errors.New("connection refused")}, true},
+		{errors.New("decode 2xx response: unexpected end of JSON input"), false},
+		{errors.Join(&dispatch.TransientError{Err: errors.New("connection refused")}, http.ErrSchemeMismatch), false},
+	} {
+		if got := dispatch.Unreachable(row.err); got != row.want {
+			t.Errorf("Unreachable(%v) = %t, want %t", row.err, got, row.want)
+		}
+	}
+	for _, row := range []struct {
+		op            fault.Op
+		status        int
+		code, message string
+		want          fault.Class
+	}{
+		{fault.DispatchStatus, 409, "PARENT_CONTENDED", "retry", fault.Transient},
+		{fault.DispatchStatus, 409, "ISSUE_CHANGED", "retry", fault.Transient},
+		{fault.DispatchStatus, 409, "ISSUE_CLOSED", "closed", fault.Permanent},
+		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "labels_add"`, fault.Transient},
+		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "expected_sequence"`, fault.Transient},
+		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "other"`, fault.Permanent},
+		{fault.DispatchStatus, 401, "UNAUTHORIZED", "denied", fault.Transient},
+		{fault.DispatchRecord, 403, "STEP_WRITER", "denied", fault.Permanent},
+		{fault.DispatchStatus, 403, "STEP_WRITER", "denied", fault.Transient},
+		{fault.DispatchRecord, 409, "STEP_OTHER_ISSUE", "wrong issue", fault.Permanent},
+		{fault.DispatchRecord, 409, "PLAN_OTHER_ISSUE", "wrong issue", fault.Permanent},
+		{fault.DispatchDesignGates, 404, "NOT_FOUND", "no route for PUT", fault.Transient},
+		{fault.DispatchRoute, 404, "NOT_FOUND", "no route for PUT", fault.Gone},
+		{fault.DispatchRoute, 404, "NOT_FOUND", "no such document version", fault.Transient},
+		{fault.DispatchRoleHolders, 400, "INVALID_ROLE_HOLDER", "malformed", fault.Permanent},
+		{fault.DispatchRoleHolders, 400, "", "proxy", fault.Transient},
+		{fault.DispatchClaimHeld, 409, "ISSUE_CLAIMED", "held", fault.Transient},
+		{fault.DispatchClaimContended, 409, "CLAIM_CONTENDED", "contended", fault.Transient},
+		{fault.DispatchChanges, 405, "", "method not allowed", fault.Transient},
+		{fault.DispatchChanges, 404, "ARTIFACT_NOT_FOUND", "deleted", fault.Gone},
+		{fault.DispatchReviews, 404, "ARTIFACT_NOT_FOUND", "deleted", fault.Gone},
+		{fault.DispatchCatchUp, 408, "TIMEOUT", "come back later", fault.Transient},
+		{fault.DispatchCatchUp, 429, "RATE_LIMITED", "slow down", fault.Transient},
+	} {
+		err := &dispatch.Error{Status: row.status, Code: row.code, Message: row.message}
+		if got := fault.Dispatch(row.op, err); got.Class != row.want {
+			t.Errorf("%s: %v, want %s", row.op, got, row.want)
+		}
+	}
+	unknown := errors.New("decode error")
+	checkFault(t, fault.Dispatch(fault.DispatchStatus, unknown), fault.DispatchBoundary, fault.DispatchStatus, fault.Transient, fault.UnknownCode, unknown)
+}
+
+func TestTheGitHubPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		fixture string
+		op      fault.Op
+		class   fault.Class
+	}{
+		{"rate-limit-ok", fault.GitHubREST, fault.NoFault},
+		{"no-repository", fault.GitHubRepository, fault.Gone},
+		{"unauthenticated", fault.GitHubReviewBody, fault.CallerFault},
+		{"rate-limited", fault.GitHubRateLimit, fault.Transient},
+		{"invalid", fault.GitHubExchange, fault.CallerFault},
+		{"conflict", fault.GitHubREST, fault.Permanent},
+	} {
+		t.Run(row.fixture, func(t *testing.T) {
+			answer, body := httpFixture(t, "github", row.fixture)
+			if got := fault.GitHub(row.op, answer.StatusCode, answer.Header, string(body)); got != row.class {
+				t.Fatalf("class = %q, want %q", got, row.class)
+			}
+			if got := fault.GitHub(fault.ReviewsAtCompletion, answer.StatusCode, answer.Header, string(body)); row.class != fault.NoFault && got != fault.Transient {
+				t.Fatalf("completion review: %s", got)
+			}
+		})
+	}
+	for _, row := range []struct {
+		status int
+		want   fault.Class
+	}{
+		{408, fault.Transient}, {429, fault.Transient}, {599, fault.Transient}, {600, fault.Permanent},
+	} {
+		if got := fault.GitHubTransfer(row.status); got != row.want {
+			t.Errorf("git's status %d = %s, want %s", row.status, got, row.want)
+		}
+	}
+}
+
+func TestTheBrokerPolicySortsEachAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		op            fault.Op
+		status        int
+		code, message string
+		want          fault.Class
+	}{
+		{fault.BrokerRefusal, 0, "NO_MACHINE_CREDENTIAL", "", fault.Transient},
+		{fault.BrokerRefusal, 403, "POD_REGISTRAR_NOT_LISTED", "", fault.Transient},
+		{fault.BrokerRefusal, 401, "POD_TOKEN_EXPIRED", "", fault.Transient},
+		{fault.BrokerRefusal, 403, "DENIED", "", fault.Permanent},
+		{fault.BrokerRefusal, 404, "NOT_FOUND", "", fault.Permanent},
+		{fault.BrokerRoute, 405, "", "", fault.Gone},
+		{fault.BrokerLogin, 408, "", "", fault.Transient},
+		{fault.BrokerLogin, 429, "", "", fault.Transient},
+		{fault.BrokerLogin, 503, "", "", fault.Transient},
+		{fault.BrokerEnroll, 400, "INVALID_ENROLLMENT", "unknown field", fault.Transient},
+		{fault.BrokerEnroll, 200, "", "", fault.NoFault},
+		{fault.BrokerEnroll, 201, "", "", fault.NoFault},
+		{fault.BrokerRevoke, 404, "", "", fault.Gone},
+		{fault.BrokerProof, 401, "", "", fault.Transient},
+	} {
+		if got := fault.Broker(row.op, row.status, row.code, row.message); got != row.want {
+			t.Errorf("%s %d %s: %s, want %s", row.op, row.status, row.code, got, row.want)
+		}
+	}
+}
+
+func TestTheBucketPolicySortsEachAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		op       fault.Op
+		status   int
+		metadata bool
+		want     fault.Class
+	}{
+		{fault.BucketPackRead, 200, true, fault.NoFault},
+		{fault.BucketPackRead, 404, false, fault.Gone},
+		{fault.BucketPackRead, 404, true, fault.Permanent},
+		{fault.BucketPackRead, 503, false, fault.Transient},
+		{fault.BucketRead, 200, false, fault.NoFault},
+		{fault.BucketRead, 202, false, fault.Permanent},
+		{fault.BucketCacheIdentity, 401, false, fault.CallerFault},
+		{fault.BucketCacheIdentity, 404, false, fault.NoFault},
+		{fault.BucketCreate, 412, false, fault.CallerFault},
+	} {
+		var got fault.Class
+		if row.op == fault.BucketPackRead {
+			got = fault.BucketPackManifest(row.status, row.metadata)
+		} else {
+			got = fault.Bucket(row.op, row.status)
+		}
+		if got != row.want {
+			t.Errorf("%s %d: %s, want %s", row.op, row.status, got, row.want)
+		}
+	}
+	if got := fault.BucketUpload(&googleapi.Error{Code: http.StatusPreconditionFailed}); got != fault.CallerFault {
+		t.Errorf("conditional upload 412 = %s, want caller fault", got)
+	}
+}
+
+func TestTheDaemonAPIPolicySortsEachAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		op      fault.Op
+		status  int
+		message string
+		want    fault.Class
+	}{
+		{fault.DaemonSuccess, 200, "", fault.NoFault},
+		{fault.DaemonSuccess, 202, "", fault.NoFault},
+		{fault.DaemonSuccess, 503, "", fault.Transient},
+		{fault.DaemonRead, 202, "", fault.Permanent},
+		{fault.DaemonSuspend, 202, "", fault.Transient},
+		{fault.DaemonControllerSecret, 400, `unknown field "pluginContract"`, fault.CallerFault},
+		{fault.DaemonControllerSecret, 400, `unknown field "other"`, fault.Permanent},
+		{fault.DaemonControllerSecret, 403, "", fault.Permanent},
+		{fault.DaemonOperatorToken, 403, "", fault.CallerFault},
+	} {
+		if got := fault.DaemonAPI(row.op, row.status, row.message); got != row.want {
+			t.Errorf("%s %d: %s, want %s", row.op, row.status, got, row.want)
+		}
+	}
+}

@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -30,10 +30,6 @@ type limitedRead struct {
 	until  time.Time
 }
 
-// primaryLimitMessage is what GitHub's primary rate limit says in the body of its 403: "API rate
-// limit exceeded for installation ID <id>", or for a user or an address.
-const primaryLimitMessage = "api rate limit exceeded"
-
 // unnamedLimitWait is how long a limit named by its body alone is waited: githubrest's wait for a
 // rate limit whose answer names no wait (its retryAfter), the minute GitHub's REST documentation
 // gives as the least to wait.
@@ -42,7 +38,7 @@ const unnamedLimitWait = time.Minute
 // answerLimit is whether answer, GitHub's answer other than 2xx to a call, is GitHub's rate limit,
 // with how long GitHub asks the caller to wait: an answer githubrest reads as the limit
 // (Answer.RateLimited: a 429, or a 403 its headers or the secondary limit's message name a limit
-// on), waited its RetryAfter, or a 403 whose body names the primary limit (primaryLimitMessage)
+// on), waited its RetryAfter, or a 403 whose body names the primary limit (fault.GitHubRepositoryLimit)
 // while its headers do not, waited unnamedLimitWait. GitHub has refused an installation's reads of
 // a repository with that 403 while the same installation's other requests were answered with
 // thousands of calls left in x-ratelimit-remaining. The body is read here, for the reads of a
@@ -52,7 +48,7 @@ func answerLimit(answer *githubrest.Answer) (time.Duration, bool) {
 	switch {
 	case answer.RateLimited:
 		return answer.RetryAfter, true
-	case answer.Status == http.StatusForbidden && strings.Contains(strings.ToLower(answer.Body), primaryLimitMessage):
+	case fault.GitHub(fault.GitHubRepositoryLimit, answer.Status, nil, answer.Body) == fault.Transient:
 		return unnamedLimitWait, true
 	}
 	return 0, false

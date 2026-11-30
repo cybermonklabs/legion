@@ -779,20 +779,6 @@ SOAK_STEP = "Server-change soak of the listener"
 SOAK_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} serverchange ./cmd/listener)
 {gotestsum_prefix('listener-server-change', verbose=True)} -tags serverchange -count=1 -timeout 15m -v -run "$pattern" ./cmd/listener"""
-# The airlock-lean job's two runs of the model comparison. `-run`, `-fuzz` and `-fuzztime` are no
-# flags the simple form reduces, so each step is pinned whole; they move no closure, since both
-# runs compile the proxyrules package's tests, whichever cases they then drive.
-AIRLOCK_JOB = "airlock-lean"
-AIRLOCK_LEAN = f"{ENVOY}/internal/cipher/proxyrules/lean"
-AIRLOCK_PKGS = ["./internal/cipher/proxyrules/"]
-AIRLOCK_SEED_STEP = "Compare the Go airlock with the model over the seed corpus"
-AIRLOCK_SEED_SCRIPT = (f"{gotestsum_prefix('airlock-seed', verbose=True)} "
-                       "-v -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/")
-AIRLOCK_FUZZ_STEP = "Fuzz the Go airlock against the model"
-AIRLOCK_FUZZ_SCRIPT = f"{gotestsum_prefix('airlock-fuzz')} -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/"
-AIRLOCK_BUILD_STEP = "Build the Lean model"
-AIRLOCK_AXIOMS_STEP = "Print the theorems' axioms"
-AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
 # Go's cleanup detector: at each collection the runtime reports a cleanup or a finalizer whose
 # closure or argument reaches the object it is attached to. internal/dispatch/docs is the only
 # package of the repository that registers a cleanup (runtime.AddCleanup in roomcursor.go and
@@ -1533,13 +1519,24 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
     raise ValueError(f"the table pins are in {SUPERVISE_TABLE_PACKAGE}, which no plain leg of {GO_LEGS} runs, so "
                      f"nothing skips them there; name that package's step here, or move the -skip to the step "
                      f"that runs them")
-# The plain legs' step skips both lists' tests, the supervise table's pins and the session client's
-# left-setting test, as one anchored pattern of their names, sorted as each list's own pattern is.
-DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS)
-DAEMON_PLAIN_SCRIPT = legs_script(DAEMON, DAEMON_PLAIN_JOB,
-                                  f"{gotestsum_prefix('daemon-unit')} -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}")
-DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB,
-                                 f"{gotestsum_prefix('daemon-race')} -count=1 -race -timeout 30m -skip {PLUGIN_PACK_PATTERN}")
+# The formal-models manifest's daemon replay tests need Quint rather than the daemon-go runner.
+# Both daemon lanes skip them by name, including when the package moves between those lanes.
+MODEL_REPLAY_TESTS = []
+MODEL_REPLAY_NAME = r"Test[A-Z][A-Za-z0-9]*ModelAgreesWithTheCode"
+MODELS_MANIFEST = "tests/models/manifest.json"
+
+
+def daemon_test_scripts(replays):
+    plain_skip = names_pattern([*SUPERVISE_TABLE_TESTS, *SESSION_CLIENT_LEFT_TESTS, *replays])
+    race_skip = names_pattern([*PLUGIN_PACK_TESTS, *replays])
+    plain = legs_script(DAEMON, DAEMON_PLAIN_JOB,
+                        f"{gotestsum_prefix('daemon-unit')} -count=1 -timeout 15m -skip {plain_skip}")
+    race = legs_script(DAEMON, DAEMON_RACE_JOB,
+                       f"{gotestsum_prefix('daemon-race')} -count=1 -race -timeout 30m -skip {race_skip}")
+    return plain, race
+
+
+DAEMON_PLAIN_SCRIPT, DAEMON_RACE_SCRIPT = daemon_test_scripts(MODEL_REPLAY_TESTS)
 
 
 def hold_supervise_table_tests():
@@ -1589,6 +1586,44 @@ def hold_supervise_table_tests():
 
 
 hold_supervise_table_tests()
+
+
+def hold_model_replay_tests(names):
+    """Hold the daemon-go skips to exact formal-models selectors and to compiled declarations."""
+    patterns = {f"^{name}$": name for name in names}
+    if len(patterns) != len(names) or any(not re.fullmatch(MODEL_REPLAY_NAME, name) for name in names):
+        raise ValueError("MODEL_REPLAY_TESTS must contain unique Test<Model>ModelAgreesWithTheCode names")
+    packages = {}
+    for model in targets(MODELS_MANIFEST, "models"):
+        for test in model.get("go_tests", []):
+            if test["module"] != DAEMON:
+                continue
+            pattern = test["run"]
+            if not re.fullmatch(rf"\^{MODEL_REPLAY_NAME}\$", pattern):
+                continue
+            name = patterns.get(pattern)
+            if name is None:
+                raise ValueError(f"{MODELS_MANIFEST} selects {pattern}, which daemon-go does not skip: "
+                                 "add the name to MODEL_REPLAY_TESTS")
+            if name in packages:
+                raise ValueError(f"{MODELS_MANIFEST} selects {name} more than once")
+            if not any(prop.get("go_test") == test["name"] for prop in model["properties"]):
+                raise ValueError(f"{MODELS_MANIFEST} selects {name} without a property referring to {test['name']}")
+            packages[name] = (Path(DAEMON) / test["package"]).as_posix()
+    for name in names:
+        if name not in packages:
+            raise ValueError(f"MODEL_REPLAY_TESTS names {name}, which {MODELS_MANIFEST} does not select: "
+                             f"add a daemon Go check with run: ^{name}$")
+    for package in sorted(set(packages.values())):
+        expected = {name for name, directory in packages.items() if directory == package}
+        files = declared_tests(DAEMON, [package], expected, (ARM64,))
+        missing = expected.difference(name for tests in files.values() for name in tests)
+        if missing:
+            raise ValueError(f"MODEL_REPLAY_TESTS names {', '.join(sorted(missing))}, which no file of "
+                             f"{package} declares in the formal-models linux/arm64 build")
+
+
+hold_model_replay_tests(MODEL_REPLAY_TESTS)
 
 
 # ---------------------------------------------------------------- the envoy race lane
@@ -1890,7 +1925,8 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     `elsewhere` is exactly the
     packages other jobs' steps are built here to run, each with that job: envoy-go-natslive's
     integration suite, the text checks, envoy-go-build's (NOTE_AND_SPEC_PACKAGES,
-    LISTENERWIRE_PACKAGES) and envoy-go-skips' route adopter (ADOPTER_PACKAGES). With go_legs.py's
+    LISTENERWIRE_PACKAGES), envoy-go-skips' route adopter (ADOPTER_PACKAGES), and the fixture
+    replay in formal-models, which installs the Quint executable its test requires. With go_legs.py's
     own check, every package of the module then runs
     once in the job it is built for, and every package of the counter's table in a plain leg,
     which counts its skips. check-ci-filters.sh imports this table in the changes and ci-filters
@@ -1941,6 +1977,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     elsewhere = {ENVOY_INTEGRATION_PACKAGE: ENVOY_NATSLIVE_JOB, TEXT_CHECK_PACKAGE: "text-checks"}
     elsewhere.update({p: "envoy-go-build" for p in NOTE_AND_SPEC_PACKAGES + LISTENERWIRE_PACKAGES})
     elsewhere.update({p: ENVOY_SKIPS_JOB for p in ADOPTER_PACKAGES})
+    elsewhere["modelreplay/fixturelock"] = "formal-models"
     if (entry.get(go_legs.ELSEWHERE) or {}) != elsewhere:
         problems.append(f"it runs packages elsewhere as {entry.get(go_legs.ELSEWHERE)}, and the packages other jobs' "
                         f"steps are built here to run are {elsewhere}")

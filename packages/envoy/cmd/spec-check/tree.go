@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -67,8 +69,12 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	j.sayProblems(stderr)
+	modelProblems := modelPropertyProblems(j.dir, j.tree)
+	for _, line := range modelProblems {
+		say(stderr, "%s", line)
+	}
 	switch {
-	case len(j.problems) > 0:
+	case len(j.problems) > 0 || len(modelProblems) > 0:
 		say(stdout, "%s: %s; the tree is refused", dir, j.counts())
 		return 1
 	case j.files == 0:
@@ -77,6 +83,53 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 		say(stdout, "%s: %s; the tree is valid", dir, j.counts())
 	}
 	return 0
+}
+
+// modelPropertyProblems checks the selectors against the caller's checkout, not the
+// spec-check binary's checkout. A tree with no well-formed models selector needs no manifest.
+func modelPropertyProblems(dir string, tree specgraph.Tree) []string {
+	var code *specgraph.ModelCode
+	var problems []string
+	for _, c := range tree.Checks {
+		if c.Test == nil || c.Test.Runner != "models" {
+			continue
+		}
+		if _, _, err := specgraph.ParseModelSelector(c.Test.Selector); err != nil {
+			continue // Judge already named the malformed selector.
+		}
+		where := filepath.Join(dir, c.Pos.File)
+		if code == nil {
+			root, err := modelRepoRoot(dir)
+			if err != nil {
+				return []string{fmt.Sprintf("%s:%d: %s: cannot locate a repository for models selector %q: %s",
+					where, c.Pos.Line, c.ID, c.Test.Selector, err)}
+			}
+			code = &specgraph.ModelCode{Dir: root}
+		}
+		n, err := code.Find(*c.Test)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("%s:%d: %s: cannot look up models selector %q: %s",
+				where, c.Pos.Line, c.ID, c.Test.Selector, err))
+		case n == 0:
+			problems = append(problems, fmt.Sprintf("%s:%d: %s: models selector %q names no property in tests/models/manifest.json",
+				where, c.Pos.Line, c.ID, c.Test.Selector))
+		}
+	}
+	return problems
+}
+
+func modelRepoRoot(dir string) (string, error) {
+	root, err := (specgraph.GitHistory{Dir: dir}).Top()
+	if err == nil {
+		return root, nil
+	}
+	// An exported tree has no Git work tree. The standard layout still identifies its root.
+	parent := filepath.Dir(dir)
+	if filepath.Base(dir) == "spec" && filepath.Base(parent) == ".dispatch" {
+		return filepath.Dir(parent), nil
+	}
+	return "", err
 }
 
 // readRetired reads the ids of a --retired file: one id a line, white space around it trimmed,

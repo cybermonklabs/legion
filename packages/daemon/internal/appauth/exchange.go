@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // accessTokensBody is GitHub's POST /app/installations/{id}/access_tokens body: the permissions
@@ -114,32 +114,20 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 	if err != nil {
 		return Lease{}, &TransientError{Err: fmt.Errorf("GitHub App token exchange: %w", err)}
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
 		body := refusalBody(response)
 		failed := fmt.Errorf("GitHub App token exchange failed (%d): %s", response.StatusCode, strings.TrimSpace(string(body)))
-		if response.StatusCode == http.StatusNotFound {
-			return Lease{}, fmt.Errorf("%w: %w", errInstallationGone, m.answered(response, body, failed))
-		}
-		refused := m.transient(response, body, failed)
-		if response.StatusCode == http.StatusUnprocessableEntity {
-			// GitHub documents its rate limits on a 429 and a 403 (githubrest.RateLimited), but
-			// the headers or the secondary-limit text of a limit on a 422 are that limit too,
-			// and no verdict on what the request asked for: the same request may pass later, so
-			// it is GitHub's trouble and never the installation's permissions. githubrest names
-			// no rate limit in it (RateLimited is false), so it is made a TransientError here,
-			// alone, which a mint's callers read as GitHub's trouble and never as a refusal of
-			// the narrowing (NarrowingRefused).
-			if githubrest.RateLimitSignals(response, body) {
-				return Lease{}, &TransientError{Err: refused}
-			}
-			// Every other 422 is the permissions this request carried: the installation being
-			// granted less than the request asked for of one of them — which a mint asks for as
-			// the installation was granted it a moment before (exchangeGranted), so it is a
-			// grant that changed between the two calls. GitHub's text is never quoted as a
-			// cause, so the refusal names what was asked for and an operator reads what it was.
+		refused := m.answered(response, body, failed)
+		switch fault.GitHub(fault.GitHubExchange, response.StatusCode, response.Header, string(body)) {
+		case fault.Gone:
+			return Lease{}, fmt.Errorf("%w: %w", errInstallationGone, refused)
+		case fault.Transient:
+			return Lease{}, &TransientError{Err: refused}
+		case fault.CallerFault:
 			return Lease{}, fmt.Errorf("%w (%s): %w", ErrNarrowingRefused, askedFor(permissions), refused)
+		default:
+			return Lease{}, refused
 		}
-		return Lease{}, refused
 	}
 	body, err := readBody(response, "GitHub App token exchange", exchangeAnswerBound)
 	if err != nil {

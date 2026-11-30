@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -718,7 +720,7 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		t.Fatalf("an answer with no artifact gave slug %q, want an error", slug)
 	}
 	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
-	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
+	if refusal := fault.Dispatch(fault.DispatchArtifact, err); refusal.Class != fault.Permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
 	}
 }
@@ -1258,25 +1260,6 @@ func TestCarriesLegionLabelMatchesTheLabelInAnyCaseAndNothingElse(t *testing.T) 
 	} {
 		if got := CarriesLegionLabel(tc.labels); got != tc.want {
 			t.Errorf("CarriesLegionLabel(%q) = %v, want %v", tc.labels, got, tc.want)
-		}
-	}
-}
-
-// A daemon newer than its Dispatch sends fields the older server does not know yet (labels_add,
-// expected_sequence on a hand-over), which it answers 400 INVALID_JSON naming the unknown field.
-// That refusal ends when Dispatch is upgraded, so it is ridden out, not taken as permanent, and the
-// two need not be deployed in a set order. Any other unknown field or malformed body stays permanent.
-func TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField(t *testing.T) {
-	for _, field := range []string{"labels_add", "expected_sequence"} {
-		unknown := &Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: `invalid JSON body: json: unknown field "` + field + `"`}
-		if refusal, permanent := PermanentRefusal(unknown); permanent {
-			t.Fatalf("PermanentRefusal(unknown %s) = %v, permanent; want it ridden out", field, refusal)
-		}
-	}
-	for _, message := range []string{`invalid JSON body: json: unknown field "bogus"`, "invalid JSON body: unexpected EOF"} {
-		refused := &Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: message}
-		if _, permanent := PermanentRefusal(refused); !permanent {
-			t.Fatalf("PermanentRefusal(%q) = not permanent; want it permanent", message)
 		}
 	}
 }

@@ -137,7 +137,7 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 		{name: "a failing example of no word", kind: "no-failing-example: the check has no failing example", files: files(agentCheck(v, "messages-reach-sessions", "", "The page shows it.", "An agent opens the page.", "…")), shows: shows},
 		{name: "a claim of two sentences", kind: "bad-claim: a claim is one sentence", files: files(agentCheck(v, "messages-reach-sessions", "", "The page shows it. It shows all.", "An agent opens the page.", "A page that shows nothing.")), shows: shows},
 		{name: "a test with no selector", kind: "no-test: a program check names its runner and its selector", files: files(programCheck(v, "go", "…", "go-checks")), shows: shows},
-		{name: "a selector of no test", kind: `bad-selector: a go selector is "<import path> <TopLevelTestName>"`, files: files(programCheck(v, "go", "no test", "go-checks")), shows: shows},
+		{name: "a selector of no test", kind: ruleFormat(t, "bad-selector: "), files: files(programCheck(v, "go", "no test", "go-checks")), shows: shows},
 		{name: "a test with no job", kind: "no-job: a program check names the job that runs its test", files: files(programCheck(v, "go", "github.com/sjawhar/envoy/cmd/listener TestARestartLosesNoMessage", "…")), shows: shows},
 		{name: "a purpose of no word", kind: "bad-component: a component has a name and one sentence of purpose", files: files(component(v, "component", "", "…")), shows: shows},
 		{name: "a parent that is no component", kind: ruleFormat(t, "bad-component: parent "), files: files(component("a-part", "component", "parent: "+v+"\n", "It holds a part.")), shows: shows},

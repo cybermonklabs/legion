@@ -112,9 +112,9 @@ jobs:
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
-      # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
-      # compiles internal/daemon's test binary, with no race detector, on the dependencies that
-      # entry holds.
+      # go-daemon, shared with typecheck, daemon-go, step-models-chain, pi-legion and formal-models.
+      # This step compiles internal/daemon's test binary, with no race detector, on the dependencies
+      # that entry holds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -234,8 +234,8 @@ jobs:
           token: ''
           cache: false
 
-      # go-daemon, shared with typecheck, daemon-go, plugin-pack and pi-legion. This step compiles
-      # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
+      # go-daemon, shared with typecheck, daemon-go, plugin-pack, pi-legion and formal-models.
+      # This step compiles internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
       # the objects of the packages that binary imports, which the fill's build of every package's
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

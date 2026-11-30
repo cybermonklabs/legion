@@ -24,8 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
-
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
@@ -668,7 +667,7 @@ func cacheNotReady(ctx context.Context, request CacheStream, timeout time.Durati
 		return "", err
 	}
 	cache := strings.TrimSuffix(request.URL, "/")
-	if response.StatusCode != http.StatusOK {
+	if fault.Bucket(fault.BucketRead, response.StatusCode) != fault.NoFault {
 		return fmt.Sprintf("GET %s/healthz answered %s", cache, response.Status), nil
 	}
 	var health struct {
@@ -705,7 +704,7 @@ func askCache(ctx context.Context, request CacheStream, path string, withToken b
 	if err != nil {
 		return nil, err
 	}
-	if withToken && response.StatusCode == http.StatusUnauthorized {
+	if withToken && fault.Bucket(fault.BucketCacheIdentity, response.StatusCode) == fault.CallerFault {
 		return response, fmt.Errorf("ask the repository cache %s: GET %s%s answered %s: it is not the cache whose token this pod holds", request.URL, cache, path, response.Status)
 	}
 	if named := strings.TrimSpace(response.Header.Get(CacheRepositoryHeader)); !strings.EqualFold(named, request.Repo.String()) {
@@ -733,7 +732,7 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 	if err != nil {
 		return 0, OutsideVolume(stream.stalledBy(err))
 	}
-	if response.StatusCode != http.StatusOK {
+	if fault.Bucket(fault.BucketRead, response.StatusCode) != fault.NoFault {
 		return 0, OutsideVolume(fmt.Errorf("GET %s answered %s", response.Request.URL, response.Status))
 	}
 	stream.reader = response.Body
@@ -1313,7 +1312,7 @@ func transientCloneFailure(result Result) bool {
 // an outage (httpoutage.Is: a 408, a 429, a 5xx) no greater than 599, since git prints any number.
 func transientStatus(status string) bool {
 	code, err := strconv.Atoi(status)
-	return err == nil && code <= 599 && httpoutage.Is(code)
+	return err == nil && fault.GitHubTransfer(code) == fault.Transient
 }
 
 // gitHubRefusals are GitHub's own words, in git's output, for a credential it refused and for a

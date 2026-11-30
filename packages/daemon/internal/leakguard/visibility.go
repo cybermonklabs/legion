@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -417,7 +418,7 @@ func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, erro
 		if unserved := g.unservedOwner(status, printed, slug); unserved != nil {
 			return "", unserved
 		}
-		if httpStatus, _ := responseHeaders(printed); httpStatus == http.StatusNotFound {
+		if httpStatus, _ := responseHeaders(printed); fault.GitHub(fault.GitHubVisibility, httpStatus, nil, "") == fault.Gone {
 			return "", &notFoundError{slug: slug}
 		}
 		return "", fmt.Errorf("gh api repos/%s exited %d: %s", shownText(slug), status, strings.TrimSpace(printed))
