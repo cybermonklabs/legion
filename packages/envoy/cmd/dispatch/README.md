@@ -419,10 +419,11 @@ A service whose verifier does not set the switch, the Envoy listener among them,
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.
 The run itself holds only the broker's proxy placeholder: the broker's airlock proxy puts the token, with a DPoP proof of the broker's own key, into each write the proxy block of the profile `DISPATCH_RESULTS_TOKEN` allows, so the job holds no Dispatch credential.
 The token holds the OAuth scope `results` alone and the project scope `results`, and names a person, one project, the session of its workflow and the run (`ci`).
-That person stays inside Dispatch: the result such a token writes names the run's session and principal as its recorder and no person, and the access log names the run's session as the caller.
+That person stays inside Dispatch: the result such a token writes names the run's session and principal as its recorder and no person (on `POST /api/v1/issues/{key}/results`, the row's `attestation` names the run's session and principal as its recorder, and the row and its `result.recorded` event carry the run's session as their actor, with no `owner`), and the access log names the run's session as the caller.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesResults` set too, so Dispatch accepts such a token and marks its credential results-only with the run (`model.Credential.ResultsOnly`, `model.Credential.CI`), with no OAuth scope.
-Dispatch serves it on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`), today `POST /api/v1/projects/{key}/results` alone, where a CI job writes the result of a check of the spec files at its commit.
-No `/api/v2` route states it: that route awaits its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`).
+Dispatch serves it on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`):
+`POST /api/v1/projects/{key}/results`, where a CI job writes the result of a check of the spec files at its commit, and `POST /api/v1/issues/{key}/results`, where it records the result of a check whose `ci_check` names its job (`/api/v1/issues/{key}/results` below).
+No `/api/v2` route states it: the projects route awaits its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`), and the issues route's `/api/v2` successor does not state it, so a results token calls neither.
 Every other route of the table, every `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
 
@@ -3941,6 +3942,27 @@ its census answers `0`.
 The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes keep the counts as well;
 rolled back past it, the triggers stay and write delta rows that no process folds, a few for each write statement, until a release with the counts loop runs again.
 
+Migration `20261130211627_ci_check_results` creates `ci_check_results`, one row per result a CI job recorded against a check its `ci_check` names (`POST /api/v1/issues/{key}/results` under a results token), and `ci_check_result_retractions`, one row per retraction of such a result.
+A row names the issue the result was recorded on, the check's own issue, document, block id, that block's `changed_version` and `text_sha256`, the check run's name as `run`, the check's `surface` and `negative_control`, `observed`, the commit the job tested, the `branch` whose push it ran on, the `verdict`, the in-toto statement of the run (`attestation`), the session and actor of the run, and the `event_seq` of its `result.recorded` event.
+Nothing updates or deletes a row; a row goes only with its issue or its document, by the cascade `check_results` takes.
+`ci_check_results_check` serves the results read, and `ci_check_results_issue` the cascade of an issue's delete.
+`check_results` holds what a role recorded, as before this migration: the release before reads every `check_results` row against a check block as a reason that the check is no check CI proves, and its settlement then deletes the block's `ci_check` from the live document, so a CI job's row there would change a document under that release.
+It reads no row of `ci_check_results`.
+`ci_check_result_retractions` takes a CI job's result from `POST /api/v1/results/{id}/retract`, which judges the same three callers as for a role's result.
+Its row has the shape of a row of `check_result_retractions`, the retractions of a role's results: the result's id as its key, the reason, the session and actor that retracted it, `created_at` and the `event_seq` of its `result.retracted` event.
+Its key is a foreign key into `ci_check_results`, so a row goes with its result; the results read carries it as `retracted` on that result, and nothing in `ci_check_results` changes.
+Both are new tables: nothing existing is read, locked or rewritten, the previous release neither reads nor writes them, and the census answers `0`.
+Rolling back past it is an image rollback alone, with no step before it: the release before reads none of their rows, so no result a job recorded changes what that release serves.
+A block that holds a role's result takes no `ci_check` under either build, since both hold a document write to the same four rules (`400 INVALID_CI_CHECK`, below), so the release before's settlement finds no block this release gave a `ci_check` that it must take away.
+
+Migration `20261130211628_ci_check_results_coverage_counts` keeps the result class by both tables that hold results, `check_results` and `ci_check_results`, as the recount counts it.
+`ci_check_results` gets the two statement triggers `check_results` has, after insert and after delete, through the same function;
+and the truncate trigger of each of the two tables runs before the truncate and writes minus the rows it is about to take (`search_coverage_results_truncating`), where `20261124011834`'s trigger after a truncate set the whole class to 0 and so took the other table's rows too.
+The rows `ci_check_results` holds when it applies are counted by the next recount; a release that also takes `20261130211627` creates the table with none.
+It drops and creates triggers on `check_results`, then on `ci_check_results`, under the same `lock_timeout` of 500 ms as `20261124011834`, and reads no row.
+Every statement is a `set`, a `create function`, a `drop trigger` or a `create trigger`, so the census exempts it from the table-size limit, except behind a pending `20261125125703_btree_gin`, as for every migration numbered above it;
+its census answers `0` and names no table, since `ci_check_results` does not exist yet where `20261130211627` is pending.
+
 Migrations `20261124011835_embeddings_window_unembedded_since` and `20261124011836_embeddings_window_embedded_since` create `embeddings_window_unembedded_since` on `embeddings (kind, dead, pending_since)` and `embeddings_window_embedded_since` on `embeddings (kind, dead, model, pending_since)`, and `20261124011837_drop_embeddings_window_embedded` and `20261124011838_drop_embeddings_window_unembedded` drop `20261118011208`'s `embeddings_window_embedded` and `20261118011258`'s `embeddings_window_unembedded` behind them.
 The coverage route reads kept counts (`20261124011834`), and its oldest lacking age is no count:
 it is the earliest `pending_since` of a window item neither current nor dead, which the route reads for each window kind as the first entry of `kind = k and not dead` in the unembedded half, and in the embedded half of `kind = k and not dead and model is null` and of `kind = k and not dead and model = m` for each model other than the identity's that the kind's counts name, one probe each, whatever the corpus holds.
@@ -4919,7 +4941,7 @@ The same report names, under `not_indexed`, every kind of node neither leg of se
 A kind nothing indexes is named rather than left out, so a reader cannot read it as a kind that is covered with nothing left to embed; it carries no current, lacking or failed count, and it is in no total.
 The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migration `20261124011834_search_coverage_counts`, `embedqueue`'s `coverageRead`).
 A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead.
-`search_coverage_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_deltas` for each class it moved, never a counter row that every write would update.
+`search_coverage_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results`, `ci_check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_deltas` for each class it moved, never a counter row that every write would update.
 An issue's class is read from its state row in `search_coverage_issues`, which the triggers refresh when a write changes the issue's title or `created_at`, its primary document, its spec or what its embeddings row says of a vector;
 a queue claim, which moves `next_attempt_at` alone, refreshes nothing.
 The report sums the base and the delta rows not yet folded in one statement, so every number reads one snapshot, and reads each covered kind's oldest lacking age as the first entry of an index:
@@ -6474,7 +6496,7 @@ Each item below names a path with its method and identity, then its purpose.
   A window kind's items are its own rows, since the indexers own which windows exist.
   With no embedder nothing is current.
   `not_indexed` is every kind of node neither leg of search holds a row of, each `{kind, items}`: `component`, `session`, `document_version`, `result` and `handoff`, with how many of that kind the database holds.
-  Each count but the sessions' is kept from the table that holds the kind (`components`, `artifact_versions`, `check_results` and `handoffs`), and the sessions are read from the listener's stored session list (`route_roster`, which is Dispatch's whole record of which sessions exist, and counts 0 before the listener has answered), in the statement that reads the covered kinds, so every number of the report reads one snapshot.
+  Each count but the sessions' is kept from the table that holds the kind (`components`, `artifact_versions`, `check_results` with `ci_check_results`, the results a role recorded and those a CI job recorded, and `handoffs`), and the sessions are read from the listener's stored session list (`route_roster`, which is Dispatch's whole record of which sessions exist, and counts 0 before the listener has answered), in the statement that reads the covered kinds, so every number of the report reads one snapshot.
   Such a kind is named rather than left out, because a reader of a report carrying the covered kinds alone cannot tell a kind that is covered with nothing left to embed from one nothing indexes.
   It carries no `current`, `lacking` or `failed`, none of which is defined for a kind that has no vector to be behind on, and it is in no total.
   The statement sums the base counts and the delta rows the writes inserted since the last fold, and reads each covered kind's oldest lacking age as the first entry of an index, so what it reads does not grow with the corpus.
@@ -7241,8 +7263,8 @@ Each item below names a path with its method and identity, then its purpose.
     — Dispatch already holds an open or merged pull request whose head is that commit, whatever issue it is attributed to, since its own passes keep reading that row;
     or a read has already been told of a pull request whose head is another commit, which answers about this commit for now and holds the pair off for `delivery.CommitPullSettledFor` (one hour, `delivery.CommitPullReads`), after which it is read through again, since a pull request opened later can have its head at that commit.
 
-  A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run`, a `negative_control`, and no result recorded against it (`validCICheck`, `docs.CICheckRuleIn`).
-  No role records its result (POST below refuses one), and nothing is stored for it: Each read checks every open head.
+  A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run` and a `negative_control`, by its block alone (`validCICheck`, `docs.CICheckRule`).
+  No role records its result (POST below refuses one); a run of the CI job its `ci_check` names records it through POST below with its results token. Each read checks every open head.
   With none open, it checks the final head of the last pull request to merge.
   A merged set without an order reads unknown.
   The read asks every distinct head's check runs, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
@@ -7254,7 +7276,7 @@ Each item below names a path with its method and identity, then its purpose.
     Each required head keeps its own CI reading among the check's subjects.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
-    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head) and `no_head` (Dispatch holds no open or merged pull request head of the issue), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
+    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (Dispatch holds no open or merged pull request head of the issue) and `job_recorded` (the run passed or failed at a head where the check's CI job recorded a result of its own for the check, one that counts, of the head's repository and under the check's words now: the run's conclusion is the whole job's, so it decides no check there), each `no_result`, `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline), and `read_failed` (`unread`: the CI job recorded a result at the head that names no repository, and Dispatch's read of the repository the issue resolves to did not answer).
     `detail` is one sentence naming the case, at most 2,000 runes; for `github_unreadable` it names GitHub's own answer, a refusal by its status and the `message` of its JSON body, never the body itself and never a token.
     `line` is the pull-request body line for the check: `- Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <the check's words>` for a pass or a fail, and `- Check <id> (before_merge): CI run <name> has no result (<case>)` for every other state; the check's words are kept, and the words cut, as a recorded line's reading is (POST below), so `text` keeps an issue key the line leaves out.
     The run's name is written word for word, its blanks as one, only when the line keeps every word of it; a name holding a word the line drops, such as an issue key or a word holding `_`, reads `the CI run the check names`, and `ci_check` and `run` keep it whole.
@@ -7263,22 +7285,37 @@ Each item below names a path with its method and identity, then its purpose.
     `id` `ci-run:<check run id>`, `role` `ci`, `actor` `{kind: "github_app", id: <the slug of the App that made the run>}`, `session` `""`, `run` the run's name, `surface` and `negative_control` the check's, `commit_sha` the head read, `created_at` the run's `completed_at`, `observed` the conclusion, then the run's output title and summary cut together to 2,000 runes, then its URL, one a line, `check_sha256` the check's own digest, the counts 0, `screenshots` `[]`, and no `event_seq`.
     It is judged as a recorded result is (`comparisonReader`), so its `commit_stands` and the check's `pass_stands` read as a recorded result's would.
 
-  A check carrying `ci_check` that breaks one of those rules, or that holds a recorded result, reads as an ordinary check with its recorded results.
+  - Its `results` hold the derived results alone, and `recorded_results` every result recorded against it, newest first by `created_at`: each one that a run of the check's CI job recorded through POST below, with `role` `ci`, `run` the check run's name and `branch` the branch whose push the job ran on, and each role's, which carries `not_counted` and counts for nothing. `GET /api/v2/issues/{key}/checks` holds them all in `results`.
+    `branch` is set on a result that a CI job recorded, and on no other result.
+    Such a result also carries `attestation`, the in-toto Statement v1 of its run, built by the builder of the project's results route (`attestedResult.statement`).
+    Its subject is the run's repository at `commit_sha`, and its predicate type is `https://github.com/cybermonklabs/legion/attestations/check-block-result/v1`.
+
+  A check carrying `ci_check` that breaks one of those rules reads as an ordinary check; a role's result of a check CI proves carries `not_counted` and counts for nothing.
 
   The issue a result was recorded on is read for nothing here, so a child's pull request is never a basis for a check above it.
   Nothing is written on a push: a push that moves a pull request's head leaves the result at the old head standing at no basis, by itself.
   An issue with no Verification document answers no checks.
 
-- `/api/v1/issues/{key}/results` (POST; cookie, trusted header, or bearer)
+- `/api/v1/issues/{key}/results` (POST; cookie, trusted header, or bearer, or a CI job's results token)
 
-  POST records one result: `{check, role?, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?, actor?}`.
+  POST records one result: `{check, role?, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?, actor?}` from a role, and `{check, commit, verdict, observed}` from a CI job's results token.
   What it takes, and what it refuses:
 
   - `{key}` is the issue the result is recorded on;
     `check` names a check of its Verification document or of one of its ancestors', by block id or, when a block id is not unique in that set, by its canonical block reference (`409 CHECK_AMBIGUOUS`); any other id is `400 UNKNOWN_CHECK`.
 
-  - A check CI proves (GET above) is `409 CHECK_PROVED_BY_CI` for every role, naming the block and the check run, since its result is read from that run;
-    the test runs right after the check is resolved, before GitHub is asked about the commit, and again inside the recording transaction, where whether a result is recorded against the block is read again.
+  - A check CI proves (GET above) is `409 CHECK_PROVED_BY_CI` for every credential but a CI job's results token, naming the block and the CI job, since only a run of that job records its result (`refuseResultOfAnotherRecorder`);
+    the test runs right after the check is resolved, before GitHub is asked about the commit, and again inside the recording transaction, on the check's attributes as the locks confirm them.
+
+  - A CI job's results token records the result of a check CI proves whose `ci_check` is the name of the token's check run, and no other.
+    Its body is `{check, commit, verdict, observed}`, `verdict` `pass` or `fail`, and any other member is `400 RESULT_INPUT` naming it, since Dispatch reads who recorded the result from the token and from GitHub, never from the body.
+    `commit` is the commit the token's run tested (`403 COMMIT_NOT_THE_RUNS`, naming both), and the run is a push of a branch (`403 REF_NOT_A_BRANCH`).
+    A check that is not one CI proves, or whose `ci_check` names another check run, is `409 CHECK_NOT_THIS_JOBS`, naming the check, its `ci_check` or that it carries none, and the check run.
+    GitHub names the token's check run at the run's commit (`403 CHECK_RUN_NOT_THE_RUNS`, naming both; `503 CHECK_RUN_UNREADABLE` where GitHub does not answer, and nothing is stored), read once a process for each check run, as the project's results route reads it.
+    The run's repository is the one the check's issue resolves to, compared without case (`403 REPOSITORY_NOT_THE_ISSUES`, naming both).
+    The branch the run pushed belongs to the issue (`403 BRANCH_NOT_THE_ISSUES`): the head branch of one of its pull requests in the run's own repository, or one whose name's first issue key is its own.
+    The result is stored with `role` `ci`, `run` the check run's name, `surface` and `negative_control` the check's, `session` the token's, `commit_sha` the run's, `observed` kept as the project's results route keeps it (2,000 runes: a longer text is its first 500 runes, a line that says the middle was cut, and its last runes), `branch` the run's ref without `refs/heads/`, and `attestation`, the in-toto statement of its run (GET above).
+
 
   - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z-]`;
     a `pass` counting any failed, skipped or excluded case is `400 RESULT_CONTRADICTS`, and any other malformed field `400 RESULT_INPUT`.
@@ -8320,6 +8357,9 @@ Each item below names a status and code, then its meaning.
   A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
   The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
   and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
+  The fourth rule counts a result that a role recorded, a row of `check_results`, retracted or not, and never a CI job's result, a row of `ci_check_results`.
+  It is the release before's rule, read in the same table, so the two builds refuse and repair the same blocks while they serve one database.
+  A writer who wants CI to prove a check that holds a role's result writes a new check block under a new id: a retraction is a row of its own and leaves the result's row, so it does not lift the rule.
   Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
   an edit elsewhere in a document never meets another writer's block.
   A blank `ci_check` names no run.
