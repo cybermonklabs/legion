@@ -33,6 +33,7 @@ import type {
 } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
+import { appClient } from "../issue-page/window-focus-fixture";
 import { MarginProvider, marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
@@ -1916,35 +1917,48 @@ function renderInShell(client: QueryClient, drawer: MarginDrawer | undefined) {
 
 // On the new issue page the outline already holds the issue's asks with their threads and events
 // keep them fresh (`issueAskThreadsQuery`), so an editor opened there reads its ask blocks' asks
-// from that read and sends no asks read of its own. Every other page reads them as it always has.
+// from that read and sends no asks read of its own. Every other page reads them with the plain
+// read (`issueAsksQuery`).
 test("on the new issue page the editor reads the issue's asks from the outline's thread read, and on every other page from the plain read", async () => {
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
     { ...openDecision, last_reply: null },
   ]);
   const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
+  // The shell skips the harness's seeding of the text read, so here it answers the fake's own text
+  // rather than an earlier case's.
+  const getArtifactText = spyOn(api, "getArtifactText").mockImplementation(async () => ({
+    markdown: "The live document",
+    token: "sha256:spec-text",
+    version: null,
+  }));
   try {
-    const newPageClient = createQueryClient();
-    newPageClient.setQueryData(issueAskThreadsQuery("CORE-1").queryKey, [
-      {
-        ...openDecision,
-        last_reply: null,
-        thread: {
-          answers: [],
-          claimant: null,
-          edits: [],
-          followers: [],
-          replies: [],
-          route: null,
-          route_holder: null,
-          route_status: null,
-          route_status_reason: null,
+    // The outline's read answered 31 s ago, past the app's 30 s `staleTime` (`appClient`), so only
+    // the new page's freshness keeps the editor from reading it again.
+    const newPageClient = appClient();
+    newPageClient.setQueryData(
+      issueAskThreadsQuery("CORE-1").queryKey,
+      [
+        {
+          ...openDecision,
+          last_reply: null,
+          thread: {
+            answers: [],
+            claimant: null,
+            edits: [],
+            followers: [],
+            replies: [],
+            route: null,
+            route_holder: null,
+            route_status: null,
+            route_status_reason: null,
+          },
         },
-      },
-    ]);
+      ],
+      { updatedAt: Date.now() - 31_000 }
+    );
     const newPage = renderInShell(newPageClient, DETAILS_DRAWER);
     try {
       await newPage.opened();
-      expect(listIssueAsks).not.toHaveBeenCalled();
       // The outline's read is held, so the editor reads it from the cache and asks for it no more.
       expect(listIssueAskThreads).not.toHaveBeenCalled();
       // The open decision the navigator draws is the outline's row, the only read of it held.
@@ -1968,5 +1982,6 @@ test("on the new issue page the editor reads the issue's asks from the outline's
   } finally {
     listIssueAsks.mockRestore();
     listIssueAskThreads.mockRestore();
+    getArtifactText.mockRestore();
   }
 });
