@@ -183,7 +183,9 @@ of main conflicts beside a marker, keep both sides' steps, each with its own mar
 A local run differs from CI's run in these ways:
 
 - Every job runs in one tree, the merge under
-  `${XDG_CACHE_HOME:-$HOME/.cache}/legion/quality-prepush/<hash of the git common dir>/<registration>/tree`.
+  `${XDG_STATE_HOME:-$HOME/.local/state}/legion/quality-prepush/<hash of the git common dir>/<registration>/tree`,
+  never under a directory named `.git` or `.cache`: Biome 2.5, run under either, loads only the
+  root `biome.json` and skips the nested ones (`packages/claude-envoy`'s among them).
   Preparations of different jobs run one at a time, and two jobs' identical preparation runs once.
 - A failed check does not stop its job: the checks after it still run, so one run names every
   failing check. A failed preparation leaves the checks that need it incomplete.

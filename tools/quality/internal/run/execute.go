@@ -474,8 +474,12 @@ func (e *executor) awaitReads(ctx context.Context, n *node, text string) error {
 		}
 	}
 	if strings.Contains(text, "needs.") {
-		if err := wait(n.needsDone); err != nil {
-			return err
+		// A called job's own needs, and its call's: CI starts the called workflow only once the
+		// jobs its call needs have ended.
+		for m := n; m != nil; m = m.caller {
+			if err := wait(m.needsDone); err != nil {
+				return err
+			}
 		}
 	}
 	if n.caller == nil || len(n.caller.pending) == 0 {

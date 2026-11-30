@@ -110,3 +110,50 @@ func TestEarlyJobDownloadWaitsForItsNeeds(t *testing.T) {
 		t.Fatalf("verdict %s: %v", res.Verdict, res.Reasons)
 	}
 }
+
+// The same holds for a job of a reusable workflow whose call needs the router, as ci.yaml's lint
+// job calls ci-job-lint.yaml: the called job needs nothing of its own, its call does.
+func TestEarlyCalledJobDownloadWaitsForItsCallsNeeds(t *testing.T) {
+	workflow := strings.Replace(routerWorkflow, "    steps:\n", `    steps:
+      # prepush: prepare
+      - name: Generate the filters
+        run: sleep 1 && echo computed > "$RUNNER_TEMP/filters.yaml"
+      # prepush: prepare
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ci-filters
+          path: ${{ runner.temp }}/filters.yaml
+          if-no-files-found: error
+`, 1) + `  lint:
+    needs: changes
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/lint.yaml
+`
+	lint := `on:
+  workflow_call:
+jobs:
+  lint:
+    runs-on: x
+    steps:
+      # prepush: prepare
+      - name: Fetch the filters
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ci-filters
+          path: ${{ runner.temp }}/ci-filters
+      # prepush: check
+      - name: Reads the filters
+        run: grep -q computed "$RUNNER_TEMP/ci-filters/filters.yaml"
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow, ".github/workflows/lint.yaml": lint})
+	res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, _ *run.Contexts) {
+		for name, act := range LocalActions(failingTools{}, root, &Artifacts{Dir: t.TempDir()}) {
+			if _, ok := o.Actions[name]; !ok {
+				o.Actions[name] = act
+			}
+		}
+	})
+	if r := result(t, res, "Reads the filters"); r.Status != run.StepPassed {
+		t.Fatalf("the called job's check is %+v, want passed on the artifact the router uploaded", r)
+	}
+}

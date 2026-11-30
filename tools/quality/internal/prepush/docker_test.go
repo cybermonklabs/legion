@@ -18,33 +18,20 @@ import (
 )
 
 // The test binary is also the image runner: run with QUALITY_DOCKER_SHIM=1 it is `docker`.
-// Otherwise the package's tests get a user cache of their own, so no run leaves an execution
-// tree in the real one, with the real cache's fetched tools linked in, so no test fetches them
-// again.
+// Otherwise the package's tests get a state home of their own, so no run leaves an execution
+// tree in the real one; the fetched tools stay in the real user cache.
 func TestMain(m *testing.M) {
 	if os.Getenv("QUALITY_DOCKER_SHIM") == "1" {
 		os.Exit(DockerMain(os.Args[1:], os.Stdout, os.Stderr))
 	}
-	real, err := os.UserCacheDir()
+	state, err := os.MkdirTemp("", "prepush-state-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	cache, err := os.MkdirTemp("", "prepush-cache-")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	if err := os.MkdirAll(filepath.Join(real, "legion-quality"), 0o755); err == nil {
-		err = os.Symlink(filepath.Join(real, "legion-quality"), filepath.Join(cache, "legion-quality"))
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	os.Setenv("XDG_CACHE_HOME", cache)
+	os.Setenv("XDG_STATE_HOME", state)
 	code := m.Run()
-	os.RemoveAll(cache)
+	os.RemoveAll(state)
 	os.Exit(code)
 }
 

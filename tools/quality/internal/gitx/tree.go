@@ -15,12 +15,13 @@ import (
 )
 
 // Tree is the command-owned execution tree of one caller checkout and its lock. Dir is a
-// repository of its own, at ${XDG_CACHE_HOME:-$HOME/.cache}/legion/quality-prepush/<the first 16
-// hex digits of the SHA-256 of CommonDir>/<Registration>/tree, outside the git directory (Biome,
-// run in a tree under one, checks its files with its defaults and skips others), whose object
-// store borrows the caller's through objects/info/alternates and whose origin is the caller's
-// origin URL: nothing run in it (a check's own fetch, or a CI step's `git fetch --depth=1 origin
-// <sha>`) can write a ref, the shallow file or the configuration of the caller's clone.
+// repository of its own, at ${XDG_STATE_HOME:-$HOME/.local/state}/legion/quality-prepush/<the
+// first 16 hex digits of the SHA-256 of CommonDir>/<Registration>/tree: no path component of it
+// is .git or .cache, under either of which Biome 2.5 loads only the root biome.json and skips
+// every nested one. Its object store borrows the caller's through objects/info/alternates and
+// its origin is the caller's origin URL: nothing run in it (a check's own fetch, or a CI step's
+// `git fetch --depth=1 origin <sha>`) can write a ref, the shallow file or the configuration of
+// the caller's clone.
 type Tree struct {
 	// Caller is the checkout the tree checks: a clone or one of its worktrees.
 	Caller string
@@ -108,16 +109,21 @@ func OpenTree(ctx context.Context, caller string) (*Tree, error) {
 		}
 		registration = rel
 	}
-	cache := os.Getenv("XDG_CACHE_HOME")
-	if cache == "" {
+	state := os.Getenv("XDG_STATE_HOME")
+	if state == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("no user cache holds the execution tree: XDG_CACHE_HOME is unset and %w", err)
+			return nil, fmt.Errorf("no state home holds the execution tree: XDG_STATE_HOME is unset and %w", err)
 		}
-		cache = filepath.Join(home, ".cache")
+		state = filepath.Join(home, ".local", "state")
 	}
 	sum := sha256.Sum256([]byte(commonDir))
-	home := filepath.Join(cache, "legion", "quality-prepush", hex.EncodeToString(sum[:])[:16], registration)
+	home := filepath.Join(state, "legion", "quality-prepush", hex.EncodeToString(sum[:])[:16], registration)
+	for _, part := range strings.Split(home, string(filepath.Separator)) {
+		if part == ".git" || part == ".cache" {
+			return nil, fmt.Errorf("the execution tree's directory %s has a path component %s, under which Biome reads no nested biome.json: set XDG_STATE_HOME to a directory without one", home, part)
+		}
+	}
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return nil, fmt.Errorf("make the execution tree's directory: %w", err)
 	}

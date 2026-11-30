@@ -168,7 +168,7 @@ bun run dispatch:local                                       # Dispatch, seeded 
 `quality prepush` runs, before a push, the lint, type, repository-rule, text and document-layout
 checks that CI selects for the change HEAD makes. It fetches the target (`--target`, by default the
 open pull request's base, else `main`), builds the merge of HEAD into it in a tree of its own in
-`~/.cache/legion/quality-prepush`, one for each checkout, and reads CI's workflows from that merge: it runs the `changes` job's
+`~/.local/state/legion/quality-prepush`, one for each checkout, and reads CI's workflows from that merge: it runs the `changes` job's
 filter generation and the pinned `dorny/paths-filter` to select the jobs, then each selected job's
 steps as CI writes them, with the Go, Bun and Node the steps name and the pinned images' actionlint,
 ShellCheck and sqruff, run from the image's files without Docker. A slow lane CI holds back on the

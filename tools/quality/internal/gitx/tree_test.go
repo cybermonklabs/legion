@@ -20,12 +20,12 @@ import (
 // TestMain gives the package's execution trees a user cache of their own, so no test run leaves
 // a tree in the real one.
 func TestMain(m *testing.M) {
-	cache, err := os.MkdirTemp("", "gitx-cache-")
+	cache, err := os.MkdirTemp("", "gitx-state-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Setenv("XDG_CACHE_HOME", cache)
+	os.Setenv("XDG_STATE_HOME", cache)
 	code := m.Run()
 	os.RemoveAll(cache)
 	os.Exit(code)
@@ -126,8 +126,8 @@ func commonDir(t *testing.T, checkout string) string {
 	return testgit.Git(t, checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
 }
 
-// treeHome is where a checkout's execution trees are: the user's cache, under the first 16 hex
-// digits of the SHA-256 of the checkout's absolute common directory.
+// treeHome is where a checkout's execution trees are: the user's state home, under the first 16
+// hex digits of the SHA-256 of the checkout's absolute common directory.
 func treeHome(t *testing.T, cache, checkout string) string {
 	t.Helper()
 	sum := sha256.Sum256([]byte(commonDir(t, checkout)))
@@ -136,15 +136,21 @@ func treeHome(t *testing.T, cache, checkout string) string {
 
 func TestFixedTreeIsStableAcrossHeads(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": "base\n"})
-	cache := os.Getenv("XDG_CACHE_HOME")
+	cache := os.Getenv("XDG_STATE_HOME")
 	tree := openTree(t, f.caller)
 	wantDir := filepath.Join(treeHome(t, cache, f.caller), "main", "tree")
 	if tree.Dir != wantDir || tree.Registration != "main" {
 		t.Fatalf("Dir = %q, Registration = %q; want %q, main", tree.Dir, tree.Registration, wantDir)
 	}
-	// Outside the git directory: Biome reads no file of a tree under one as the repository's.
+	// Outside the git directory, and with no path component Biome skips nested configurations
+	// under (.git, .cache).
 	if rel, err := filepath.Rel(commonDir(t, f.caller), tree.Dir); err == nil && !strings.HasPrefix(rel, "..") {
 		t.Fatalf("the execution tree %s is inside the git directory", tree.Dir)
+	}
+	for _, part := range strings.Split(tree.Dir, string(filepath.Separator)) {
+		if part == ".git" || part == ".cache" {
+			t.Fatalf("the execution tree %s has a path component %s", tree.Dir, part)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(tree.Dir), "lock")); err != nil {
 		t.Fatalf("no lock beside the tree: %v", err)
@@ -179,6 +185,19 @@ func TestFixedTreeIsStableAcrossHeads(t *testing.T) {
 		t.Fatalf("the second worktree's Dir = %q, Registration = %q; want %q, worktrees/other", other.Dir, other.Registration, wantOther)
 	}
 	check(t, other, "main")
+}
+
+// A state home under .cache or .git is refused: Biome, run in a tree there, reads no nested
+// biome.json (packages/claude-envoy's lint then fails on its own clean files).
+func TestTreeUnderCacheOrGitIsRefused(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "base\n"})
+	for _, name := range []string{".cache", ".git"} {
+		t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), name, "state"))
+		_, err := OpenTree(context.Background(), f.caller)
+		if err == nil || !strings.Contains(err.Error(), "path component "+name) {
+			t.Errorf("a state home under %s: OpenTree = %v, want a refusal naming it", name, err)
+		}
+	}
 }
 
 func TestConcurrentCallerRunsShareOneLock(t *testing.T) {
