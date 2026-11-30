@@ -77,8 +77,8 @@ func (e ListenerEnv) Check() error {
 	github := WebhookOwner(e.Webhooks, "github")
 	if err := CheckOwnedInputs([]OwnedInput{
 		// The listener reads it as the verdict App's id while VerdictAppId is not given. It stays
-		// required when VerdictAppId is given: a listener older than this change refuses to start
-		// without ENVOY_REVIEWER_APP_ID, so a rollback to one needs it.
+		// required when VerdictAppId is given: an earlier listener requires ENVOY_REVIEWER_APP_ID
+		// whatever ENVOY_VERDICT_APP_ID holds, so a rollback to one needs it.
 		{Owner: github, Field: "reviewerAppId", Given: e.ReviewerAppId != nil, Set: set(e.ReviewerAppId)},
 		// The listener would fall back to a trigger of its own without it.
 		{Owner: github, Field: "mentionTrigger", Given: e.MentionTrigger != nil, Set: set(e.MentionTrigger)},

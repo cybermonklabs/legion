@@ -1316,16 +1316,22 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5341243", "DISPATCH_VERDICT_APP_ID": "5341240"}); boot.VerdictAppID != "5341240" {
 				t.Errorf("both set: VerdictAppID = %q, want the new name's %q", boot.VerdictAppID, "5341240")
 			}
-			// A value of the former name that is no GitHub App id starts Dispatch, matching no
-			// App, with a warning that names the variable: the compose file fills it from the
-			// listener's ENVOY_REVIEWER_APP_ID, which the listener reads the same way.
+			// A leading zero is read as the number, as DISPATCH_APP_ID's reader reads one; the
+			// listener reads it as no App id, the one value the two programs read apart.
+			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "05341243"}); boot.VerdictAppID != "5341243" {
+				t.Errorf("a leading zero: VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
+			}
+			// Any other value that is no positive decimal number starts Dispatch, kept as it was
+			// set, which matches no App, with a warning that names the variable: the compose file
+			// fills it from the listener's ENVOY_REVIEWER_APP_ID, and refusing it would stop
+			// Dispatch at the upgrade.
 			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
 				var logged cmdtest.LockedBuffer
 				logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 				if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
 					t.Errorf("%q: VerdictAppID = %q, want %q, which matches no App", value, boot.VerdictAppID, value)
 				}
-				if !strings.Contains(logged.String(), `"level":"WARN"`) || !strings.Contains(logged.String(), "DISPATCH_REVIEWER_APP_ID is not a GitHub App id") {
+				if !strings.Contains(logged.String(), `"level":"WARN"`) || !strings.Contains(logged.String(), "DISPATCH_REVIEWER_APP_ID is not a positive decimal number") {
 					t.Errorf("%q: the start logged %q, want a WARN naming DISPATCH_REVIEWER_APP_ID", value, logged.String())
 				}
 			}

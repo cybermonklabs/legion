@@ -22,46 +22,35 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// verdictAppID is the verdict App's id as a reconcile pass takes it (appIDSetting), from
-// DISPATCH_VERDICT_APP_ID or, while that is unset or blank, its former name
-// DISPATCH_REVIEWER_APP_ID (envconf.Renamed). The pass records a `tester` or `architect` check
-// run only from that App and no `legion-verdict` run from any App
-// (contracts.ReviewerVerdictDecision), and leaves that App's own check suites out of the record
-// (contracts.VerdictAppsOwnSuite). Unset it is empty: the pass then records no verdict check run
-// and every App's completed suite.
+// verdictAppID is the verdict App's id as a reconcile pass takes it, from DISPATCH_VERDICT_APP_ID
+// or, while that is unset or blank, its former name DISPATCH_REVIEWER_APP_ID (envconf.Renamed). The
+// pass records a `tester` or `architect` check run only from that App and no `legion-verdict` run
+// from any App (contracts.ReviewerVerdictDecision), and leaves that App's own check suites out of
+// the record (contracts.VerdictAppsOwnSuite). Unset it is empty: the pass then records no verdict
+// check run and every App's completed suite.
 //
-// A value of DISPATCH_VERDICT_APP_ID that is no App id refuses startup naming it. A value of
-// DISPATCH_REVIEWER_APP_ID that is no App id is named at WARN and read as it is, which matches no
-// App: the Dispatch compose file fills that name from the listener's ENVOY_REVIEWER_APP_ID, a
-// running deployment may hold a value there that is no App id, and refusing it would stop Dispatch
-// at the upgrade. The listener reads that value the same way.
+// A positive decimal number is read as the number GitHub's own objects carry under app.id, so a
+// value written with a leading zero still matches that App, as DISPATCH_APP_ID's own reader reads
+// one (auth.LoadAppFromEnv). The listener reads a leading zero as no App id, so that is the one
+// value the two programs read apart. Any other value of DISPATCH_VERDICT_APP_ID refuses startup
+// naming it. Any other value of DISPATCH_REVIEWER_APP_ID is named at WARN and kept as it was set,
+// which matches no App: the Dispatch compose file fills that name from the listener's
+// ENVOY_REVIEWER_APP_ID, a running deployment may hold a value there that is no App id, and
+// refusing it would stop Dispatch at the upgrade.
 func verdictAppID(env settingValues) (string, error) {
 	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
-	id, err := appIDSetting(env, name, "the verdict App's numeric ID")
-	if err != nil && name == "DISPATCH_REVIEWER_APP_ID" {
-		raw := strings.TrimSpace(env.get(name))
-		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a GitHub App id: it matches no App, so the CI reconcile pass records no tester or architect check run and leaves no App's check suites out; set DISPATCH_VERDICT_APP_ID to the verdict App's id", "value", raw)
-		return raw, nil
-	}
-	return id, err
-}
-
-// appIDSetting is the GitHub App id the setting name holds, as the text of the number GitHub's
-// own objects carry under app.id, and empty when it is unset or blank. Anything but a positive
-// decimal number refuses startup naming the variable, as DISPATCH_APP_ID's own reader does
-// (auth.LoadAppFromEnv); expected says what the value should be.
-func appIDSetting(env settingValues, name, expected string) (string, error) {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return "", nil
 	}
-	id, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil || id == 0 {
-		return "", fmt.Errorf("%s=%q (expected %s)", name, raw, expected)
+	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id != 0 {
+		return strconv.FormatUint(id, 10), nil
 	}
-	// The number as GitHub spells it, so a value written with a leading zero still matches the
-	// app.id of the objects that App posted.
-	return strconv.FormatUint(id, 10), nil
+	if name == "DISPATCH_REVIEWER_APP_ID" {
+		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number: it matches no App, so the CI reconcile pass records no tester or architect check run and leaves no App's check suites out; set DISPATCH_VERDICT_APP_ID to the verdict App's id", "value", raw)
+		return raw, nil
+	}
+	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
 }
 
 // registeredInstance carries this process's row in the registry of live server processes from
