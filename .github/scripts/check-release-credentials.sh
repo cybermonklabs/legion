@@ -131,13 +131,15 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: exactly the four workflows WORKFLOWS lists: release.yaml, release-envoy-listener.yaml,
-# release-envoy-infra.yaml, and release-notes-names.yaml, the reusable workflow that release.yaml's
-# and the listener's notes names jobs call, whose job holds the deployment's term list. Rules 1-3
+# Scope: exactly the five workflows WORKFLOWS lists: release.yaml, release-envoy-listener.yaml,
+# release-envoy-infra.yaml, release-notes-names.yaml, the reusable workflow that release.yaml's
+# and the listener's notes names jobs call, whose job holds the deployment's term list, and
+# browser-image-publish.yaml, which pushes and attests the browser image from main. Rules 1-3
 # and 6 read every job that has `steps:`; a job that calls a reusable workflow (`uses:` and no
-# steps: those names jobs, and release.yaml's worker_image) is out of their scope, since what it
-# runs is that workflow's own jobs, which this check reads when the workflow is on WORKFLOWS
-# (release-notes-names.yaml is; worker-image.yaml, which builds the worker image, is not). Rule 7
+# steps: those names jobs, release.yaml's worker_image and the publisher's build) is out of their
+# scope, since what it runs is that workflow's own jobs, which this check reads when the workflow
+# is on WORKFLOWS (release-notes-names.yaml is; worker-image.yaml, which builds the worker image,
+# and browser-image.yaml, which builds the browser image, are not). Rule 7
 # reads every such job. Rule 4 reads the job it names. Rule 5 reads every job's `if:`, steps or
 # not.
 #
@@ -183,6 +185,7 @@ RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 NOTES_NAMES = Path(".github/workflows/release-notes-names.yaml")
+BROWSER_PUBLISH = Path(".github/workflows/browser-image-publish.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -208,7 +211,7 @@ TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 # tag, and nothing else pushes.
 PUSH_COMMAND = "release-push.sh push-tag"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, NOTES_NAMES]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, NOTES_NAMES, BROWSER_PUBLISH]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,

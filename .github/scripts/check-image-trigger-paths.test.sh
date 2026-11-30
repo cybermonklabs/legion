@@ -354,6 +354,57 @@ run_check "$root"
 check "a gate on an output that is no paths filter fails, rather than reading as ungated" "$(is "$status" 1)"
 check "names the output" "$(contains "$out" 'gated on needs.changes.outputs.manual, which is not a dorny/paths-filter filter')"
 
+echo "case: an ungated call from a push trigger owes every input to that trigger's paths"
+# The browser image publisher's shape: a push to main, filtered by path, calls the build with no
+# gate on the call, so those paths are the whole of what starts the build, and each input they
+# leave out is a commit main publishes no image for.
+# publisher <root> <path lines>: image.yaml becomes a called workflow, and publish.yaml calls it
+# on a push to main whose paths are the lines given.
+publisher() {
+  local root=$1 paths=$2
+  sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
+    "$root/.github/workflows/image.yaml"
+  cat > "$root/.github/workflows/publish.yaml" <<YAML
+name: Publish
+on:
+  push:
+    branches: [main]
+    paths:
+$paths
+jobs:
+  build:
+    uses: ./.github/workflows/image.yaml
+YAML
+}
+publish_paths='      - "package.json"
+      - "packages/app/**"
+      - "docker/**"
+      - ".dockerignore"
+      - ".github/workflows/image.yaml"
+      - ".github/workflows/publish.yaml"'
+
+root=$(fixture publish-green)
+publisher "$root" "$publish_paths"
+run_check "$root"
+check "push paths covering every input pass" "$(is "$status" 0)"
+check "  and name the publisher's trigger" "$(contains "$out" 'against .github/workflows/publish.yaml on.push.paths')"
+
+# Each path pattern the publisher names, and the input the refusal names when it is dropped.
+while IFS='|' read -r input named; do
+  root=$(fixture "publish-drops-$(echo "$input" | tr '/.*' '---')")
+  publisher "$root" "$(printf '%s\n' "$publish_paths" | grep -vF -- "- \"$input\"")"
+  run_check "$root"
+  check "push paths without $input fail" "$(is "$status" 1)"
+  check "  naming the publisher's trigger and $named" \
+    "$(contains "$out" "publish.yaml on.push.paths (jobs.build) does not cover $named")"
+done <<'TABLE'
+package.json|package.json
+packages/app/**|packages/app
+docker/**|docker/Dockerfile
+.dockerignore|.dockerignore
+.github/workflows/image.yaml|.github/workflows/image.yaml
+TABLE
+
 echo "case: the gate shape release.yaml writes is read"
 root=$(fixture called-release-shape)
 callers "$root" "$all_inputs"
