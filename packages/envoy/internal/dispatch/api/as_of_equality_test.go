@@ -546,6 +546,34 @@ var asOfCarriedOpenAsks = func() map[string]string {
 	return carried
 }()
 
+// asOfArtifactMembers are the members of an artifact that a /api/v2 row of artifacts carries from
+// the artifact the /api/v1 read answers: its own members as both versions shape them, which a
+// /api/v2 row holds beside the facts of its newest version and its count of versions, in place of
+// the versions themselves (artifactV2), and what include= adds.
+var asOfArtifactMembers = []string{
+	"id", "issue_key", "project", "session_id", "ref_key", "slug", "name", "kind", "primary", "role", "created_by", "created_at", "approval",
+}
+
+// asOfCarriedArtifacts is the members a /api/v2 read of artifacts carries from its /api/v1 read:
+// of each artifact at v2 in the /api/v2 answer, its own members (asOfArtifactMembers), each from
+// the artifact at v1 in the /api/v1 answer.
+func asOfCarriedArtifacts(v2, v1 string) map[string]string {
+	carried := map[string]string{}
+	for _, member := range asOfArtifactMembers {
+		carried[v2+"/"+member] = v1 + "/" + member
+	}
+	return carried
+}
+
+// asOfCarriedText is what GET /api/v2/artifacts/{id} carries from GET /api/v1/artifacts/{id}/text
+// with include=text: the text's members, at the top of both answers, and its blocks with
+// include=text,blocks, as ?blocks=true answers them. asOfCarriedBlocks is what include=blocks alone
+// carries from ?blocks=true: the blocks.
+var (
+	asOfCarriedText   = map[string]string{"/markdown": "/markdown", "/token": "/token", "/version": "/version", "/unsettled": "/unsettled", "/blocks": "/blocks"}
+	asOfCarriedBlocks = map[string]string{"/blocks": "/blocks"}
+)
+
 // asOfSearchReads is a search route's three reads: a query the world's text matched at the cut,
 // the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
 // together at the cut, which the read at the cut broadened; and a word only the edited message's
@@ -564,9 +592,10 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 // each /api/v1 route, and then each /api/v2 route whose handler reads at the cut, read beside the
 // /api/v1 read it answers for. A /api/v2 row's reads seed each case a cut leaves a member out of
 // that its answer can hold: a post edited after the cut, whose body is the one the records give,
-// a post deleted after the cut, which reads as deleted with its body left out and named, and an
-// ask whose wording a write with no event gave back after the cut (asOfWorld.restored), whose
-// wording is left out and named.
+// a post deleted after the cut, which reads as deleted with its body left out and named, an ask
+// whose wording a write with no event gave back after the cut (asOfWorld.restored), whose wording
+// is left out and named, and a document's blocks, whose tokens, embedding states and anchored
+// counts no version records and which are left out and named.
 var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
 	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
@@ -696,6 +725,42 @@ var asOfEqualityRows = []asOfRow{
 			"/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode(),
 		}}
 	}), carried: map[string]string{"/session_id": "/session_id", "/from": "/since", "/items": "/items", "/total": "/total"}},
+	{route: "GET /api/v2/artifacts/{id}", reads: func(w *asOfWorld) []asOfRead {
+		spec := "/api/v2/artifacts/" + w.spec
+		return []asOfRead{
+			{target: "/api/v2/artifacts/" + w.notes, v1: "/api/v1/artifacts/" + w.notes},
+			{target: "/api/v2/artifacts/" + w.removed, v1: "/api/v1/artifacts/" + w.removed, removed: true},
+			{target: spec + "?include=text", v1: "/api/v1/artifacts/" + w.spec + "/text", carried: asOfCarriedText},
+			{target: spec + "?include=blocks", v1: "/api/v1/artifacts/" + w.spec + "/text?blocks=true", carried: asOfCarriedBlocks},
+			{target: spec + "?include=text,blocks", v1: "/api/v1/artifacts/" + w.spec + "/text?blocks=true", carried: asOfCarriedText},
+		}
+	}, carried: asOfCarriedArtifacts("", "")},
+	{route: "GET /api/v2/issues/{key}/artifacts", reads: func(w *asOfWorld) []asOfRead {
+		list, v1 := "/api/v2/issues/"+w.parent+"/artifacts", "/api/v1/issues/"+w.parent+"/artifacts"
+		return []asOfRead{
+			{target: list, v1: v1, carried: asOfCarriedArtifacts("/items/*", "/*")},
+			{target: list + "?" + url.Values{"slug": {w.notesSlug}}.Encode(), v1: v1 + "/" + w.notesSlug, carried: asOfCarriedArtifacts("/items/0", "")},
+			{target: list + "?" + url.Values{"slug": {w.notesSlug}, "include": {"blocks"}}.Encode(), v1: v1 + "/" + w.notesSlug + "/blocks",
+				carried: map[string]string{"/items/0/blocks": ""}},
+		}
+	}},
+	{route: "GET /api/v2/projects/{key}/artifacts", reads: func(w *asOfWorld) []asOfRead {
+		list, v1 := "/api/v2/projects/"+asOfProject+"/artifacts", "/api/v1/projects/"+asOfProject+"/artifacts"
+		return []asOfRead{
+			{target: list, v1: v1, carried: asOfCarriedArtifacts("/items/*", "/*")},
+			{target: list + "?issue=none", v1: v1 + "?unlinked=true", carried: asOfCarriedArtifacts("/items/*", "/*")},
+			{target: list + "?" + url.Values{"issue": {"none"}, "slug": {w.handbookSlug}}.Encode(), v1: v1 + "/" + w.handbookSlug,
+				carried: asOfCarriedArtifacts("/items/0", "")},
+			{target: list + "?" + url.Values{"issue": {"none"}, "slug": {w.handbookSlug}, "include": {"blocks"}}.Encode(), v1: v1 + "/" + w.handbookSlug + "/blocks",
+				carried: map[string]string{"/items/0/blocks": ""}},
+		}
+	}},
+	{route: "GET /api/v2/agents/{session_id}/artifacts", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{
+			"/api/v2/agents/" + asOfAgentSession + "/artifacts?" + url.Values{"slug": {w.uploadSlug}}.Encode(),
+			"/api/v1/agents/" + asOfAgentSession + "/artifacts/" + w.uploadSlug,
+		}}
+	}), carried: asOfCarriedArtifacts("/items/0", "")},
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the
@@ -1345,8 +1410,9 @@ type asOfComparison struct {
 //   - took_ms, the request's own time, is in neither;
 //   - a search that broadened at the cut answers no results, since broadening reads word counts
 //     that keep no history (D2);
-//   - the document removed after the cut is in neither list, and the as_of answer must not hold
-//     it (its removal deleted its versions);
+//   - the document removed after the cut is in neither list, nor in the total of a /api/v2 page
+//     that listed it at the cut (withoutListedDocument), and the as_of answer must not hold it
+//     (its removal deleted its versions);
 //   - a post deleted after the cut must read as deleted, with its deleted_at and no body, and is
 //     compared without its body and its marks; its own events in the event logs carry no body;
 //   - the row's window, where it has one, counts from the cut;
@@ -1405,7 +1471,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	broadenedAtTheCut(thenDoc)
 	if c.world.removed != "" {
 		var held int
-		thenDoc, _ = withoutElement(thenDoc, c.world.removed)
+		thenDoc = withoutListedDocument(thenDoc, c.world.removed)
 		if asOfDoc, held = withoutElement(asOfDoc, c.world.removed); held > 0 {
 			problems = append(problems, fmt.Sprintf("it lists the document %s, removed after the cut, %d times: a document removed after the cut is absent", c.world.removed, held))
 		}
@@ -1603,6 +1669,27 @@ func withoutElement(value any, id string) (any, int) {
 		return kept, count
 	}
 	return value, 0
+}
+
+// withoutListedDocument is doc, an answer at the cut, as an answer as of the cut gives what it
+// listed: the document removed after the cut, id, left out of every array (withoutElement), and out
+// of the total of a /api/v2 page whose items listed it, which counts what the list holds.
+func withoutListedDocument(doc any, id string) any {
+	if page, isPage := doc.(map[string]any); isPage {
+		items, listed := page["items"].([]any)
+		total, counted := page["total"].(json.Number)
+		held := 0
+		for _, item := range items {
+			if object, isObject := item.(map[string]any); isObject && object["id"] == id {
+				held++
+			}
+		}
+		if count, err := total.Int64(); listed && counted && held > 0 && err == nil {
+			page["total"] = json.Number(strconv.FormatInt(count-int64(held), 10))
+		}
+	}
+	doc, _ = withoutElement(doc, id)
+	return doc
 }
 
 // eachPost calls post with each comment or message object of value, and event with each event of

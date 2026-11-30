@@ -247,6 +247,14 @@ const asOfDocumentAtACut = "At a cut the route reads the document as it stood at
 // asOfBlocksAtACut is what both block routes answer at a cut.
 const asOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut."
 
+// asOfDocumentListV2AtACut is what the /api/v2 lists of an issue's and a project's documents
+// answer at a cut (answerArtifactList) after what each says it lists: a page of what their /api/v1
+// lists answer at a cut, and with include=blocks the blocks the /api/v1 block routes answer at a
+// cut (asOfBlocksAtACut).
+const asOfDocumentListV2AtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, " +
+	"and a document's approval at the cut, paged by limit and offset as now, and include=blocks gives each document " +
+	"the blocks of its newest version at the cut. " + asOfRemovedDocumentNotListed
+
 // asOfPostHistoryAtACut is what the history route of a post of kind post ("comment" or
 // "message") answers at a cut.
 func asOfPostHistoryAtACut(post string) string {

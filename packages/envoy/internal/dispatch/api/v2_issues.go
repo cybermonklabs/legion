@@ -746,7 +746,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	artifacts, err := s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{})
+	artifacts, err := s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}, elementsOf("/artifacts"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

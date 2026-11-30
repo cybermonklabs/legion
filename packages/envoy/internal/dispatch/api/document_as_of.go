@@ -86,16 +86,18 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 
 // artifactTextAtTheCut is the markdown and the token of the text route at the cut ctx carries:
 // the markdown of document artifactID's newest version then and the document token stored with
-// it. A version stored with no token leaves the token out (/token, reason E). With blocks, the
-// answer gives the blocks of that markdown (blocksAtTheCut) beside the rendering they index,
-// which is the markdown itself for each version this build's renderer wrote.
-func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks bool) (string, string, *[]model.ArtifactBlock, error) {
+// it. A version stored with no token leaves the token out (place/token, reason E). With blocks,
+// the answer gives the blocks of that markdown (blocksAtTheCut, at place/blocks) beside the
+// rendering they index, which is the markdown itself for each version this build's renderer
+// wrote. place is the document's place in the answer: "" for the text routes and for GET
+// /api/v2/artifacts/{id}, which answer the text at the top.
+func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks bool, place string) (string, string, *[]model.ArtifactBlock, error) {
 	markdown, token, recorded, err := s.versionAtTheCut(ctx, artifactID, blocks)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
 	if token == nil {
-		leaveOut(ctx, "/token")
+		leaveOut(ctx, place+"/token")
 	}
 	if !blocks {
 		return markdown, deref(token), nil, nil
@@ -107,13 +109,14 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 	if listed == nil {
 		listed = []model.ArtifactBlock{}
 	}
-	blocksAtTheCut(ctx, rendered, listed, recorded, "/blocks")
+	blocksAtTheCut(ctx, rendered, listed, recorded, place+"/blocks")
 	return rendered, deref(token), &listed, nil
 }
 
-// artifactBlocksAtTheCut is the answer of a block route at the cut ctx carries: the blocks of
-// document artifactID's newest version then (blocksAtTheCut).
-func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
+// artifactBlocksAtTheCut is the blocks of document artifactID's newest version at the cut ctx
+// carries (blocksAtTheCut), which the answer lists at place: "" for a block route, whose answer
+// is the list, and the blocks member of a /api/v2 document row for include=blocks.
+func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID, place string) ([]model.ArtifactBlock, error) {
 	markdown, _, recorded, err := s.versionAtTheCut(ctx, artifactID, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
@@ -122,13 +125,14 @@ func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) 
 	if err != nil {
 		return nil, err
 	}
-	blocksAtTheCut(ctx, rendered, blocks, recorded, "")
+	blocksAtTheCut(ctx, rendered, blocks, recorded, place)
 	return blocks, nil
 }
 
 // blocksAtTheCut completes blocks, the blocks of markdown, which is the rendering of a version, for
 // the answer at the cut ctx carries. The answer lists the blocks at place: "" for a block route,
-// /blocks for the text route. recorded is the text of each block id that the block index recorded
+// /blocks for the text route and GET /api/v2/artifacts/{id}, and /items/<n>/blocks for a row of a
+// /api/v2 list of documents. recorded is the text of each block id that the block index recorded
 // for the version (versionAtTheCut).
 //
 // The markdown of a version names the id of a typed block only, and its parse made a new id for
@@ -229,13 +233,14 @@ func backfillPinned(approval *model.ArtifactApproval) bool {
 	return approval.ContentSHA256Source != nil && *approval.ContentSHA256Source == reviewPinBackfill
 }
 
-// approvalsAtTheCut is approvalAtTheCut of each of artifacts, an answer that is the list. A
-// request at no cut leaves out nothing, and the call names no place.
-func approvalsAtTheCut(ctx context.Context, artifacts []model.Artifact) {
+// approvalsAtTheCut is approvalAtTheCut of each of artifacts, the elements of the list at prefix
+// in the answer: "" for a /api/v1 list, whose answer is the list, and /items for a /api/v2 page.
+// A request at no cut leaves out nothing, and the call names no place.
+func approvalsAtTheCut(ctx context.Context, artifacts []model.Artifact, prefix string) {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return
 	}
-	at := elementsOf("")
+	at := elementsOf(prefix)
 	for index := range artifacts {
 		approvalAtTheCut(ctx, artifacts[index].Approval, at(index))
 	}

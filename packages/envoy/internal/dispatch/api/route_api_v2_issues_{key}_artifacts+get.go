@@ -7,7 +7,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Auth: authAny, Versions: onlyV2,
-		Read: answersAtACut(artifactIncludeRead, asOfNotReadYet, "include=text"),
+		Read: answersAtACut(artifactIncludeRead, "At a cut the route lists the documents, files and images that the issue held then, "+
+			"and slug= those at that slug or of that file name then. "+asOfDocumentListV2AtACut+" An issue made after the cut is 404 ISSUE_NOT_FOUND.",
+			"include=text"),
 		Description: "List an issue's documents, files and images, its spec among them, oldest first. " + artifactRowText +
 			" " + artifactSlugText + " " + artifactIncludeText + " " + includedPageLimitText(v2ArtifactList, artifactListV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",

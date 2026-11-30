@@ -9,7 +9,10 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Auth: authAny, Versions: onlyV2,
-		Read: answersAtACut(readNoHistory, asOfNotReadYet, "no slug"), // Reads the conversation's artifact rows and stored versions.
+		// Reads the conversation's artifact rows and stored versions.
+		Read: answersAtACut(readNoHistory, "At a cut slug= keeps the conversation's file or image at that slug as it stood at the cut: "+
+			"its name and the versions made by then, which latest_version and version_count count. "+
+			"One made after the cut, or removed after it, is not listed: a removal keeps no row of it.", "no slug"),
 		Description: "List the files and images of an agent's conversation, oldest first. " + artifactRowText +
 			" slug=<slug> keeps the one at ref_key agent/<session_id>/<slug>, as dispatch://agent/<session_id>/artifact/<slug> " +
 			"names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset" +
