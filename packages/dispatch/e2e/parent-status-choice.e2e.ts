@@ -1,6 +1,8 @@
 import type { StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
 import { statusText } from "../web/src/features/project/board-model";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
 import {
   changeIssueStatus,
   createIssue,
@@ -11,7 +13,8 @@ import {
 } from "./api";
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
-import { type KeyedWrite, watchWrites } from "./keyed-writes";
+import { type KeyedWrite, pendingWrites, watchWrites } from "./keyed-writes";
+import { runPast } from "./page-clock";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -430,6 +433,78 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
         [loose.key]: { parent: epic.key, status: "in_progress" },
         [epic.key]: { parent: null, status: "in_progress" },
       });
+  } finally {
+    await context.close();
+  }
+});
+
+// INFRA-5613 R1, the same fault as the Decline dialog's: a choice confirmed while the browser
+// cannot send keeps trying under its key, and at the send deadline (`SEND_DEADLINE_MS`) the
+// shell's Pending changes offers Stop trying for it, behind the question. The question never
+// keeps the reader from it: Escape closes the question while the change is out, and once the
+// reader stops the change at the shell the page says, outside any dialog and in the question's
+// words, that the stopped change may have been made. At 36ff372f the Escape assertion fails:
+// `close` returns while a choice is writing (`useParentStatusMove.ts`), and Keep as it is and
+// Cancel are disabled then (`ParentStatusDialog.tsx`), so the question stays over the Stop
+// trying it hides.
+test("parent-status-choice: a choice that keeps trying offline lets the question close, and the stopped change is still shown", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Offline");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await page.clock.install();
+    await page.goto(`/issues/${parent}`);
+    await expect(page.getByRole("heading", { level: 1, name: tree.parent.title })).toBeVisible();
+    await page.getByRole("button", { name: "Close issue", exact: true }).click();
+    const closing = question(page, parent, "done");
+    await expect(
+      closing.getByRole("button", { name: choiceLabel.include_children, exact: true })
+    ).toBeEnabled();
+    const stop = pendingWrites(page)
+      .getByRole("listitem")
+      .filter({ hasText: `${parent} set to ${statusText("done")}` })
+      .getByRole("button", { exact: true, name: "Stop trying" });
+    try {
+      // Offline before the press, so every try of the change fails on the way out and the write
+      // keeps trying.
+      await context.setOffline(true);
+      await page.waitForFunction(() => !navigator.onLine);
+      await closing
+        .getByRole("button", { name: choiceLabel.include_children, exact: true })
+        .click();
+      await expect(closing.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+
+      // Past the send deadline on the page's own clock the change is late, and the shell offers
+      // Stop trying for it, behind the question.
+      await runPast(page, SEND_DEADLINE_MS + 1);
+      await expect(stop).toBeVisible();
+      await expect(closing).toBeVisible();
+
+      // Escape closes the question while the change is out.
+      await page.keyboard.press("Escape");
+      await expect(closing, "the question stays open while the change is out").toHaveCount(0);
+      await expect(stop).toBeVisible();
+
+      // The reader stops the change at the shell, and the page says, outside any dialog, that the
+      // stopped change may have been made.
+      await stop.click();
+      await expect(stop).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(
+        page.getByRole("alert").filter({
+          hasText: `${STOPPED_WRITE_WORDS.before}this status change${STOPPED_WRITE_WORDS.between}`,
+        })
+      ).toBeVisible();
+    } finally {
+      await context.setOffline(false);
+    }
+    // Dispatch never had the change.
+    expect(await standing(Object.keys(tree.seeded))).toEqual(tree.seeded);
   } finally {
     await context.close();
   }
