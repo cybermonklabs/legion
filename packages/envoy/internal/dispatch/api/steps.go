@@ -49,8 +49,9 @@ import (
 // only while it holds legion-status. Like the design gates'
 // publish the writes append no issue event and notify nobody, since an event would feed the
 // daemon's intake with facts it caused; and they read the issue with no open check, because the
-// merge that closes an issue ends a step of it. A key no issue has passes the gate whoever writes:
-// its handler reads the issue before it writes anything and refuses that key 404 ISSUE_NOT_FOUND
+// merge that closes an issue ends a step of it. A key no issue has is refused 404
+// ISSUE_NOT_FOUND: by the gate itself to every writer its 403 would refuse, before the handler
+// runs, and to the daemon by its handler, which reads the issue before it writes anything
 // (lockRecordedIssue, requireIssueV2).
 
 // The refusals of a step write, beside the package's own decode error and 404 ISSUE_NOT_FOUND,
@@ -62,11 +63,6 @@ import (
 // record is a run of another issue. /api/v2 answers the write that names no identity to an id no
 // record has 404 STEP_NOT_FOUND instead (putIssueStepV2, putIssueStepRatingV2,
 // putIssueStepExperimentV2).
-
-// codeStepWriter is the name apicode.StepWriter answers under: the code the daemon's gate refuses
-// a record's other writer with, as the command bar's inventory names it
-// (goingExcludedDaemonRefusing) and the gate's test reads it (daemonWrite.code).
-const codeStepWriter = contracts.StepWriterCode
 
 // stepRecordInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
 // writer, and each field of the run the write states. A field the body leaves out, or sends null

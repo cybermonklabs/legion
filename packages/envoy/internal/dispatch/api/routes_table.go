@@ -367,15 +367,16 @@ type routeDecl struct {
 	// which answers every caller that is not the daemon 403 with the route's code - STEP_WRITER
 	// for a record route, ROLE_HOLDER_FORBIDDEN for the role-holder publication - before its
 	// handler does anything with the write, so the declaration is what refuses, as ResultsScope
-	// is for a results token; a path naming no issue passes to the handler, which answers it 404
-	// (refuseNonDaemon). The daemon is told apart by the session its write names, the one
-	// fact every credential it may present carries, and by that credential, which must be the
-	// daemon's own broker token, which proves the session and holds legion-status, or act for no
-	// person (isIssueDaemon). So a bearer that proves no session of its own and acts for no
-	// person, such as the shared token, and names the daemon's session in its body is taken for
-	// it (daemonWrite), except on the role-holder publication with Deps.LegionStatusScope on,
-	// which passes only a credential that holds legion-status; a credential that acts for a
-	// person, a personal token among them, is refused whatever session it names.
+	// is for a results token; on a path naming no issue the gate answers each writer its 403
+	// would refuse 404 itself, and the handler does not run (refuseNonDaemon). The daemon is told
+	// apart by the session its write names, the one fact every credential it may present
+	// carries, and by that credential, which must be the daemon's own broker token, which proves
+	// the session and holds legion-status, or act for no person (isIssueDaemon). So a bearer
+	// that proves no session of its own and acts for no person, such as the shared token, and
+	// names the daemon's session in its body is taken for it (daemonWrite), except on the
+	// role-holder publication with Deps.LegionStatusScope on, which passes only a credential
+	// that holds legion-status; a credential that acts for a person, a personal token among
+	// them, is refused whatever session it names.
 	//
 	// The routes that state it are the step record writes, the plan write and the role-holder
 	// publication. The design-gate and gated-step publications state none: their declarations

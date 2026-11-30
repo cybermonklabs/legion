@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -1090,37 +1091,52 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_read_event_log":                    {},
 }
 
-// The kinds of reason goingExcludedRoutes gives a route a person's credential may call that no
-// tool calls. Each value of it is one kind alone, built by the kind's constant or its
-// constructor, and goingRouteInventory tells the kind by that value and holds it to the route:
+// goingExclusion is the reason goingExcludedRoutes gives a route a person's credential may call
+// that no tool calls: its kind, and what that kind names. goingRouteInventory holds each to its
+// route by these fields, and String puts it in words for the inventory's failures.
+type goingExclusion struct {
+	kind goingExclusionKind
+	// tool and why are a goingExcludedThroughTool's alone (goingExcludedThrough): the tool of the
+	// bar that meets the route's need, and why it meets that need.
+	tool, why string
+	// code is a goingExcludedDaemon's alone, where its reason names one
+	// (goingExcludedDaemonRefusing): the code the gate its declaration states refuses every other
+	// writer with (daemonWrite.code).
+	code apicode.Code
+}
+
+// goingExclusionKind is a kind of reason goingExcludedRoutes gives a route, and the inventory
+// tells a reason's kind by its constant alone. The eight kinds:
 //
 //   - R12's six, the routes the command bar's spec leaves out: a credential
 //     (goingExcludedCredential), an agent token (goingExcludedAgentToken), a sign-in
 //     (goingExcludedSignIn), a test hook (goingExcludedTestHook), the bar's own route
-//     (goingExcludedBar), and a route only the Legion daemon writes, in one of two forms: a
-//     route whose declaration states the daemon's gate (routeDecl.DaemonWrites, refuseNonDaemon),
-//     which refuses every session but the daemon's (goingExcludedDaemon, or
-//     goingExcludedDaemonRefusing where the reason names the code the gate refuses with); or one
-//     of the two publications whose declarations name the deployment's daemon as their one
-//     writer and whose server refuses no other caller (goingExcludedDaemonUngated), which the
-//     inventory names in a list of its own;
-//   - reached through another tool (goingExcludedThrough): a route whose need another tool of
-//     the bar meets, the reason naming that tool, which must be one goingWriteTools or
-//     goingReadTools names and going.UnofferedTools does not leave out;
+//     (goingExcludedBar), and a route only the Legion daemon writes, in one of two forms, each a
+//     constant of its own: a route whose declaration states the daemon's gate
+//     (routeDecl.DaemonWrites, refuseNonDaemon), which refuses every session but the daemon's
+//     (goingExcludedDaemon, which goingExcludedDaemonRefusing builds where the reason names the
+//     code the gate refuses with); or one of the two publications whose declarations name the
+//     deployment's daemon as their one writer and whose server refuses no other caller
+//     (goingExcludedDaemonUngated), which the inventory names in a list of its own;
+//   - reached through another tool (goingExcludedThroughTool, which goingExcludedThrough builds):
+//     a route whose need another tool of the bar meets, the reason naming that tool, which must be
+//     one goingWriteTools or goingReadTools names and going.UnofferedTools does not leave out;
 //   - no person may call it (goingExcludedNoPerson): a route whose auth passes a person's
 //     credential and whose declaration states ResultsScope, the route a CI run's results token
 //     writes, whose handler refuses every other credential.
 //
 // The kinds that hold of a route's declaration are held to it: a daemon gate's reason to a
-// declaration that states DaemonWrites (and, for goingExcludedDaemonRefusing, its gate's code),
-// and the results token's to one that states ResultsScope.
+// declaration that states DaemonWrites (and, where it names a code, to its gate's code), and the
+// results token's to one that states ResultsScope.
+type goingExclusionKind int
+
 const (
-	goingExcludedCredential = "a credential: the bar never reads, grants or revokes one"
-	goingExcludedAgentToken = "an agent token: the bar never mints, lists, changes or revokes one"
-	goingExcludedSignIn     = "a sign-in: the bar never lists or ends one"
-	goingExcludedTestHook   = "a test hook, which a deployment serves only with its test hooks on"
-	goingExcludedBar        = "the command bar's own route"
-	// goingExcludedDaemon is the reason of a route whose declaration states the daemon's gate
+	goingExcludedCredential goingExclusionKind = iota + 1
+	goingExcludedAgentToken
+	goingExcludedSignIn
+	goingExcludedTestHook
+	goingExcludedBar
+	// goingExcludedDaemon is the kind of a route whose declaration states the daemon's gate
 	// (routeDecl.DaemonWrites, refuseNonDaemon): the gate refuses every session but the
 	// daemon's, before the route's handler does anything with the write. A person's sign-in is
 	// refused, and so is a person's token, whether it proves its own session, names its own or
@@ -1128,8 +1144,8 @@ const (
 	// daemon's in its body, such as the shared token, is taken for the daemon (daemonWrite,
 	// isIssueDaemon), except on the role-holder publication with Deps.LegionStatusScope on, which
 	// passes only a credential that holds legion-status.
-	goingExcludedDaemon = "only the Legion daemon writes it: every other caller is refused (403)"
-	// goingExcludedDaemonUngated is the reason of PUT /api/v1/issues/{key}/design-gates and PUT
+	goingExcludedDaemon
+	// goingExcludedDaemonUngated is the kind of PUT /api/v1/issues/{key}/design-gates and PUT
 	// /api/v1/projects/{key}/gated-steps, the two publications R12 names beside the role-holder
 	// publication as the routes only the Legion daemon writes. Both declarations name the
 	// deployment's daemon as the one writer (their descriptions, and issue_design_gates.go's and
@@ -1138,23 +1154,52 @@ const (
 	// (routeDecl.DaemonWrites), so the server refuses no other caller of them, and the reason says
 	// so: a machine credential naming another session writes them as the daemon does, which
 	// tests of this package, of the browser, of the CLI and of the daemon publish them with.
-	goingExcludedDaemonUngated = "only the Legion daemon writes it, as its declaration says; the server does not refuse other callers"
-	goingExcludedNoPerson      = "no person may call it: only a CI run's results token writes it"
-	// goingExcludedThroughWords starts every reason goingExcludedThrough builds.
-	goingExcludedThroughWords = "reached through "
+	goingExcludedDaemonUngated
+	goingExcludedThroughTool
+	goingExcludedNoPerson
 )
 
-// goingExcludedDaemonRefusing is goingExcludedDaemon for a route whose daemon's gate refuses
-// every other writer with code, such as STEP_WRITER (codeStepWriter): the code the check its
-// declaration's DaemonWrites names answers (issueDaemonRefusal, roleHolderPublisherRefusal).
-func goingExcludedDaemonRefusing(code string) string {
-	return goingExcludedDaemon + " " + code
+// goingExcludedDaemonRefusing is the goingExcludedDaemon reason of a route whose daemon's gate
+// refuses every other writer with code, such as apicode.StepWriter: the code its declaration's
+// DaemonWrites refuses with (daemonWrite.code).
+func goingExcludedDaemonRefusing(code apicode.Code) goingExclusion {
+	return goingExclusion{kind: goingExcludedDaemon, code: code}
 }
 
 // goingExcludedThrough is the reason of a route the bar reaches through tool, another tool of its
-// own that meets the route's need: the tool's name, then why it meets that need.
-func goingExcludedThrough(tool, why string) string {
-	return goingExcludedThroughWords + tool + ": " + why
+// own that meets the route's need, for why.
+func goingExcludedThrough(tool, why string) goingExclusion {
+	return goingExclusion{kind: goingExcludedThroughTool, tool: tool, why: why}
+}
+
+// String is exclusion in words: its kind's, then the code, or the tool and why, that it names;
+// "" for the zero goingExclusion, which is no reason.
+func (exclusion goingExclusion) String() string {
+	switch exclusion.kind {
+	case goingExcludedCredential:
+		return "a credential: the bar never reads, grants or revokes one"
+	case goingExcludedAgentToken:
+		return "an agent token: the bar never mints, lists, changes or revokes one"
+	case goingExcludedSignIn:
+		return "a sign-in: the bar never lists or ends one"
+	case goingExcludedTestHook:
+		return "a test hook, which a deployment serves only with its test hooks on"
+	case goingExcludedBar:
+		return "the command bar's own route"
+	case goingExcludedDaemon:
+		const refused = "only the Legion daemon writes it: every other caller is refused (403)"
+		if exclusion.code.IsZero() {
+			return refused
+		}
+		return refused + " " + exclusion.code.V1Name()
+	case goingExcludedDaemonUngated:
+		return "only the Legion daemon writes it, as its declaration says; the server does not refuse other callers"
+	case goingExcludedThroughTool:
+		return "reached through " + exclusion.tool + ": " + exclusion.why
+	case goingExcludedNoPerson:
+		return "no person may call it: only a CI run's results token writes it"
+	}
+	return ""
 }
 
 // goingExcludedStatusChange is why dispatch_issue_update meets the need of the status change.
@@ -1166,67 +1211,67 @@ const goingExcludedStatusChange = "a status change with an option: the bar reach
 
 // goingExcludedRoutes is every route a person's credential may call that no tool calls, by
 // "<METHOD> <pattern>", each with its reason.
-var goingExcludedRoutes = map[string]string{
-	"GET /api/v1/credential-requests":                               goingExcludedCredential,
-	"POST /api/v1/credential-requests/{id}/approve":                 goingExcludedCredential,
-	"POST /api/v1/credential-requests/{id}/deny":                    goingExcludedCredential,
-	"POST /api/v1/credential-requests/{id}/dismiss":                 goingExcludedCredential,
-	"POST /api/v1/credential-requests/machine-lookup":               goingExcludedCredential,
-	"GET /api/v1/credential-grants":                                 goingExcludedCredential,
-	"POST /api/v1/credential-grants/{id}/revoke":                    goingExcludedCredential,
-	"GET /api/v1/machine-logins":                                    goingExcludedCredential,
-	"POST /api/v1/machine-logins/{id}/revoke":                       goingExcludedCredential,
-	"GET /api/v1/credentials/capabilities":                          goingExcludedCredential,
-	"GET /api/v1/me/agent-tokens":                                   goingExcludedAgentToken,
-	"POST /api/v1/me/agent-tokens":                                  goingExcludedAgentToken,
-	"PATCH /api/v1/me/agent-tokens/{id}":                            goingExcludedAgentToken,
-	"DELETE /api/v1/me/agent-tokens/{id}":                           goingExcludedAgentToken,
-	"GET /api/v1/signins":                                           goingExcludedSignIn,
-	"POST /api/v1/signins/{id}/revoke":                              goingExcludedSignIn,
-	"POST /api/v1/going/requests":                                   goingExcludedBar,
-	"GET /api/v1/going/requests/{id}/stream":                        goingExcludedBar,
-	"POST /api/v1/going/requests/{id}/cancel":                       goingExcludedBar,
-	"POST /api/v1/going/runs":                                       goingExcludedBar,
-	"GET /api/v1/going/runs/{id}":                                   goingExcludedBar,
-	"GET /api/v1/going/runs/{id}/events":                            goingExcludedBar,
-	"POST /api/v1/going/runs/{id}/stop":                             goingExcludedBar,
-	"GET /api/v1/going/runs/{id}/plan":                              goingExcludedBar,
-	"POST /api/v1/going/runs/{id}/plan/approve":                     goingExcludedBar,
-	"POST /api/v1/going/runs/{id}/plan/revise":                      goingExcludedBar,
-	"POST /api/v1/going/runs/{id}/plan/reject":                      goingExcludedBar,
-	"POST /api/v1/going/runs/{id}/undo":                             goingExcludedBar,
-	"GET /api/v1/me/going/settings":                                 goingExcludedBar,
-	"PUT /api/v1/me/going/settings":                                 goingExcludedBar,
-	"GET /api/v1/going/capability":                                  goingExcludedBar,
-	"GET " + goingCataloguePath:                                     goingExcludedBar,
-	"GET /api/v1/me/going-runs":                                     goingExcludedBar,
-	"GET /api/v1/me/going-plans":                                    goingExcludedBar,
+var goingExcludedRoutes = map[string]goingExclusion{
+	"GET /api/v1/credential-requests":                               {kind: goingExcludedCredential},
+	"POST /api/v1/credential-requests/{id}/approve":                 {kind: goingExcludedCredential},
+	"POST /api/v1/credential-requests/{id}/deny":                    {kind: goingExcludedCredential},
+	"POST /api/v1/credential-requests/{id}/dismiss":                 {kind: goingExcludedCredential},
+	"POST /api/v1/credential-requests/machine-lookup":               {kind: goingExcludedCredential},
+	"GET /api/v1/credential-grants":                                 {kind: goingExcludedCredential},
+	"POST /api/v1/credential-grants/{id}/revoke":                    {kind: goingExcludedCredential},
+	"GET /api/v1/machine-logins":                                    {kind: goingExcludedCredential},
+	"POST /api/v1/machine-logins/{id}/revoke":                       {kind: goingExcludedCredential},
+	"GET /api/v1/credentials/capabilities":                          {kind: goingExcludedCredential},
+	"GET /api/v1/me/agent-tokens":                                   {kind: goingExcludedAgentToken},
+	"POST /api/v1/me/agent-tokens":                                  {kind: goingExcludedAgentToken},
+	"PATCH /api/v1/me/agent-tokens/{id}":                            {kind: goingExcludedAgentToken},
+	"DELETE /api/v1/me/agent-tokens/{id}":                           {kind: goingExcludedAgentToken},
+	"GET /api/v1/signins":                                           {kind: goingExcludedSignIn},
+	"POST /api/v1/signins/{id}/revoke":                              {kind: goingExcludedSignIn},
+	"POST /api/v1/going/requests":                                   {kind: goingExcludedBar},
+	"GET /api/v1/going/requests/{id}/stream":                        {kind: goingExcludedBar},
+	"POST /api/v1/going/requests/{id}/cancel":                       {kind: goingExcludedBar},
+	"POST /api/v1/going/runs":                                       {kind: goingExcludedBar},
+	"GET /api/v1/going/runs/{id}":                                   {kind: goingExcludedBar},
+	"GET /api/v1/going/runs/{id}/events":                            {kind: goingExcludedBar},
+	"POST /api/v1/going/runs/{id}/stop":                             {kind: goingExcludedBar},
+	"GET /api/v1/going/runs/{id}/plan":                              {kind: goingExcludedBar},
+	"POST /api/v1/going/runs/{id}/plan/approve":                     {kind: goingExcludedBar},
+	"POST /api/v1/going/runs/{id}/plan/revise":                      {kind: goingExcludedBar},
+	"POST /api/v1/going/runs/{id}/plan/reject":                      {kind: goingExcludedBar},
+	"POST /api/v1/going/runs/{id}/undo":                             {kind: goingExcludedBar},
+	"GET /api/v1/me/going/settings":                                 {kind: goingExcludedBar},
+	"PUT /api/v1/me/going/settings":                                 {kind: goingExcludedBar},
+	"GET /api/v1/going/capability":                                  {kind: goingExcludedBar},
+	"GET " + goingCataloguePath:                                     {kind: goingExcludedBar},
+	"GET /api/v1/me/going-runs":                                     {kind: goingExcludedBar},
+	"GET /api/v1/me/going-plans":                                    {kind: goingExcludedBar},
 	"GET /api/v1/agents/known":                                      goingExcludedThrough(going.ReadRoster, "the reference renderer checks whether specific unlisted agent addresses exist; the bar reads the agent roster instead"),
 	"GET /api/v1/agents/{session_id}/artifacts":                     goingExcludedThrough("dispatch_doc_read", "the reference picker lists a conversation's newest files and images; the bar reads a named agent artifact"),
 	"POST /api/v1/markdown/file-round-trip":                         goingExcludedThrough("dispatch_check_markdown", "the check of a local file's bytes before their upload: the bar opens no file, so it checks a text"),
 	"GET /api/v1/issues/{key}/handoffs/bodies":                      goingExcludedThrough("dispatch_handoff_read", "the issue page's timeline reads the bodies of several handoffs at once; the bar reads one handoff of a phase, its newest or a named version"),
-	"PUT /api/v1/issues/{key}/design-gates":                         goingExcludedDaemonUngated,
-	"PUT /api/v1/projects/{key}/gated-steps":                        goingExcludedDaemonUngated,
-	"PUT /api/v1/issues/{key}/role-holders":                         goingExcludedDaemon,
-	"PUT /api/v1/issues/{key}/steps/{id}":                           goingExcludedDaemonRefusing(codeStepWriter),
-	"PUT /api/v1/issues/{key}/steps/{id}/rating":                    goingExcludedDaemonRefusing(codeStepWriter),
-	"PUT /api/v1/issues/{key}/steps/{id}/experiment":                goingExcludedDaemonRefusing(codeStepWriter),
-	"PUT /api/v1/issues/{key}/plans/{id}":                           goingExcludedDaemonRefusing(codeStepWriter),
-	"POST /api/v1/projects/{key}/results":                           goingExcludedNoPerson,
+	"PUT /api/v1/issues/{key}/design-gates":                         {kind: goingExcludedDaemonUngated},
+	"PUT /api/v1/projects/{key}/gated-steps":                        {kind: goingExcludedDaemonUngated},
+	"PUT /api/v1/issues/{key}/role-holders":                         {kind: goingExcludedDaemon},
+	"PUT /api/v1/issues/{key}/steps/{id}":                           goingExcludedDaemonRefusing(apicode.StepWriter),
+	"PUT /api/v1/issues/{key}/steps/{id}/rating":                    goingExcludedDaemonRefusing(apicode.StepWriter),
+	"PUT /api/v1/issues/{key}/steps/{id}/experiment":                goingExcludedDaemonRefusing(apicode.StepWriter),
+	"PUT /api/v1/issues/{key}/plans/{id}":                           goingExcludedDaemonRefusing(apicode.StepWriter),
+	"POST /api/v1/projects/{key}/results":                           {kind: goingExcludedNoPerson},
 	"POST /api/v1/issues/{key}/status-change":                       goingExcludedThrough(goingIssueUpdateTool, goingExcludedStatusChange),
-	"POST /api/v1/live/_test/disconnect":                            goingExcludedTestHook,
-	"POST /api/v1/live/_test/rotate":                                goingExcludedTestHook,
-	"POST /api/v1/artifacts/_test/quiesce":                          goingExcludedTestHook,
-	"POST /api/v1/artifacts/{id}/_test/outside-schema":              goingExcludedTestHook,
-	"POST /api/v1/artifacts/{id}/_test/newer-content":               goingExcludedTestHook,
-	"POST /api/v1/agents/{session_id}/stream/_test/publish":         goingExcludedTestHook,
-	"GET /api/v1/artifacts/_test/rooms":                             goingExcludedTestHook,
-	"GET /api/v1/artifacts/{id}/_test/room-counters":                goingExcludedTestHook,
-	"POST /api/v1/artifacts/{id}/_test/hold-persistence":            goingExcludedTestHook,
-	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}":    goingExcludedTestHook,
-	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}":    goingExcludedTestHook,
-	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": goingExcludedTestHook,
-	"POST /api/v1/writes/_test/slow":                                goingExcludedTestHook,
-	"POST /api/v1/settings/new-issue/_test":                         goingExcludedTestHook,
-	"GET /api/v1/messages/_test/queued":                             goingExcludedTestHook,
+	"POST /api/v1/live/_test/disconnect":                            {kind: goingExcludedTestHook},
+	"POST /api/v1/live/_test/rotate":                                {kind: goingExcludedTestHook},
+	"POST /api/v1/artifacts/_test/quiesce":                          {kind: goingExcludedTestHook},
+	"POST /api/v1/artifacts/{id}/_test/outside-schema":              {kind: goingExcludedTestHook},
+	"POST /api/v1/artifacts/{id}/_test/newer-content":               {kind: goingExcludedTestHook},
+	"POST /api/v1/agents/{session_id}/stream/_test/publish":         {kind: goingExcludedTestHook},
+	"GET /api/v1/artifacts/_test/rooms":                             {kind: goingExcludedTestHook},
+	"GET /api/v1/artifacts/{id}/_test/room-counters":                {kind: goingExcludedTestHook},
+	"POST /api/v1/artifacts/{id}/_test/hold-persistence":            {kind: goingExcludedTestHook},
+	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}":    {kind: goingExcludedTestHook},
+	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}":    {kind: goingExcludedTestHook},
+	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {kind: goingExcludedTestHook},
+	"POST /api/v1/writes/_test/slow":                                {kind: goingExcludedTestHook},
+	"POST /api/v1/settings/new-issue/_test":                         {kind: goingExcludedTestHook},
+	"GET /api/v1/messages/_test/queued":                             {kind: goingExcludedTestHook},
 }

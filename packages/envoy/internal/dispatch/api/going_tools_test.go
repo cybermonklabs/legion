@@ -77,8 +77,8 @@ func goingRouteInventory(t *testing.T) {
 			if tools := called[name]; len(tools) > 0 {
 				t.Errorf("%s: %s call it, and the bar's reach is judged at /api/v1 alone, every /api/v2 route outside it: call its /api/v1 route, or judge the bar's reach at /api/v2 too", name, strings.Join(tools, ", "))
 			}
-			if reason, excluded := goingExcludedRoutes[name]; excluded {
-				t.Errorf("%s: goingExcludedRoutes leaves it out (%s), and every /api/v2 route is outside the bar's reach already: delete its line", name, reason)
+			if exclusion, excluded := goingExcludedRoutes[name]; excluded {
+				t.Errorf("%s: goingExcludedRoutes leaves it out (%s), and every /api/v2 route is outside the bar's reach already: delete its line", name, exclusion)
 			}
 			continue
 		}
@@ -91,20 +91,20 @@ func goingRouteInventory(t *testing.T) {
 			continue
 		}
 		tools := called[name]
-		reason, excluded := goingExcludedRoutes[name]
+		exclusion, excluded := goingExcludedRoutes[name]
 		switch {
 		case len(tools) == 0 && !excluded:
 			t.Errorf("%s: a person may call it, and no tool calls it and goingExcludedRoutes does not name it", name)
 		case len(tools) > 0 && excluded:
-			t.Errorf("%s: %s call it, and goingExcludedRoutes leaves it out (%s)", name, strings.Join(tools, ", "), reason)
+			t.Errorf("%s: %s call it, and goingExcludedRoutes leaves it out (%s)", name, strings.Join(tools, ", "), exclusion)
 		}
 		if excluded {
-			if problem := goingExclusionProblem(route, reason); problem != "" {
+			if problem := goingExclusionProblem(route, exclusion); problem != "" {
 				t.Errorf("%s: %s", name, problem)
 			}
 		}
-		if _, gated := goingDaemonGateReason(reason); route.DaemonWrites != nil && !gated {
-			t.Errorf("%s: its declaration states DaemonWrites, whose gate refuses every session but the Legion daemon's, and goingExcludedRoutes does not leave it out as a route only the daemon writes (%q): give it goingExcludedDaemon or goingExcludedDaemonRefusing", name, reason)
+		if route.DaemonWrites != nil && exclusion.kind != goingExcludedDaemon {
+			t.Errorf("%s: its declaration states DaemonWrites, whose gate refuses every session but the Legion daemon's, and goingExcludedRoutes does not leave it out as a route only the daemon writes (%q): give it goingExcludedDaemon or goingExcludedDaemonRefusing", name, exclusion)
 		}
 	}
 	for name := range goingExcludedRoutes {
@@ -113,8 +113,8 @@ func goingRouteInventory(t *testing.T) {
 		}
 	}
 	for _, name := range goingDaemonUngatedRoutes {
-		if reason := goingExcludedRoutes[name]; reason != goingExcludedDaemonUngated {
-			t.Errorf("%s: goingDaemonUngatedRoutes names it, and goingExcludedRoutes gives it %q rather than goingExcludedDaemonUngated", name, reason)
+		if exclusion := goingExcludedRoutes[name]; exclusion.kind != goingExcludedDaemonUngated {
+			t.Errorf("%s: goingDaemonUngatedRoutes names it, and goingExcludedRoutes gives it %q rather than goingExcludedDaemonUngated", name, exclusion)
 		}
 	}
 	for name, tools := range called {
@@ -123,9 +123,6 @@ func goingRouteInventory(t *testing.T) {
 		}
 	}
 }
-
-// goingErrorCode is the shape of the code of a refusal, such as STEP_WRITER.
-var goingErrorCode = regexp.MustCompile(`^[A-Z]+(_[A-Z]+)*$`)
 
 // goingDaemonUngatedRoutes is each route goingExcludedRoutes may leave out as only the Legion
 // daemon's with no gate of the server's behind it (goingExcludedDaemonUngated): the design-gate
@@ -139,28 +136,24 @@ var goingDaemonUngatedRoutes = []string{
 	"PUT /api/v1/projects/{key}/gated-steps",
 }
 
-// goingDaemonGateReason is whether reason leaves a route out as one whose declaration states the
-// daemon's gate - goingExcludedDaemon, or goingExcludedDaemonRefusing of a code - and that code,
-// "" for goingExcludedDaemon, which names none.
-func goingDaemonGateReason(reason string) (code string, gated bool) {
-	if reason == goingExcludedDaemon {
-		return "", true
+// goingExclusionProblem is what is wrong with exclusion, the reason goingExcludedRoutes gives
+// route, "" for a reason of one of the eight kinds going_tools.go names that holds of route and
+// carries only what its kind names: one of R12's five kinds that hold of no declaration; a daemon
+// gate's reason (goingExcludedDaemon, or goingExcludedDaemonRefusing of a code) for a route whose
+// declaration states DaemonWrites, whose gate refuses with that code; goingExcludedDaemonUngated
+// for a route goingDaemonUngatedRoutes names, which states no gate; a route reached through
+// another tool, naming a tool the bar offers - one goingWriteTools or goingReadTools names and
+// going.UnofferedTools does not leave out - and why (goingExcludedThrough); and
+// goingExcludedNoPerson for a route whose declaration states ResultsScope, the route a CI run's
+// results token writes.
+func goingExclusionProblem(route apiRoute, exclusion goingExclusion) string {
+	switch {
+	case exclusion.kind != goingExcludedThroughTool && (exclusion.tool != "" || exclusion.why != ""):
+		return fmt.Sprintf("goingExcludedRoutes names a tool (%q) and why it meets the route's need (%q), which only a route reached through another tool names: build it with goingExcludedThrough", exclusion.tool, exclusion.why)
+	case exclusion.kind != goingExcludedDaemon && !exclusion.code.IsZero():
+		return fmt.Sprintf("goingExcludedRoutes names the code %s, which only a route whose declaration states the daemon's gate names: build it with goingExcludedDaemonRefusing", exclusion.code.V1Name())
 	}
-	code, refusing := strings.CutPrefix(reason, goingExcludedDaemon+" ")
-	return code, refusing && goingErrorCode.MatchString(code)
-}
-
-// goingExclusionProblem is what is wrong with reason, the value goingExcludedRoutes gives route,
-// "" for a value of one of the eight kinds going_tools.go names that holds of route: one of R12's
-// five constants that hold of no declaration; a daemon gate's reason (goingExcludedDaemon, or
-// goingExcludedDaemonRefusing of a code) for a route whose declaration states DaemonWrites, whose
-// gate refuses with that code; goingExcludedDaemonUngated for a route goingDaemonUngatedRoutes
-// names, which states no gate; a route reached through another tool, naming a tool the bar
-// offers - one goingWriteTools or goingReadTools names and going.UnofferedTools does not leave
-// out - and why (goingExcludedThrough); and goingExcludedNoPerson for a route whose declaration
-// states ResultsScope, the route a CI run's results token writes.
-func goingExclusionProblem(route apiRoute, reason string) string {
-	switch reason {
+	switch exclusion.kind {
 	case goingExcludedCredential, goingExcludedAgentToken, goingExcludedSignIn, goingExcludedTestHook, goingExcludedBar:
 		return ""
 	case goingExcludedDaemonUngated:
@@ -176,34 +169,31 @@ func goingExclusionProblem(route apiRoute, reason string) string {
 			return "goingExcludedRoutes says no person may call it, and its declaration does not state ResultsScope, so a person's credential reaches its handler"
 		}
 		return ""
-	}
-	if code, gated := goingDaemonGateReason(reason); gated {
+	case goingExcludedDaemon:
 		switch {
 		case route.DaemonWrites == nil && slices.Contains(goingDaemonUngatedRoutes, route.Method+" "+route.Pattern):
 			return "goingExcludedRoutes says every other caller of it is refused, and its declaration states no DaemonWrites, so the server refuses no other caller: give it goingExcludedDaemonUngated"
 		case route.DaemonWrites == nil:
 			return "goingExcludedRoutes says only the Legion daemon writes it and every other caller is refused, and its declaration does not state DaemonWrites, so a person's credential reaches its handler"
-		case code != "" && code != route.DaemonWrites.code():
-			return fmt.Sprintf("goingExcludedRoutes says the daemon's gate refuses every other caller %s, and the gate its declaration states (DaemonWrites) refuses them %s", code, route.DaemonWrites.code())
+		case !exclusion.code.IsZero() && exclusion.code != route.DaemonWrites.code():
+			return fmt.Sprintf("goingExcludedRoutes says the daemon's gate refuses every other caller %s, and the gate its declaration states (DaemonWrites) refuses them %s", exclusion.code.V1Name(), route.DaemonWrites.code().V1Name())
 		}
 		return ""
-	}
-	if named, through := strings.CutPrefix(reason, goingExcludedThroughWords); through {
-		tool, why, _ := strings.Cut(named, ": ")
-		_, writes := goingWriteTools[tool]
-		_, reads := goingReadTools[tool]
-		_, unoffered := going.UnofferedTools[tool]
+	case goingExcludedThroughTool:
+		_, writes := goingWriteTools[exclusion.tool]
+		_, reads := goingReadTools[exclusion.tool]
+		_, unoffered := going.UnofferedTools[exclusion.tool]
 		switch {
-		case strings.TrimSpace(why) == "":
-			return fmt.Sprintf("goingExcludedRoutes says another tool meets its need (%q), and does not say which tool and why: build it with goingExcludedThrough", reason)
+		case strings.TrimSpace(exclusion.why) == "":
+			return fmt.Sprintf("goingExcludedRoutes says %q meets its need, and does not say why", exclusion.tool)
 		case !writes && !reads:
-			return fmt.Sprintf("goingExcludedRoutes says %s meets its need, which neither goingWriteTools nor goingReadTools names", tool)
+			return fmt.Sprintf("goingExcludedRoutes says %s meets its need, which neither goingWriteTools nor goingReadTools names", exclusion.tool)
 		case unoffered:
-			return fmt.Sprintf("goingExcludedRoutes says %s meets its need, which going.UnofferedTools leaves out of the bar", tool)
+			return fmt.Sprintf("goingExcludedRoutes says %s meets its need, which going.UnofferedTools leaves out of the bar", exclusion.tool)
 		}
 		return ""
 	}
-	return fmt.Sprintf("goingExcludedRoutes leaves it out for %q, which is none of the eight kinds of reason going_tools.go names: give it a kind's constant or constructor", reason)
+	return "goingExcludedRoutes leaves it out for no kind of reason going_tools.go names: give it a kind's constant or constructor"
 }
 
 // TestEveryPersonRouteHasATool: a route a person may call is one a run can read or write

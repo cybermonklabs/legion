@@ -261,10 +261,10 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				if gated {
 					if ran.Load() != before || response.Code != http.StatusForbidden {
 						t.Fatalf("resend: handler runs=%d status=%d body=%s, want the daemon's gate's 403 %s and no run",
-							ran.Load()-before, response.Code, response.Body.String(), route.DaemonWrites.code())
+							ran.Load()-before, response.Code, response.Body.String(), route.DaemonWrites.code().Name())
 					}
-					if code, _ := refusalOf(t, response); code != route.DaemonWrites.code() {
-						t.Fatalf("resend: refused %s, want the daemon's gate's %s", code, route.DaemonWrites.code())
+					if code, _ := refusalOf(t, response); code != route.DaemonWrites.code().Name() {
+						t.Fatalf("resend: refused %s, want the daemon's gate's %s", code, route.DaemonWrites.code().Name())
 					}
 				} else if ran.Load() != before+1 {
 					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())

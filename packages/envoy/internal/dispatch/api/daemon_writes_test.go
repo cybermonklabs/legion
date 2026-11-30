@@ -142,19 +142,19 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 					mux.ServeHTTP(response, request)
 					return response
 				}
-				daemon := legionDaemonSessionOf(key)
+				daemon, refused := legionDaemonSessionOf(key), route.DaemonWrites.code().Name()
 				t.Run(name, func(t *testing.T) {
 					for _, person := range persons {
 						before := ran
 						response := serve(person.send(t, route.Method, path))
 						if response.Code != http.StatusForbidden || ran != before {
 							t.Errorf("%s: status=%d body=%s with its handler run %d times, want 403 %s and no run",
-								person.name, response.Code, response.Body.String(), ran-before, route.DaemonWrites.code())
+								person.name, response.Code, response.Body.String(), ran-before, refused)
 							continue
 						}
 						code, text := refusalOf(t, response)
-						if code != route.DaemonWrites.code() {
-							t.Errorf("%s: refused %s (%s), want %s", person.name, code, text, route.DaemonWrites.code())
+						if code != refused {
+							t.Errorf("%s: refused %s (%s), want %s", person.name, code, text, refused)
 						}
 						if !strings.Contains(text, daemon) {
 							t.Errorf("%s: the refusal %q does not name the session %s, which writes %s", person.name, text, daemon, path)
@@ -191,14 +191,4 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 			}
 		})
 	}
-}
-
-// code is the code of the 403 the route's gate answers every caller that is not the daemon: the
-// code the route's handler answered such a caller with before the gate took the check over from
-// it, so a caller reads the refusal it read before.
-func (write daemonWrite) code() string {
-	if write.Check == daemonRoleHolderPublisher {
-		return apicode.RoleHolderForbidden.V1Name()
-	}
-	return codeStepWriter
 }

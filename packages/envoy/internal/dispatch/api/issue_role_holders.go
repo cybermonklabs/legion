@@ -309,10 +309,11 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 // which both versions' PUT make. It reads the request's credential as optionalActor resolved it
 // (requestWriter), and refuses what requireActor refuses. Its writer is one the route's gate passed
 // (routeDecl.DaemonWrites, roleHolderPublisherRefusal): with Deps.LegionStatusScope on, a daemon's
-// own broker token (roleHolderDaemonProven); with it off, a daemon's session (isIssueDaemon). Every
-// other caller of an issue that exists is refused 403 ROLE_HOLDER_FORBIDDEN there, before this
-// runs (this file's comment); one of a key no issue has reaches this, whose read of the issue
-// refuses it 404 before it writes anything (writeRoleHoldersIssueNotFound).
+// own broker token (roleHolderDaemonProven); with it off, a daemon's session (isIssueDaemon). The
+// gate refuses every other caller before this runs (this file's comment): 403
+// ROLE_HOLDER_FORBIDDEN on an issue that exists, and 404 ISSUE_NOT_FOUND on a key no issue has.
+// The daemon's publication to such a key reaches this, whose read of the issue refuses it 404
+// before it writes anything (writeRoleHoldersIssueNotFound).
 //
 // The daemon sends the issue's whole set, so the transaction deletes each stored pair that the
 // body does not name, then inserts the pairs that are not stored yet. A pair that changed is

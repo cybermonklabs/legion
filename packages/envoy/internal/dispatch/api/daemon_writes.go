@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -62,11 +61,21 @@ const (
 	daemonRoleHolderPublisher
 )
 
+// code is the code of the 403 the route's gate answers every caller that is not the daemon, the
+// one the route's description names.
+func (write daemonWrite) code() apicode.Code {
+	if write.Check == daemonRoleHolderPublisher {
+		return apicode.RoleHolderForbidden
+	}
+	return apicode.StepWriter
+}
+
 // refuseNonDaemon is the gate register mounts every route that states DaemonWrites behind
 // (routeHandler): it answers every caller that is not the Legion daemon 403 with the route's code
-// (issueDaemonRefusal, roleHolderPublisherRefusal), naming the session that writes the route, and
-// next does not run. It reads the writer as the route's handler reads it: the body's actor, read
-// as the handler decodes its body (bodyActor), and the caller optionalActor resolves (actorFrom,
+// (daemonWrite.code), in the words of the route's check (issueDaemonRefusal,
+// roleHolderPublisherRefusal), naming the session that writes the route, and next does not run.
+// It reads the writer as the route's handler reads it: the body's actor, read as the handler
+// decodes its body (bodyActor), and the caller optionalActor resolves (actorFrom,
 // requestWriter). A body that is not sent as JSON, is too large, is not one JSON value, holds
 // U+0000 in a string or whose actor does not decode runs next, which refuses it as it always did,
 // and a writer that does not resolve is answered as requireActor answers it. Of any other body
@@ -101,24 +110,27 @@ func (s *server) refuseNonDaemon(write daemonWrite, of projectPath, next http.Ha
 			next(w, r)
 			return
 		}
-		var refusal error
+		var refusal string
+		var err error
 		switch write.Check {
 		case daemonRecordWriter:
-			refusal = s.issueDaemonRefusal(r, supplied, write.Record)
+			refusal, err = s.issueDaemonRefusal(r, supplied, write.Record)
 		case daemonRoleHolderPublisher:
-			refusal = s.roleHolderPublisherRefusal(r, supplied)
+			refusal, err = s.roleHolderPublisherRefusal(r, supplied)
 		}
-		if refusal == nil {
+		if err != nil {
+			// A writer the request does not resolve (requireActor's and requestWriter's refusals,
+			// an anonymous caller's among them) is answered that refusal before the gate reads the
+			// object, so on a path that names no object too.
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if refusal == "" {
 			next(w, r)
 			return
 		}
-		// Only a writer the gate's own 403 refuses is told an object is missing: a writer the
-		// request does not resolve (requireActor's and requestWriter's refusals, an anonymous
-		// caller's among them) is answered that refusal ahead of any read of the object, as the
-		// handler would answer it.
-		var gated *apiError
-		if named != nil && errors.As(refusal, &gated) &&
-			(gated.code == apicode.StepWriter || gated.code == apicode.RoleHolderForbidden) {
+		// Only a writer the gate's own 403 refuses is told an object is missing.
+		if named != nil {
 			project, _, err := named(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -133,58 +145,58 @@ func (s *server) refuseNonDaemon(write daemonWrite, of projectPath, next http.Ha
 				return
 			}
 		}
-		s.writeAuthenticationError(w, r, refusal)
+		writeError(w, r, write.code(), refusal)
 	}
 }
 
 // issueDaemonRefusal is the check the daemon's gate makes of a record write (daemonRecordWriter):
-// nil where the caller's actor (actorFrom) writes the records of the issue its path names
-// (isIssueDaemon): the session of the issue's project's Legion daemon, on a credential that acts
-// for no person or on the daemon's own broker token, or the session of another project's daemon
-// that the request's broker token proves while it holds legion-status. Any other writer's refusal
-// is 403 STEP_WRITER, naming what record and whose, and what credential writes it, and an actor
-// that does not resolve is refused as requireActor refuses it.
-func (s *server) issueDaemonRefusal(r *http.Request, supplied *model.Actor, record string) error {
+// refusal is "" where the caller's actor (actorFrom) writes the records of the issue its path
+// names (isIssueDaemon): the session of the issue's project's Legion daemon, on a credential that
+// acts for no person or on the daemon's own broker token, or the session of another project's
+// daemon that the request's broker token proves while it holds legion-status. For any other
+// writer it is the words of the gate's 403, naming what record and whose, and what credential
+// writes it. err is requireActor's refusal of an actor that does not resolve.
+func (s *server) issueDaemonRefusal(r *http.Request, supplied *model.Actor, record string) (refusal string, err error) {
 	actor, err := s.actorFrom(r, supplied)
 	if err != nil {
-		return err
+		return "", err
 	}
 	key := r.PathValue("key")
 	if s.isIssueDaemon(r, actor, key) {
-		return nil
+		return "", nil
 	}
-	return errorf(apicode.StepWriter,
+	return fmt.Sprintf(
 		"only a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
-		record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus)
+		record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus), nil
 }
 
 // roleHolderPublisherRefusal is the check the daemon's gate makes of a role-holder publication
-// (daemonRoleHolderPublisher): nil where r's writer (requestWriter) publishes the role holders of
-// the issue its path names. With Deps.LegionStatusScope on, that is a daemon's own broker token
-// (roleHolderDaemonProven); with it off, a daemon's session (isIssueDaemon). Every other caller's
-// refusal is 403 ROLE_HOLDER_FORBIDDEN, and a writer that does not resolve is refused as
-// requestWriter refuses it.
-func (s *server) roleHolderPublisherRefusal(r *http.Request, supplied *model.Actor) error {
+// (daemonRoleHolderPublisher): refusal is "" where r's writer (requestWriter) publishes the role
+// holders of the issue its path names. With Deps.LegionStatusScope on, that is a daemon's own
+// broker token (roleHolderDaemonProven); with it off, a daemon's session (isIssueDaemon). For
+// every other caller it is the words of the gate's 403. err is requestWriter's refusal of a
+// writer that does not resolve.
+func (s *server) roleHolderPublisherRefusal(r *http.Request, supplied *model.Actor) (refusal string, err error) {
 	writer, err := s.requestWriter(r, supplied)
 	if err != nil {
-		return err
+		return "", err
 	}
 	key := r.PathValue("key")
 	daemon := legionDaemonSessionOf(key)
 	if s.deps.LegionStatusScope {
 		if s.roleHolderDaemonProven(r, writer, key) {
-			return nil
+			return "", nil
 		}
-		return errorf(apicode.RoleHolderForbidden,
+		return fmt.Sprintf(
 			"only a Legion daemon's own broker token publishes the roles of %s. It holds the %s scope, and it proves session %s, or it proves session legion-daemon:<P> and names project P.",
-			key, model.ScopeLegionStatus, daemon)
+			key, model.ScopeLegionStatus, daemon), nil
 	}
 	if s.isIssueDaemon(r, writer.actor, key) {
-		return nil
+		return "", nil
 	}
-	return errorf(apicode.RoleHolderForbidden,
+	return fmt.Sprintf(
 		"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
-		key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus)
+		key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus), nil
 }
 
 // bodyActor is the actor r's body names, read as decodeJSON reads a body (readJSONBody): a JSON
