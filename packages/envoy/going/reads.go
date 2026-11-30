@@ -43,14 +43,14 @@ const readMax = 8
 // Read is what one read answered: tables of flat records, which a block's spec names by table and
 // field, the facts that are no table (the project read, the roster's source and age), the items
 // the read named that the answer may link, which join the run's citations as a search's hits do,
-// and its source, the page of Dispatch the read reads, such as a project's progress, which an
+// and its page, the page of Dispatch the read reads, such as a project's progress, which an
 // answer the read backs rests on (answerRun.citeSources). Every number a block shows is a value
 // of one of these tables.
 type Read struct {
 	Facts  map[string]any              `json:"facts,omitempty"`
 	Tables map[string][]map[string]any `json:"tables"`
 	Items  []Hit                       `json:"-"`
-	Source Hit                         `json:"-"`
+	Page   Hit                         `json:"-"`
 }
 
 // readSource is a read the run made, named as a block's spec names its source: the read tool, and
@@ -59,10 +59,11 @@ type readSource struct {
 	tool, arguments string
 }
 
-// madeRead is what one read the run made answered, which the check of the run's reply reads
-// (answerRun.check): the read, which a block whose source it is fills from, every whole number
-// it holds, among which the answer's counts are looked for, and every issue key its JSON text
-// writes (issueKeys), among which the keys of the run's words are looked for.
+// madeRead is what one read the run made answered, which the check of the run's reply
+// (answerRun.check) and the sources of its answer (answerRun.citeSources) read: the read, which a
+// block whose source it is fills from, every whole number it holds, among which the answer's
+// counts are looked for, and every issue key its JSON text writes (issueKeys), among which the
+// keys of the run's words and of its answer are looked for.
 type madeRead struct {
 	answer Read
 	counts map[int64]bool
@@ -197,8 +198,10 @@ func (r *answerRun) readTools() []agentloop.Tool {
 
 // readCall answers one call of the read tool named tool. Its budget is the run's across every read
 // tool, and agentloop runs a turn's calls one at a time, so it needs no lock of its own; the items
-// a read names join the citations, and the read joins the reads the run made (answerRun.made),
-// under the lock the filter and the check read them by.
+// a read names join the citations, and so does each issue its rows name by its key, as an item
+// the answer may link though the read gives no item for it, such as a claim the roster names,
+// until a search or a read gives that issue's own item; and the read joins the reads the run made
+// (answerRun.made), under the lock the filter and the check read them by.
 func (r *answerRun) readCall(ctx context.Context, tool string, read ReadFunc, call agentloop.ToolCall) (string, bool) {
 	if r.readErr != nil || ctx.Err() != nil {
 		return "This run has ended.", true
@@ -228,14 +231,21 @@ func (r *answerRun) readCall(ctx context.Context, tool string, read ReadFunc, ca
 		r.stop()
 		return "That read could not be served. This run ends here.", true
 	}
+	keys := issueKeysOf(encoded)
 	r.mu.Lock()
+	for key := range keys {
+		href := "/issues/" + key
+		if _, cited := r.citations[href]; !cited {
+			r.citations[href] = Hit{Kind: "issue", ID: key, Title: key, Href: href}
+		}
+	}
 	for _, item := range answer.Items {
 		r.citations[item.Href] = item
 	}
 	if r.made == nil {
 		r.made = make(map[readSource]madeRead)
 	}
-	r.made[readSource{tool: tool, arguments: canonicalArguments(arguments)}] = madeRead{answer: answer, counts: wholeNumbers(encoded), keys: issueKeysOf(encoded)}
+	r.made[readSource{tool: tool, arguments: canonicalArguments(arguments)}] = madeRead{answer: answer, counts: wholeNumbers(encoded), keys: keys}
 	r.mu.Unlock()
 	return "That read answered " + storedDataNote + ":\n" + string(encoded), false
 }

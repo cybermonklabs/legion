@@ -1,6 +1,14 @@
 import { GOING_MODEL_CALL_MAX } from "@legion/contracts";
 
-import { createIssue, createProject, getIssueEvents, patchIssue } from "./api";
+import { plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
+import {
+  claimIssue,
+  createIssue,
+  createProject,
+  getIssueEvents,
+  mintAgentToken,
+  patchIssue,
+} from "./api";
 import {
   callTool,
   chatCalls,
@@ -62,6 +70,11 @@ import { withAlice } from "./users";
 // that read's page, CORE's progress, among its sources, and does not say the answer rests on no
 // source. Negative control: a server that names no read's source (no `run.citeSources` in
 // `Answerer.Run`) leaves the card no source and the line saying the answer rests on none.
+//
+// A link to an issue a read names is kept (R3): the roster's planner holds a claim on a CORE
+// issue, the model reads the roster and links that issue; the card draws it as its chip and says
+// nothing of a dropped link. Negative control: a run whose citations hold no issue a read's rows
+// name (no loop over `keys` in `answerRun.readCall`) drops the link and says so.
 
 /** The value the chart draws for the point of `status`, whether the chart writes it as stored
  *  (`in_progress`) or in words (`In progress`). */
@@ -402,5 +415,39 @@ test("a count answer rests on the read that returned its count: the card links t
     await expect(source).toHaveText("CORE progress");
     await expect(source).toHaveAttribute("href", "/projects/CORE");
     await expect(answerPanel(page).getByTestId("going-answer-no-source")).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): a claimed issue, a live planner, a read of the roster and the answer from it.
+test("an answer's link to an issue the roster's claims name is kept: the card draws the issue, and no line says a link was dropped", async ({
+  browser,
+}) => {
+  modelsLane();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Map the lunar craters" });
+  const token = await mintAgentToken("answer-roster-link-e2e", "alice");
+  await resetFakeEnvoy();
+  await setLiveSessions([plannerSession]);
+  await claimIssue(issue.key, {
+    actor: { id: plannerSession.session_id, kind: "session" },
+    as: "agent",
+    token,
+  });
+  // The words name no issue, so the issue reaches the run through the roster's claims alone.
+  const words = "what is the planner doing";
+  await scriptChat({
+    replies: [
+      {
+        final: { answer: `The planner holds the claim on [${issue.key}](/issues/${issue.key}).` },
+        toolCalls: [{ arguments: {}, name: "read_roster" }],
+      },
+    ],
+  });
+  await withAlice(browser, async (page) => {
+    await openBarOver(page, "/projects/CORE/issues");
+    await askAndWait(page, words);
+    await expect(answerText(page)).toContainText(issue.key);
+    await expect(answerText(page).getByTestId("item-chip")).toHaveCount(1);
+    await expect(answerPanel(page).getByTestId("going-answer-changed")).toHaveCount(0);
   });
 });

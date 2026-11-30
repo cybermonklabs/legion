@@ -1390,26 +1390,26 @@ func TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain(t *testi
 
 // TestTheShortAnswerRestsOnTheReadThatBacksIt: an answer that writes a count a read of the run
 // returned, or an issue key the read's rows name, rests on that read, so the stream names the
-// read's source as an item of its own after the answer's text, and the end counts it; the card
+// read's page as an item of its own after the answer's text, and the end counts it; the card
 // then links it and does not say the answer rests on no source. An answer that says Dispatch
-// holds no answer, one that writes nothing a read returned, and one backed by a read with no
-// source name no source.
+// holds no answer, one that writes nothing a read returned, one whose count stands past the cut,
+// which the reader is not given, and one backed by a read with no page name no page.
 func TestTheShortAnswerRestsOnTheReadThatBacksIt(t *testing.T) {
 	t.Parallel()
 	progressPage := going.Hit{Kind: "project", ID: "DEMO", Title: "DEMO progress", Href: "/projects/DEMO"}
 	agentsPage := going.Hit{Kind: "page", ID: "agents", Title: "Agents", Href: "/agents"}
-	progress := func(source going.Hit) going.ReadFunc {
+	progress := func(page going.Hit) going.ReadFunc {
 		return func(context.Context, json.RawMessage) (going.Read, error) {
 			return going.Read{Tables: map[string][]map[string]any{"statuses": {
 				{"status": "todo", "count": 9},
 				{"status": "in_progress", "count": 8},
-			}}, Source: source}, nil
+			}}, Page: page}, nil
 		}
 	}
 	roster := func(context.Context, json.RawMessage) (going.Read, error) {
 		return going.Read{Tables: map[string][]map[string]any{"sessions": {
 			{"session_id": "session-planner-01", "title": "DEMO planner", "state": "live", "claims": []map[string]any{{"issue": "DEMO-7"}}},
-		}}, Source: agentsPage}, nil
+		}}, Page: agentsPage}, nil
 	}
 	readProgress := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_progress", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
 	readRoster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
@@ -1420,22 +1420,22 @@ func TestTheShortAnswerRestsOnTheReadThatBacksIt(t *testing.T) {
 		name, words string
 		reads       map[string]going.ReadFunc
 		replies     []goingtest.Reply
-		// sources are the items the stream names after the answer's text.
-		sources []going.Hit
+		// pages are the items the stream names after the answer's text.
+		pages []going.Hit
 	}{
 		{
-			name:    "a count a read returned rests on that read's source",
+			name:    "a count a read returned rests on that read's page",
 			words:   "how many DEMO issues are in progress",
 			reads:   map[string]going.ReadFunc{going.ReadProgress: progress(progressPage)},
 			replies: []goingtest.Reply{readProgress, reply("8 DEMO issues are in progress.")},
-			sources: []going.Hit{progressPage},
+			pages:   []going.Hit{progressPage},
 		},
 		{
-			name:    "an issue key the read's rows name rests on that read's source",
+			name:    "an issue key the read's rows name rests on that read's page",
 			words:   "what is the planner doing on DEMO-7",
 			reads:   map[string]going.ReadFunc{going.ReadRoster: roster},
 			replies: []goingtest.Reply{readRoster, reply("The planner session-planner-01 holds the claim on DEMO-7 and is live.")},
-			sources: []going.Hit{agentsPage},
+			pages:   []going.Hit{agentsPage},
 		},
 		{
 			name:    "an answer that says Dispatch holds no answer rests on no read",
@@ -1450,7 +1450,13 @@ func TestTheShortAnswerRestsOnTheReadThatBacksIt(t *testing.T) {
 			replies: []goingtest.Reply{readProgress, reply("Nobody owns the broadcast order yet.")},
 		},
 		{
-			name:    "a read with no source names none",
+			name:    "a count past the cut rests on no read",
+			words:   "how many DEMO issues are in progress",
+			reads:   map[string]going.ReadFunc{going.ReadProgress: progress(progressPage)},
+			replies: []goingtest.Reply{readProgress, reply(strings.Repeat("issues ", contracts.GoingAnswerWordMax) + "8 DEMO issues are in progress.")},
+		},
+		{
+			name:    "a read with no page names none",
 			words:   "how many DEMO issues are in progress",
 			reads:   map[string]going.ReadFunc{going.ReadProgress: progress(going.Hit{})},
 			replies: []goingtest.Reply{readProgress, reply("8 DEMO issues are in progress.")},
@@ -1478,22 +1484,77 @@ func TestTheShortAnswerRestsOnTheReadThatBacksIt(t *testing.T) {
 					lastText = i
 				}
 			}
-			var items []going.Hit
+			var items []going.Event
 			for i, event := range stream.events {
-				data, ok := event.Data.(going.ItemData)
-				if !ok {
+				if event.Name != contracts.GoingEventItem {
 					continue
 				}
 				if i < lastText {
 					t.Errorf("stream %v names an item before the answer's last text frame", names)
 				}
-				items = append(items, going.Hit{Kind: data.Kind, ID: data.ID, Title: data.Title, Href: data.Href})
+				items = append(items, event)
 			}
-			if !slices.Equal(items, c.sources) {
-				t.Errorf("the stream names the items %+v, want the sources %+v", items, c.sources)
+			want := make([]going.Event, 0, len(c.pages))
+			for _, page := range c.pages {
+				want = append(want, going.Item(page))
 			}
-			if end := stream.terminal(t).Data.(going.EndData); end.Items != len(c.sources) {
-				t.Errorf("end = %+v, want %d items, the sources the answer rests on", end, len(c.sources))
+			if !slices.Equal(items, want) {
+				t.Errorf("the stream names the items %+v, want the pages %+v", items, want)
+			}
+			if end := stream.terminal(t).Data.(going.EndData); end.Items != len(c.pages) {
+				t.Errorf("end = %+v, want %d items, the pages the answer rests on", end, len(c.pages))
+			}
+		})
+	}
+}
+
+// TestTheShortAnswerKeepsALinkToAnIssueAReadNames: a read whose rows name an issue by its key,
+// such as a claim the roster names, gives the run that issue as an item the answer may link,
+// though the read gives no item for it, so the answer's link to it reaches the reader as an item
+// frame and nothing of it is dropped. A link to an issue no read and no search named is dropped,
+// and the stream says so.
+func TestTheShortAnswerKeepsALinkToAnIssueAReadNames(t *testing.T) {
+	t.Parallel()
+	const answer = "The planner holds the claim on [DEMO-7](/issues/DEMO-7) and is live."
+	roster := func(claim string) going.ReadFunc {
+		return func(context.Context, json.RawMessage) (going.Read, error) {
+			return going.Read{Tables: map[string][]map[string]any{"sessions": {
+				{"session_id": "session-planner-01", "title": "DEMO planner", "state": "live", "claims": []map[string]any{{"issue": claim}}},
+			}}}, nil
+		}
+	}
+	for _, c := range []struct {
+		name, claim string
+		kept        bool
+	}{
+		{name: "an issue the roster's claims name is linked", claim: "DEMO-7", kept: true},
+		{name: "an issue no read names is dropped", claim: "DEMO-8"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t,
+				goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}},
+				goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 5},
+			)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request("what is the planner doing", stream)
+			request.Reads = map[string]going.ReadFunc{going.ReadRoster: roster(c.claim)}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			linked := slices.ContainsFunc(stream.events, func(event going.Event) bool {
+				item, ok := event.Data.(going.ItemData)
+				return ok && item == going.ItemData{Kind: "issue", ID: "DEMO-7", Href: "/issues/DEMO-7", Title: "DEMO-7"}
+			})
+			if changed := stream.count(contracts.GoingEventChanged); linked != c.kept || (changed == 0) != c.kept {
+				t.Errorf("stream %v links DEMO-7: %t, with %d changed frames; want the link kept and no change: %t", stream.names(), linked, changed, c.kept)
+			}
+			// The text frames escape every punctuation byte, the hyphen among them.
+			if got := stream.text(); !strings.Contains(got, `DEMO\-7`) {
+				t.Errorf("the reader was shown %q, want the link's text DEMO-7 either way", got)
 			}
 		})
 	}

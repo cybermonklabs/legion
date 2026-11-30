@@ -67,11 +67,12 @@ const answerQuotaShare = 0.25
 // The rules have the model say only that Dispatch holds no answer where what it was given holds
 // none, and never that a read goes on, since every read it made has returned before it answers;
 // answer a question about what a session or a role is doing from the roster, whose rows hold each
-// session's role, claims, last activity and open asks, rather than say Dispatch holds no answer;
-// and give in its words the counts a read it made holds where the question asks for them, since a
-// block beside the answer draws them and says none. The server fills a block after the answer by
-// running the read its spec names, whether or not the run made that read, so the structured call
-// checks its reply against that read (answerRun.check).
+// session's role, claims, last activity and open asks, and from a search of the issue its last
+// activity is on, which holds what the session reported there, rather than say Dispatch holds no
+// answer; and give in its words the counts a read it made holds where the question asks for them,
+// since a block beside the answer draws them and says none. The server fills a block after the
+// answer by running the read its spec names, whether or not the run made that read, so the
+// structured call checks its reply against that read (answerRun.check).
 var answerRules = fmt.Sprintf(`You answer one question from the items you are given, which is what Dispatch holds on it.
 Answer in at most %d words. An answer past that is cut where it passes them.
 Answer only from the items and reads given to you. When they do not hold the answer, say only that Dispatch holds no answer to the question. Never say that a read, a count, a search or any other work is still going on or will come later: you answer after every read you made has ended, and nothing reads on after you. Never answer from anything else you know.
@@ -81,9 +82,9 @@ Name each item you link by its key as the link's text: an issue by its key, the 
 Never link anything else, and write no bare web address, host or email address in your words: a link to any other target reaches the reader as its own visible text alone, with the target dropped, and a word a reader's renderer would make a link of on its own is dropped from the answer whole, with the reader told the answer was changed.
 Call %s to search Dispatch again when the items you have do not answer the question. It takes q, the words to search for.
 Call the other tools to read the counts, the progress, the roster, the activity and the delivery figures Dispatch holds when the question needs them. Every number you write comes from an item or a read you were given.
-A question about what an agent, a session or a role - a planner, an implementer, a tester, a reviewer - is doing or working on is answered from %s: a session's title and roles name its role, and its claims name the issues it works on. Answer with what the roster holds of that session - its state, its claims, its last activity and its open asks - and say that Dispatch holds no answer only where the roster holds no such session.
+A question about what an agent, a session or a role - a planner, an implementer, a tester, a reviewer - is doing or working on is answered from %s: a session's title and roles name its role, and its claims name the issues it works on. Answer with what the roster holds of that session - its state, its claims, its last activity and its open asks - and say that Dispatch holds no answer only where the roster holds no such session. Where the roster names the session's last activity on an issue, also call %s with that issue's key, and say in your answer what the session reported there, in its own words.
 When the question asks for counts that a read you made holds, give those counts in your answer, in digits: a block drawn beside your answer shows them but does not say them.`,
-	contracts.GoingAnswerWordMax, contracts.GoingSearchTool, ReadRoster)
+	contracts.GoingAnswerWordMax, contracts.GoingSearchTool, ReadRoster, contracts.GoingSearchTool)
 
 // noAnswerWords are the words answerRules has an answer say where what the model was given holds
 // no answer. The structured call's check refuses them, in any case, beside a block that a read
@@ -108,8 +109,10 @@ const noAnswerWords = "Dispatch holds no answer"
 // or a table beside no block the server draws: where the run can still make a read that fills a
 // kind of block among those the words name, each names those reads and asks for one, and
 // otherwise it asks for the answer without such a number and without naming a chart or a table.
-// Each sentence that asks the model to call a read is sent through askRead, which, where the run
-// has made none of those reads, has the call that answers it call one of them.
+// Each of the seventh, the eighth and the two of the last four that name reads is sent through
+// askRead, which, where the run has made none of those reads, has the call that answers it call
+// one of them. The two beside a block filled by a read the run has not made are not: the server
+// makes that read to fill the block whatever the model does.
 const (
 	noAnswerBesideRead      = "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, %s with %s, holds the answer: write the answer from what that read holds."
 	noCountBesideRead       = "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, %s with %s, holds them: write the answer with the counts that read holds."
@@ -1041,10 +1044,11 @@ func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 // chartWithoutRead).
 //
 // Each read and call a refusal asks for stays inside the run's bounds (readMax,
-// contracts.GoingModelCallMax); a refusal that asks for a read the run has not made has the call
-// that answers it call one (askRead). The refusal is the sentence the model is asked again with,
-// once (AskAgain); the reply to it is the answer as it stands, which agentloop checks no further.
-// Every other reply passes.
+// contracts.GoingModelCallMax); a refusal that asks for a read no block of the reply makes the
+// server read, where the run has made none of those reads, has the call that answers it call one
+// (askRead). The refusal is the sentence the model is asked again with, once (AskAgain); the
+// reply to it is the answer as it stands, which agentloop checks no further. Every other reply
+// passes.
 //
 // Every rule holds every reply it is given, whether or not some of its answer has reached the
 // filter: withheld, and attempt for words that name a kind among checkedKinds, keep the answer of
@@ -1056,7 +1060,7 @@ func (r *answerRun) check(value json.RawMessage) error {
 	if json.Unmarshal(value, &final) != nil {
 		return nil
 	}
-	noAnswer := containsFold([]byte(final.Answer), []byte(noAnswerWords))
+	noAnswer := saysNoAnswer(final.Answer)
 	block, err := ParseBlock(final.Block)
 	if err != nil || !slices.Contains(r.named, block.Kind) {
 		if noAnswer {
@@ -1079,9 +1083,9 @@ func (r *answerRun) check(value json.RawMessage) error {
 			}
 		case !held || r.reads >= readMax:
 		case noAnswer:
-			return r.askRead([]string{source.tool}, noAnswerBesideUnread, source.tool, source.arguments)
+			return fmt.Errorf(noAnswerBesideUnread, source.tool, source.arguments)
 		case slices.Contains(countedKinds, block.Kind) && !givesACount(final.Answer, nil):
-			return r.askRead([]string{source.tool}, noCountBesideUnread, source.tool, source.arguments)
+			return fmt.Errorf(noCountBesideUnread, source.tool, source.arguments)
 		}
 		// The server fills the block from a read the request holds, and draws none from one it
 		// does not.
@@ -1368,38 +1372,46 @@ func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 	return terminal()
 }
 
-// citeSources names, as sources the answer rests on (answerFilter.Cite), the source of each read
-// the run made that backs the answer fed to the filter, in the order madeSources gives them: a
-// read that returned a whole number the answer writes and the words do not (answerNumbers,
-// madeRead.counts), or whose rows name an issue key the answer writes (madeRead.keys). So the
-// card links the page the answer's counts came from, and says the answer rests on no source only
-// where no read of the run backs it. An answer that says Dispatch holds no answer rests on no
-// read, and a read with no source (Read.Source) names none.
+// citeSources names, as sources the answer rests on (answerFilter.Cite), the page of each read
+// the run made that backs the answer the reader was given (answerFilter.Shown), in the order
+// madeSources gives them: a read that returned a whole number the answer writes and the words do
+// not (answerNumbers, madeRead.counts), or whose rows name an issue key the answer writes
+// (madeRead.keys). So the card links the page the answer's counts came from, and says the answer
+// rests on no source only where no read of the run backs it. An answer that says Dispatch holds
+// no answer rests on no read, and a read with no page (Read.Page) names none.
 func (r *answerRun) citeSources(filter *answerFilter) error {
 	r.mu.Lock()
-	answer := r.fed.String()
-	var sources []Hit
-	if !containsFold([]byte(answer), []byte(noAnswerWords)) {
+	answer := filter.Shown()
+	var pages []Hit
+	if len(r.made) > 0 && !saysNoAnswer(answer) {
 		numbers := slices.DeleteFunc(slices.Collect(answerNumbers(answer)), func(number int64) bool {
 			return slices.Contains(r.asked, number)
 		})
 		keys := issueKeys.FindAllString(answer, -1)
-		for _, source := range r.madeSources() {
-			made := r.made[source]
-			if made.answer.Source.Href != "" &&
-				(slices.ContainsFunc(numbers, func(number int64) bool { return made.counts[number] }) ||
-					slices.ContainsFunc(keys, func(key string) bool { return made.keys[key] })) {
-				sources = append(sources, made.answer.Source)
+		if len(numbers) > 0 || len(keys) > 0 {
+			for _, source := range r.madeSources() {
+				made := r.made[source]
+				if made.answer.Page.Href != "" &&
+					(slices.ContainsFunc(numbers, func(number int64) bool { return made.counts[number] }) ||
+						slices.ContainsFunc(keys, func(key string) bool { return made.keys[key] })) {
+					pages = append(pages, made.answer.Page)
+				}
 			}
 		}
 	}
 	r.mu.Unlock()
-	for _, source := range sources {
-		if err := filter.Cite(source); err != nil {
+	for _, page := range pages {
+		if err := filter.Cite(page); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// saysNoAnswer reports whether text says Dispatch holds no answer: it writes noAnswerWords, in
+// any case.
+func saysNoAnswer(text string) bool {
+	return containsFold([]byte(text), []byte(noAnswerWords))
 }
 
 // estimate is what the next HTTP attempt is charged against the quota before it is made: the

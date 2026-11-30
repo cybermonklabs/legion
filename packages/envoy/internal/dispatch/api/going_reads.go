@@ -370,15 +370,14 @@ func issueHit(key, title string) going.Hit {
 	return going.Hit{Kind: "issue", ID: key, Title: title, Href: "/issues/" + key}
 }
 
-// projectHit is a page of project as the source of a read (going.Read.Source): titled the project
-// key and what the page shows, at the project's page or the path under it.
+// projectHit is a page of project as the page of a read (going.Read.Page): titled the project key
+// and what the page shows, at the project's page or the path under it.
 func projectHit(project, shows, path string) going.Hit {
 	return going.Hit{Kind: "project", ID: project, Title: project + " " + shows, Href: "/projects/" + project + path}
 }
 
-// The pages of Dispatch that a read of no one project reads, as the source of that read
-// (going.Read.Source): the roster's agents, and delivery's measures and timeline and its
-// pipeline.
+// The pages of Dispatch that a read of no one project reads, as the page of that read
+// (going.Read.Page): the roster's agents, and delivery's measures and timeline and its pipeline.
 var (
 	goingAgentsPage   = going.Hit{Kind: "page", ID: "agents", Title: "Agents", Href: "/agents"}
 	goingDeliveryPage = going.Hit{Kind: "page", ID: "delivery", Title: "Delivery", Href: "/delivery"}
@@ -450,7 +449,7 @@ func (g *goingReadRun) readRoster(ctx context.Context, arguments json.RawMessage
 			going.TableSessions: sessions,
 			"totals":            {{"sessions": len(rows), "live": live, "unresponsive": unresponsive, "gone": gone, "open_asks": openAsks}},
 		},
-		Source: goingAgentsPage,
+		Page: goingAgentsPage,
 	}, nil
 }
 
@@ -812,7 +811,8 @@ func (g *goingReadRun) issueProgress(ctx context.Context, q queryer, key string)
 	if progress.Children != nil {
 		bars = append(bars, map[string]any{going.FieldLabel: "children", going.FieldDone: progress.Children.Done, going.FieldTotal: progress.Children.Total})
 	}
-	items := append([]going.Hit{issueHit(issue.Key, issue.Title)}, issueHits(children)...)
+	hit := issueHit(issue.Key, issue.Title)
+	items := append([]going.Hit{hit}, issueHits(children)...)
 	return going.Read{
 		Facts: map[string]any{"issue": issue.Key, "title": issue.Title, "status": issue.Status, "project": issue.Project, "href": "/issues/" + issue.Key},
 		Tables: map[string][]map[string]any{
@@ -820,8 +820,8 @@ func (g *goingReadRun) issueProgress(ctx context.Context, q queryer, key string)
 			"statuses":          statuses,
 			going.TableIssues:   issueRows(children),
 		},
-		Items:  items,
-		Source: issueHit(issue.Key, issue.Title),
+		Items: items,
+		Page:  hit,
 	}, nil
 }
 
@@ -851,8 +851,8 @@ func (g *goingReadRun) projectProgress(ctx context.Context, q queryer, project s
 			"statuses":          statuses,
 			going.TableIssues:   issueRows(open),
 		},
-		Items:  issueHits(open),
-		Source: projectHit(project, "progress", ""),
+		Items: issueHits(open),
+		Page:  projectHit(project, "progress", ""),
 	}, nil
 }
 
@@ -985,7 +985,7 @@ func (g *goingReadRun) readArchitecture(ctx context.Context, q queryer, argument
 				"retired_links": totals.RetiredLinks,
 			}},
 		},
-		Source: projectHit(project, "architecture", "/architecture"),
+		Page: projectHit(project, "architecture", "/architecture"),
 	}, nil
 }
 
@@ -1038,7 +1038,7 @@ func (g *goingReadRun) readProjectActivity(ctx context.Context, q queryer, argum
 			"week_kinds": weekKinds,
 			"totals":     {{"events": events, "weeks": len(activity.Weeks)}},
 		},
-		Source: projectHit(project, "activity", ""),
+		Page: projectHit(project, "activity", ""),
 	}, nil
 }
 
@@ -1087,14 +1087,10 @@ func (g *goingReadRun) readDelivery(ctx context.Context, arguments json.RawMessa
 			return going.Read{}, err
 		}
 		facts := map[string]any{"view": named.View, "from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339)}
-		var read going.Read
 		if named.View == goingDeliveryMeasures {
-			read = deliveryMeasuresRead(facts, deliveryMeasuresCompute(settings, population, from, to, now))
-		} else {
-			read = deliveryTimelineRead(facts, deliveryTimelineCompute(settings, population, from, to, now))
+			return deliveryMeasuresRead(facts, deliveryMeasuresCompute(settings, population, from, to, now)), nil
 		}
-		read.Source = goingDeliveryPage
-		return read, nil
+		return deliveryTimelineRead(facts, deliveryTimelineCompute(settings, population, from, to, now)), nil
 	case goingDeliveryPipeline:
 		at, err := parseOptionalRFC3339(url.Values{"at": query["to"]}, "at", now)
 		if err != nil {
@@ -1105,9 +1101,7 @@ func (g *goingReadRun) readDelivery(ctx context.Context, arguments json.RawMessa
 		if err != nil {
 			return going.Read{}, err
 		}
-		read := deliveryPipelineRead(deliveryPipelineCompute(settings, population, at, now))
-		read.Source = goingPipelinePage
-		return read, nil
+		return deliveryPipelineRead(deliveryPipelineCompute(settings, population, at, now)), nil
 	}
 	return going.Read{}, going.Refuse("view must be %s, %s or %s", goingDeliveryMeasures, goingDeliveryTimeline, goingDeliveryPipeline)
 }
@@ -1138,6 +1132,7 @@ func deliveryMeasuresRead(facts map[string]any, answer deliveryMeasuresResponse)
 			}},
 			"daily": daily,
 		},
+		Page: goingDeliveryPage,
 	}
 }
 
@@ -1180,6 +1175,7 @@ func deliveryTimelineRead(facts map[string]any, answer deliveryTimelineWithMeasu
 			going.TableEvents: events,
 			"totals":          {{"merges": merges, "runs": runs}},
 		},
+		Page: goingDeliveryPage,
 	}
 }
 
@@ -1222,5 +1218,6 @@ func deliveryPipelineRead(answer deliveryPipelineResponse) going.Read {
 				"merge_to_production_median_minutes": answer.MergeToProduction.Total.MedianMinutes,
 			}},
 		},
+		Page: goingPipelinePage,
 	}
 }

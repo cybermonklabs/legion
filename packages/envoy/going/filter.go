@@ -109,11 +109,14 @@ type answerFilter struct {
 	out []byte
 
 	// wrote says the model produced answer text, which is the one thing none denies; words
-	// counts the words a reader was given, one for each word complete emitted; named holds the
-	// href of every hit named, which is said once and counted by being there; dropped counts
-	// what the server did not pass on as the model wrote it.
+	// counts the words a reader was given, one for each word complete emitted, and shown holds
+	// them, unescaped and each followed by a space, which the sources of the answer are read
+	// from (answerRun.citeSources); named holds the href of every hit named, which is said once
+	// and counted by being there; dropped counts what the server did not pass on as the model
+	// wrote it.
 	wrote   bool
 	words   int
+	shown   []byte
 	named   map[string]bool
 	dropped int
 	// settled says Settle has said what the answer came to, so Close does not say it twice.
@@ -197,6 +200,12 @@ func (f *answerFilter) Cite(hit Hit) error {
 	}
 	f.named[hit.Href] = true
 	return f.emit(Item(hit))
+}
+
+// Shown is the words of the answer a reader was given, as they read them: none the filter dropped
+// and none past the cut.
+func (f *answerFilter) Shown() string {
+	return string(f.shown)
 }
 
 // Settle decides what the model's last span and last word left held, then says what the whole
@@ -386,6 +395,7 @@ func (f *answerFilter) complete() error {
 		}
 	default:
 		f.words++
+		f.shown = append(append(f.shown, f.word...), ' ')
 		f.clearedWord()
 	}
 	f.word, f.wordDropped, f.marks = f.word[:0], false, f.marks[:0]

@@ -5,7 +5,10 @@ body: |-
   work is still going on or will come later, since it answers after every read it made has ended.
   Where the question asks for counts that a read it made holds, it gives those counts in digits.
   A question about what an agent, a session or a role such as the planner is doing is answered
-  from the roster read, with that session's state, claims, last activity and open asks.
+  from the roster read, with that session's state, claims, last activity and open asks, and from a
+  search of the issue its last activity is on, with what the session reported there in its own
+  words. A link to an issue that a read of the run names by its key, such as a claim the roster
+  names, reaches the reader as an item, as a link to an item a search or a read gave does.
   The answer is checked against the read that fills the block drawn beside it. Where the run made
   that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or a
   progress block, one that gives none of the counts that read holds, is refused. Where the run has
@@ -27,9 +30,10 @@ body: |-
   these two is asked to make a read that returns the counts the words ask for where the run can
   still make one, and otherwise to answer without such a number and without naming a chart or a
   table. The model is asked for a refused answer once more. Where that refusal asks it to call a
-  read and the run has made none of the reads it names, the call that answers must call one of
-  them, so the answer cannot skip the read. The short answer to
-  words that ask for a chart, a table, a metric, a progress block or a count reaches the reader
+  read that no block of the answer has the server make, and the run has made none of the reads it
+  names, the call that answers must call one of them, so the answer cannot skip the read. The
+  short answer to words that ask for a chart, a table, a metric, a progress block or a count
+  reaches the reader
   whole once its reply is checked, so a refused reply of such words reaches no reader. Every
   other short answer, but one that opens with "Dispatch holds no answer", streams as the model
   writes it;
