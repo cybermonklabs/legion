@@ -31,7 +31,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/googleapis/enterprise-certificate-proxy v0.3.24
 	github.com/googleapis/gax-go/v2 v2.26.2
-	github.com/gorilla/websocket v1.5.3
+	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/grafana/ai-sdk v0.1.0-alpha.5
 	github.com/grafana/ai-sdk/providers/anthropic v0.1.0-alpha.3
 	github.com/grafana/ai-sdk/providers/azure v0.1.0-alpha.1
@@ -163,6 +163,26 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
 
-// The fork keeps the upstream module path; consume its published tag through a remote
-// versioned replacement. RELEASE_NOTES.md in the tagged fork lists its upstream fixes.
-replace github.com/reearth/ygo => github.com/sjawhar/ygo v1.55.1-sami.2.4
+// The fork of ygo keeps the upstream module path; consume its published tag through a remote
+// versioned replacement. Its releases are cut on cybermonklabs/ygo with knives, as the cuts
+// release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
+// personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
+// request.
+// v1.55.1-legion.7 is the cut release/v1.55.1/2026-11-29.2. It holds every member of
+// v1.55.1-legion.6, which brings what Dispatch's document memory bounds build on (ApplyBudget and
+// ApplyReport.StateBytes, Doc.SetApplyCheck with its ApplyView, Doc.SetParkedOutOfState,
+// Server.OnStateAnswer, Server.AnswerOnceStored, PersistenceAdapterLoadContext and
+// Server.SweepIdleRooms); the member fix/persist-observer-never-waits-sami.11, the persistence fix
+// sjawhar/ygo v1.55.1-sami.2.4 carried here before it: a commit never waits on the room's
+// persistence worker, an update it cannot hand over at once queuing for a feeder (persistUpdate),
+// and a wait on that queue covers only what was queued before it (awaitPersistence,
+// awaitOverflow); and the member rel/v1.55.1-gorilla-websocket-mask-key, which requires
+// github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own fix, so
+// this module requires it too; a later gorilla makes ygo's closing handshake end on a reset (the
+// fork's RELEASE_NOTES.md). Two behaviours change for this module with the pin. A room answers a
+// SyncStep1 in Update frames of up to 64 KiB and then a SyncStep2 (stateFrameBytes), which the
+// document sockets' bounds weigh (internal/dispatch/docs/write_queue.go) and the test peer merges
+// back into one answer (internal/dispatch/docs/docstest). And a close frame ygo sends for a cancel
+// cause waits out the WebSocket closing handshake, up to 5 s, before the connection closes
+// (closeHandshakeTimeout).
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
