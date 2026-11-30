@@ -1,4 +1,4 @@
-import { isIdPrefix } from "@legion/contracts";
+import { ISSUE_KEY, isIdPrefix, PROJECT_KEY_PATTERN } from "@legion/contracts";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
@@ -55,6 +55,7 @@ import type {
 const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
+const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
 
 /** Read only scope identifiers from JSON this build cannot interpret as a DispatchEvent. */
 export function unknownEventTargets(raw: unknown): RefreshTarget[] {
@@ -62,7 +63,7 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
     typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
   const payload = field(raw, "payload");
   const issue = [field(raw, "issue_key"), field(payload, "issue_key"), field(payload, "key")].find(
-    (value): value is string => typeof value === "string" && /^[A-Z][A-Z0-9]*-\d+$/.test(value)
+    (value): value is string => typeof value === "string" && ISSUE_KEY_ONLY.test(value)
   );
   const document = [
     field(raw, "artifact_id"),
@@ -76,62 +77,85 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
   );
   const project = [field(raw, "project"), field(payload, "project")].find(
-    (value): value is string => typeof value === "string" && /^[A-Z][A-Z0-9]*$/.test(value)
+    (value): value is string => typeof value === "string" && PROJECT_KEY_PATTERN.test(value)
   );
-  const targets: RefreshTarget[] = [];
-  if (issue !== undefined) {
-    targets.push(
-      { queryKey: ["issue", issue] },
-      { queryKey: ["issue-summary", issue] },
-      { queryKey: ["asks", issue] },
-      { queryKey: ["comments", issue] },
-      { queryKey: ["events", issue] },
-      { queryKey: ["issue-messages", issue] },
-      { queryKey: ["issue-message", issue] },
-      { queryKey: ["artifacts", issue] }
-    );
+  if (issue === undefined && document === undefined) {
+    // Only a project id is known: the reads keyed by the project alone, and the project's own
+    // (`["project", key, …]`). A key that names something in the project after it - a document's
+    // slug, a search's text, a board's missing parents - reads issues or documents the id does not
+    // name, so the id does not widen to them.
+    if (project === undefined) return [];
+    return [
+      {
+        queryKey: [],
+        when: (_data, { queryKey }) =>
+          queryKey[1] === project && (queryKey.length === 2 || queryKey[0] === "project"),
+      },
+    ];
   }
-  if (document !== undefined) targets.push({ queryKey: ["artifact", document] });
-  if (issue !== undefined || document !== undefined) {
-    // These readers are keyed by an id or reference, not by the owning issue. Match their
-    // cached owner instead of refreshing the family: unread/uncached owners prove nothing.
-    const ownsContent = (value: unknown): boolean =>
-      document !== undefined
-        ? field(value, "artifact_id") === document
-        : issue !== undefined && field(value, "issue_key") === issue;
-    targets.push(
-      { queryKey: ["ask"], when: (data) => ownsContent(field(data, "ask")) },
-      { queryKey: ["ask-thread"], when: (data) => ownsContent(field(data, "ask")) },
-      { queryKey: ["comment"], when: (data) => ownsContent(field(data, "comment")) }
-    );
-    targets.push(
-      referencePanels(({ node }) => {
-        if (issue !== undefined && node.issue_key === issue) return true;
-        return (
-          document !== undefined &&
-          ((node.kind === "artifact" && node.id === document) ||
-            (node.parent?.kind === "artifact" && node.parent.id === document))
-        );
-      })
-    );
+  // Every read whose key names the issue or the document, after its family or as a field of a part
+  // (`[...myRepliesKey, { issue }]`): the family list is the app's, not a copy that misses one.
+  const named = new Set([issue, document].filter((id) => id !== undefined));
+  const names = (part: unknown): boolean => typeof part === "string" && named.has(part);
+  const targets: RefreshTarget[] = [
+    {
+      queryKey: [],
+      when: (_data, query) =>
+        query.queryKey
+          .slice(1)
+          .some(
+            (part) =>
+              names(part) ||
+              (typeof part === "object" && part !== null && Object.values(part).some(names))
+          ),
+    },
+  ];
+  // These readers are keyed by an id or reference, not by their owner. Match the owner their
+  // answer holds instead of refreshing the family: unread/uncached owners prove nothing. A named
+  // document narrows them to what sits in it. An issue's ask or comment names no owning document
+  // (`asks_one_owner`, `comments_one_owner`): its anchor, its block's document or the documents it
+  // asks approval of tie it to one.
+  const ownsContent = (row: unknown): boolean => {
+    if (document === undefined) return field(row, "issue_key") === issue;
+    const approval = field(row, "approval");
+    const approved = field(approval, "documents");
+    return [
+      field(row, "artifact_id"),
+      field(field(row, "anchor"), "artifact_id"),
+      field(field(row, "block_artifact"), "id"),
+      field(approval, "artifact_id"),
+      ...(Array.isArray(approved) ? approved.map((each) => field(each, "artifact_id")) : []),
+    ].includes(document);
+  };
+  targets.push(
+    { queryKey: ["ask"], when: (data) => ownsContent(field(data, "ask")) },
+    { queryKey: ["ask-thread"], when: (data) => ownsContent(field(data, "ask")) },
+    { queryKey: ["comment"], when: (data) => ownsContent(field(data, "comment")) }
+  );
+  targets.push(
+    referencePanels(({ node }) => {
+      if (issue !== undefined && node.issue_key === issue) return true;
+      return (
+        document !== undefined &&
+        ((node.kind === "artifact" && node.id === document) ||
+          (node.parent?.kind === "artifact" && node.parent.id === document))
+      );
+    })
+  );
+  // A named document's question map is keyed by it; an issue's documents' maps name the issue.
+  if (document === undefined) {
     targets.push({
       queryKey: DOCUMENT_MAPS,
-      when: (data, query) =>
-        document !== undefined
-          ? query.queryKey[3] === document
-          : field(field(data, "document"), "issue_key") === issue,
+      when: (data) => field(field(data, "document"), "issue_key") === issue,
     });
-    const ownsDocument = (data: unknown): boolean =>
-      document !== undefined ? field(data, "id") === document : field(data, "issue_key") === issue;
-    targets.push(
-      { queryKey: ["artifact"], when: ownsDocument },
-      { queryKey: ["artifact-ref"], when: ownsDocument },
-      { queryKey: ["doc-summary"], when: ownsDocument }
-    );
-  } else if (project !== undefined) {
-    // Only a project id is known. Do not expand it to every issue/reference in that project.
-    targets.push({ queryKey: ["project", project] });
   }
+  const ownsDocument = (data: unknown): boolean =>
+    document !== undefined ? field(data, "id") === document : field(data, "issue_key") === issue;
+  targets.push(
+    { queryKey: ["artifact"], when: ownsDocument },
+    { queryKey: ["artifact-ref"], when: ownsDocument },
+    { queryKey: ["doc-summary"], when: ownsDocument }
+  );
   return targets;
 }
 

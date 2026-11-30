@@ -129,7 +129,8 @@ export interface DispatchBlockReference {
 // Go's `text` grammars: a project key (PROJECT_KEY_PATTERN, unanchored), an issue key and a
 // document slug.
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
-const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
+/** An issue key's grammar, unanchored: a project key, a dash and a number from 1. */
+export const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
 const DOCUMENT_SLUG = "[a-z0-9]+(?:-[a-z0-9]+)*";
 const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
 const BLOCK_REFERENCE = new RegExp(

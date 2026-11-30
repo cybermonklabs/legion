@@ -6235,9 +6235,11 @@ Each item below names a path with its method and identity, then its purpose.
   The dashboard's build check offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so the check does not ask a tab to reload while a rolling update or a rollback still runs two builds.
   An older process answers `404`, which the dashboard reads as no new version.
   An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
-  It refreshes only reads owned by the issue, document or project identifiers its JSON names; an event naming none starts no automatic read.
+  It refreshes only the reads keyed by the issue or document its JSON names, or holding that issue's or document's content; naming only a project, it refreshes the reads keyed by that project alone, not the project's issue lists or document summaries.
+  An event naming none starts no automatic read.
   Other data can stay stale until the person reloads, and dismissing the notice keeps later unknown events from opening it again in that page.
   The tab never reloads automatically for an unknown event and keeps unsent work.
+  While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
   Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
