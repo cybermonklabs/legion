@@ -986,23 +986,20 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # /opt are read-only, and apt-get cannot take dpkg's lock.
 # xz-utils, bzip2, pigz and zstd: a repository the workers work reads a tar member through
 # `bzip2 -dc`, `xz --format=xz -dc` or `xz --format=lzma -dc` in its binary-scan tests, and in an
-# issue pod without them 26 of those tests fail and 76 pass (measured 2026-11-18), while its CI
-# passes them all. The same tests read a zstd member with `zstd -dc`, and in an issue pod without it
-# 50 of their subtests fail with `No such file or directory: 'zstd'` (measured 2026-11-29). Its
-# farm-shipping script stops with `no pigz` when `command -v pigz` finds nothing, and compresses and
-# reads its tarball with pigz, so in a pod without pigz its 12 submit-label tests stop there
-# (measured 2026-11-23). No package runner in the image reaches any of the four commands: pigz's
-# PyPI package is a Python binding with no command, and npm has none; PyPI's `zstandard` is likewise
-# a Python binding with no command. The image carries libzstd1, the library, but not the `zstd`
-# command. A role cannot install them in the pod either: its /usr/local/bin and /opt are read-only,
-# and apt-get cannot take dpkg's lock. busybox, below, installs no applet links, so it puts no `xz`
-# or `bzip2` on PATH. xz-utils ships /usr/bin/xz and unxz; `lzma` and `unlzma` are not files of the
-# package: its postinst installs them through the alternatives system
-# (`update-alternatives --install /usr/bin/lzma lzma /usr/bin/xz 20 …`), which runs as root during
-# this build, as nc's does. pigz ships pigz and unpigz. zstd ships /usr/bin/zstd with its unzstd and
-# zstdcat links. trixie's versions, read 2026-11-29 on sources.debian.org: xz-utils 5.8.1-1+deb13u2,
-# bzip2 1.0.8-6, pigz 2.8-1 and libzstd 1.5.7+dfsg-1 (the `zstd` binary package); the toolchain step
-# prints each one's version.
+# issue pod without them 26 of those tests fail and 76 pass, while its CI passes them all. The same
+# tests read a zstd member with `zstd -dc`, and in an issue pod without it 50 of their subtests fail
+# with `No such file or directory: 'zstd'`. Its farm-shipping script stops with `no pigz` when
+# `command -v pigz` finds nothing, and compresses and reads its tarball with pigz, so in a pod
+# without pigz its 12 submit-label tests stop there. No package runner in the image reaches any of
+# the four commands: pigz's PyPI package is a Python binding with no command, and npm has none;
+# PyPI's `zstandard` is likewise a Python binding with no command. The image carries libzstd1, the
+# library, but not the `zstd` command. A role cannot install them in the pod either: its
+# /usr/local/bin and /opt are read-only, and apt-get cannot take dpkg's lock. busybox, below,
+# installs no applet links, so it puts no `xz` or `bzip2` on PATH. xz-utils ships /usr/bin/xz and
+# unxz; `lzma` and `unlzma` are not files of the package: its postinst installs them through the
+# alternatives system (`update-alternatives --install /usr/bin/lzma lzma /usr/bin/xz 20 …`), which
+# runs as root during this build, as nc's does. pigz ships pigz and unpigz. zstd ships /usr/bin/zstd
+# with its unzstd and zstdcat links. The toolchain step prints each one's version.
 # busybox: example-org/deployment's broker/ tests run scripts under `busybox sh`, and without it
 # the suite fails with "busybox is not on PATH". trixie's package (busybox 1:1.37.0-6+b9, read
 # 2026-11-18; the toolchain step prints its version) installs /usr/bin/busybox alone, with no applet
@@ -1563,7 +1560,9 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # `*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***`; and bzip2 1.0.8's `--version` is
 # `{ license(); exit(0); }`, where license() writes its version line and the license text to
 # stderr, so the step keeps stderr in a scratch file and prints its first line alone, as it does
-# busybox's --help below. A pipe would hide bzip2's exit status, since dash has no pipefail.
+# busybox's --help below. A pipe would hide bzip2's exit status, since dash has no pipefail. When
+# bzip2 fails, the step prints that file to stderr before it stops: dash writes a missing command's
+# `not found` line to the redirected stderr, where the build log would not show it.
 # tmux answers -V. busybox takes no --version: its --help, whose first line names the version
 # (`BusyBox v1.37.0 (Debian 1:1.37.0-6+b9) multi-call binary.`, measured on trixie's package),
 # exits 0, so the step prints that line alone, as it does pnpx's. `gcloud --version`, `bq version`
@@ -1618,7 +1617,7 @@ RUN set -eu; \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
     flock --version; \
     psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
-    xz --version; pigz --version; zstd --version; bzip2 --version 2> "$scratch/bzip2-version"; sed -n 1p "$scratch/bzip2-version"; \
+    xz --version; pigz --version; zstd --version; bzip2 --version 2> "$scratch/bzip2-version" || { cat "$scratch/bzip2-version" >&2; exit 1; }; sed -n 1p "$scratch/bzip2-version"; \
     legion-testpg check; \
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
