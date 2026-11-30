@@ -412,7 +412,7 @@ test.skipIf(withoutBwrap)(
       "key"
     );
     mkdirSync(key, { recursive: true });
-    writeFileSync(path.join(key, "hawk-token.calls"), "ablate-head\n");
+    writeFileSync(path.join(key, "calls"), "ablate-head\n");
     viewFile(works.liveBound, run, [key]);
     const statics = search(run);
     expect(statics.out).toContain(`UNKNOWN view: the view binds ${key}`);
