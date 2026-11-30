@@ -244,7 +244,9 @@ func roleRouteDispatchMux(
 	mux := http.NewServeMux()
 	background := dispatchapi.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
-	return mux, background.ResumeDeliveries
+	// The sweep is the server's own work, as cmd/dispatch's maintenance loop runs it: under the
+	// system-work mark, which the request pool requires of a statement that carries no viewer.
+	return mux, func(ctx context.Context) error { return background.ResumeDeliveries(dispatchstore.WithSystemWork(ctx)) }
 }
 
 // dispatchCall makes one request of the Dispatch mux handler, carrying header.
