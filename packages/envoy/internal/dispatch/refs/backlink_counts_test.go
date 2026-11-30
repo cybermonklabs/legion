@@ -508,6 +508,7 @@ func backlinkExclusionCases(toKind string) [][]string {
 // must not count, so each position filter the count carries is one the view disagrees with the
 // moment it goes.
 func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
+	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	ctx := context.Background()
 	pool := fixture.database.Pool
@@ -570,6 +571,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 // A node kind with no arms declared is refused rather than counted from its mention arms alone,
 // and every kind this build resolves is declared, so no node a list shows is counted short.
 func TestBacklinkCountsRefuseANodeKindWithNoDeclaredArms(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	if _, err := BacklinkCounts(ctx, database.Pool, model.Actor{}, "pull_request", []string{"x"}, nil); err == nil {
@@ -600,6 +602,7 @@ var planSettings = []string{
 // there, and a fixture this small never reaches a generic plan on its own
 // (api.TestListIssueAsksOpenQueryUsesAsksOpenIndex says why), so the mode is forced.
 func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
+	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	ctx := context.Background()
 	connection, err := fixture.database.Pool.Acquire(ctx)
@@ -758,7 +761,7 @@ var graphViewArms = []graphViewArm{
 	// mentionBacklinkArms reads graph_tuples for exactly that reason.
 	{table: "graph_tuples"},
 	// The store's arm over the relations out of a finding of a lens, which writes its from_kind,
-	// lens_block, as a literal and every other item as a column (migration 20261117020856): its
+	// lens_block, as a literal and every other item as a column (migration 20261126050002): its
 	// edges are counted by the arms of the store alone (storedFrom) that name a lens_block.
 	{table: "graph_tuples", fromKind: "lens_block"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
@@ -780,6 +783,7 @@ var graphViewArms = []graphViewArm{
 // nodeRegistry resolves, which is what makes BacklinkCounts' source filter on the refs arm alone
 // exact.
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	var definition string
 	if err := fixture.database.Pool.QueryRow(context.Background(),

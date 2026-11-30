@@ -1,4 +1,13 @@
-import { beforeEach, expect, jest, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import {
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  type Mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -36,6 +45,7 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
@@ -47,6 +57,12 @@ import { CONTROL_LABELS } from "./page-words";
 import { ShellNavigationContext } from "./shell-navigation";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /**
  * The header's cases of `features/issue/IssuePage.test.tsx` at the new page's checkpoint, each
@@ -331,7 +347,9 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   // `decision` block of the issue's spec, so the spec's blocks are read too.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([decision("d1")])),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(
+      decisionsRead([decision("d1")], issue.artifacts[0])
+    ),
     spyOn(api, "getIssueCoverage"),
     spyOn(api, "listComments"),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
@@ -434,7 +452,9 @@ test("the header counts a Change under the decision whose block of the spec hold
   });
   const restore = stubHeader(issue);
   const reads = [
-    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([listed, untied])),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(
+      decisionsRead([listed, untied], issue.artifacts[0])
+    ),
     spyOn(api, "getIssueCoverage").mockResolvedValue({
       gaps: [],
       has_plan: false,
@@ -533,6 +553,7 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     open_asks: 0,
     key: "CORE",
     name: "Core",
+    proven_sessions: false,
   };
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
   const view = renderHeader("/issues/CORE-1/conversation");
@@ -575,6 +596,7 @@ test("the header draws the steps of a root whose parent is in another project", 
     open_asks: 0,
     key: "CORE",
     name: "Core",
+    proven_sessions: false,
   };
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
   const view = renderHeader("/issues/CORE-1/conversation");
@@ -614,6 +636,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
     open_asks: 0,
     key: "CORE",
     name: "Core",
+    proven_sessions: false,
   };
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
   const view = renderHeader("/issues/CORE-1/conversation");

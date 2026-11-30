@@ -44,9 +44,10 @@ const (
 // on a document of its own; the settlement of an ask block whose question a person's edit emptied;
 // the settlement that carries a person's approval onto an approval request a session opened; a
 // person's edit that takes the block of an answered ask out of its document; an upload that changes
-// nothing, whose version no index pass plans; the decisions step's conversion of an issue whose
-// decisions document holds one section a person kept; and the step's catch-up of an unfollow a
-// build before this one recorded.
+// nothing, whose version no index pass plans; the settlement of a person's upload that writes the
+// answered ask's block back, which retracts that person's removal; the decisions step's conversion
+// of an issue whose decisions document holds one section a session wrote and a person kept; and
+// the step's catch-up of an unfollow a build before this one recorded.
 func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	t.Helper()
 	ctx := context.Background()
@@ -54,12 +55,14 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	// What each drive's Ready writes for the drive and its check: the issue the close and the
 	// reopen take, the document the Keep keeps a decision of and the decision's sum, the copy, the
 	// document whose ask block is emptied and that ask, the document the carry settles and its
-	// approval request, the document whose answered ask a person removes, the document an upload
-	// leaves as it was, and the project the decisions step converts.
-	var closing, choices, choiceSum, copied, invalid, invalidAsk, carried, request, removal, unchanged string
+	// approval request, the document whose answered ask a person removes and that ask, the document
+	// an upload leaves as it was, and the project the decisions step converts.
+	var closing, choices, choiceSum, copied, invalid, invalidAsk, carried, request, removal, removedAsk, unchanged string
 	// The token of the version same.md's replacement replaces, read before its drive.
 	var unchangedBase map[string]string
 	const decided = "DECIDE"
+	// The text of removal.md as its session wrote it, which the retraction's drive writes back.
+	const removalText = "# Removal\n\nContext.\n\n:::ask{#" + removedBlock + "}\nWhich block does a person remove?\n:::\n"
 	return []graphcensus.StoreDrive{{
 		// alice answers the ask ses_asker opened (closeAskTx), through the one writer of an ask's
 		// answer state (asks.Settled.Queue).
@@ -195,10 +198,11 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	}, {
 		// The settlement of a document whose ask block, opened by an earlier settlement, a person's
 		// own editor left with no question: the block fails the strict read, and the settlement
-		// states the reason on the ask's node (stateInvalidReasons). No server write takes such a
-		// block (the edits route refuses it, INVALID_ASK_BLOCK), so alice's browser writes it.
-		Name: "docs/ask_blocks.go#stateInvalidReasons", Database: r.database,
-		Sites: []string{"docs/ask_blocks.go#stateInvalidReasons"},
+		// states the reason on the ask's node (asks.PlanInvalidReasons, from docs'
+		// stateCopiesAndReadability). No server write takes such a block (the edits route refuses
+		// it, INVALID_ASK_BLOCK), so alice's browser writes it.
+		Name: "asks/invalid.go#PlanInvalidReasons", Database: r.database,
+		Sites: []string{"asks/invalid.go#PlanInvalidReasons"},
 		Ready: func(t *testing.T) {
 			invalid = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -282,11 +286,10 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			removal = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
 			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
-				"name": "removal.md", "actor": sessionActor("ses_removed"),
-				"content": "# Removal\n\nContext.\n\n:::ask{#" + removedBlock + "}\nWhich block does a person remove?\n:::\n",
+				"name": "removal.md", "actor": sessionActor("ses_removed"), "content": removalText,
 			}, "", http.StatusCreated)).Artifact.ID
-			ask := r.settledAsk(t, removal, removedBlock)
-			r.request(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+			removedAsk = r.settledAsk(t, removal, removedBlock)
+			r.request(t, http.MethodPost, "/api/v1/asks/"+removedAsk+"/answer",
 				map[string]any{"text": "This one.", "expected_edited_at": nil}, "alice", http.StatusOK)
 		},
 		Drive: func(t *testing.T) {
@@ -326,6 +329,30 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			`, unchanged)
 		},
 		Counts: map[graphcensus.StoredKind][]string{},
+	}, {
+		// The settlement of removal.md once alice's upload has written the answered ask's block
+		// back: the block stands in the document its ask's row names again, so the settlement
+		// retracts the removed_by alice's edit stated (the drive of a person's removal of an
+		// answered ask, above) through planRemovalRetractions, from docs'
+		// stateCopiesAndReadability, and a later removal is judged afresh. The upload is the
+		// Ready's, so the drive reads what the settlement alone appends.
+		Name: "docs/ask_blocks.go#planRemovalRetractions", Database: r.database,
+		Sites: []string{"docs/ask_blocks.go#planRemovalRetractions"},
+		Ready: func(t *testing.T) {
+			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+				"name": "removal.md", "content": removalText, "precondition": r.uploadBase(t, removal),
+			}, "alice", http.StatusCreated)
+		},
+		Drive: func(t *testing.T) {
+			r.documents.SettleNow(removal)
+			r.awaitTrue(t, "the settlement retracting alice's removal of the answered ask", `
+				select not t.asserted from graph_tuples t
+				where t.from_kind = $1 and t.from_id = $2 and t.kind = $3
+				order by t.seq desc limit 1
+			`, graphstore.KindAsk, removedAsk, graphstore.TupleRemovedBy)
+		},
+		// The retraction of alice's removed_by on the answered ask's node.
+		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindAsk, graphstore.TupleRemovedBy}: {"ask_removal"}},
 	}, {
 		// The decisions step's catch-up (a tick of docs.DecisionStep) of an unfollow a build before
 		// this one recorded: that build deleted the follower row of the follower route's follow and
@@ -369,12 +396,13 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Counts: followCounted,
 	}, {
 		// The decisions step's conversion of an issue of a project of its own, whose decisions
-		// document holds one section a person kept (docs.DecisionStep.RestoreAndConvert): the
-		// decisions document's version without the section, the spec's version holding it as a
-		// decision, the section's move and the Keep carried onto the decision's node, and the
-		// decisions document's retirement. This release's upload refuses a decisions document
-		// (DECISIONS_ARE_NODES), so the document is written as a release before wrote one: its
-		// row, its first text and version, and that version's block index.
+		// document holds one section an agent's session wrote and a person kept
+		// (docs.DecisionStep.RestoreAndConvert): the decisions document's version without the
+		// section, the spec's version holding it as a decision, the section's move and the Keep
+		// carried onto the decision's node, and the decisions document's retirement. This release's
+		// upload refuses a decisions document (DECISIONS_ARE_NODES), so the document is written as a
+		// release before wrote one: its row, its first text and version, and that version's block
+		// index.
 		Name: "docs/decision_restore.go#writeFacts, converting a decisions document", Database: r.database,
 		Sites: []string{"docs/decision_restore.go#writeFacts", "docs/decision_restore.go#writeVersion",
 			"docs/retire.go#RetireDocument", "docs/retire.go#writeRetiredNode", "refs/blocks.go#Queue"},
@@ -384,8 +412,11 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 				"project": decided, "title": "What the decisions step converts",
 				"spec": "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n",
 			}, "alice", http.StatusCreated)).Key
+			// The section's author is ses_decider, whose node the Keep drive's upload wrote, so the
+			// conversion's decided_by names a node the store holds and states none of its own.
 			decisions := r.earlierDecisionsDocument(t, issue, decided,
-				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n")
+				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n",
+				model.Actor{Kind: "session", ID: "ses_decider"})
 			if err := r.documents.SettleIssueDocuments(ctx, issue); err != nil {
 				t.Fatalf("settle the documents of %s: %v", issue, err)
 			}
@@ -421,7 +452,8 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Drive: func(t *testing.T) {
 			step := docs.NewDecisionStep(r.database, "", nil)
 			step.UseDocuments(r.documents)
-			done, failed, err := step.RestoreAndConvert(ctx, decided, true, false)
+			pass, err := step.RestoreAndConvert(ctx, decided, true, false)
+			done, failed := pass.Done, pass.Failed
 			if err != nil || len(failed) > 0 {
 				t.Fatalf("the decisions step's conversion answered %v with failures %+v", err, failed)
 			}
@@ -430,8 +462,9 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			}
 		},
 		// The versions' blocks - the spec's new decision, and the decisions document's section
-		// stated gone - the decision's decided_by, the section's move, the Keep it carries with the
-		// keeper's node, and the retired document's node stated gone.
+		// stated gone - the decision's decided_by, which names the session that wrote its section
+		// (docs' creditSectionAuthors), the section's move, the Keep it carries with the keeper's
+		// node, and the retired document's node stated gone.
 		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
 			{refs.BlockNodeKind, graphstore.AttributeState}:         {"block", "block_gone"},
 			{refs.BlockNodeKind, graphstore.TupleDecidedBy}:         {"decision"},
@@ -464,14 +497,13 @@ func (r *writersRig) settledAsk(t *testing.T, document, block string) string {
 // earlierDecisionsDocument writes issue's decisions document holding markdown as a release before
 // this one wrote one, which this release's upload refuses: its artifacts row, of the decisions
 // role, then in one transaction of the document service its first text, its version 1 written by
-// alice and that version's block index, caused at the sentinel as a version no event recorded is.
+// writer and that version's block index, caused at the sentinel as a version no event recorded is.
 // Its node is then written as the decisions step's first phase writes the node of a row an
 // earlier release wrote with none (graphcensus.BackfillAsks), which a server of this release runs
 // at boot before the conversion can. It answers the document's id.
-func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, markdown string) string {
+func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, markdown string, writer model.Actor) string {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
 	var document string
 	if err := r.database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by)
@@ -487,14 +519,14 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	defer tx.Rollback(ctx)
 	joined, ledger := r.documents.Join(ctx, tx)
 	defer ledger.Discard()
-	written, err := r.documents.SeedText(joined, document, markdown, alice)
+	written, err := r.documents.SeedText(joined, document, markdown, writer)
 	if err != nil {
 		t.Fatalf("write the decisions document's first text: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
-		values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-	`, document, written); err != nil {
+		values ($1, 1, $2, jsonb_build_array(jsonb_build_object('kind', $3::text, 'id', $4::text)))
+	`, document, written, writer.Kind, writer.ID); err != nil {
 		t.Fatalf("write the decisions document's version 1: %v", err)
 	}
 	_, indexed, err := r.documents.IndexDocumentReferences(joined, document, 1, written)

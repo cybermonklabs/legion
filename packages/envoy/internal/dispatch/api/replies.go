@@ -14,8 +14,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -183,8 +184,8 @@ const myRepliesDismissedCut = `
 		limit $4`
 
 // myRepliesPageRest is what every state selects over the rows the cut kept. The unread count
-// reads an ask's answer as a write in its thread as the ask's node holds it (askNodeAnswererOf,
-// askNodeAnsweredAtOf), as every read of an answer reads it (R3).
+// reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
+// asks.NodeAnsweredAtOf), as every read of an answer reads it (R3).
 var myRepliesPageRest = `
 	message_replies as (
 		select p.thread_id as root_id, m.id, m.created_at, m.author
@@ -252,10 +253,10 @@ var myRepliesPageRest = `
 			select c.created_at, c.author from comments c
 			where p.kind = 'ask' and c.ask_id = p.thread_id
 			union all
-			select ` + askNodeAnsweredAtOf("ac") + `,
-			       jsonb_build_object('kind', 'user', 'id', ` + askNodeAnswererOf("ac") + `)
+			select ` + asks.NodeAnsweredAtOf("ac") + `,
+			       jsonb_build_object('kind', 'user', 'id', ` + asks.NodeAnswererOf("ac") + `)
 			from asks ac
-			where p.kind = 'ask' and ac.id = p.thread_id and ` + askNodeAnswererOf("ac") + ` is not null
+			where p.kind = 'ask' and ac.id = p.thread_id and ` + asks.NodeAnswererOf("ac") + ` is not null
 			union all
 			select c.created_at, c.author from comments c
 			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id)
@@ -622,6 +623,17 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Rows = append(response.Rows, rows...)
+	// Each row's subject carries the reading of its own line, for the caller that asked for the
+	// trees. The Inbox draws that line through the one renderer every body is drawn with
+	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
+	// parses it. A subject is the thread root's first line cut by refs.FirstLine, which no writer
+	// stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the table nor
+	// stored in it.
+	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+		for index := range response.Rows {
+			reader.text(&response.Rows[index].SubjectTree, response.Rows[index].Subject)
+		}
+	})
 	WriteJSON(w, http.StatusOK, response)
 }
 
@@ -722,7 +734,7 @@ func (s *server) readMyReplyRows(
 		row.Project = &projectKey
 		row.ReadThrough = &readThrough
 		row.Version = &version
-		row.Subject = contracts.OneLineSummary(subject)
+		row.Subject = refs.FirstLine(subject, s.deps.ServerURL)
 		if replyID != nil {
 			row.Reply.ID = *replyID
 		}
@@ -738,14 +750,14 @@ func (s *server) readMyReplyRows(
 			}
 			row.Anchor = &value
 		}
-		row.Reply.FirstLine = contracts.OneLineSummary(body)
+		row.Reply.FirstLine = refs.FirstLine(body, s.deps.ServerURL)
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list my replies: %w", err)
 	}
 	rows.Close()
-	if err := answerReplyRows(ctx, tx, read, answered); err != nil {
+	if err := answerReplyRows(ctx, tx, read, answered, s.deps.ServerURL); err != nil {
 		return nil, err
 	}
 	return read, nil
@@ -753,15 +765,16 @@ func (s *server) readMyReplyRows(
 
 // answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
 // by somebody else is its ask's answer, from that answer as the ask's node holds it
-// (askAnswerRead), as every read of an answer reads it (R3): kind answer, the answerer as its
-// author, and the answer's options and then its text, joined by " - ", as its first line. A row
+// (asks.ReadAnswer), as every read of an answer reads it (R3): kind answer, the answerer as its
+// author, and the answer's options and then its text, joined by " - ", as its first line, cut as
+// the page cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
 // whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
 // a reply with no author and no line. It is a statement of its own, over the asks of those rows
 // alone, rather than a lateral of the page's: the node's facts are read through one text
-// (askNodeFacts), whose relations and values no one index orders, and the page's plan is held to
-// sorting nothing (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's transaction,
-// so it reads the snapshot the page read.
-func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, answered []int) error {
+// (asks.NodeAnswerTuples), whose relations and values no one index orders, and the page's plan is
+// held to sorting nothing (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's
+// transaction, so it reads the snapshot the page read.
+func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, answered []int, serverURL string) error {
 	if len(answered) == 0 {
 		return nil
 	}
@@ -771,7 +784,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 		ids[index] = read[row].ThreadID
 		rowOf[read[row].ThreadID] = row
 	}
-	rows, err := tx.Query(ctx, `select a.id::text, a.state, a.answer, `+askNodeAnswerColumn+` from asks a where a.id = any($1::uuid[])`, ids)
+	rows, err := tx.Query(ctx, `select a.id::text, a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, ids)
 	if err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)
 	}
@@ -782,7 +795,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 		if err := rows.Scan(&id, &state, &answer, &nodeAnswer); err != nil {
 			return fmt.Errorf("scan the answer of my reply: %w", err)
 		}
-		ask, err := askAnswerRead(id, state, answer, nodeAnswer)
+		ask, err := asks.ReadAnswer(id, state, answer, nodeAnswer)
 		if err != nil {
 			return err
 		}
@@ -799,7 +812,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
 			line = append(line, *ask.Answer.Text)
 		}
-		reply.FirstLine = contracts.OneLineSummary(strings.Join(line, " - "))
+		reply.FirstLine = refs.FirstLine(strings.Join(line, " - "), serverURL)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)

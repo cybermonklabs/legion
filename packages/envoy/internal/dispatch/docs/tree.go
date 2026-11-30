@@ -154,13 +154,16 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 	return parseReplacing(nil, markdown)
 }
 
-// parseFragmentInput parses text written into a document - an insert's, or an accepted
-// suggestion's - where a leading `---` is a rule rather than front matter, except that a closed
-// front-matter block is front matter where the text lands at the document's start
-// (pmdoc.ParseFragment). A block id the text repeats is refused, as parseInput refuses it. Its
-// tables' short rows are padded on budget, which the write's other markdown shares.
-func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	return uploadedInput(pmdoc.ParseFragment(markdown, opensDocument, budget))
+// parseFragmentInput parses text written into live, the document as the write found it - an
+// insert's, a replace's `with`, or an accepted suggestion's - where a leading `---` is a rule
+// rather than front matter, except that a closed front-matter block is front matter where the
+// text lands at the document's start (pmdoc.ParseFragmentHolding). The text may hold an element
+// this build reads but cannot create yet where live holds one already, as an upload of the whole
+// document may, and is refused one live holds none of. A block id the text repeats is refused, as
+// parseInput refuses it. Its tables' short rows are padded on budget, which the write's other
+// markdown shares.
+func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
 
 // opensDocument reports whether text written at position lands where the document begins: before
@@ -193,16 +196,26 @@ func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 // where the two render alike, which its caller compares markdown for.
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
 	parsed, read, err := pmdoc.ParseWritten(markdown, live)
-	// The ask rule reads the parse's own refusal, before uploadedInput names it the caller's
-	// (ErrInvalidMarkdown), since that naming does not carry the refusal it wraps.
-	if ask := askRefusalInstead(markdown, err); ask != err {
-		return nil, pmdoc.WrittenReadBack{}, ask
-	}
-	tree, err := uploadedInput(parsed, err)
+	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
 		return nil, pmdoc.WrittenReadBack{}, err
 	}
 	return tree, read, nil
+}
+
+// writtenInput is parsed, the tree pmdoc.ParseWritten or pmdoc.ParseWrittenAsReplacement made of
+// markdown, as a write takes it, or the write's refusal of parseErr, that parse's own: the ask
+// rule's where the parse refused a rendering that does not read back and the markdown holds an
+// ask that breaks its content rule (askRefusalInstead), and otherwise uploadedInput's.
+// parseWrittenReplacing serves every write, and ReplacementRendering the most permissive
+// replacement's answer.
+func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
+	// The ask rule reads the parse's own refusal, before uploadedInput names it the caller's
+	// (ErrInvalidMarkdown), since that naming does not carry the refusal it wraps.
+	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
+		return nil, ask
+	}
+	return uploadedInput(parsed, parseErr)
 }
 
 // askRefusalInstead is err, or the refusal of an ask written with its options and no question

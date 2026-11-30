@@ -334,6 +334,7 @@ const mainLoadBlockNodes = `
 // sizes. With -v the test logs the head's in statement of a document, on one line that starts
 // "head in statement, document:", for c-production-load.
 func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
+	t.Parallel()
 	fixture := newEdgesFixture(t)
 	pool := fixture.database.Pool
 	every := append(append(slices.Clone(fixture.reads), fixture.probe), fixture.kinds...)
@@ -569,7 +570,7 @@ func (a edgesBlockArm) String() string {
 // the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
 // joined to its source block, which must hold a position; a comment's reply to a comment's block
 // and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
-// reply to a message's block; the store's own arm over graph_tuples (migration 20261121104002),
+// reply to a message's block; the store's own arm over graph_tuples (migration 20261126050007),
 // which answers the links of the block_refs rows that name their node, a block's link and an
 // answered ask's shaped among them (keyedTupleArm), and, as its class store, the relations the
 // store holds with no projection row behind them, a lens's part_of on a block and a risk's
@@ -1538,7 +1539,7 @@ func (w *edgesFixtureWriter) storeTuple(fromKind, fromID, kind string, to Target
 }
 
 // tupleLink writes a mention from block blockID of document as this build's block index writes
-// one, which graph_edges answers from its tuple arm (migration 20261121034242): the block's node,
+// one, which graph_edges answers from its tuple arm (migration 20261125163554): the block's node,
 // in state; the block_refs row of the link, naming that node; and the link's tuple, followed by a
 // retraction of it where retracted. It answers the block's node id and the time of the tuple the
 // view answers the edge at.
@@ -1555,7 +1556,7 @@ func (w *edgesFixtureWriter) tupleLink(document edgesDocument, blockID string, t
 }
 
 // shapedTie writes an answered ask's shaped tie to block to, as the store states it (migration
-// 20261116094101): the ask's node, its tuple, and the block_refs row of the ask's block blockID of
+// 20261125163553): the ask's node, its tuple, and the block_refs row of the ask's block blockID of
 // document that names the ask's node. It answers the ask's id and the tie's time.
 func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, to Target) (string, time.Time) {
 	ask := w.uuid()

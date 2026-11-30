@@ -200,9 +200,10 @@ func documentMember(t *testing.T, q Queryer, refKey string, via model.ReferenceV
 // kind artifact at its own address. It reads as somebody who proves no author, and no node of
 // this data is reserved for one, so the predicates it binds leave every row main answered.
 func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
+	t.Parallel()
 	fixture := newClosureFixture(t)
 	wantMembers := mainsDepthOneMembers(t, fixture.database, "CORE-1")
-	references, err := Closure(context.Background(), fixture.database.Pool, model.Actor{}, "CORE-1")
+	references, err := Closure(context.Background(), fixture.database.Pool, model.Actor{}, "CORE-1", "")
 	if err != nil {
 		t.Fatalf("read the closure: %v", err)
 	}
@@ -224,6 +225,7 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 // build its hash and cannot use that index at all; the lateral join is what keeps the probe a
 // keyed one. Every read of refs is keyed too.
 func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
+	t.Parallel()
 	fixture := newClosureFixture(t)
 	ctx := context.Background()
 	tx, err := fixture.database.Pool.Begin(ctx)
@@ -363,6 +365,7 @@ func membersDiff(members, want []Member, wantName string) (string, []Member) {
 // shows the fixture is as hard as the real graph. Every count of every statement, and of main's,
 // is printed.
 func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
+	t.Parallel()
 	fixture := newOneHopFixture(t, true)
 	ctx := context.Background()
 	sizes := fixture.sizes(t)
@@ -381,7 +384,7 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	}
 	recorder := &statementRecorder{Queryer: tx}
 	read := time.Now()
-	references, err := Closure(ctx, recorder, model.Actor{}, fixture.issue)
+	references, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, "")
 	took := time.Since(read)
 	_ = tx.Rollback(ctx)
 	if err != nil {
@@ -540,7 +543,7 @@ func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached 
 			t.Fatalf("main's statement answers %s at no depth 1 for %s, so the fixture decides nothing; its rows of depth 1: %v", refKey, issueKey, want)
 		}
 	}
-	references, err := Closure(context.Background(), database.Pool, model.Actor{}, issueKey)
+	references, err := Closure(context.Background(), database.Pool, model.Actor{}, issueKey, "")
 	if err != nil {
 		t.Fatalf("read %s's references: %v", issueKey, err)
 	}
@@ -581,6 +584,7 @@ func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey strin
 // is first checked to answer at depth 1, and each named fixture also holds a second hop, which a
 // read past one hop answers. None holds a typed pointer, which main's statement does not read.
 func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
+	t.Parallel()
 	// The out side of TestTheReferencesReadReadsOnlyTheIssuesOwnLinks' graph, its pointer a
 	// plain mention.
 	t.Run("the out side of the one-hop fixture", func(t *testing.T) {
@@ -711,7 +715,7 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/by-message-block-md.")
 		question := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE/artifact/by-question-md first?", model.AskOption{Label: "Yes"})
 		mentions := NewReader(ctx, tx, question.Author, "ask", question.ID, itemBlockServer).Mentions(question.Question)
-		if _, err := replaceRefs(ctx, tx, "ask", question.ID, text.Refs(mentions), nil); err != nil {
+		if _, err := replaceRefs(ctx, tx, "ask", question.ID, text.Refs(mentions), nil, false); err != nil {
 			t.Fatalf("index the ask's own references: %v", err)
 		}
 		indexAskPartsAt(t, tx, question, 1)
@@ -892,4 +896,60 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 				len(differ), len(graphs), strings.Join(differ[:min(3, len(differ))], "\n"))
 		}
 	})
+}
+
+// A retired document's address names its issue (loadArtifactNodes). A comment of CORE-1 links
+// both CORE-2 and CORE-2's retired decisions document, and the references read lists CORE-2 once
+// among the links out, with the kinds of both links; two retired documents of CORE-2 each link
+// CORE-1, and the read lists CORE-2 once among the links in. Each list holds one row for each
+// node, so a client keying its rows by node draws each once.
+func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
+	tx := prefixFixture(t)
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-2', 'CORE', 2, 'Retired its documents', '{"kind":"user","id":"alice"}', 'V')
+	`); err != nil {
+		t.Fatalf("create issue CORE-2: %v", err)
+	}
+	retired := func(slug string) (string, string) {
+		t.Helper()
+		var id, refKey string
+		if err := tx.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, retired_at)
+			values ('CORE-2', 'CORE', $1, $1, 'doc', false, '{"kind":"user","id":"alice"}', now())
+			returning id::text, ref_key
+		`, slug).Scan(&id, &refKey); err != nil {
+			t.Fatalf("create the retired document %s: %v", slug, err)
+		}
+		return id, refKey
+	}
+	decisions, decisionsKey := retired(RetiredDecisionsSlug)
+	notes, _ := retired("notes")
+	comment := createReferenceComment(t, tx, "CORE-1")
+	insertReference(t, tx, "comment", comment, "issue", "CORE-2")
+	insertReference(t, tx, "comment", comment, "artifact", decisionsKey)
+	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
+	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
+
+	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", "")
+	if err != nil {
+		t.Fatalf("read the references of CORE-1: %v", err)
+	}
+	listed := func(links []model.ReferenceLink) []string {
+		rows := []string{}
+		for _, link := range links {
+			rows = append(rows, fmt.Sprintf("%s %s %v via %s %s", link.Node.Kind, link.Node.ID, link.Kinds, link.Via.Kind, link.Via.ID))
+		}
+		return rows
+	}
+	if got, want := listed(references.Links), []string{"issue CORE-2 [mentions] via comment " + comment}; !slices.Equal(got, want) {
+		t.Errorf("the links out of CORE-1 = %q; want %q, the issue once for its own address and its retired document's", got, want)
+	}
+	if got, want := listed(references.LinkedFrom), []string{"issue CORE-2 [mentions] via issue CORE-1"}; !slices.Equal(got, want) {
+		t.Errorf("the links into CORE-1 = %q; want %q, the issue once for its two retired documents", got, want)
+	}
+	if len(references.Members) != 0 {
+		t.Errorf("the members of CORE-1 = %#v; want none, since a retired document's address names its issue", references.Members)
+	}
 }

@@ -1,5 +1,6 @@
 import type { TextAsk } from "@legion/contracts";
-import { askOpenerBlockId, askOpenerLines } from "@legion/contracts";
+import { askOpenerAttributes, askOpenerLines, hasControlCharacter } from "@legion/contracts";
+import { oneLineJson } from "./one-line-json";
 
 /**
  * A document's live text as `GET /api/v1/artifacts/{id}/text` answers it. A Dispatch of this
@@ -30,93 +31,69 @@ export function liveTextAsks(text: LiveText): readonly TextAsk[] {
 }
 
 /** The asks that `lines`, opening lines of ask blocks as `askOpenerLines` gives them, carry on
- *  them, as the release before writes them: one per line that names a block id. */
+ *  them, as the release before writes them (`askOpenerAttributes` in packages/contracts, which the
+ *  web reads them by too): one per line that names a block id, without an answerer or a time that
+ *  holds a control character, U+2028 or U+2029 (`withoutForgedAnswer`). */
 // kept for one release: release-before-text
 export function openerAsks(lines: readonly string[]): readonly TextAsk[] {
   return lines.flatMap((line) => {
-    const opener = openerOf(line);
-    return opener === undefined ? [] : [opener];
+    const opener = askOpenerAttributes(line);
+    return opener === undefined ? [] : [withoutForgedAnswer(opener)];
   });
 }
 
-/** The ask block `line`, a line past its containers' markers that opens the directive, opens, its
- *  attributes read as the release before wrote them, or undefined where it names no block id. Its
- *  id is read as `askOpeners` reads it (`askOpenerBlockId`). */
+// The older server supplies these values in document attributes. A reader may split at U+2028
+// or U+2029 as well as at ordinary control characters.
 // kept for one release: release-before-text
-function openerOf(line: string): TextAsk | undefined {
-  const end = line.lastIndexOf("}");
-  const start = line.indexOf("ask{");
-  if (end <= start) return undefined;
-  const attributes = line.slice(start + "ask{".length, end);
-  const values = new Map<string, string>();
-  for (const [, name = "", raw = ""] of attributes.matchAll(/([\w-]+)="([^"]*)"/g)) {
-    values.set(name, attributeValue(raw));
-  }
-  const id = askOpenerBlockId(line);
-  if (id === undefined) return undefined;
-  const selected = selectionOf(values.get("selected"));
-  const words = values.get("answer");
-  return {
-    block_id: id,
-    ...optional("state", values.get("state") as TextAsk["state"]),
-    ...optional("answered_by", values.get("answered_by")),
-    ...optional("answered_at", values.get("answered_at")),
-    ...optional("selected", selected),
-    ...optional("answer", words),
-    ...optional("copied_from", values.get("copied_from")),
-    ...optional("copied_from_document", values.get("copied_from_document")),
-  };
-}
+const trailerSeparators = /[\u2028\u2029]/u;
 
-/** `{ [name]: value }`, or nothing where value is undefined. */
 // kept for one release: release-before-text
-function optional<K extends string, V>(name: K, value: V | undefined): { [key in K]?: V } {
-  return value === undefined ? {} : ({ [name]: value } as { [key in K]?: V });
-}
-
-/** A quoted attribute value with its character references read back: the renderer writes `"`
- *  as `&#x22;`, `&` as `&amp;`, and a line break as `&#xA;`. */
-// kept for one release: release-before-text
-function attributeValue(raw: string): string {
-  const named: Record<string, string> = { amp: "&", quot: '"', lt: "<", gt: ">", apos: "'" };
-  return raw.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-z]+);/g, (whole, reference: string) => {
-    if (reference.startsWith("#x"))
-      return String.fromCodePoint(Number.parseInt(reference.slice(2), 16));
-    if (reference.startsWith("#"))
-      return String.fromCodePoint(Number.parseInt(reference.slice(1), 10));
-    return named[reference] ?? whole;
-  });
-}
-
-/** The options a `selected` attribute names, a JSON list of strings, or undefined where it holds
- *  none or no such list. */
-// kept for one release: release-before-text
-function selectionOf(value: string | undefined): string[] | undefined {
-  if (value === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) && parsed.every((item) => typeof item === "string")
-      ? parsed
-      : undefined;
-  } catch {
-    return undefined;
-  }
+function unsafeTrailerValue(value: string): boolean {
+  return hasControlCharacter(value) || trailerSeparators.test(value);
 }
 
 /**
- * One line per answered ask of `asks`, for a live read's trailer:
- * `Answered <block id> by <answerer> at <time>: <answer>`, the words quoted as JSON, so a line
- * break stays on the line, and the options chosen beside them where the answer chose any.
+ * Drop an opener's answerer or time independently if it contains a control character or a Unicode
+ * line or paragraph separator. Without an answerer, the trailer omits the entry. Without a time,
+ * it prints "an unrecorded time".
  */
-export function answeredAskLines(asks: readonly TextAsk[]): string[] {
+// kept for one release: release-before-text
+function withoutForgedAnswer(ask: TextAsk): TextAsk {
+  const { answered_at, answered_by, ...rest } = ask;
+  return {
+    ...rest,
+    ...(answered_by === undefined || unsafeTrailerValue(answered_by) ? {} : { answered_by }),
+    ...(answered_at === undefined || unsafeTrailerValue(answered_at) ? {} : { answered_at }),
+  };
+}
+
+/**
+ * One line per answered or resolved ask of `asks`, for a live read's trailer: `Answered <block id>
+ * by <answerer> at <time>: <answer>` for an answered ask, the words quoted, and the options chosen
+ * beside them, each quoted, where the answer chose any; and `Resolved <block id>` for a resolved or
+ * declined ask, which the markdown no longer shows by a `state` attribute, so an agent does not
+ * take it for an open one. A block id is the document writer's text and can hold a line break, so
+ * it is quoted too. Each quoted field is a JSON string with U+0085, U+2028 and U+2029 escaped as
+ * well (`oneLineJson`), which reads back as the same text and holds no character that ends a line,
+ * whether its reader splits lines on a line feed alone or the Unicode way. The answerer and the
+ * time are not quoted: they come from the ask or, on a Dispatch of the release before, from the
+ * opener, where `openerAsks` takes neither when it holds a control character, U+2028 or U+2029.
+ * So none of them starts a line of its own for either reader, and a trailer line is never forged
+ * by one.
+ */
+export function settledAskLines(asks: readonly TextAsk[]): string[] {
   return asks.flatMap((ask) => {
+    const id = oneLineJson(ask.block_id);
+    if (ask.state === "resolved") {
+      return [`Resolved ${id}`];
+    }
     if (ask.state !== "answered" || ask.answered_by === undefined) return [];
     const words =
-      ask.answer === undefined || ask.answer === "" ? undefined : JSON.stringify(ask.answer);
+      ask.answer === undefined || ask.answer === "" ? undefined : oneLineJson(ask.answer);
     const chose =
       ask.selected === undefined || ask.selected.length === 0
         ? undefined
-        : `chose ${ask.selected.map((option) => JSON.stringify(option)).join(", ")}`;
+        : `chose ${ask.selected.map(oneLineJson).join(", ")}`;
     const answer =
       words === undefined
         ? (chose ?? "no words")
@@ -124,7 +101,7 @@ export function answeredAskLines(asks: readonly TextAsk[]): string[] {
           ? words
           : `${words} (${chose})`;
     return [
-      `Answered ${ask.block_id} by ${ask.answered_by} at ${ask.answered_at ?? "an unrecorded time"}: ${answer}`,
+      `Answered ${id} by ${ask.answered_by} at ${ask.answered_at ?? "an unrecorded time"}: ${answer}`,
     ];
   });
 }

@@ -470,7 +470,7 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 }
 
 // storeClass is whether row is one the tuple arms answer as the class `store` (migration
-// 20261117020856): a relation the store holds with no projection row behind it, of a kind
+// 20261126050002): a relation the store holds with no projection row behind it, of a kind
 // changed_by_run, has_kind, triggered_by, constrained_by or prevented_by out of any node, or
 // part_of or authored_by out of an interaction, a lens, a finding of a lens (the lens_block the
 // arm after the tuple arm writes it as), a risk or a constraint. It is the migration's own rule,
@@ -1310,7 +1310,7 @@ const (
 )
 
 // writeTheStoreClass states, through the store's own writer, one tuple of each kind the view's
-// tuple arm answers as its class `store` (migration 20261117020856) and a part_of out of a lens:
+// tuple arm answers as its class `store` (migration 20261126050002) and a part_of out of a lens:
 // a lens placed under CORE-1, of the kind pre-mortem, triggered by a second lens, which is placed
 // under CORE-1 before it, since a lens is triggered only by a lens invoked before it (graphstore's
 // pointerRules), written by alice and changed by a run; a risk that a check block covers; and the
@@ -1494,6 +1494,7 @@ func scanGraphEdgeFixture(t *testing.T, database *store.Store, what, statement s
 // `node_kind is null` answers a marked row beside the tuple arm, and a tuple arm without its join
 // to asks or ask_followers answers a deleted row.
 func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 

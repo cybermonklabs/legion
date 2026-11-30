@@ -586,14 +586,21 @@ var indexPasses = map[string]string{
 	"docs/approval_carry.go#answerApprovalAsk":         "the approval the carry answers and the event it appended",
 	// A settlement states each copy among a document's ask blocks as a claim on its source, once
 	// its version is indexed: the copies its own reconciliation read off the document, and the
-	// rows of the version it indexed, which name each copy's block node.
-	"docs/ask_blocks.go#claimCopies": "the copies the settlement's reconciliation read and the blocks its version indexed",
+	// rows of the version it indexed, which name each copy's block node. It retracts the
+	// copied_from of each block that holds one and is no longer an ask block, and reads the
+	// copied_from each block node of the document holds only to find those blocks, a relation no
+	// table projects, never a side of a projection to mend the other.
+	"docs/ask_blocks.go#claimCopies": "the copies the settlement's reconciliation read, the blocks its version indexed, and the copied_from each block node of the document holds",
 	// Beside those claims, in the same name and under the same event, a settlement states on each
-	// ask node the readability of its block that the reconciliation read (G1): the reason a block
-	// fails the strict read for, as the node's `invalid` value, and that value's retraction once
-	// the block reads again. It reads the value each node holds only to state what moved, never a
-	// side of a projection to mend the other.
-	"docs/ask_blocks.go#stateInvalidReasons": "the readability the settlement's reconciliation read of the document's ask blocks, and the invalid value each of their asks' nodes holds",
+	// ask node the readability of its block that the reconciliation read, through the writer of
+	// that value (asks.PlanInvalidReasons): the reason a block fails the strict read for, as the
+	// node's `invalid` value, and that value's retraction once the block reads again. It reads the
+	// value each node holds only to state what moved, never a side of a projection to mend the
+	// other.
+	"asks/invalid.go#PlanInvalidReasons": "the readability the settlement's reconciliation read of the document's ask blocks, and the invalid value each of their asks' nodes holds",
+	// Beside it, the retraction of each removed_by the node of an ask whose block reads again
+	// holds, which it reads only to state what moved.
+	"docs/ask_blocks.go#planRemovalRetractions": "the asks whose blocks the settlement's reconciliation read again, and the removed_by each of their nodes holds",
 	// The catch-up of a follow a process of the release before recorded: the follower rows that
 	// build wrote, stated on the ask's node where the node does not state them yet.
 	"asks/followers.go#CatchUpFollower": "the follower rows another build recorded and what the ask's node already states of them",
@@ -707,8 +714,9 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
 	// The seed's issues, asks and messages: each one's node, in its project, drawn from the plan
 	// before the batch writes its rows.
-	"cmd/dispatch-seed/write_core.go#writeIssues":     "the seed's own plan",
-	"cmd/dispatch-seed/write_items.go#writeItemNodes": "the seed's own plan",
+	"cmd/dispatch-seed/write_core.go#writeIssues":    "the seed's own plan",
+	"cmd/dispatch-seed/write_items.go#writeAsks":     "the seed's own plan",
+	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
 	"docs/block_index.go#stampVersionEvent":               "the event that recorded the version",
@@ -818,13 +826,22 @@ var indexPasses = map[string]string{
 	// the blocks and links that release dropped, so the plan also reads what the store still
 	// asserts of the document (heldDocumentBlocks); what it states of those - gone, retracted - is
 	// decided by the render that does not hold them, as the parents' plan reads the parents the
-	// store asserts to state the render's. It also retracts the pointer tuples at each block the
-	// render drops (retractGonePointers), which it reads off the store: the store's own relations,
-	// which no projection holds, retracted because the render no longer holds their block, so it
-	// mends neither side from the other.
-	"refs/blocks.go#Queue":                  "the version's render, each decision's stored decided_by, where another release indexed the document since the store stated it, what the store still asserts against that render, and the pointer tuples the store holds at each block the render drops",
+	// store asserts to state the render's. Of each block the render no longer holds, the plan reads
+	// the copied_from its node states (heldCopiedFrom), only to retract it with the block: the
+	// render decides which blocks go, and the relation no row projects goes with them. It also
+	// retracts the pointer tuples at each block the render drops (retractGonePointers), which it
+	// reads off the store: the store's own relations, which no projection holds, retracted because
+	// the render no longer holds their block, so it mends neither side from the other.
+	"refs/blocks.go#Queue":                  "the version's render, each decision's stored decided_by, the copied_from each block the render drops states, where another release indexed the document since the store stated it, what the store still asserts against that render, and the pointer tuples the store holds at each block the render drops",
 	"refs/block_nodes.go#queueBlockParents": "the version's render",
 	"refs/block_nodes.go#queueBlockRefs":    "the version's render, and each decision's stored decided_by",
+	// The move of each surviving block_refs row whose pair the version's render hangs on another
+	// node now - a block retyped between an ask and a decision keeps its id and its tie, which
+	// hangs on the ask's node or on the block's own - to that node, beside its tuple's move
+	// (BlockIndexing.rehome). The node the render hangs the pair on decides where the row goes; the
+	// node the row names now is read only to tell a row that moved from one that did not, as the
+	// reconcile reads the rows it drops, never a side mended.
+	"refs/block_nodes.go#queueRehomed": "the version's render, and the node each of the document's surviving block_refs rows names",
 	// The typed-node pass: the decision and reading nodes of the version, their values and their
 	// authors, from the version's render and the credential the version's write proved, and above
 	// the deferral bound their part_of and the rows of their own ties, and the shaped ties of the

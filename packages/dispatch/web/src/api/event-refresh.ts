@@ -747,12 +747,8 @@ function issueWriteTargets(
   if (titleOrStatus) {
     targets.push(issueSummaryOf(key, event));
   }
-  // The Reference picker's project list and the Agents page's open-issue picker list titles and
-  // whether an issue is open.
+  // The Agents page's open-issue picker lists titles and whether an issue is open.
   if (created || closed || titleOrStatus) {
-    if (project !== undefined) {
-      targets.push({ exact: true, queryKey: ["issues", project] });
-    }
     targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
   }
   if (!created && titleOrStatus) {
@@ -998,7 +994,8 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   if (
     event.type === "artifact.version" ||
     event.type === "artifact.created" ||
-    event.type === "artifact.renamed"
+    event.type === "artifact.renamed" ||
+    event.type === "document.retired"
   ) {
     const created = event.type === "artifact.created";
     targets.push({
@@ -1161,6 +1158,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "subscription.remove_requested") {
     return [];
   }
+  // The outbox's report that an event's copy for a role reached no session. On a project itself
+  // it moves no read, since no page reads a project's own log; on a project document it takes the
+  // document's path below, and on an issue it is a line in the issue's log.
+  if (
+    event.type === "role.undelivered" &&
+    event.issue_key === null &&
+    (event.artifact_id === null || event.artifact_id === undefined)
+  ) {
+    return [];
+  }
   if (event.issue_key === null && isMessageEvent(event)) {
     const queryKey = agentConversationKey(payloadString(event, "target"));
     if (queryKey === undefined) {
@@ -1249,6 +1256,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // `artifact.version` refreshed what it changed: a line in the issue's log and nothing more.
     return targets;
   }
+  if (event.type === "role.undelivered") {
+    // The outbox's report that an event's copy for a role reached no session: a line in the
+    // issue's log and nothing more.
+    return targets;
+  }
   if (event.type === "artifact.created" || event.type === "artifact.version") {
     targets.push(
       { queryKey: ["artifacts", key] },
@@ -1286,6 +1298,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     );
     return targets;
   }
+  if (event.type === "document.retired") {
+    // A retirement takes the document out of the issue's document list, summary and Decisions
+    // view, states its artifact node gone (moving the backlink panel), and supersedes any
+    // standing approval on its own read.
+    targets.push(
+      { queryKey: ["artifacts", key] },
+      { queryKey: ["artifact", event.payload.artifact_id] },
+      { exact: true, queryKey: ["decisions", key] },
+      issueSummaryOf(key, event),
+      referencePanel(issueReference)
+    );
+    return targets;
+  }
   if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
     targets.push(
       { queryKey: ["artifacts", key] },
@@ -1317,9 +1342,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  // A pull request that moves to another issue changes what this issue's results are compared
-  // with, and the event is on each of the two issues, so each refetches its own results read.
-  if (event.type === "issue.pull_request_attribution_changed") {
+  // Attribution changes arrive at both issues. Deploy events name each affected result owner.
+  // Each receiver refetches only its own verification results.
+  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     return targets;
   }
@@ -1618,7 +1643,8 @@ function addressUnder(address: string, owner: string, next: string): boolean {
 }
 
 /** The slug of the project document `event` is on, where its payload carries it: a created,
- *  renamed or removed document's own, an edited or a deleted comment's document's
+ *  renamed or removed document's own, a retired document's (its `ref_key` after the owner's
+ *  `/`), an edited or a deleted comment's document's
  *  (`artifact_slug`, which the read of a deleted comment's event keeps beside its delete marks),
  *  and an edited ask's document's, the one its anchor quotes (`anchor_artifact`), for an edit
  *  through the ask's own route the one that holds its typed block (`block_artifact`), or for an
@@ -1635,6 +1661,10 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
     case "artifact.removed":
     case "artifact.renamed":
       return event.payload.artifact.slug;
+    case "document.retired": {
+      const slash = event.payload.ref_key.indexOf("/");
+      return slash === -1 ? undefined : event.payload.ref_key.slice(slash + 1);
+    }
     case "ask.edited":
       return (
         event.payload.anchor_artifact?.slug ??
@@ -1834,6 +1864,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "artifact.removed":
     case "artifact.renamed":
     case "artifact.version":
+    case "document.retired":
     case "ask.edited":
     case "comment.edited":
     case "comment.deleted":

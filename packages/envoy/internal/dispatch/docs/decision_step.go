@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,15 +9,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -40,14 +36,18 @@ import (
 //     asks into the spec, the conversion of every section of the decisions document, and the
 //     document's retirement once it holds none (restoreIssueDecisions). It does nothing while
 //     processes.Live lists a process of a commit other than this one's (anotherBuildLive), since
-//     any other build can write a row without its node, and it needs the document service
-//     (UseDocuments), which writes the documents.
+//     any other build can write a row without its node, and a pass that finds one live in an
+//     issue's transaction stops there, with that issue rolled back, and starts again once the
+//     fleet is one build. It needs the document service (UseDocuments), which writes the
+//     documents.
 //
 // It runs at boot, before the server serves, where only phase 1 runs and a failure stops the boot
 // (Boot), as FillDocumentSearch does: the readers of this release that take an ask's answer from
-// its node - a reading's check of its ask (askAnswers) and this step's own count - read an ask
-// phase 1 has not stated yet as open, and the release before keeps serving through a roll until
-// this process serves. The boot reads only what phase 1 needs - whether a row stands unmarked
+// its node alone - a reading's check of its ask (askAnswers), this step's own count, and the
+// approval carry's agreement of each ask block with its ask's node (asksAgreeWithTheirNodes,
+// onItsNode) - read an ask phase 1 has not stated yet as holding no answer, and the release before
+// keeps serving through a roll until this process serves. The boot reads only what phase 1 needs -
+// whether a row stands unmarked
 // (graphcensus.AsksOwed), and the rows the backfill states - and nothing else: a table no phase 1
 // statement reads, held by another transaction, must not keep the process from serving. It then
 // runs on a tick of its own (Run) every BlockIndexReconcileInterval for as long as the process
@@ -63,12 +63,18 @@ import (
 // absent until the process's first tick has run.
 //
 // A tick with no work reads no table whole (probe): it reads the live processes, the newest event
-// and whether any document's block index is owed, each one probe of an index. graphcensus.AsksOwed
-// reads its kinds' tables to the end when nothing is owed, so it runs at boot, on a tick that owes
-// a catch-up, and after a tick that saw another build live, until it finds nothing: this build's
-// own create sites write their nodes and markers, so only another build writes a row it finds. The
-// count of what the restore and the conversion owe reads whole tables too, so where it read zero it
-// is read again only when something can have made it non-zero (recountOwed).
+// and whether any document's block index is owed, each one probe of an index, and where events were
+// appended since its last read, a mark of the event log and whether one of them is of a write that
+// can move the count of what the restore and the conversion owe (recountOwed), which reads those
+// events through their primary key, and the document each version among them names by its key.
+// graphcensus.AsksOwed reads its kinds' tables to the end when nothing is owed, so it runs at
+// boot, on a tick that owes a catch-up, and after a tick that saw another build live, until it
+// finds nothing: this build's own create sites write their nodes and markers, so only another
+// build writes a row it finds. The count reads whole tables too, so
+// where it read zero it is read again only when something can have made it non-zero: another build
+// live, a phase of the step run, a block index owed, or an event of a write that can
+// (decisionStepOwedMoved). The events of every other write, which a fleet appends all the time, a
+// version of any document but an issue's spec among them, leave the count standing.
 //
 // The runner takes a session advisory lock of its own (decisionStepLock) for phases 1 and 2, so
 // two processes do not run them both at once. A booting process waits for it only while phase 1
@@ -109,6 +115,12 @@ type DecisionStep struct {
 	caughtUpThrough int64
 	// kept for one release: catch-up
 	caughtUpAbove []int64
+	// windowOpens is where the catch-up's window opens (catchUpWindowOpens), and windowRead
+	// whether a pass has read it: the first pass reads it, and every pass after it reads from it.
+	// kept for one release: catch-up
+	windowOpens int64
+	// kept for one release: catch-up
+	windowRead bool
 	// backfillUnknown is whether a tick reads graphcensus.AsksOwed even where it owes no
 	// catch-up: true until a read of it finds nothing owed with no other build live, and again
 	// once a tick sees another build live.
@@ -116,8 +128,9 @@ type DecisionStep struct {
 	// recount is whether the next tick counts what the restore and the conversion owe whatever
 	// the event log says (recountOwed): true until the first count, after a tick that saw another
 	// build live, and after a tick that ran a phase, which states facts under events already
-	// appended. countedThrough is the writer floor of the event log read before the last count,
-	// and countedIndexOwed whether a document's block index was owed when it ran.
+	// appended. countedThrough is the writer floor of the event log read before the last count, or
+	// before a later read that found no event since able to move it (decisionStepOwedMoved), and
+	// countedIndexOwed whether a document's block index was owed when the count ran.
 	recount          bool
 	countedThrough   int64
 	countedIndexOwed bool
@@ -298,7 +311,8 @@ func (c *stepConn) release(logger *slog.Logger) {
 // read is a tick's work, as a row written after a read under the lock would be. Where a row is
 // owed, it waits for the step's lock and reads AsksOwed again, since the holder may have stated
 // the row meanwhile, and runs phase 1 where one still stands. It answers a failure of any of
-// these, which stops the boot. It reads nothing else - not whether another build is live, which
+// these, which stops the boot; a row phase 1 leaves because the store holds its node in another
+// project is no failure (backfill). It reads nothing else - not whether another build is live, which
 // phase 1 does not wait on, and not what the restore and the conversion owe, which the process's
 // first tick counts (probe) - so the boot waits on no table phase 1 does not read. Its context is
 // marked for the pool's nested-acquire guard (store.WithTransactionTracking), as every entry point
@@ -306,7 +320,7 @@ func (c *stepConn) release(logger *slog.Logger) {
 // kept for one release: decisions-step
 func (s *DecisionStep) Boot(ctx context.Context) error {
 	ctx = store.WithTransactionTracking(ctx)
-	owed, err := graphcensus.AsksOwed(ctx, s.database.Pool)
+	owed, err := graphcensus.AsksOwed(ctx, s.database)
 	if err != nil || !owed {
 		return err
 	}
@@ -318,7 +332,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
-	if owed, err = graphcensus.AsksOwed(ctx, s.database.Pool); err != nil || !owed {
+	if owed, err = graphcensus.AsksOwed(ctx, s.database); err != nil || !owed {
 		return err
 	}
 	return s.backfill(ctx)
@@ -388,10 +402,10 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	if restoring, err := conn.takeRestoreLock(ctx, false); err != nil || !restoring {
 		return err
 	}
-	if _, failures, err := s.RestoreAndConvert(ctx, "", true, false); err != nil {
+	if pass, err := s.RestoreAndConvert(ctx, "", true, false); err != nil {
 		s.logger.Error("dispatch: decisions step restore and conversion; the next tick tries again", "error", err)
 	} else {
-		for _, failure := range failures {
+		for _, failure := range pass.Failed {
 			s.logger.Error("dispatch: decisions step restore and conversion of an issue; the next tick tries again",
 				"issue", failure.Issue, "error", failure.Err)
 		}
@@ -462,7 +476,7 @@ type decisionStepWork struct {
 func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 	var work decisionStepWork
 	var err error
-	if work.other, err = s.anotherBuildLive(ctx); err != nil {
+	if work.other, err = s.anotherBuildLive(ctx, s.database.Pool); err != nil {
 		return decisionStepWork{}, err
 	}
 	if work.other {
@@ -473,7 +487,7 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 	}
 	// kept for one release: catch-up
 	if s.backfillUnknown || s.catchUpOwed {
-		if work.backfill, err = graphcensus.AsksOwed(ctx, s.database.Pool); err != nil {
+		if work.backfill, err = graphcensus.AsksOwed(ctx, s.database); err != nil {
 			return decisionStepWork{}, err
 		}
 		s.backfillUnknown = work.backfill || work.other
@@ -481,18 +495,63 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 	return work, nil
 }
 
+// decisionStepOwedMovers is the type list of the events whose writes can make a count of nothing
+// owed (countDecisionStepOwed) read something owed, written out as caughtUpTypes is: a document
+// stored (artifact.created), which the release before stores under a decisions document's slug; a
+// version of an issue's spec (artifact.version, which decisionStepOwedMoved reads the document
+// of), which can leave an answered ask's block out of it; an answer (ask.answered), which can
+// answer an ask whose block its spec no longer holds; and a project stored or changed
+// (project.created, project.updated), whose list of gated steps can hold `decisions`. No other
+// write moves the count up from zero: a rename keeps the document's slug, a resolution, a
+// reopening, a removal and a retirement only take from it, and the step's own phases count again
+// (recount).
+// kept for one release: decisions-step
+const decisionStepOwedMovers = `('artifact.created', 'artifact.version', 'ask.answered', 'project.created', 'project.updated')`
+
+// decisionStepOwedMoved is whether the event log holds an event above $1 that can move the count:
+// one of decisionStepOwedMovers, and of those an artifact.version only where the document it names
+// (its payload's artifact_id, ArtifactVersionEventPayload) is an issue's spec. The read runs only
+// where the last count stood at zero (recountOwed), so decisions_documents() listed no document
+// then, and no version lists one: a document enters that list only as its row is stored, under
+// its artifact.created, a mover of its own. No write changes a stored document's slug, issue or
+// kind or undoes its retirement, and the repair that gives a stored document the role it lacks
+// gives the one its slug names (api's documentRole), which leaves a decisions document listed
+// as it was, by its slug. So the version of a decisions document a count of zero can meet follows
+// that document's artifact.created, which moves the count already, and the one document whose
+// version can move a zero count is an issue's spec, which can leave an answered ask's block out
+// of it. Every settled edit, upload and doc-edit of any document appends an artifact.version, so a
+// version of any other document leaves the count standing. It reads the events through their
+// primary key from $1 on, so it reads the events appended since and stops at the first that can
+// move the count, and the document of each version among them by its key. The document is looked
+// for by a scalar subquery, `(select … limit 1) is not null`, rather than by EXISTS, which
+// Postgres can plan as a hashed subplan over every document, read once and kept beside the events
+// (caughtUpRead's reason).
+// kept for one release: decisions-step
+var decisionStepOwedMoved = `
+	select (select e.id from events e
+	        where e.id > $1 and e.type in ` + decisionStepOwedMovers + `
+	          and (e.type <> 'artifact.version'
+	               or (select 1 from artifacts a
+	                   where a.id = ` + store.CastableUUID(`e.payload->>'artifact_id'`) + `
+	                     and a.issue_key is not null and a.is_primary
+	                   limit 1) is not null)
+	        order by e.id limit 1) is not null`
+
 // recountOwed counts what the restore and the conversion owe (countDecisionStepOwed), which reads
 // whole tables, where the last count read something owed, and where it read nothing only when
 // something can have made it non-zero since: another build live (recount), a phase of this step
-// run (recount), or a write of this build or another, each of which appends an event - a document
-// stored or renamed with the role or slug of a decisions document, a spec's version that drops an
-// answered ask's block, a project's list of gated steps - so the event log holds an event above the
-// writer floor read before the last count (countedThrough). A document's block index the count
-// waits for (a spec whose index is owed is left out) moves with no event, so the count is read
-// again while any is owed, and once more after. Otherwise it reads the newest event and whether a
-// block index is owed, each one probe of an index, and leaves the last count standing. The floor is
-// read before the count, so an event the count did not see is above it; an event log reset (newest
-// below the floor) is a change too.
+// run (recount), or a write of this build or another that appends an event above countedThrough
+// that can move the count (decisionStepOwedMoved), the writer floor read before the last count or
+// the last read of the events. A document's block index the count waits for (a spec whose index is
+// owed is left out) moves with no event, so the count is read again while any is owed, and once
+// more after. Otherwise it reads the newest event and whether a block index is owed, each one probe
+// of an index, and where no event was appended since countedThrough, it leaves the last count
+// standing. Where one was, it marks the event log (writerFloor) and reads whether an event above
+// countedThrough can move the count (decisionStepOwedMoved), which reads only the events
+// appended since; where none is, every event at or below the floor was final before that read and
+// none of them can move the count, so countedThrough moves up to the floor and the last count
+// stands. The floor is read before the count and before that read, so an event either did not see
+// is above it; an event log reset (newest below countedThrough) is a change too.
 // kept for one release: decisions-step
 func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	var newest int64
@@ -503,13 +562,24 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	`).Scan(&newest, &indexOwed); err != nil {
 		return fmt.Errorf("read whether the decisions step's count can have moved: %w", err)
 	}
-	if last := s.owed.Load(); last != nil && last.Total == 0 && !s.recount &&
-		!indexOwed && !s.countedIndexOwed && newest == s.countedThrough {
+	last := s.owed.Load()
+	standing := last != nil && last.Total == 0 && !s.recount && !indexOwed && !s.countedIndexOwed
+	if standing && newest == s.countedThrough {
 		return nil
 	}
 	floor, _, err := s.writerFloor(ctx)
 	if err != nil {
 		return fmt.Errorf("read which events the decisions step's count reads final: %w", err)
+	}
+	if standing && newest > s.countedThrough {
+		var moved bool
+		if err := s.database.Pool.QueryRow(ctx, decisionStepOwedMoved, s.countedThrough).Scan(&moved); err != nil {
+			return fmt.Errorf("read whether an event since the decisions step's count can have moved it: %w", err)
+		}
+		if !moved {
+			s.countedThrough = max(s.countedThrough, floor)
+			return nil
+		}
 	}
 	owed, err := countDecisionStepOwed(ctx, s.database.Pool)
 	if err != nil {
@@ -524,15 +594,21 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	return nil
 }
 
-// backfill runs phase 1 and logs what each of its passes stated.
+// backfill runs phase 1 and logs what each of its passes stated. A row its object pass leaves
+// because the store holds the row's node in another project (graphstore.ErrProjectMoved) is one
+// no run cures, so it fails neither phase 1 nor the boot, and phase 1 owes nothing for it
+// (graphcensus.AsksOwed): it is logged for a person, and the project census names the row.
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
 	done, err := graphcensus.BackfillAsks(ctx, s.database)
-	for _, kind := range done {
+	for _, kind := range done.Kinds {
 		if kind.Rows > 0 {
 			s.logger.Info("dispatch: decisions step stated rows written before this release on the store",
 				"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining)
 		}
+	}
+	if done.Moved != nil {
+		s.logger.Error("dispatch: decisions step left rows whose node the store holds in another project", "error", done.Moved)
 	}
 	if err != nil {
 		return fmt.Errorf("decisions step, the backfill: %w", err)
@@ -540,11 +616,12 @@ func (s *DecisionStep) backfill(ctx context.Context) error {
 	return nil
 }
 
-// anotherBuildLive reports whether processes.Live lists a process serving a commit other than
-// this process's own. An empty commit is one build with every other empty commit.
+// anotherBuildLive reports whether processes.Live, read through q, lists a process serving a
+// commit other than this process's own. An empty commit is one build with every other empty
+// commit.
 // kept for one release: decisions-step
-func (s *DecisionStep) anotherBuildLive(ctx context.Context) (bool, error) {
-	live, err := processes.Live(ctx, s.database.Pool)
+func (s *DecisionStep) anotherBuildLive(ctx context.Context, q processes.Querier) (bool, error) {
+	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return false, err
 	}
@@ -556,182 +633,10 @@ func (s *DecisionStep) anotherBuildLive(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// caughtUpAsk is the ask an event of the catch-up's read names, aliased e: a follower event names
-// it as ask_id, every other as the ask's own id.
-// kept for one release: catch-up
-const caughtUpAsk = `case when e.type like 'ask.follower_%' then e.payload->>'ask_id' else e.payload->>'id' end`
-
-// caughtUpTypes is the type list of every read of the catch-up, written out so the planner can
-// match it against a partial index's own: an answer, a resolution (a decline is one), an opening
-// (a reopen, or settlement's restoration), a follower added or removed.
-// kept for one release: catch-up
-const caughtUpTypes = `('ask.answered', 'ask.resolved', 'ask.opened', 'ask.follower_added', 'ask.follower_removed')`
-
-// caughtUpColumns is the event's own columns each row of a catch-up read starts with, in the order
-// scanCaughtUpEvent takes them; the ask it names and its owner follow.
-// kept for one release: catch-up
-const caughtUpColumns = `e.id, e.type, e.payload, e.actor, e.created_at`
-
-// caughtUpRead is the catch-up's one read of a pass: every event of the window above $1 of
-// caughtUpTypes that no tuple of its ask's node states, since none carries the event's id as its
-// source_event, and whose id is none of $2, which an earlier pass read already. Each row is the
-// event, the ask it names and the event's owner, with the owner's last_seq as the read's snapshot
-// holds it: every event of that owner the read could see stands at or below it, which is where
-// catchUpAsk reads on from once it holds the ask (caughtUpSince). The rows come in the order of
-// the asks and, within an ask, of the events' ids. It reads events through their primary key from
-// $1 on, so a pass reads what was appended since the passes before it and not the whole window
-// again, each event's tuples through an index keyed on its ask's node, and each owner's row by its
-// key (TestTheCatchUpReadsItsWindowThroughIndexes). The tuples are looked for by a scalar
-// subquery, `(select … limit 1) is null`, rather than by NOT EXISTS, which Postgres plans as an
-// anti-join over every tuple of every ask, read once and kept beside the events (copied_asks.go's
-// owedCopiesQuery meets the same with a hashed subplan); the subquery runs once for each event,
-// each run one probe of the index.
-// kept for one release: catch-up
-const caughtUpRead = `
-	select ` + caughtUpColumns + `, coalesce(` + caughtUpAsk + `, '') as ask,
-	       coalesce(e.issue_key, ''), coalesce(e.artifact_id::text, ''),
-	       coalesce((select i.last_seq from issues i where i.key = e.issue_key),
-	                (select d.last_seq from artifacts d where d.id = e.artifact_id), 0)
-	from events e
-	where e.id > $1
-	  and e.type in ` + caughtUpTypes + `
-	  and e.id <> all($2::bigint[])
-	  and (select 1 from graph_tuples t
-	       where t.from_kind = 'ask' and t.from_id = ` + caughtUpAsk + ` and t.source_event = e.id
-	       limit 1) is null
-	order by ask, e.id`
-
-// caughtUpSince is the read catchUpAsk makes once it holds an ask's owner row and the ask's row:
-// the events of caughtUpTypes of the ask $3 that its owner, keyed by owner ($1), appended after
-// the sequence $2 the pass's read saw it at, which no tuple of the ask's node states, in the order
-// of their ids. The owner's row is held, so they are every such event a write committed between
-// the pass's read and the lock, and no later one can commit while the transaction stands. It reads
-// the owner's events through the owner's unique (key, seq) index from $2 on, so it reads only
-// what the owner appended in that gap, follower events among them, which name their ask as
-// ask_id where events_ask_payload_id keys only on id.
-// kept for one release: catch-up
-func caughtUpSince(owner string) string {
-	return `
-	select ` + caughtUpColumns + `, $3::text, coalesce(e.issue_key, ''), coalesce(e.artifact_id::text, ''), e.seq
-	from events e
-	where ` + owner + ` and e.seq > $2
-	  and e.type in ` + caughtUpTypes + `
-	  and ` + caughtUpAsk + ` = $3
-	  and (select 1 from graph_tuples t
-	       where t.from_kind = 'ask' and t.from_id = $3 and t.source_event = e.id
-	       limit 1) is null
-	order by e.id`
-}
-
-// caughtUpSinceOnIssue and caughtUpSinceOnDocument are caughtUpSince of an ask an issue owns, read
-// through events_issue_key_seq_key, and of one a document no issue owns, read through
-// events_artifact_id_seq_key.
-// kept for one release: catch-up
-var (
-	caughtUpSinceOnIssue    = caughtUpSince(`e.issue_key = $1`)
-	caughtUpSinceOnDocument = caughtUpSince(`e.artifact_id = $1::uuid`)
-)
-
-// scanCaughtUpEvent reads one row of caughtUpRead or caughtUpSince.
-// kept for one release: catch-up
-func scanCaughtUpEvent(row pgx.CollectableRow) (caughtUpEvent, error) {
-	var event caughtUpEvent
-	var actor []byte
-	if err := row.Scan(&event.id, &event.eventType, &event.payload, &actor, &event.at, &event.ask,
-		&event.issue, &event.document, &event.ownerSeq); err != nil {
-		return event, err
-	}
-	if err := json.Unmarshal(actor, &event.actor); err != nil {
-		return event, fmt.Errorf("read the actor of event %d: %w", event.id, err)
-	}
-	return event, nil
-}
-
 // decisionStepMarksKept bounds the marks of the event log the catch-up and the count keep
 // (writerFloor).
 // kept for one release: decisions-step
 const decisionStepMarksKept = 8
-
-// catchUp is phase 2, and reports whether an ask failed. Its window opens at the newest
-// server_build_announcements row naming a commit other than this process's own: the fleet last
-// stood whole on another build then, and every process of this build started after it. Where none
-// names another commit, as on a database this build created, it opens at the first event. A pass
-// reads the window's events no tuple states once (caughtUpRead), from the step's high-water mark
-// on, and catches each ask up in a transaction of its own (catchUpAsk); a failure on one is logged
-// and leaves the others to go on.
-//
-// An event that needs nothing - one older than the node's newest tuple of its attribute, a follow
-// the backfill already stated at the sentinel, an event of an ask the backfill has not marked yet -
-// states nothing, so no tuple ever names it and every pass would read it again. The step keeps
-// instead what its passes read. After a pass on which no ask failed, every event at or below the
-// floor it read from (writerFloor) was final before it read, so it read each of them, and the
-// high-water mark moves up to that floor; the ids it read above the floor are kept until the mark
-// passes them. A pass on which an ask failed moves neither, and the next pass reads that ask's
-// events again, with whatever else needed nothing. The mark is the process's own: a process that
-// takes the step over reads its window again from where it opens, and an event already stated is
-// left out of its read as it is of every read.
-// kept for one release: catch-up
-func (s *DecisionStep) catchUp(ctx context.Context) (bool, error) {
-	var start int64
-	if err := s.database.Pool.QueryRow(ctx, `
-		select coalesce((
-			select e.id from events e
-			where e.created_at < (select a.announced_at from server_build_announcements a
-			                      where a.commit <> $1 order by a.seq desc limit 1)
-			order by e.id desc limit 1), 0)
-	`, s.commit).Scan(&start); err != nil {
-		return false, fmt.Errorf("read where the catch-up's window opens: %w", err)
-	}
-	floor, newest, err := s.writerFloor(ctx)
-	if err != nil {
-		return false, fmt.Errorf("read which events the catch-up reads final: %w", err)
-	}
-	if newest < s.caughtUpThrough {
-		// The log holds no event as far as the mark (TRUNCATE ... RESTART IDENTITY): its ids are
-		// a new log's, and nothing the mark says holds of them.
-		s.caughtUpThrough, s.caughtUpAbove = 0, nil
-	}
-	read := s.caughtUpAbove
-	if read == nil {
-		// A nil list is bound as null, and no id is unequal to every member of null.
-		read = []int64{}
-	}
-	rows, err := s.database.Pool.Query(ctx, caughtUpRead, max(start, s.caughtUpThrough), read)
-	if err != nil {
-		return false, fmt.Errorf("read the events no tuple states: %w", err)
-	}
-	unstated, err := pgx.CollectRows(rows, scanCaughtUpEvent)
-	if err != nil {
-		return false, fmt.Errorf("read the events no tuple states: %w", err)
-	}
-	failed := false
-	// What the asks' own reads under their locks found beside what the pass read, which the
-	// high-water mark takes in as read too.
-	var readUnderLocks []caughtUpEvent
-	for first := 0; first < len(unstated); {
-		last := first + 1
-		for last < len(unstated) && unstated[last].ask == unstated[first].ask {
-			last++
-		}
-		askID := unstated[first].ask
-		applied, later, err := s.catchUpAsk(ctx, askID, unstated[first:last])
-		first = last
-		if err != nil {
-			failed = true
-			s.logger.Error("dispatch: decisions step could not catch up an ask; the next tick tries again",
-				"ask", askID, "error", err)
-			continue
-		}
-		readUnderLocks = append(readUnderLocks, later...)
-		if applied > 0 {
-			s.logger.Info("dispatch: decisions step caught up the events another build wrote", "ask", askID, "events", applied)
-		}
-	}
-	if !failed {
-		s.keepCaughtUp(floor, append(unstated, readUnderLocks...))
-	}
-	return failed, nil
-}
 
 // writerFloor marks the event log now and answers the highest id at or below which no event can
 // still be open (events.Horizon.WriterFloor), read from the marks the catch-up's passes took,
@@ -756,188 +661,4 @@ func (s *DecisionStep) writerFloor(ctx context.Context) (int64, int64, error) {
 	}
 	persisted, err := s.horizon.Persisted(ctx)
 	return max(floor, persisted), mark.Newest, err
-}
-
-// keepCaughtUp moves the high-water mark over what a pass on which no ask failed read: every event
-// at or below floor, and the ids of what it read above it, beside those an earlier pass read above
-// the mark that it has not passed yet.
-// kept for one release: catch-up
-func (s *DecisionStep) keepCaughtUp(floor int64, read []caughtUpEvent) {
-	through := max(s.caughtUpThrough, floor)
-	above := s.caughtUpAbove[:0]
-	for _, id := range s.caughtUpAbove {
-		if id > through {
-			above = append(above, id)
-		}
-	}
-	for _, event := range read {
-		if event.id > through {
-			above = append(above, event.id)
-		}
-	}
-	s.caughtUpThrough, s.caughtUpAbove = through, above
-}
-
-// caughtUpEvent is one event a catch-up read (caughtUpRead, caughtUpSince): the event, the ask it
-// names, and its owner's key - its issue, or the document it belongs to - with ownerSeq, for a row
-// of caughtUpRead the owner's last_seq as that read saw it.
-// kept for one release: catch-up
-type caughtUpEvent struct {
-	id              int64
-	eventType       string
-	payload         []byte
-	actor           model.Actor
-	at              time.Time
-	ask             string
-	issue, document string
-	ownerSeq        int64
-}
-
-// catchUpAsk applies, in one transaction, the events of askID a pass read (unstated), and every
-// later one, in the order of their ids. It takes the store's lock order (api/inbox_read.go's
-// markInboxReadThreads), as every writer of an ask's answer does: the ask's owner row first - its
-// issue, or the document an ask on no issue belongs to, read off the row without a lock and taken
-// through events.LockOwnerRows - then the ask's row, `for no key update`, and only then the nodes
-// and the tuples asks.Settle and asks.CatchUpFollower write. An ask whose owner moved between the
-// two is tried again at the next pass. An ask whose row is gone, or names no node, is the
-// backfill's: the row is stated whole when it is marked.
-//
-// The pass read its events before it took any lock, so a write of another build can commit on the
-// ask in between: the write holds the owner row, which the lock waits for, and its event is newer
-// than any the pass read. So under its locks catchUpAsk reads the ask's events its owner appended
-// since the pass's read (caughtUpSince) and applies them after the ones read. Without them the row
-// Settle writes would be the one the older event records, written over the newer write, and every
-// reader of the row would see the older state until the next pass, which would then skip the newer
-// event as older than the node's answer_state. It answers the events it read under its locks too,
-// which the pass's high-water mark takes in.
-//
-// An answer event older than the node's newest answer_state, and a follower event older than the
-// node's newest followed_by to that session, is skipped, so an old event caught up after a newer
-// write never puts back what that write replaced. Every other answer event is written as
-// asks.Settle writes the event's own state, answer and resolution, under the event, by its actor at
-// its time; a follower event is stated as the row stands (asks.CatchUpFollower). It answers how
-// many events it applied.
-// kept for one release: catch-up
-func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []caughtUpEvent) (int, []caughtUpEvent, error) {
-	if askID == "" {
-		return 0, nil, nil
-	}
-	var issue, document string
-	err := s.database.Pool.QueryRow(ctx, `
-		select coalesce(issue_key, ''), coalesce(artifact_id::text, '') from asks where id = $1::uuid
-	`, askID).Scan(&issue, &document)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, nil
-	}
-	if err != nil {
-		return 0, nil, fmt.Errorf("read the owner of ask %s: %w", askID, err)
-	}
-	tx, err := s.database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer tx.Rollback(ctx)
-	owners := events.OwnerRows{}
-	owners.Add(issue, document)
-	if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
-		return 0, nil, err
-	}
-	var marked bool
-	var heldIssue, heldDocument string
-	err = tx.QueryRow(ctx, `
-		select node_kind is not null, coalesce(issue_key, ''), coalesce(artifact_id::text, '')
-		from asks where id = $1::uuid for no key update
-	`, askID).Scan(&marked, &heldIssue, &heldDocument)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !marked) {
-		return 0, nil, nil
-	}
-	if err != nil {
-		return 0, nil, fmt.Errorf("lock ask %s: %w", askID, err)
-	}
-	if heldIssue != issue || heldDocument != document {
-		return 0, nil, fmt.Errorf("ask %s moved to another owner while its catch-up took the owner's row", askID)
-	}
-	var later []caughtUpEvent
-	if read := unstated[0]; read.issue != "" || read.document != "" {
-		since, owner := caughtUpSinceOnIssue, read.issue
-		if read.issue == "" {
-			since, owner = caughtUpSinceOnDocument, read.document
-		}
-		rows, err := tx.Query(ctx, since, owner, read.ownerSeq, askID)
-		if err != nil {
-			return 0, nil, fmt.Errorf("read the events of ask %s appended since the pass read it: %w", askID, err)
-		}
-		if later, err = pgx.CollectRows(rows, scanCaughtUpEvent); err != nil {
-			return 0, nil, fmt.Errorf("read the events of ask %s appended since the pass read it: %w", askID, err)
-		}
-		// Each is newer than every event the pass read: the owner's events commit in the order of
-		// their sequences, which is the order of their ids.
-		unstated = append(slices.Clip(unstated), later...)
-	}
-	applied := 0
-	for _, event := range unstated {
-		done, err := applyCaughtUpEvent(ctx, tx, askID, event)
-		if err != nil {
-			return 0, nil, fmt.Errorf("apply event %d (%s): %w", event.id, event.eventType, err)
-		}
-		if done {
-			applied++
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, fmt.Errorf("commit the catch-up of ask %s: %w", askID, err)
-	}
-	return applied, later, nil
-}
-
-// applyCaughtUpEvent applies one event a pass read, in catchUpAsk's transaction, and reports
-// whether it stated anything.
-// kept for one release: catch-up
-func applyCaughtUpEvent(ctx context.Context, tx pgx.Tx, askID string, event caughtUpEvent) (bool, error) {
-	if event.eventType == "ask.follower_added" || event.eventType == "ask.follower_removed" {
-		var payload model.AskFollowerEventPayload
-		if err := json.Unmarshal(event.payload, &payload); err != nil {
-			return false, err
-		}
-		newest, err := newestSource(ctx, tx, `t.kind = $2 and t.to_kind = $3 and t.to_id = $4`,
-			askID, graphstore.TupleFollowedBy, graphstore.KindSession, payload.SessionID)
-		if err != nil || event.id < newest {
-			return false, err
-		}
-		return asks.CatchUpFollower(ctx, tx, askID, payload.SessionID, event.eventType == "ask.follower_added", event.actor, event.at, event.id)
-	}
-	var recorded model.Ask
-	if err := json.Unmarshal(event.payload, &recorded); err != nil {
-		return false, err
-	}
-	switch recorded.State {
-	case asks.StateOpen, asks.StateAnswered, asks.StateResolved:
-	default:
-		return false, fmt.Errorf("the event records the answer state %q", recorded.State)
-	}
-	newest, err := newestSource(ctx, tx, `t.kind = $2 and t.to_kind = $3`, askID, graphstore.TupleAnswerState, graphstore.KindValue)
-	if err != nil || event.id < newest {
-		return false, err
-	}
-	change := asks.Recorded(recorded.State, recorded.Answer, recorded.Resolution)
-	change.Who, change.At, change.Event = event.actor, event.at, event.id
-	if _, err := asks.Settle(ctx, tx, askID, change); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// newestSource is the source_event of the newest tuple out of askID's node that narrow keeps, 0
-// where there is none.
-// kept for one release: catch-up
-func newestSource(ctx context.Context, tx pgx.Tx, narrow string, askID string, args ...any) (int64, error) {
-	var newest int64
-	if err := tx.QueryRow(ctx, `
-		select coalesce((select t.source_event from graph_tuples t
-		                 where t.from_kind = 'ask' and t.from_id = $1 and `+narrow+`
-		                 order by t.seq desc limit 1), 0)
-	`, append([]any{askID}, args...)...).Scan(&newest); err != nil {
-		return 0, fmt.Errorf("read the newest tuple of ask %s: %w", askID, err)
-	}
-	return newest, nil
 }

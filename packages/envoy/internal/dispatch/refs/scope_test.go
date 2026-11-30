@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -76,6 +76,7 @@ func insertScopeBlockAsk(t *testing.T, tx pgx.Tx, issueKey any, artifactID, bloc
 // each document lists exactly the sources ScopeOf puts in it, and a direct message, like a reply
 // whose thread loops back on itself before naming a document, belongs to none.
 func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -198,6 +199,7 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 // order changed on one side, a field the pending shape stops carrying - the edges a new ask,
 // comment, reply or message stores would stop matching the ones its stored row says it should.
 func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -339,6 +341,7 @@ func replyToOf(t *testing.T, tx pgx.Tx, parent string) string {
 // that ask's dispatch:// address, which for a question of a project document is that document's
 // and not an issue's.
 func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -416,6 +419,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 // parse does: the same parser reads both spellings (pmdoc.ParseTypedDirectiveOpen), so a
 // question written either way is in the map its `#id`s resolve against.
 func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -444,81 +448,69 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 	}
 }
 
-// questionBlocks reads an ask block only where pmdoc's parser opens one, and each case holds its
-// want to pmdoc.Parse of its markdown too. A backslash in a footnote's label escapes the `]` after
-// it, as the renderer writes a label that holds one (pmdoc's escapeFootnoteLabel), so a block or a
-// fence written on that label's line opens there, and the definition's later blocks stand four
-// columns in, as the renderer writes them. A label of a form feed is a label: goldmark's white
-// space is the space, the tab and the line endings alone. A line four columns or more past its
-// containers opens no block: it is indented code. A later line of a paragraph there, an inline
-// code span's among them, can open no block either, but pmdoc refuses such a line in a write, so
-// no version holds one. After a front-matter opener that no line closes, no typed block opens at
-// the document's level (pmdoc's frontmatterAttempt).
-func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
-	for _, test := range []struct {
-		name, markdown string
-		want           []string
+// queuedVersion is the Pending of a transaction that has queued a version of document artifact
+// holding markdown, and no other row.
+type queuedVersion struct{ artifact, markdown string }
+
+func (v queuedVersion) PendingIssue(string) bool                      { return false }
+func (v queuedVersion) PendingArtifact(string) (string, string, bool) { return "", "", false }
+func (v queuedVersion) PendingBlockAsks(string) []PendingBlockAsk     { return nil }
+func (v queuedVersion) PendingAsk(string) (PendingBlockAsk, bool)     { return PendingBlockAsk{}, false }
+func (v queuedVersion) PendingMarkdown(artifactID string) (string, bool) {
+	return v.markdown, artifactID == v.artifact
+}
+
+// A copy's source is the ask its block node's copied_from tuple names before the one its opening
+// line names, since a stored version's line may be one the release before wrote. A version the
+// reading transaction has queued is read before that transaction claims its copies, so there a
+// line that names a source is the newer of the two. Over one text, in which the copy c names
+// the second source on its line and the copy d names none, and whose nodes' tuples both name the
+// first: the stored version maps both to the first source, and the queued one maps c to the
+// second and d to the first.
+func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
+	database := parentDatabase(t)
+	ctx := context.Background()
+	document := newParentDocument(t, database, "COPY", "notes")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the sources: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	first := insertScopeAsk(t, tx, document.issue, "", nil)
+	second := insertScopeAsk(t, tx, document.issue, "", nil)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the sources: %v", err)
+	}
+	markdown := `:::ask{#c copied_from="` + second + `"}` + "\nWhich?\n:::\n\n:::ask{#d}\nWhich too?\n:::\n"
+	version := renderTypedVersion(t, markdown)
+	record := document.writeVersion(t, 1, version.markdown, alice)
+	commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
+		_, _, write, err := IndexBlocks(ctx, tx, document.artifact, 1, record.at, version.markdown, version.blocks, version.located, version.pointers, "", TypedFacts{})
+		for _, block := range []string{"c", "d"} {
+			write.Tuples = append(write.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
+				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.TupleCopiedFrom,
+				ToKind: graphstore.KindAsk, ToID: first, At: record.at, Who: alice, Asserted: true,
+			}})
+		}
+		return write, err
+	}, record.event)
+
+	ref := func(ask string) text.Ref { return text.Extract("dispatch://"+document.issue+"/ask/"+ask, "")[0] }
+	for _, read := range []struct {
+		name string
+		ctx  context.Context
+		want map[string]text.Ref
 	}{
-		{
-			name:     "a block opened on the line of a footnote label that holds an escaped bracket",
-			markdown: "See.[^a\\]b]\n\n[^a\\]b]: :::ask{#noted}\n    Which?\n    :::\n",
-			want:     []string{"noted"},
-		},
-		{
-			name:     "a fence opened on the line of a footnote label that holds an escaped bracket",
-			markdown: "See.[^a\\]b]\n\n[^a\\]b]: ```\n    :::ask{#fenced}\n    ```\n\n:::ask{#after}\nWhich?\n:::\n",
-			want:     []string{"after"},
-		},
-		{
-			name:     "a later block of a footnote four columns in, after a fence the label's line opened",
-			markdown: "See.[^a\\]b]\n\n[^a\\]b]: ```\n    code\n    ```\n\n    :::ask{#later}\n    Which?\n    :::\n",
-			want:     []string{"later"},
-		},
-		{
-			name:     "a later block of a footnote four columns in",
-			markdown: "See.[^n]\n\n[^n]: Note.\n\n    :::ask{#plain}\n    Which?\n    :::\n",
-			want:     []string{"plain"},
-		},
-		{
-			name:     "a block opened on the line of a footnote label that holds only a form feed",
-			markdown: "See.[^\f]\n\n[^\f]: :::ask{#x}\n    Which?\n    :::\n",
-			want:     []string{"x"},
-		},
-		{
-			name:     "a line of indented code",
-			markdown: "Intro.\n\n    :::ask{#indented}\n    Which?\n    :::\n",
-		},
-		{
-			name:     "a line four columns past a quote's marker or a list item's",
-			markdown: ">     :::ask{#quoted}\n\n-     :::ask{#listed}\n",
-		},
-		{
-			name:     "a line after a front-matter opener that no line closes",
-			markdown: "---\n:::ask{#unclosed}\nWhich?\n:::\n",
-		},
+		{"the stored version", ctx, map[string]text.Ref{"c": ref(first), "d": ref(first)}},
+		{"the queued version", WithPending(ctx, queuedVersion{artifact: document.artifact, markdown: markdown}), map[string]text.Ref{"c": ref(second), "d": ref(first)}},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			tree, err := pmdoc.Parse(test.markdown)
-			if err != nil {
-				t.Fatalf("pmdoc refuses the markdown: %v", err)
-			}
-			var parsed []string
-			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-				if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" {
-					parsed = append(parsed, id)
-				}
-				return true
-			})
-			if !slices.Equal(parsed, test.want) {
-				t.Fatalf("pmdoc reads the ask blocks %q, want %q", parsed, test.want)
-			}
-			var scanned []string
-			for _, block := range questionBlocks(test.markdown) {
-				scanned = append(scanned, block.id)
-			}
-			if !slices.Equal(scanned, test.want) {
-				t.Errorf("questionBlocks reads the ask blocks %q, want %q as pmdoc reads them", scanned, test.want)
-			}
-		})
+		got, err := questionMap(read.ctx, database.Pool, nil, document.artifact)
+		if err != nil {
+			t.Fatalf("the question map of %s: %v", read.name, err)
+		}
+		if !reflect.DeepEqual(got, read.want) {
+			t.Errorf("the question map of %s = %#v; want %#v", read.name, got, read.want)
+		}
 	}
 }

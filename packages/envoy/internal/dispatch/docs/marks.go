@@ -203,8 +203,8 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 		s.afterReadWarm(artifactID)
 	}
 
-	timer := time.NewTimer(s.markWait)
-	defer timer.Stop()
+	wait, stop := s.markTimer(s.markWait)
+	defer stop()
 	final := false
 	for {
 		tree, err := s.anchorTree(ctx, artifactID, fromStore)
@@ -221,15 +221,25 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 		if final {
 			return Anchored{}, ErrAnchorMissing
 		}
+		if s.afterMarkMiss != nil {
+			s.afterMarkMiss(artifactID)
+		}
 
 		select {
 		case <-updates:
-		case <-timer.C:
+		case <-wait:
 			final = true
 		case <-ctx.Done():
 			return Anchored{}, ctx.Err()
 		}
 	}
+}
+
+// wallMarkTimer is the timer VerifyMark arms for a browser's update (Service.markTimer): a wall
+// timer of d, and the function that stops it.
+func wallMarkTimer(d time.Duration) (<-chan time.Time, func() bool) {
+	timer := time.NewTimer(d)
+	return timer.C, timer.Stop
 }
 
 // anchorTree is the document a mark is verified against: the stored document for a comment's
@@ -395,7 +405,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		var replacement *pmdoc.Node
 		if code {
 			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
-		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget); err != nil {
+		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
 			return err
 		}
 		// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
