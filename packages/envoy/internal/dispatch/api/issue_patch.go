@@ -1154,34 +1154,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}, nil
 }
 
-// changedLinkURLs is the URL of each link the change of an issue's links added or removed: in
-// before, the issue's links before the change, and not in links, its links after it, or the
-// other way round, compared without case, as the attribution compares a link with a pull
-// request's URL (delivery's attributionCandidates).
-func changedLinkURLs(before, links []model.ExternalLink) []string {
-	held := make(map[string]bool, len(before))
-	for _, link := range before {
-		held[strings.ToLower(link.URL)] = true
-	}
-	after := make(map[string]bool, len(links))
-	for _, link := range links {
-		after[strings.ToLower(link.URL)] = true
-	}
-	var changed []string
-	for url := range held {
-		if !after[url] {
-			changed = append(changed, url)
-		}
-	}
-	for url := range after {
-		if !held[url] {
-			changed = append(changed, url)
-		}
-	}
-	slices.Sort(changed)
-	return changed
-}
-
 // githubIssueLink is the link an import records for the GitHub issue it imports (externalURL),
 // its group the repository's <owner>/<repo>.
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
@@ -1412,11 +1384,38 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	return nil
 }
 
+// changedLinkURLs is the URL of each link the change of an issue's links added or removed: in
+// before, the issue's links before the change, and not in links, its links after it, or the
+// other way round, compared without case, as the attribution compares a link with a pull
+// request's URL (delivery's attributionCandidates).
+func changedLinkURLs(before, links []model.ExternalLink) []string {
+	held := make(map[string]bool, len(before))
+	for _, link := range before {
+		held[strings.ToLower(link.URL)] = true
+	}
+	after := make(map[string]bool, len(links))
+	for _, link := range links {
+		after[strings.ToLower(link.URL)] = true
+	}
+	var changed []string
+	for url := range held {
+		if !after[url] {
+			changed = append(changed, url)
+		}
+	}
+	for url := range after {
+		if !held[url] {
+			changed = append(changed, url)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
 // linksChange is what a patch's read phase found of the change of an issue's external links, for
 // its write phase: urls, the URL of each link the change adds or removes (changedLinkURLs); links,
 // the URL of each link the issue holds after it; and namesRows, whether the change names a stored
-// pull request (delivery.Attributor.LinksChangeNamesRows), which the write phase judges again
-// (delivery.Attributor.LinksChanged) only where it does.
+// pull request (delivery.Attributor.LinksChangeNamesRows).
 type linksChange struct {
 	urls, links []string
 	namesRows   bool

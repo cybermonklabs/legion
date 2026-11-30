@@ -197,10 +197,9 @@ func attributionMovesOf(t *testing.T, database *store.Store, issue, repo string,
 // R19: removing a link takes the pull request it names from the issue at the removal, merged or
 // not, in a repository the issue does not resolve to as much as in its own: no read of the
 // issue's results counts its head once the PATCH has answered, the move is on the issue's
-// timeline, and GitHub is asked nothing. Before, the PATCH read each such pull request from GitHub
-// after its commit. #12 is a row whose inputs a read stored; #16 is a row a writer of the release
-// before stored with none, which GitHub refuses to read: the removal takes it from the issue too.
-// A pull request the issue still links stays the issue's.
+// timeline, and GitHub is asked nothing. #12 is a row whose inputs a read stored; #16 is a row a
+// writer of the release before stored with none, which GitHub refuses to read: the removal takes
+// it from the issue too. A pull request the issue still links stays the issue's.
 func TestRemovingALinkTakesThePullRequestFromTheIssueAtOnce(t *testing.T) {
 	t.Parallel()
 	const (
@@ -282,9 +281,8 @@ func TestLinkingAMergedPullRequestMakesItTheIssuesAtOnce(t *testing.T) {
 // GitHub issue the issue links is the issue's, where the issue resolves to the pull request's
 // repository. Linking that GitHub issue gives the issue every stored pull request whose body cites
 // it, merged or not, at the link and with no request to GitHub: the read that stored each one
-// stored its citations. Before, a merged one was the issue's only once the attribution rule next
-// changed. A pull request whose head is in a fork is none, and one that cites another GitHub issue
-// is none.
+// stored its citations. A pull request whose head is in a fork is none, and one that cites another
+// GitHub issue is none.
 func TestLinkingAGitHubIssueGivesTheIssueThePullRequestsThatCiteIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -326,8 +324,7 @@ func TestLinkingAGitHubIssueGivesTheIssueThePullRequestsThatCiteIt(t *testing.T)
 // issue and goes; #32 cites a GitHub issue the issue still links and stays, with no move; #33 is
 // the issue's by its branch's name and stays; #35 cites only the kept issue and stays; and #34, a
 // row a writer of the release before stored with no inputs, the issue held by a citation and goes,
-// since nothing stored says which citation that was. Before, the PATCH took every pull request the
-// issue held by a citation and read each from GitHub after its commit to give some back.
+// since nothing stored says which citation that was.
 func TestRemovingAnIssueLinkTakesThePullRequestsItGaveAtOnce(t *testing.T) {
 	t.Parallel()
 	const (

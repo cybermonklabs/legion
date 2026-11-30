@@ -321,8 +321,9 @@ func (a *Attributor) LinksChangeNamesRows(ctx context.Context, q refs.Queryer, i
 // linksChangedTerms is what linksChangedRowsQuery reads beside the issue's key, for a change of
 // its links whose added or removed links are urls and whose links after it are links: each of
 // urls lowercased under every name a rename pair gives its repository
-// (refs.Renames.URLSpellings), and whether the change removed a link to a GitHub issue; and
-// links lowercased, which LinksChanged judges each row with.
+// (refs.Renames.URLSpellings), and whether the change removed a link to a GitHub issue, one the
+// links after it hold under none of those names, so a link resent under its repository's other
+// name removes nothing; and links lowercased, which LinksChanged judges each row with.
 func (a *Attributor) linksChangedTerms(urls, links []string) (spellings, linked []string, removedIssueLink bool) {
 	linked = make([]string, len(links))
 	for index, link := range links {
@@ -330,12 +331,14 @@ func (a *Attributor) linksChangedTerms(urls, links []string) (spellings, linked 
 	}
 	spellings = make([]string, 0, len(urls))
 	for _, url := range urls {
-		lowered := strings.ToLower(url)
-		if githubIssueLink.MatchString(lowered) && !slices.Contains(linked, lowered) {
-			removedIssueLink = true
-		}
+		held := false
 		for _, spelling := range a.renames.URLSpellings(url) {
-			spellings = append(spellings, strings.ToLower(spelling))
+			lowered := strings.ToLower(spelling)
+			spellings = append(spellings, lowered)
+			held = held || slices.Contains(linked, lowered)
+		}
+		if !held && githubIssueLink.MatchString(strings.ToLower(url)) {
+			removedIssueLink = true
 		}
 	}
 	return spellings, linked, removedIssueLink

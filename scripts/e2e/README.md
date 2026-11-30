@@ -8045,7 +8045,7 @@ Under a 512 KiB stack (ARG_MAX 128 KiB) and an environment measured to fill it (
 Where the kernel does not hold an exec to ARG_MAX, as gVisor does not, those two rows are skipped by that name (`argMaxForceHolds`, [`lib/arg-max-force.sh`](#libarg-max-forcesh)).
 A `find` or a `grep` that a signal ends after part of its output makes `listening_holders` and `run_processes` exit 2, also in an `EXIT` trap after `exit 0`, a run that has not marked itself has no processes to read, and an empty run directory names none (`marked_processes`, `procs_naming` and `names_dir` exit 2).
 The same walks run from an `EXIT` trap, as a run's exit handler runs them, read their reader's own status: after `exit 1` `run_processes` names the run's process and `listening_holders` the socket's holder.
-Each walk hands its reader's status out of its process substitution with `exit "$?"`: from a trap, bash's bare `exit` there exits with the status the trap was entered with, so every walk after a failed run read as `xargs` exiting 1 and named nothing, and one after a clean end read as 0 whatever its reader did.
+Each walk hands its reader's status out of its process substitution with `exit "$?"`, since from a trap a bare `exit` there would exit with the status the trap was entered with.
 A marked process whose name holds a newline and a `) ` is still named and ended.
 `stop_marked_processes` ends the marked processes, an escaped one too, and leaves a shell and a `tail -f` under the run's directory running, not stopped;
 with a grace it gives each SIGTERM and the grace, then SIGKILLs only a survivor;

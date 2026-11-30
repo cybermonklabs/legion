@@ -168,9 +168,11 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	},
 	// A patch whose links name a stored pull request judges each row they name again in its
 	// write phase, from what Dispatch stored of it (delivery.Attributor.LinksChanged): the read
-	// of the rows the change names and, for each of the k it judges, the read of the issues its
-	// links and stored inputs name and its write, so 6 + 2k statements. The patch links one pull
-	// request a read of GitHub stored, which the link makes the issue's.
+	// of the rows the change names and, for each of the k it judges, its write and at most one
+	// read of the issues its links and stored inputs name, so at most 7 + 2k, `LockOwners` where
+	// a move leaves or reaches another issue; this fixture's move reaches only the patched issue,
+	// so it counts 8. The patch links one pull request a read of GitHub stored, which the link
+	// makes the issue's.
 	{
 		name: "the issue patch linking a stored pull request", route: "PATCH /api/v1/issues/{key} naming a stored pull request's URL (patchIssue, delivery.Attributor.LinksChanged)",
 		ready: readyIssuePatchLinkingStoredPullRequest, window: storetest.XidWindowOf(8,
