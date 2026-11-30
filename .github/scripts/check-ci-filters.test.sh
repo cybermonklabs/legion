@@ -41,7 +41,7 @@
 # matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
 # dispatch_references filter matches, and a job of any workflow that runs the results action must
-# make its `go test -json` report in a run: step of its own with no -v but -json's own test2json.
+# run go test only as a line of the report rule's list.
 # A script's go command is read under every step of each job
 # that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller
 # under that caller alone and reads its other jobs under every caller whose filter is not
@@ -6159,14 +6159,12 @@ run_check "$root"
 check "and reads the .yml spelling GitHub reads too" \
   "$(contains "$out" "::error file=.github/workflows/scan.yml::")"
 
-echo "case: a job that runs the results action makes its go test -json report with no -v but -json's own test2json"
-# go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark. A -v
-# or -test.v of any other value, false too, replaces it, so the frame lines carry no mark, a test
-# can print a line that reads as its own pass, and the report the action reads cannot be told from
-# one made without -v. After -args, a -v is a flag of the test's own, such as the log level that
-# glog and klog register, and the marks stay. The action's own directory is no part of the rule:
-# it reads the `uses:` of the job's steps.
-root=$(fixture report-no-verbose)
+echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
+# go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a
+# -v replaces it, so a test could print a line that reads as its own pass. So a job that runs the
+# results action runs go test only as a line of ci_report_rule.py's REPORT_FORMS, whole and word
+# for word. A job that does not run the action is not read, whatever it runs.
+root=$(fixture report-forms)
 cat > "$root/.github/workflows/results.yaml" <<'YAML'
 name: Results
 on: push
@@ -6178,600 +6176,57 @@ jobs:
         run: |
           set -o pipefail
           # A comment that says go test -v is no command.
-          go test -json -count=1 -vet=off -run '^(TestA|TestB)$' ./mod/... | tee "$RUNNER_TEMP/go-test.json"
+          status=0
+          for dir in mod; do
+            names=TestA
+            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+          done
+          exit "$status"
       - uses: ./.github/actions/dispatch-results
         with:
-          report: ${{ runner.temp }}/go-test.json
+          report: ${{ runner.temp }}/spec-report/report.jsonl
           project: ACME
+  no-report:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test -json -v ./mod/... | xargs echo
 YAML
+command='go -C "$dir" test -json -count=1 -run "^($names)\$" .'
+tail=' | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj '"'"'select(.Action=="output") | .Output'"'"' || status=1'
+list="may run go test with: \`$command$tail\`"
 run_check "$root"
-check "passes with no -v, a -vet flag and a commented -v" "$(is "$status" 0)"
+check "passes with the listed line, a comment, and a job that does not run the action and passes -v" \
+  "$(is "$status" 0)"
 check "and says what it read" \
-  "$(contains "$out" '^report: ./.github/actions/dispatch-results: run by 1 job(s), which hold 1 go test command(s)$')"
-# bash ends a comment at the newline, so a comment that ends in a backslash, on a line of its own or
-# after a command, continues nothing: the line after it is a command of its own, here a go test
-# that passes -v beside the step's go test -json.
-comment_line="          # A comment that says go test -v is no command."
-for comment in '# A comment line that ends in a backslash \' 'echo the tests # a comment after a command that ends in a backslash \'; do
-  replace "$root/.github/workflows/results.yaml" "$comment_line" "          $comment"$'\n'"          go test -json -v ./mod/... > /dev/null"
+  "$(contains "$out" '^report: ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s)$')"
+check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
+# The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
+# test that is not on the list. Each is refused, naming the line and the list.
+for row in 'go -C "$dir" test -json -count=1 -v -run "^($names)\$" .' \
+  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -v' \
+  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -args -test.v=true' \
+  'go test -json -count=1 ./mod/...'; do
+  replace "$root/.github/workflows/results.yaml" "$command$tail" "$row$tail"
   run_check "$root"
-  check "fails with go test -json -v on the line after $comment" "$(contains "$out" "which passes \`-v\`")"
-  replace "$root/.github/workflows/results.yaml" "          $comment"$'\n'"          go test -json -v ./mod/... > /dev/null" "$comment_line"
+  check "fails with $row" "$(is "$status" 1)"
+  check "naming the line and the list" \
+    "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks step \"Run the tests the checks name\" runs \`$row$tail\`, which is not on the list of lines a job that runs ./.github/actions/dispatch-results $list")"
+  replace "$root/.github/workflows/results.yaml" "$row$tail" "$command$tail"
 done
-# bash takes a backslash and the newline after it out of the line and joins what is left with
-# nothing between, so a flag split across the two lines is one word; and a # after a backslash and a
-# space is part of its word, so the backslash at the end of that line joins the next one too.
-for split in $'-\\\n          v' $'-run a\\ #b \\\n          -v'; do
-  replace "$root/.github/workflows/results.yaml" "./mod/... |" "./mod/... $split |"
-  run_check "$root"
-  check "fails with -v that a backslash and a newline join to its line, after ${split%%$'\n'*}" "$(contains "$out" "which passes \`-v\`")"
-  replace "$root/.github/workflows/results.yaml" "./mod/... $split |" "./mod/... |"
-done
-replace "$root/.github/workflows/results.yaml" "go test -json -count=1" "go test -json -v -count=1"
+# A second go test beside the listed line is refused too: the job runs go test only as a line of
+# the list.
+replace "$root/.github/workflows/results.yaml" "          exit \"\$status\"" \
+  $'          exit "$status"\n      - run: go test -json -v ./mod/... > /dev/null'
 run_check "$root"
-check "fails with -v" "$(is "$status" 1)"
-check "naming the file, the job, the step, the line and the flag" \
-  "$(contains "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks step \"Run the tests the checks name\" runs \`go test -json -v -count=1 -vet=off -run '^(TestA|TestB)\$' ./mod/... | tee \"\$RUNNER_TEMP/go-test.json\"\`, which passes \`-v\`")"
-check "and why the report cannot carry it" \
-  "$(contains "$out" 'a test can print a line that reads as its own pass and the report cannot be told from one made without -v')"
-check "and that every value but go's own test2json takes the mark away, false too" \
-  "$(contains "$out" 'a -v or -test.v of any value but test2json, false too, replaces the -test.v=test2json that -json passes the test binary')"
-# Each spelling that go test takes before -args: -v and -test.v, with one dash or two, bare or with
-# a value that go reads (strconv.ParseBool's true and false, and test2json).
-for spelling in "-v=true" "--v" "--v=true" "-v=1" "-v=t" "-v=T" "-v=TRUE" "-v=True" \
-  "-v=false" "-v=0" "-v=f" "-v=F" "-v=FALSE" "-v=False" \
-  "-test.v" "--test.v" "-test.v=true" "--test.v=true" "-test.v=1" "-test.v=false"; do
-  replace "$root/.github/workflows/results.yaml" "go test -json -v -count=1" "go test -json $spelling -count=1"
-  run_check "$root"
-  check "fails with $spelling" "$(contains "$out" "which passes \`$spelling\`")"
-  replace "$root/.github/workflows/results.yaml" "go test -json $spelling -count=1" "go test -json -v -count=1"
-done
-replace "$root/.github/workflows/results.yaml" "go test -json -v -count=1" "go test -json -count=1"
-# go test reads its flags after the package list too, and the test binary reads -test.v after -args
-# or --args, true and false.
-for after in "-test.v" "--test.v" "-v=true" "-args -test.v" "-args --test.v" "-args -test.v=true" \
-  "-args --test.v=true" "-args -test.v=false" "--args -test.v"; do
-  replace "$root/.github/workflows/results.yaml" "./mod/... |" "./mod/... $after |"
-  run_check "$root"
-  flag=${after##* }
-  check "fails with $after after the packages" "$(contains "$out" "which passes \`$flag\`")"
-  replace "$root/.github/workflows/results.yaml" "./mod/... $after |" "./mod/... |"
-done
-# go test reads its flags to the end of the command, so the rule reads past a redirection and its
-# target, which are no arguments of the command, with the descriptor before it or none. A process
-# or command substitution in the place of the target is the target: its words run apart from go
-# test, and the command goes on after its ")", a redirection glued to it, &> among them, too.
-for redirect in '> "$RUNNER_TEMP/go-test.json"' '>> go-test.json' '2> go-test.err' '&> go-test.json' '2>&1' \
-  '2> >(tee go-test.err >&2)' '< <(cat go-test.flags)' '> $(echo go-test.json)' '2> >(cat)>go-test.err' \
-  '2> >(cat)&>go-test.log'; do
-  replace "$root/.github/workflows/results.yaml" "./mod/... |" "./mod/... $redirect -v |"
-  run_check "$root"
-  check "fails with -v after the redirection $redirect" "$(contains "$out" "which passes \`-v\`")"
-  replace "$root/.github/workflows/results.yaml" "./mod/... $redirect -v |" "./mod/... |"
-done
-# A word that bash or GitHub expands, a subshell and a substitution can each carry a -v that the
-# rule cannot see, so a go test command that holds one is refused, naming the word or the operator
-# it stopped at: a command substitution in either spelling, a variable bare or quoted, a GitHub
-# expression bare, in single quotes and behind a backslash, bare or in double quotes, where GitHub
-# puts its value in the text before bash reads it, and so in the target of a redirection, a process
-# substitution, and a glob or a brace expansion outside quotes whose words can start with a -. Each
-# row's -v after it shows what the rule could not see.
-tick='`'
-for row in '$(go list ./mod/...)|$(' "${tick}go list ./mod/...${tick}|${tick}go list ./mod/...${tick}" '$GO_TEST_FLAGS|$GO_TEST_FLAGS' \
-  '"$GO_TEST_FLAGS"|$GO_TEST_FLAGS' '${{ inputs.go-test-flags }}|${{' \
-  "./mod/... '\${{ inputs.go-test-flags }}'|\${{ inputs.go-test-flags }}" \
-  './mod/... \${{ inputs.go-test-flags }}|${{' './mod/... "\${{ inputs.go-test-flags }}"|${{ inputs.go-test-flags }}' \
-  "./mod/... > '\${{ inputs.report }}'|\${{ inputs.report }}" '<(echo ./mod/...)|<(' \
-  '{./mod/...,-v}|{./mod/...,-v}' './mod/... ?v|?v' './mod/... -[v]|-\[v\]' './mod/... -{race,v}|-{race,v}'; do
-  word=${row%|*} named=${row##*|}
-  replace "$root/.github/workflows/results.yaml" "./mod/... |" "$word -v |"
-  run_check "$root"
-  check "fails with go test -json $word -v, naming $named" \
-    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test holds \"$named\", which this check cannot read past")"
-  replace "$root/.github/workflows/results.yaml" "$word -v |" "./mod/... |"
-done
-# A go test inside a process substitution is a command of its own, read as any other.
-replace "$root/.github/workflows/results.yaml" './mod/... | tee "$RUNNER_TEMP/go-test.json"' './mod/... > >(go test -json -v ./mod/... | tee "$RUNNER_TEMP/go-test.json")'
+check "fails with a go test beside the listed line" \
+  "$(has "$out" "step \"go test -json -v ./mod/... > /dev/null\" runs \`go test -json -v ./mod/... > /dev/null\`, which is not on the list")"
+replace "$root/.github/workflows/results.yaml" $'\n      - run: go test -json -v ./mod/... > /dev/null' ""
+# A job whose report another command makes runs no line of the list.
+replace "$root/.github/workflows/results.yaml" "$command$tail" "go run ./tools/make-report"
 run_check "$root"
-check "fails with a go test -json -v inside a process substitution after another go test" "$(contains "$out" "which passes \`-v\`")"
-replace "$root/.github/workflows/results.yaml" './mod/... > >(go test -json -v ./mod/... | tee "$RUNNER_TEMP/go-test.json")' './mod/... | tee "$RUNNER_TEMP/go-test.json"'
-# xargs and GNU parallel put words of their input, and parallel the words of its ::: lists, after
-# the command's own, whatever they are, a -v among them, and no reading of the line sees them, so a
-# go test that either runs is refused, naming it, however the command reaches go after it, and a go
-# bash fills in after it, after an option's value too. An xargs of another command on the line is
-# no part of the go test.
-for row in "printf '%s\\n' -v | xargs go|xargs" "printf '%s\\n' ./mod/... | xargs -r env GOFLAGS=-mod=mod go|xargs" \
-  'find mod -name go.mod | /usr/bin/xargs -n1 timeout 600 go|xargs' "printf '%s\\n' -v | xargs -I {} \"\$GO\"|xargs" \
-  "printf '%s\\n' -v | parallel go|parallel" "printf '%s\\n' ./mod/... | parallel -j4 --halt now,fail=1 go|parallel" \
-  'find mod -name go.mod | /usr/bin/parallel -n1 env GOFLAGS=-mod=mod go|parallel' \
-  "printf '%s\\n' -v | parallel \"\$GO\"|parallel" "printf '%s\\n' -v | parallel --halt now,fail=1 \"\$GO\"|parallel"; do
-  runner=${row%|*} program=${row##*|}
-  replace "$root/.github/workflows/results.yaml" "          go test -json -count=1" "          $runner test -json -count=1"
-  run_check "$root"
-  check "fails with $runner test -json, naming the $program" \
-    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test \"[^\"]*$program\" runs: $program puts words of its input after the command's own or into its text")"
-  replace "$root/.github/workflows/results.yaml" "          $runner test -json -count=1" "          go test -json -count=1"
-done
-# A word bash fills in, or a substitution, before the go of its simple command can name the program
-# that runs go test, as xargs, or be an option's value: the rule cannot read which, so it refuses
-# the go test, naming the word, as it refuses a word whose value it cannot see. With a blank before
-# it, a substitution after a NAME= word is the program, and env's NAME=value word, an argument of
-# env, splits. A NAME=value word that leads the command, a substitution glued to it among its parts
-# (GOMAXPROCS=$(nproc), x$(nproc)y), after bash's keyword time too, and the programs that run the
-# rest of it, name no program, and pass, and so does a go test of a case arm.
-for row in '"$RUNNER"|$RUNNER' '$(command -v xargs)|$(' 'env "$tool"|$tool' \
-  'docker run -v "$PWD:/src" golang|$PWD:/src' 'timeout "$T"|$T' 'FOO= $(command -v xargs)|$(' \
-  'env GOMAXPROCS=$(nproc)|$('; do
-  word=${row%|*} named=${row##*|}
-  replace "$root/.github/workflows/results.yaml" "          go test -json -count=1" "          $word go test -json -count=1"
-  run_check "$root"
-  check "fails with $word go test -json, naming $named" \
-    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test runs after \"$named\", which this check cannot read: it can name the program that runs go test, or be the value of an option before it")"
-  replace "$root/.github/workflows/results.yaml" "          $word go test -json -count=1" "          go test -json -count=1"
-done
-for other in "./mod/... | xargs echo | tee@./mod/... | tee" \
-  "printf '%s\\n' a | xargs echo; go test -json -count=1@go test -json -count=1" \
-  'CGO_ENABLED="$cgo" timeout 600 go test -json -count=1@go test -json -count=1' \
-  'env GOFLAGS="$GOFLAGS" go test -json -count=1@go test -json -count=1' \
-  'case "$os" in linux) go test -json -count=1@go test -json -count=1' \
-  'GOMAXPROCS=$(nproc) go test -json -count=1@go test -json -count=1' \
-  'GOMAXPROCS=x$(nproc)y CGO_ENABLED=0 go test -json -count=1@go test -json -count=1' \
-  'time GOMAXPROCS=$(nproc) go test -json -count=1@go test -json -count=1'; do
-  honest=${other%@*} plain=${other##*@}
-  replace "$root/.github/workflows/results.yaml" "$plain" "$honest"
-  run_check "$root"
-  check "passes with $honest" "$(is "$status" 0)"
-  replace "$root/.github/workflows/results.yaml" "$honest" "$plain"
-done
-# A word that bash fills in inside double quotes is one word, which bash neither splits nor
-# matches to file names, and go test gives a flag that takes a value the word after it whatever it
-# holds. So such a word passes as that value, before -args, as a sharded job's -run of the pattern
-# it computes; joined by an = too. A $ that bash keeps, as the $ of an anchored pattern in double
-# quotes or bare, fills in nothing. The value of a flag that takes one is no flag, a -v among them.
-# A glob or a brace expansion whose words keep text that cannot start a flag passes, after a
-# directory or a flag's =, and so does one inside quotes.
-run_flag="-run '^(TestA|TestB)\$'"
-for honest in '-run "$pattern"' '-run="$pattern"' '--run "$pattern"' '-test.run "$pattern"' '-skip "${skipped}"' \
-  '"-ldflags=-X=main.version=$version"' '-run "^(TestA|TestB)$"' '-run ^TestA$' '-run -v' \
-  "$run_flag ./mod/*" "$run_flag ./mod/{a,b}" '-run=TestA*' "-run 'Test*'" '-run "{TestA,TestB}"'; do
-  replace "$root/.github/workflows/results.yaml" "$run_flag" "$honest"
-  run_check "$root"
-  check "passes with go test -json $honest" "$(is "$status" 0)"
-  replace "$root/.github/workflows/results.yaml" "$honest" "$run_flag"
-done
-# Anywhere else such a word is refused, naming it: after a flag that takes no value, after a flag
-# that is itself the value of the one before it, after -args, where the test binary reads flags
-# this check does not know, and as the value of a -v. So is a word that can become more words than
-# one, or words this reader cannot see: bare, "$@", a ${ } that holds an @, a command
-# substitution and a GitHub expression, inside the quotes too.
-for row in '-race "$pattern"|$pattern' '-tags -run "$pattern"|$pattern' "./mod/... -args -test.run \"\$pattern\"|\$pattern" \
-  '-v="$verbose"|-v=$verbose' '-run $pattern|$pattern' '-run "$@"|$@' '-run "${patterns[@]}"|${patterns\[@\]}' \
-  '-run "$(cat pattern)"|$(cat pattern)' "-run \"${tick}cat pattern${tick}\"|${tick}cat pattern${tick}" \
-  '-run "${{ inputs.pattern }}"|${{ inputs.pattern }}'; do
-  word=${row%|*} named=${row##*|}
-  replace "$root/.github/workflows/results.yaml" "$run_flag" "$word"
-  run_check "$root"
-  check "fails with go test -json $word, naming $named" \
-    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test holds \"$named\", which this check cannot read past")"
-  replace "$root/.github/workflows/results.yaml" "$word" "$run_flag"
-done
-# go test gives -run the word after it, -args too, so a -v after it is a flag of go test.
-replace "$root/.github/workflows/results.yaml" "$run_flag" "-run -args -v"
-run_check "$root"
-check "fails with go test -json -run -args -v, whose -args is -run's value" "$(contains "$out" "which passes \`-v\`")"
-replace "$root/.github/workflows/results.yaml" "-run -args -v" "$run_flag"
-# A quote that does not close on its line runs on across the newline, as bash reads it; one that
-# never closes leaves the rest of the script as a line no reader can split into words: the rule
-# cannot read its flags, so it refuses the line, in each spelling of go, its -C and test that the
-# rule reads on a line it can split.
-replace "$root/.github/workflows/results.yaml" "-run '^(TestA|TestB)\$' ./mod/..." "-run '^(TestA|TestB)\$ ./mod/..."
-for spelling in 'go test' 'go -C=mod test' 'go --C mod test' 'go --C=mod test' '"$GO" test' '$GO -C mod test' 'go "$verb"'; do
-  replace "$root/.github/workflows/results.yaml" "go test -json -count=1" "$spelling -json -count=1"
-  run_check "$root"
-  check "fails with $spelling -json and a quote that does not close, which it cannot split into words" \
-    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, which this check cannot split into words, so it cannot read whether its go test passes -v")"
-  replace "$root/.github/workflows/results.yaml" "$spelling -json -count=1" "go test -json -count=1"
-done
-replace "$root/.github/workflows/results.yaml" "-run '^(TestA|TestB)\$ ./mod/..." "-run '^(TestA|TestB)\$' ./mod/..."
-# on_line <text> [seconds]: the check, run with <text> as lines of the step right after its set -o
-# pipefail, under timeout's bound of [seconds] where one is given, so a reading that does not end
-# fails its row with timeout's 124 and stops nothing else; the lines are taken out again, and `out`
-# and `status` hold the check's answer.
-on_line() {
-  replace "$root/.github/workflows/results.yaml" "          set -o pipefail" $'          set -o pipefail\n'"$1"
-  set +e
-  out=$(${2:+timeout -k 5 $2} "$root/.github/scripts/check-ci-filters.sh" 2>&1)
-  status=$?
-  set -e
-  replace "$root/.github/workflows/results.yaml" $'          set -o pipefail\n'"$1" "          set -o pipefail"
-}
-# An echo whose quote never closes runs on into the go test line: bash reads both as one line,
-# which never ends, so the rule refuses it rather than reading the go test as a command of its own.
-on_line $'          echo \'the tests run'
-check "fails with a quote that runs on into the go test line, which it cannot split into words" \
-  "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, which this check cannot split into words, so it cannot read whether its go test passes -v")"
-# A quote that closes on a later line holds its newlines, and what follows it on that line is the
-# same command: a go test there is read, a -v among its flags; a quote that holds no go test and
-# closes passes, and so does a lone quote in a here-document's body, which no quote rule reads.
-on_line $'          echo \'\n          \'; go test -json -v ./mod/... > r.json; echo \'\n          \''
-check "fails with go test -json -v after a quote that closes on its line" "$(contains "$out" "which passes \`-v\`")"
-for other in $'          python3 -c \'\n          print("go test -v")\n          \'' $'          python3 -c \'print("go test -v")\'' \
-  $'          cat <<\'EOF\' > notes.txt\n          don\'t\n          EOF'; do
-  on_line "$other"
-  check "passes with ${other%%$'\n'*} and its lines before the go test" "$(is "$status" 0)"
-done
-# A job that asks for no verbose output passes: go's own -test.v=test2json, which -json passes
-# itself, before -args and after it; flags of the test's own after -args, a -v among them, as the
-# log level of glog and klog; grep's -v after a pipe; and the -v of another go command.
-report_command="-count=1 -vet=off -run '^(TestA|TestB)\$' ./mod/..."
-for honest in "-v=test2json $report_command |" "-test.v=test2json $report_command |" \
-  "--test.v=test2json $report_command |" "$report_command -args -test.v=test2json |" \
-  "$report_command -args -v=2 --check |" "$report_command 2>&1 | grep -v '^#' |"; do
-  replace "$root/.github/workflows/results.yaml" "$report_command |" "$honest"
-  run_check "$root"
-  check "passes with go test -json $honest" "$(is "$status" 0)"
-  replace "$root/.github/workflows/results.yaml" "$honest" "$report_command |"
-done
-replace "$root/.github/workflows/results.yaml" './mod/... | tee "$RUNNER_TEMP/go-test.json"' './mod/... > "$RUNNER_TEMP/go-test.json" 2> go-test.err'
-run_check "$root"
-check "passes with go test -json's report and its errors redirected, and no -v" "$(is "$status" 0)"
-replace "$root/.github/workflows/results.yaml" './mod/... > "$RUNNER_TEMP/go-test.json" 2> go-test.err' './mod/... | tee "$RUNNER_TEMP/go-test.json"'
-# The same report written through a process substitution, whose words, a word bash fills in
-# among them, are no arguments of go test.
-replace "$root/.github/workflows/results.yaml" './mod/... | tee "$RUNNER_TEMP/go-test.json"' './mod/... > >(tee "$RUNNER_TEMP/go-test.json")'
-run_check "$root"
-check "passes with go test -json's report written through > >(tee ...), and no -v" "$(is "$status" 0)"
-replace "$root/.github/workflows/results.yaml" './mod/... > >(tee "$RUNNER_TEMP/go-test.json")' './mod/... | tee "$RUNNER_TEMP/go-test.json"'
-# The same inside a subshell, whose ")" stands right after the substitution's.
-replace "$root/.github/workflows/results.yaml" "          go test -json -count=1" "          (go test -json -count=1"
-replace "$root/.github/workflows/results.yaml" './mod/... | tee "$RUNNER_TEMP/go-test.json"' './mod/... > >(tee "$RUNNER_TEMP/go-test.json"))'
-run_check "$root"
-check "passes with go test -json's report written through > >(tee ...) inside a subshell, and no -v" "$(is "$status" 0)"
-replace "$root/.github/workflows/results.yaml" './mod/... > >(tee "$RUNNER_TEMP/go-test.json"))' './mod/... | tee "$RUNNER_TEMP/go-test.json"'
-replace "$root/.github/workflows/results.yaml" "          (go test -json -count=1" "          go test -json -count=1"
-on_line "          go build -v ./mod/... && go vet -v ./mod/..."
-check "passes with the -v of go build and go vet on a line of the step" "$(is "$status" 0)"
-# A word bash fills in stands for go or for test only where the program of its simple command
-# stands, past NAME=value words and the programs that run the rest of their command, with the
-# options and operands each takes: anywhere else it is an argument of another program, after an
-# option's value of that program too, and the line holds no go test. A -c or -S hands no shell a
-# script where its program is none of the shells and programs the rule names (grep's, jq's, the
-# grep that flock runs, the sort that env runs); a here-string is the input of xargs and echo, no
-# script; and a backtick's body inside an xargs argument runs once, in the outer shell, as a go
-# test of its own. A backtick word whose quote spans lines is read once, and holds no -v.
-for other in 'make -C "$dir" test' 'ssh "$host" test -f go.mod' 'pnpm --filter "$pkg" test' \
-  'ln -sf /usr/local/go/bin/go "$HOME/.local/bin/go"' 'echo go "$GOVERSION"' 'timeout 600 make -C "$dir" test' \
-  'sudo make -C "$dir" test' 'time pnpm --filter "$pkg" test' 'env CI=1 ssh "$host" test -f x' \
-  'make -f "$mk" -C "$dir" test' 'ssh -i "$key" "$host" test -f x' 'docker exec -u "$user" "$c" test -f /x' \
-  'sudo -u "$user" make -C "$dir" test' 'env -u "$name" make -C "$dir" test' 'timeout -k "$grace" 600 make -C "$dir" test' \
-  "grep -c 'go test -v' go-test.log" 'jq -c "go test -v" report.json' "flock /tmp/l grep -c 'go test -v' go-test.log" \
-  "env LC_ALL=C sort -S 'go test -v' go-test.log" "xargs -n1 echo <<< 'go test -json -v ./mod/...'" \
-  'printf x | xargs echo `go test -json ./mod/...`' $'x=`go test -json \'\n          \' ./mod/...`'; do
-  on_line "          $other"
-  check "passes with $other on a line of the step" "$(is "$status" 0)"
-done
-# What the rule's text says it cannot read passes unread: a go or test that bash fills in after a
-# program outside WRAPPERS that runs its arguments at a place among them the rule cannot find, as
-# docker exec, and a one-line string another program runs that no shell's -c, su's, runuser's,
-# script's or flock's -c, env's -S, here-string to a shell, eval or parallel hands a shell, nor a go
-# test that parallel reads from its input as a command.
-for blind in 'docker exec ctr "$GO" test -json -v ./mod/...' "ssh ci 'go test -json -v ./mod/...'" \
-  "printf '%s\\n' 'go test -json -v ./mod/...' | parallel"; do
-  on_line "          $blind"
-  check "passes, unread, with $blind on a line of the step" "$(is "$status" 0)"
-done
-# A text that xargs or parallel runs gets words of their input, as {} or % or "$@", so each go test
-# in it is refused as one they run: parallel's command words, under xargs too, and its inputs where
-# it has no command and another group of inputs follows, whose words it joins to each.
-for row in "parallel 'go test -json {}' ::: -v|parallel" "parallel sh -c 'go test -json {}' ::: -v|parallel" \
-  "printf -- '-v\\n' | xargs -I% sh -c 'go test -json % ./mod/...'|xargs" \
-  "xargs parallel 'go test -json -v ./mod/...'|xargs" "ls | xargs -I{} parallel 'go test -json {}' ::: -v|xargs" \
-  "parallel ::: 'go test -json ./mod/a' ::: -v|parallel"; do
-  line=${row%|*} program=${row##*|}
-  on_line "          $line"
-  check "fails with $line, naming the $program" \
-    "$(contains "$out" "runs: $program puts words of its input after the command's own or into its text")"
-done
-# A body that spans lines, under xargs, is one text, read once and refused as one xargs runs: its -v
-# is no second refusal.
-on_line "          printf x | xargs -I% bash -c '"$'\n'"            go test -json -v ./mod/..."$'\n'"          '"
-check "fails with a bash -c body over lines that xargs runs, naming the xargs" \
-  "$(contains "$out" "runs: xargs puts words of its input after the command's own or into its text")"
-check "and reads that body once, so its -v is no refusal of its own" "$(is "$(contains "$out" "which passes \`-v\`")" false)"
-# A text whose command runs after a word this check cannot read, a word bash fills in or a
-# substitution, which can name xargs, parallel or a shell, is refused naming that word: the input
-# of a shell whose name bash fills in, or that runs after such a word, among them; and so is one
-# that a word bash fills in among a shell's options can make its commands.
-for row in "printf -- '-v\\n' | \"\$XARGS\" -I% sh -c 'go test -json % ./mod/...'|\\\$XARGS" \
-  "\$(command -v parallel) sh -c 'go test -json {}' ::: -v|\\\$(" "\"\$SHELL\" -c 'go test -json ./mod/...'|\\\$SHELL" \
-  "\"\$SHELL\" <<< 'go test -json ./mod/...'|\\\$SHELL" "\"\$SUDO\" bash <<< 'go test -json ./mod/...'|\\\$SUDO" \
-  "bash \$opts -c 'go test -json ./mod/...'|\\\$opts"; do
-  line=${row%|*} named=${row##*|}
-  on_line "          $line"
-  check "fails with $line, naming $named" "$(contains "$out" "whose go test runs after \"$named\", which this check cannot read")"
-done
-# A text read as a script of its own is read again only where it is shorter than the text it came
-# from, so the reading ends, and each text is read once, however many texts hold it, so a chain of
-# eval words, each of which gives the rest of the chain as a text, takes time that grows with the
-# chain and does not double with each word. Each row runs under a bound of 60 s, well under the
-# job's own. bash refuses the first three lines; the fourth's quote closes on the next line, so it
-# runs `sh -c go`, which prints go's usage. None runs a go test, so the step passes on its own go
-# test -json; and the -v at the end of 40 eval words is read. An eval or a parallel that another
-# runs stands in that one's text, a text whose words read back as the line's own is not read again,
-# and the words of a program with no grammar here are read once, so a chain of 200 eval or parallel
-# words, 1,200 eval words after a word bash fills in and 2,000 printf env words are each read in
-# well under the bound.
-for line in "sh -c ${tick}echo go ' ${tick}" "-c ${tick} go ' ${tick}" "-c A=1 ${tick} go ' ${tick}" \
-  "sh -c ${tick}echo go '"$'\n          '"' ${tick}"; do
-  on_line "          $line" 60
-  check "answers within 60 s, and passes, with ${line%%$'\n'*} on a line of the step" "$(is "$status" 0)"
-done
-on_line "          $(printf 'eval %.0s' {1..40})go test -json -v ./mod/..." 60
-check "reads the -v of a go test after 40 eval words within 60 s" "$(contains "$out" "which passes \`-v\`")"
-on_line "          $(printf 'eval %.0s' {1..200})go test -json -v ./mod/..." 60
-check "reads the -v of a go test after 200 eval words within 60 s" "$(contains "$out" "which passes \`-v\`")"
-on_line "          $(printf 'parallel %.0s' {1..200})go test -json ./mod/..." 60
-check "refuses a go test after 200 parallel words within 60 s, naming the parallel" \
-  "$(contains "$out" "runs: parallel puts words of its input after the command's own or into its text")"
-on_line "          \"\$RUNNER\" $(printf 'eval %.0s' {1..1200})go test -json ./mod/..." 60
-check "refuses a go test after \"\$RUNNER\" and 1,200 eval words within 60 s, naming \$RUNNER" \
-  "$(contains "$out" "whose go test runs after \"\$RUNNER\", which this check cannot read")"
-on_line "          $(printf 'printf env %.0s' {1..2000})bash -c 'go test -json ./mod/...'" 60
-check "answers within 60 s, and passes, with 2,000 printf env words before bash -c" "$(is "$status" 0)"
-# A word bash fills in where go stands is read wherever bash can run it as the program of its
-# command: past a redirection and its target, a process substitution among them, before the
-# program, between its NAME=value words, after a wrapper or after the ; it is glued to; past eval
-# and coproc, the head of a function's definition (function NAME, function NAME (), NAME ()), a
-# case's pattern and bash's time !; and past each program that runs the rest of its command, with
-# the options and operands its manual gives it, setsid and flock among them. Each form is refused
-# with "$GO", naming it, and read with a plain go, which is read wherever it stands, so its -v is
-# refused.
-go_test='test -json -v ./mod/...'
-for form in '>log % @' '2>&1 % @' '> "$RUNNER_TEMP/go-test.json" % @' '> >(tee r.json) % @' 'if >log % @; then :; fi' \
-  'go vet ./mod/...;>log % @' 'A=1 >log B=2 % @' 'env >log % @' '<<<x % @' 'eval % @' 'builtin eval % @' \
-  'coproc % @' 'coproc tests { % @; }' 'function f { % @; }' 'function f() { % @; }' 'f() { % @; }' 'f () { % @; }' \
-  'case "$os" in (linux) % @ ;; esac' 'case "$os" in linux) % @ ;; esac' 'time ! % @' '/usr/bin/time -o t.txt % @' \
-  'setsid % @' 'flock /tmp/l % @' 'GOFLAGS=-v % @' 'GOFLAGS=-mod=mod CGO_ENABLED="$cgo" % @' 'A="x y" B=1 % @' \
-  'chroot /srv % @' 'taskset 0x1 % @' 'ionice -c 3 % @' 'prlimit --as=1000000 % @' 'busybox env % @' \
-  'exec % @' 'command % @' 'nohup % @' 'nice -n 5 % @' 'stdbuf -oL % @' 'sudo -Eu ci % @' 'env - % @' \
-  'env -u >log NAME % @' '( % @ )' '( cd mod && % @ )' '( false || % @ )'; do
-  line=${form/@/$go_test}
-  on_line "          ${line/\%/\"\$GO\"}"
-  check "fails with ${line/\%/\"\$GO\"}, naming \$GO" \
-    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test holds \"\$GO\", which this check cannot read past")"
-  on_line "          ${line/\%/go}"
-  check "fails with ${line/\%/go}, which passes -v" "$(contains "$out" "which passes \`-v\`")"
-done
-# GOFLAGS's -v reaches no test binary and passes, as do the same commands without -v, a leading
-# NAME=value word bash fills in, which bash does not split, and a report written through a process
-# substitution before the program.
-for honest in 'GOFLAGS=-v go test -json ./mod/...' 'GOFLAGS=-v CGO_ENABLED="$cgo" go test -json ./mod/...' \
-  'GOFLAGS="-mod=mod -v" CGO_ENABLED=0 go test -json ./mod/...' 'CGO_ENABLED=$cgo go test -json ./mod/...' \
-  'f() { go test -json ./mod/...; }' 'case "$os" in (linux) go test -json ./mod/... ;; esac' \
-  '> >(tee "$RUNNER_TEMP/go-test.json") go test -json ./mod/...' '>$out go test -json ./mod/...'; do
-  on_line "          $honest"
-  check "passes with $honest on a line of the step" "$(is "$status" 0)"
-done
-# A shell runs some texts of a line as commands of its own, and the rule reads each as a script of
-# its own, from what each program of the command reads in its own words: a quoted string that spans
-# lines, as the body of bash -c, sh -c, find -execdir's sh -c or ssh's command; a shell's -c in any
-# spelling, past its options as bash reads them, each o or O of a cluster taking a word after it
-# (-euo pipefail, -oc pipefail, -c -eo pipefail), --rcfile and --init-file, and the redirections
-# before the -c or after it; su's, runuser's, script's and flock's -c, in a word of its program's
-# letters too; env's -S, joined to its value or not, with the words env adds after it and its \_
-# read as a blank; the words after eval, joined as eval joins them; the input of a shell with no
-# -c and no file to run, and of su with no -c, as a here-string; parallel's inputs, where it has no
-# command; and a backtick's body, bare or in double quotes. Each program is the one that stands in
-# the command, after another program that runs its words too (chroot /srv su, docker exec -i ctr
-# bash, sudo -h localhost su). A here-document's lines are read each alone. A -v of a go test there
-# is refused. bash -O extglob -c, bash --rcfile /dev/null -c, sh 2>/dev/null -c, bash >log -c and
-# su -lc each have a row, so a narrower reading of -c cannot lose one unseen.
-for row in $'bash -c \'\n            go test -json -v ./mod/... | tee r.json\n          \'' \
-  $'find mod -name go.mod -execdir sh -c \'\n            go test -json -v ./...\n          \' \\;' \
-  $'sh -c "\n            go test -json -v ./mod/...\n          "' $'ssh ci \'\n            go test -json -v ./mod/...\n          \'' \
-  "bash -c 'go test -json -v ./mod/... | tee r.json'" "sh -ec 'go test -json -v ./mod/...'" \
-  "bash -c -- 'go test -json -v ./mod/...'" "bash -O extglob -c 'go test -json -v ./mod/...'" \
-  "bash --rcfile /dev/null -c 'go test -json -v ./mod/...'" "sh 2>/dev/null -c 'go test -json -v ./mod/...'" \
-  "bash >log -c 'go test -json -v ./mod/...'" "su -lc 'go test -json -v ./mod/...' ci" \
-  "bash -c -O extglob 'go test -json -v ./mod/...'" "su ci -c'go test -json -v ./mod/...'" \
-  "script -qec 'go test -json -v ./mod/...' /dev/null" "runuser -l ci -c 'go test -json -v ./mod/...'" \
-  "pwsh -c 'go test -json -v ./mod/...'" "fish -c 'go test -json -v ./mod/...'" \
-  "env -S 'go test -json -v ./mod/...'" "env -S'go test -json -v ./mod/...'" "env -iS 'go test -json -v ./mod/...'" \
-  "env --split-string='go test -json -v ./mod/...'" "env -S 'go test -json' -v ./mod/..." \
-  "env -S'go test -json' -v ./mod/..." "env --split-string='go test -json' -v ./mod/..." \
-  "flock /tmp/l -c 'go test -json -v ./mod/...'" "parallel ::: 'go test -json -v ./mod/a'" \
-  "su - ci -c 'go test -json -v ./mod/...'" "bash -c \"bash -c 'go test -json -v ./mod/...'\"" \
-  "eval 'go test -json -v ./mod/...'" "command eval 'go test -json -v ./mod/...'" "bash <<< 'go test -json -v ./mod/...'" \
-  'out=`go test -json -v ./mod/...`' 'echo "`go test -json -v ./mod/...`"' \
-  $'bash <<\'EOF\'\n          go test -json -v ./mod/...\n          EOF' \
-  $'bash <<\'EOF\'\n          sh -c \'\n          go test -json -v ./mod/...\n          \'\n          EOF' \
-  "bash -euo pipefail -c 'go test -json -v ./mod/...'" "bash -eo pipefail -c 'go test -json -v ./mod/...'" \
-  "bash -xo pipefail -c 'go test -json -v ./mod/...'" "bash -eO extglob -c 'go test -json -v ./mod/...'" \
-  "bash -oc pipefail 'go test -json -v ./mod/...'" "bash -ceo pipefail 'go test -json -v ./mod/...'" \
-  "bash -c -eo pipefail 'go test -json -v ./mod/...'" "chroot /srv su ci -c 'go test -json -v ./mod/...'" \
-  "docker exec ctr su ci -c 'go test -json -v ./mod/...'" "chroot /srv env -S 'go test -json' -v ./mod/..." \
-  "docker exec ctr env -S 'go test -json -v ./mod/...'" "chroot /srv bash <<< 'go test -json -v ./mod/...'" \
-  "docker exec -i ctr bash <<< 'go test -json -v ./mod/...'" "sudo -h localhost su ci -c 'go test -json -v ./mod/...'" \
-  "sudo -h localhost bash <<< 'go test -json -v ./mod/...'" "su ci <<< 'go test -json -v ./mod/...'" \
-  "env -S 'go test -json\\_-v ./mod/...'" "zsh -opipefail -c 'go test -json -v ./mod/...'" \
-  "zsh +onomatch -c 'go test -json -v ./mod/...'" "zsh -feopipefail -c 'go test -json -v ./mod/...'" \
-  "env -S 'bash -c' 'go test -json -v ./mod/...'" "env --split 'go test -json -v ./mod/...'" \
-  'echo "$(go test -json -v ./mod/...)"' 'r="$(printf %s "$(go test -json -run "TestA|[)]" -v ./mod/...)")"' \
-  "zsh --emulate sh -c 'go test -json -v ./mod/...'" "busybox sh <<< 'go test -json -v ./mod/...'" \
-  "env -S 'go test -json' $(printf './p%s ' {1..20})-v" \
-  $'bash <<EOF\n          echo \'$(go test -json -v ./mod/...)\'\n          EOF' \
-  "nsenter -t 1 -w bash -c 'go test -json -v ./mod/...'" \
-  $'bash <<EOF\n          # $(go test -json -v ./mod/...)\n          EOF' \
-  $'bash <<EOF\n          echo "\\$(go test -json -v ./mod/...)"\n          EOF' \
-  'r="$(case "$MODE" in test) go test -json -v ./mod/... ;; esac)"' \
-  $'MODE=b\n          result="$(case "$MODE" in a) case x in x) :;; esac;; b) go test -json -v ./mod/... ;; esac)"' \
-  "strace -fqo trace.log bash -c 'go test -json -v ./mod/...'" "numactl -- bash -c 'go test -json -v ./mod/...'" \
-  "numactl --cpunode \"\$NODE\" bash -c 'go test -json -v ./mod/...'" \
-  "strace --interrupt \"\$MODE\" -o trace.log bash -c 'go test -json -v ./mod/...'" \
-  $'bash <<E\'OF\'\n          printf %s "$(go test -json -v ./mod/...)"\n          EOF'; do
-  on_line "          $row"
-  check "fails with a go test -json -v that ${row%%$'\n'*} runs" "$(contains "$out" "which passes \`-v\`")"
-done
-# A reading of a text that called itself needed a frame for each level of nesting, and raised
-# RecursionError past Python's default limit of 1,000, which is the limit this check runs under:
-# 500 "$(...)" nested in one another were enough. commands_of reads the texts from a list of the
-# readings still to make, so no depth of nesting needs a deeper stack.
-nested='go test -json -v ./mod/...'
-for _ in $(seq 600); do nested="printf %s \"\$($nested)\""; done
-on_line "          $nested"
-check "fails with a go test -json -v inside 600 nested \"\$(...)\"" "$(contains "$out" "which passes \`-v\`")"
-# eval reads its words again as bash, so a $ that single quotes kept from the line expands there.
-on_line "          eval go test -json ./mod/... '\$FLAGS'"
-check "fails with eval go test -json and a single-quoted \$FLAGS, naming it" \
-  "$(contains "$out" "whose go test holds \"\$FLAGS\", which this check cannot read past")"
-# A value bash or GitHub fills into a text that a shell then parses again is read as words of the
-# command there, a quote that ends the one around it among them, so a -v can ride in on it: each
-# go test in a -c's text, su's, env's -S string and the words env adds to it, eval's words, a
-# here-string to a shell and an unquoted here-document's line read by one is refused, naming what
-# is filled in. The value handed to the shell as an argument, a text in single quotes, a
-# here-document whose end word is quoted, and a command substitution, which the outer shell runs
-# before the shell reads the text, fill in nothing there, and pass; so do a -v in a here-string to
-# a shell that runs a file and not its input, and a here-string to grep or printf, whose words
-# name a shell as data. A backslash before a $ or a backtick in an unquoted here-document keeps
-# bash from running that substitution and hands the program the text, which that program reads by
-# its own quote rules: in its single quotes, or in a comment, it runs nothing, and a program that
-# reads the document as data, as cat does, runs none of it either. strace and numactl run the
-# program their words name, so a here-string after `strace -o f printf bash` or
-# `numactl --cpunodebind=0 grep -q bash` reaches no shell.
-for row in "bash -c \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" "su ci -c \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" \
-  "bash <<< \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" "eval \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" \
-  "env -S \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" "bash -c \"go test -json -run '${tick}cat p${tick}' ./mod/...\"|${tick}cat p${tick}" \
-  "env -S 'bash -c' \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" \
-  $'bash <<EOF\n          go test -json -run "$PAT" ./mod/...\n          EOF|$PAT' \
-  $'bash <<EOF\n          go test -json ./mod/... # $(go test -json ./mod/...)\n          EOF|$('; do
-  line=${row%|*} named=${row##*|}
-  on_line "          $line"
-  check "fails with ${line%%$'\n'*}, naming $named" \
-    "$(contains "$out" "whose go test stands in a text that a shell parses again after bash or GitHub fills \"$named\" into it")"
-done
-for honest in "bash -c 'go test -json -run \"\$1\" ./mod/...' _ \"\$PAT\"" \
-  $'bash <<\'EOF\'\n          go test -json -run "$PAT" ./mod/...\n          EOF' \
-  $'bash <<EOF\n          go test -json ./mod/...\n          EOF' "x=${tick}go test -json -run \"\$PAT\" ./mod/...${tick}" \
-  "bash run.sh <<< 'go test -json -v ./mod/...'" "GOMAXPROCS=\$(nproc) bash -c 'go test -json ./mod/...'" \
-  "bash -euo pipefail -c 'go test -json ./mod/...'" "zsh -opipefail -c 'go test -json ./mod/...'" \
-  'bash -c "echo $(go test -json ./mod/...)"' "bash -c \"echo ${tick}go test -json ./mod/...${tick}\"" \
-  $'bash <<EOF\n          echo $(go test -json -run "$PAT" ./mod/...)\n          EOF' \
-  $'bash <<EOF\n          echo `go test -json -run "$PAT" ./mod/...`\n          EOF' \
-  "grep -q bash <<< 'go test -json -v ./mod/...'" "printf '%s\\n' bash <<< 'go test -json -v ./mod/...'" \
-  "prlimit -- printf '%s\\n' bash <<< 'go test -json -v ./mod/...'" \
-  "ionice -c 3 grep -q bash <<< 'go test -json -v ./mod/...'" \
-  "env -S 'go test -json' -count 1 -run TestA -timeout 5m ./mod/..." \
-  'r="$(printf %s "$(go test -json -run "TestA|[)]" ./mod/...)")"' "zsh --emulate sh -c 'go test -json ./mod/...'" \
-  "strace -o \"\$TRACE\" bash -c 'go test -json ./mod/...'" \
-  "numactl --cpunodebind \"\$NODE\" bash -c 'go test -json ./mod/...'" "nsenter -t 1 -w bash -c 'go test -json ./mod/...'" \
-  'r="$(case "$MODE" in test) go test -json ./mod/... ;; esac)"' 'r="$(echo case)"' \
-  "setpriv --reuid=\"\$(id -u)\" bash -c 'go test -json ./mod/...'" \
-  "setpriv --reuid \"\$(id -u)\" bash -c 'go test -json ./mod/...'" \
-  "nsenter --wd=\"\$(pwd)\" bash -c 'go test -json ./mod/...'" \
-  "nsenter --wd=\"\$PWD\" bash -c 'go test -json ./mod/...'" \
-  $'bash <<EOF\n          echo \'\\$(go test -json -v ./mod/...)\'\n          EOF' \
-  $'bash <<EOF\n          # \\$(go test -json -v ./mod/...)\n          EOF' \
-  $'bash <<EOF\n          echo \'\\`go test -json -v ./mod/...\\`\'\n          EOF' \
-  $'cat <<EOF\n          "\\$(go test -json -v ./mod/...)"\n          EOF' \
-  $'cat > gen.sh <<EOF\n          result="\\$(go test -json -v ./mod/...)"\n          EOF' \
-  "strace -o trace.log printf '%s\\n' bash <<< 'go test -json -v ./mod/...'" \
-  "numactl --cpunodebind=0 grep -q bash <<< 'go test -json -v ./mod/...'" \
-  "strace -fqo trace.log bash -c 'go test -json ./mod/...'" "numactl -- bash -c 'go test -json ./mod/...'" \
-  "numactl --cpunode \"\$NODE\" bash -c 'go test -json ./mod/...'" \
-  "strace --interrupt \"\$MODE\" -o trace.log bash -c 'go test -json ./mod/...'" \
-  $'bash <<E\'OF\'\n          printf %s "$(go test -json ./mod/...)"\n          EOF'; do
-  on_line "          $honest"
-  check "passes with ${honest%%$'\n'*} on a line of the step" "$(is "$status" 0)"
-done
-# The job's one go test -json, made inside such a body, is its report, and the job passes.
-report_line="          go test -json -count=1 -vet=off -run '^(TestA|TestB)\$' ./mod/... | tee \"\$RUNNER_TEMP/go-test.json\""
-for body in $'          docker run --rm -v "$PWD:/src" -w /src golang:1.22 sh -c \'\n            set -e\n            go test -json ./mod/... > "$RUNNER_TEMP/go-test.json"\n          \'' \
-  "          docker run --rm golang:1.22 sh -c 'set -e; go test -json ./mod/... > report.json'"; do
-  replace "$root/.github/workflows/results.yaml" "$report_line" "$body"
-  run_check "$root"
-  check "passes with its report made by ${body%%$'\n'*}" "$(is "$status" 0)"
-  replace "$root/.github/workflows/results.yaml" "$body" "$report_line"
-done
-# Inside $'...' a backslash escapes a quote, so the quote closes where bash closes it: a go test
-# after it is a line of its own, and read; an escape there can spell a -v too. A backslash and a
-# newline inside double quotes are taken out, as bash takes them, so `"-\` and `v"` are -v.
-for row in $'echo $\'don\\\'t\'\n          go test -json -v ./mod/... | tee r.json\n          echo it\\\'s' \
-  "go test -json ./mod/... \$'-\\x76'" $'go test -json "-\\\n          v" ./mod/...'; do
-  on_line "          $row"
-  check "fails with go test -json -v spelled ${row%%$'\n'*}" "$(contains "$out" "which passes \`-v\`")"
-done
-# A << inside arithmetic, $((...)), ((...)) or $[...], is a shift and opens no here-document, so the
-# lines after it are read as commands: a quote that runs on across lines, and a backslash and its
-# newline, among them.
-for arith in 'mask=$((1<<3))' '(( n <<= 1 ))' 'echo $[1<<3]'; do
-  for after in $'echo \'\n          \'; go test -json -v ./mod/... > r.json; echo \'\n          \'' \
-    $'go test -json -\\\n          v ./mod/...'; do
-    on_line "          $arith"$'\n'"          $after"
-    check "fails with go test -json -v after $arith and ${after%%$'\n'*}" "$(contains "$out" "which passes \`-v\`")"
-  done
-done
-# <<- with a space before its end word is the dash form, whose end word loses its leading tabs: a
-# blank line does not end it, and the line after the end word is a command, continued by its
-# backslash. After <<, a tabbed end word is a line of the document. A $'...' whose quote a
-# backslash escapes closes on its line.
-on_line $'          cat <<- EOF > notes.txt\n          \tfirst\n\n          \tEOF\n          go test -json -\\\n          v ./mod/...'
-check "fails with go test -json -v continued after a <<- document's tabbed end" "$(contains "$out" "which passes \`-v\`")"
-for other in $'          echo $\'it\\\'s\'' $'          cat <<- EOF > notes.txt\n          \tfirst\n\n          \tdon\'t\n          \tEOF' \
-  $'          cat <<EOF > notes.txt\n          \tEOF\n          don\'t\n          EOF'; do
-  on_line "$other"
-  check "passes with ${other%%$'\n'*} and its lines before the go test" "$(is "$status" 0)"
-done
-replace "$root/.github/workflows/results.yaml" "go test -json -count=1" "go test -json -v -count=1"
-replace "$root/.github/workflows/results.yaml" "go test -json -v -count=1 -vet=off -run '^(TestA|TestB)\$' ./mod/..." \
-  $'go -C mod test -json -count=1 \\\n            ./... -args -test.v=true'
-run_check "$root"
-check "fails with -test.v after -args on a continued line of go -C" "$(contains "$out" "which passes \`-test.v=true\`")"
-# go takes its -C off the command line in each of four spellings, before test or after it, so the
-# command after it is read the same; go written as a path is go too. After test, go test reads -C
-# as a flag that takes a value. The two rows there write the directory as a word bash fills in
-# inside double quotes, which passes only as such a value, so either row fails where -C takes none:
-# a plain directory there reads as a package whether -C takes it or not.
-for spelling in 'go -C=mod test' 'go --C mod test' 'go --C=mod test' 'go -C "$module" test' \
-  '/usr/local/go/bin/go -C mod test' 'go test -C "$module"' 'go test --C="$module"'; do
-  replace "$root/.github/workflows/results.yaml" "go -C mod test -json" "$spelling -json"
-  run_check "$root"
-  check "fails with -test.v after -args of $spelling" "$(contains "$out" "which passes \`-test.v=true\`")"
-  replace "$root/.github/workflows/results.yaml" "$spelling -json" "go -C mod test -json"
-done
-# A word bash fills in, or a substitution, where go stands can run any program, one where test
-# stands can be test, and a -C directory bash splits, or a substitution there, in each spelling of
-# -C, can hold more words than one: each is refused, naming it, after env's or timeout's words, an
-# option's value, sudo, and the reserved words that can open a command (if, then, do, !) too.
-for row in '"$GO" test|$GO' '$GO -C mod test|$GO' 'go -C $module test|$module' 'go "$verb"|$verb' \
-  'env GOFLAGS=-mod=mod "$GO" test|$GO' 'timeout 600 "$GO" test|$GO' 'if "$GO" test|$GO' 'then "$GO" test|$GO' \
-  'do "$GO" test|$GO' '! "$GO" test|$GO' 'sudo "$GO" test|$GO' 'env -u NAME "$GO" test|$GO' \
-  "${tick}command -v go${tick} test|${tick}command -v go${tick}" '$(command -v go) test|$(' \
-  'go -C $(git rev-parse --show-toplevel)/mod test|$(' 'go -C=$(git rev-parse --show-toplevel)/mod test|$(' \
-  'go --C=$(git rev-parse --show-toplevel)/mod test|$('; do
-  word=${row%|*} named=${row##*|}
-  replace "$root/.github/workflows/results.yaml" "go -C mod test -json" "$word -json"
-  run_check "$root"
-  check "fails with $word -json, naming $named" \
-    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test holds \"$named\", which this check cannot read past")"
-  replace "$root/.github/workflows/results.yaml" "$word -json" "go -C mod test -json"
-done
-replace "$root/.github/workflows/results.yaml" $'go -C mod test -json -count=1 \\\n            ./... -args -test.v=true' \
-  "go run ./tools/make-report"
-run_check "$root"
-check "fails when no step of the job runs go test" \
-  "$(contains "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs \`go test -json\` where this check reads it")"
-# The rule cannot tie a go test command to the report the action is given, so it holds the job to
-# one go test -json of its own: a go test with no -json, such as a build of the test binary beside
-# a report a script makes, is none.
-replace "$root/.github/workflows/results.yaml" "go run ./tools/make-report" $'go run ./tools/make-report\n          go test -c -o probe.test ./mod/...'
-run_check "$root"
-check "fails when the job's one go test makes no -json report" \
-  "$(contains "$out" "and no run: step of it runs \`go test -json\` where this check reads it")"
-replace "$root/.github/workflows/results.yaml" $'go run ./tools/make-report\n          go test -c -o probe.test ./mod/...' "go run ./tools/make-report"
-replace "$root/.github/workflows/results.yaml" "go run ./tools/make-report" "go test -json -v ./mod/..."
-replace "$root/.github/workflows/results.yaml" "      - uses: ./.github/actions/dispatch-results" "      - uses: ./.github/actions/other"
-run_check "$root"
-check "and holds no job that does not run the action" "$(is "$status" 0)"
+check "fails when no line of the job is on the list" "$(is "$status" 1)"
+check "naming the job and the list" \
+  "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
 
 # references_lane <root>: a dispatch-browser.yaml whose shard job's browser step runs, from web,
 # a .github/scripts/dispatch-browser-shard-suite.sh whose `references)` arm names the two spec
