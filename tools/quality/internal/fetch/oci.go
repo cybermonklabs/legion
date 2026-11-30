@@ -273,7 +273,7 @@ func fetchBlob(ctx context.Context, repo name.Repository, desc v1.Descriptor, di
 		return "", err
 	}
 	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, h), body)
+	n, copyErr := copyAtMost(io.MultiWriter(f, h), body, desc.Size)
 	if err := errors.Join(copyErr, body.Close(), f.Close()); err != nil {
 		removeFile(f.Name())
 		return "", fmt.Errorf("fetch the blob %s: %w", ref, err)

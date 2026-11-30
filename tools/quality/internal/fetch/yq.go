@@ -45,7 +45,7 @@ func (c Cache) Yq(ctx context.Context, version, sha256Amd64 string) (Tool, error
 	}
 	dir, err := c.install(path.Join("yq", version+"-linux-amd64-"+sha256Amd64), func(tmp string) error {
 		url := yqReleaseBase + "v" + version + "/yq_linux_amd64"
-		file, got, err := download(ctx, url, tmp)
+		file, got, err := download(ctx, url, tmp, yqMaxBytes)
 		if err != nil {
 			return err
 		}

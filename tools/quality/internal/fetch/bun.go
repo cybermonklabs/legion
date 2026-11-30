@@ -137,7 +137,7 @@ func ciToolRow(ciToolsYAML []byte, name string) (ciTool, error) {
 func fetchBun(ctx context.Context, row ciTool, dir, dst string) error {
 	url := bunReleaseBase + "bun-v" + row.Version + "/" + row.Name + ".zip"
 	member := row.Name + "/bun"
-	archive, _, primaryErr := download(ctx, url, dir)
+	archive, _, primaryErr := download(ctx, url, dir, bunMaxBytes)
 	extract := zipMember
 	if primaryErr != nil {
 		if row.NpmPackage == "" || row.NpmMember == "" {
@@ -146,7 +146,7 @@ func fetchBun(ctx context.Context, row ciTool, dir, dst string) error {
 		url = bunNpmBase + "/" + row.NpmPackage + "/-/" + path.Base(row.NpmPackage) + "-" + row.Version + ".tgz"
 		member = row.NpmMember
 		var err error
-		if archive, _, err = download(ctx, url, dir); err != nil {
+		if archive, _, err = download(ctx, url, dir, bunMaxBytes); err != nil {
 			return errors.Join(primaryErr, err)
 		}
 		extract = tgzMember

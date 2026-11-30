@@ -68,9 +68,19 @@ func (h httpsOnly) RoundTrip(r *http.Request) (*http.Response, error) {
 // transport is httpTransport held to HTTPS.
 func transport() http.RoundTripper { return httpsOnly{httpTransport} }
 
+// The most bytes a download of each tool reads before its digest is checked: many times each
+// pinned release's size, so a release is never refused, and a server that sends without end is.
+const (
+	bunMaxBytes      = 256 << 20
+	ghMaxBytes       = 128 << 20
+	nodeMaxBytes     = 256 << 20
+	yqMaxBytes       = 128 << 20
+	manifestMaxBytes = 1 << 20
+)
+
 // download writes what url serves into a new temporary file in dir and returns the file's path
 // and the hex sha256 of its bytes. An error names url and why; it leaves no file.
-func download(ctx context.Context, url, dir string) (string, string, error) {
+func download(ctx context.Context, url, dir string, limit int64) (string, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("fetch %s: %w", url, err)
@@ -88,12 +98,22 @@ func download(ctx context.Context, url, dir string) (string, string, error) {
 		return "", "", fmt.Errorf("fetch %s: %w", url, err)
 	}
 	h := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(f, h), resp.Body)
+	_, copyErr := copyAtMost(io.MultiWriter(f, h), resp.Body, limit)
 	if err := errors.Join(copyErr, f.Close()); err != nil {
 		removeFile(f.Name())
 		return "", "", fmt.Errorf("fetch %s: %w", url, err)
 	}
 	return f.Name(), hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// copyAtMost copies r to w, and refuses r once it holds more than limit bytes, having read at
+// most one more.
+func copyAtMost(w io.Writer, r io.Reader, limit int64) (int64, error) {
+	n, err := io.Copy(w, io.LimitReader(r, limit+1))
+	if err == nil && n > limit {
+		err = fmt.Errorf("it sends more than %d bytes: refused", limit)
+	}
+	return n, err
 }
 
 // checkDigest is nil where got, the sha256 of the file at path, is want. Otherwise it removes

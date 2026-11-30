@@ -105,7 +105,7 @@ func (c Cache) nodeFor(ctx context.Context, version, sha256X64, arch string, key
 			return err
 		}
 		url := nodeDistBase + "v" + version + "/" + archive
-		file, got, err := download(ctx, url, tmp)
+		file, got, err := download(ctx, url, tmp, nodeMaxBytes)
 		if err != nil {
 			return err
 		}
@@ -251,7 +251,7 @@ func fetchSmall(ctx context.Context, url string) ([]byte, error) {
 		return nil, err
 	}
 	defer removeAll(dir)
-	file, _, err := download(ctx, url, dir)
+	file, _, err := download(ctx, url, dir, manifestMaxBytes)
 	if err != nil {
 		return nil, err
 	}

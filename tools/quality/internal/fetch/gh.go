@@ -48,7 +48,7 @@ func (c Cache) Gh(ctx context.Context, version, sha256Amd64 string) (Tool, error
 	base := "gh_" + version + "_linux_amd64"
 	dir, err := c.install(path.Join("gh", version+"-linux-amd64-"+sha256Amd64), func(tmp string) error {
 		url := ghReleaseBase + "v" + version + "/" + base + ".tar.gz"
-		file, got, err := download(ctx, url, tmp)
+		file, got, err := download(ctx, url, tmp, ghMaxBytes)
 		if err != nil {
 			return err
 		}
