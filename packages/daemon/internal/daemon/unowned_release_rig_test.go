@@ -254,14 +254,9 @@ func idleRigAwaitIdleCandidates(t *testing.T, rig *idleWakeRig, issues []idleRig
 // pass released the pod no role can use and left every pod a live claim holds alone, which is
 // the shut gate holding the idle release off.
 //
-// It is a wait and not a reading, for one state alone. A phase task can reach one of those roles
-// after the wait above read it ready. In CI run 46438596715 one did: the daemon sent it once its
-// ask whether the agent was in a turn had run out its time, the claim was in that task's turn for
-// 13 ms, and a reading taken then failed the test. Its claim is then in a turn, which ends by
-// itself, and a pod in a turn is one the idle release keeps for a reason of its own, so that
-// claim is read again until it is ready or idle. Every other reading fails the test at once,
-// because none of them comes back while the gate is shut: a pod or a Sandbox gone, or a claim in
-// any state but ready, idle or working, such as the suspended claim that an idle release leaves.
+// A phase task can reach a ready claim after the candidates wait. Wait only
+// for that turn to end. A missing pod or Sandbox, or any state other than
+// ready, idle or working, is a failure even on the first reading.
 func idleRigIdleCandidatesStand(t *testing.T, rig *idleWakeRig, issues []idleRigIssue) {
 	t.Helper()
 	broken, inTurn := "", ""
