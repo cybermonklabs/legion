@@ -22,8 +22,9 @@ Read, against the goal, every check and every requirement:
 
 4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
-- Stacked work, a pull request based on another issue's `legion/<KEY>`: your prompt's rule for stacked work says when to accept it, and what to do on its `base-merged` notice.
-  After its base changes, read 4 and *A conflicting head* do not hold for it: a `CONFLICTING` head or a red check sends it back.
+- Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> --json baseRefName` reads the default branch.
+  A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
+  Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 

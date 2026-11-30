@@ -3119,7 +3119,7 @@ The rollback loses two things:
 #### Rolling back the release that tells an architect its base merged
 
 This release tells the architect of stacked work that its base merged, as a notice of its own, `base-merged`.
-When the daemon records the merge of a pull request, it queues one `base-merged` on the issue of each open pull request on the merged pull request's branch whose issue it records on that repository (`workflow.Engine.tellBaseMerged`, through `ownPullRequest`, which also drops another project's issue), and the notice reaches that issue's architect by the walk every notice of that issue takes.
+When the daemon records the merge of a pull request, it queues one `base-merged` on the issue of each open pull request on the merged pull request's branch whose issue is the daemon's own on that repository and project (`workflow.Engine.tellBaseMerged`, through `ownPullRequest`), and the notice reaches that issue's architect by the walk every notice of that issue takes.
 It queues them once for each merge, in whatever phase the merged issue stands, and moves no phase, slot or hold.
 
 The release before this one decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), and its list of notice kinds has no `base-merged`.
