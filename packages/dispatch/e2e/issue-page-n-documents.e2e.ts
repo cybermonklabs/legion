@@ -863,24 +863,42 @@ async function drawnAs(page: Page, control: string): Promise<string> {
 // with its count and its words and opens each as the row does. Here every control holds a long
 // signal, as a large issue's does: every count is four digits (`fourDigitCounts`) on the tester's
 // long-count seed (`seedLongCounts`). At 1440 x 900 and at 1280 px, each with Details shut and
-// open, with the Spec view on, then with a document opened from Documents' list, then with no
-// view on, each control drawn on the row is whole - inside the row's box, a control of the
-// toolbar inside the toolbar's, overlapping no other control, and the topmost element at its left
-// edge, its centre and its right edge is its own, so a press there lands on it (`notWhole`) - and
-// the row is one line; the controls on the row, from its start, and then those in More's menu
-// are the row's controls in their fixed order, the version control, Filter and Keys at its end,
-// each in More's menu with its count and its words; and the control that is on is pressed on the
-// row, or checked in More's menu where it is in More. With the Spec view on, Filter in More's
-// menu opens the words box with the caret in it, at the row's end before More; and at 1280 px
-// with Details open More is walked by keyboard alone (root R11). Each reading of a drawn row is
-// soft, and each logs every control's box.
-// SLOW(>=2s): R7's seed with fifteen answered remarks and every count at four digits, and at each
-// of two widths, Details shut and open, a load of the Spec view, Documents' list and a document
-// opened from it, and a load with no view on, and once more the Spec view for the keyboard walk.
+// open, with the Spec view on and then with a document opened from Documents' list, each loaded
+// in each of those four states, and with no view on, whose Conversation is loaded once and read
+// at both widths and both Details states, each control drawn on the row is whole - inside the
+// row's box, a control of the toolbar inside the toolbar's, overlapping no other control, and the
+// topmost element at its left edge, its centre and its right edge is its own, so a press there
+// lands on it (`notWhole`) - and the row is one line; the controls on the row, from its start,
+// and then those in More's menu are the row's controls in their fixed order, the version control,
+// Filter and Keys at its end, each in More's menu with its count and its words; and the control
+// that is on is pressed on the row, or checked in More's menu where it is in More. With the Spec
+// view on, Filter in More's menu opens the words box with the caret in it, at the row's end
+// before More; and at 1280 px with Details open More is walked by keyboard alone (root R11). Each
+// reading of a drawn row is soft, and each logs every control's box.
+// SLOW(>=2s): R7's seed with fifteen answered remarks and every count at four digits; at each of
+// two widths, Details shut and open, a load of the Spec view and of Documents' list and a
+// document opened from it; once more the Spec view for the keyboard walk; and one load with no
+// view on, whose Conversation draws the thousands of added nodes, read at both widths and both
+// Details states.
 test("the view row draws every control whole with a view on and long counts", async ({
   browser,
 }) => {
-  test.setTimeout(600_000);
+  // Conversation, which draws the thousands of nodes `fourDigitCounts` adds, is loaded once and
+  // read at both widths and both Details states; the Spec view and Documents' list are loaded in
+  // each of the four. In CI's `dispatch-browser / shard (2)` at dbbcef6d (run 46355649459), when
+  // the row still loaded Conversation in each state, its first attempt hit the 600000 ms bound it
+  // had then, at the 1280 px cycle: each load with no view on took about 2.5 minutes from the
+  // reading before it, and one cycle of a width and a Details state about 3.5 minutes, which
+  // leaves about 1 minute a cycle for its Spec and document loads and readings. At c5275af3 (run
+  // 46302965324) the first attempt also timed out at 10.0 minutes, and the retry passed in 2.6
+  // minutes; in a builds Job at dbbcef6d (2 CPUs, one worker) the whole row passed in 5.1
+  // minutes. At CI's pace the row is now about 1 minute for the seed, about 4 for the four
+  // cycles' Spec and document readings and half a minute for the keyboard walk's, and about 2.5
+  // for the one Conversation draw, with its four readings: about 8 minutes. The bound is 12
+  // minutes, about 1.5 times that, so that the row fails by its own deadline inside the 18
+  // minutes the shard's browser step has for its whole leg (`timeout-minutes: 18`,
+  // `.github/workflows/dispatch-browser.yaml`), which twice 8 minutes would all but use up.
+  test.setTimeout(720_000);
   await phase(browser, seedLongCounts, async (page, seeded) => {
     await fourDigitCounts(page, seeded.key);
     const notes = ((await getIssue(seeded.key)).artifacts ?? []).find(
@@ -921,10 +939,15 @@ test("the view row draws every control whole with a view on and long counts", as
       tools: readonly RowTool[]
     ): Promise<string[]> => {
       for (const preset of PRESET_ORDER.filter((one) => one === "threads" || isFilter(one))) {
+        // A load draws each count only once the read it comes from has answered with the entries
+        // `fourDigitCounts` adds - for the filters, the tree's read of the added nodes - and in CI
+        // under load that took longer than the default 15000 ms: the retry of run 46355649459, at
+        // dbbcef6d, failed in 1.0 minute on Spec's count not showing four digits within it. The
+        // wait is eight times that default.
         await expect(
           presetCount(page, preset),
           `${where}: ${PRESET_NAMES[preset]} draws no count of four digits`
-        ).toHaveText(/^\d{4}$/u);
+        ).toHaveText(/^\d{4}$/u, { timeout: 120_000 });
       }
       for (const tool of tools) {
         await expect(
@@ -1080,7 +1103,8 @@ test("the view row draws every control whole with a view on and long counts", as
       await expect(openMenu(page), `${walk}: Escape does not shut More's menu`).toBeHidden();
       await expect(more, `${walk}: Escape does not return the focus to More`).toBeFocused();
     };
-    for (const width of [DESKTOP.width, 1280]) {
+    const widths = [DESKTOP.width, 1280];
+    for (const width of widths) {
       await page.setViewportSize(viewportAt(width));
       for (const details of ["shut", "open"] as const) {
         const at = `at ${width} px with Details ${details}`;
@@ -1127,9 +1151,23 @@ test("the view row draws every control whole with a view on and long counts", as
           "version",
           "keys",
         ]);
+      }
+    }
 
-        // No view on: the filter by words is among the row's controls, and no version control.
-        await load(presetPath(seeded.key, "conversation"));
+    // No view on: the filter by words is among the row's controls, and no version control. Its
+    // Conversation draws the thousands of nodes `fourDigitCounts` adds, which took about 2.5
+    // minutes a load in CI, so it is loaded once, at 1440 px with Details shut as every load
+    // draws it, and each other state is reached on that page by a press of Details or a change
+    // of width. After either, `readRow` waits two frames before it reads, within which the page
+    // has drawn what a press or a viewport change gave it (`nextFrames`).
+    await page.setViewportSize(viewportAt(DESKTOP.width));
+    await gotoIssue(page, presetPath(seeded.key, "conversation"));
+    for (const width of widths) {
+      await closeDetails(page);
+      await page.setViewportSize(viewportAt(width));
+      for (const details of ["shut", "open"] as const) {
+        const at = `at ${width} px with Details ${details}`;
+        if (details === "open") await openDetails(page);
         await readRow(`${at} with no view on`, "conversation", ["filter", "keys"]);
       }
     }
