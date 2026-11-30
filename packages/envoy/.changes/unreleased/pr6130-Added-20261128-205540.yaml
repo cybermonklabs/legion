@@ -10,4 +10,4 @@ body: |-
   shows that label yet.
 time: 2026-11-28T20:55:40Z
 custom:
-    Issue: INFRA-4117
+    Issue: pr6130

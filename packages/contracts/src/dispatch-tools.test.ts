@@ -36,7 +36,6 @@ import { type SchemaApi, type SchemaNode, zodSchemaApi } from "./tool-schema";
 
 const schemaApi = zodSchemaApi(z);
 
-/** A schema node that records the builder chain instead of validating anything. */
 interface Recorder extends SchemaNode<Recorder> {
   readonly calls: readonly string[];
 }
@@ -186,7 +185,6 @@ function schemaFor(name: keyof typeof validCalls) {
   return dispatchToolSchema(specFor(name), schemaApi);
 }
 
-/** `schema` refuses each of `inputs` once, naming the project-key rule and nothing else. */
 function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string, unknown>[]): void {
   for (const input of inputs) {
     const refused = schema.safeParse(input);
@@ -663,7 +661,6 @@ describe("dispatchToolSpecs", () => {
     }
     const { commit: _commit, verdict: _verdict, ...partial } = job;
     expect(refusal(partial)).toEqual([`a CI job's result needs verdict, commit. ${rule}`]);
-    // A role's record of a Verification document's check passes or fails, as before.
     expect(refusal({ ...validCalls.dispatch_result, verdict: "could_not_run" })).toEqual([
       "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.",
     ]);
@@ -708,7 +705,6 @@ describe("dispatchToolSpecs", () => {
 
     expect(schema.safeParse(call).success).toBe(true);
     expect(schema.safeParse({ ...call, in_reply_to: "message-1" }).success).toBe(true);
-    // The route is issue-less: a session, not an issue, is what it addresses.
     expect(schema.safeParse({ ...call, issue: "DSP-1" }).success).toBe(false);
     for (const missing of ["session", "body", "delivery"] as const) {
       const { [missing]: _left, ...rest } = call;
@@ -744,7 +740,6 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ ref: "dispatch://DSP-1/comment/comment-1" }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", history: true }).success).toBe(false);
     expect(schema.safeParse({ message, history: true }).success).toBe(false);
-    // history false names no post, so it breaks nothing.
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
@@ -760,10 +755,8 @@ describe("dispatchToolSpecs", () => {
       const call = edits ? { [post]: id, body: "Corrected." } : { [post]: id };
 
       expect(schema.safeParse(call).success, name).toBe(true);
-      // The post is required, and the call names no owner beside it.
       expect(schema.safeParse(edits ? { body: "Corrected." } : {}).success, name).toBe(false);
       expect(schema.safeParse({ ...call, issue: "DSP-1" }).success, name).toBe(false);
-      // An edit replaces the body, so it needs one; a delete clears the body and takes none.
       expect(
         schema.safeParse(edits ? { [post]: id } : { ...call, body: "Corrected." }).success,
         name
@@ -808,7 +801,6 @@ describe("dispatchToolSpecs", () => {
         true
       );
     }
-    // A call with no method is a GET, so GET is no value of method.
     expect(schema.safeParse({ path: "/api/v1/whoami", method: "GET" }).success).toBe(false);
     expect(refusals({ path: "/api/v1/whoami", body: "{}" })).toEqual([
       "body goes only with method: a call that names no method is a GET, which sends no body.",
@@ -1061,7 +1053,6 @@ describe("dispatchToolSpecs", () => {
       ["dispatch_artifact", { issue: "DSP-1", name: "n", path: "p", content: "c" }, source],
       ["dispatch_artifact", { name: "n", content: "c" }, artifactOwner],
       ["dispatch_artifact", { name: "n", path: "p", content: "c" }, `${artifactOwner} ${source}`],
-      // A call that breaks the owner rule and the Markdown-name rule is told of both at once.
       [
         "dispatch_artifact",
         { name: "rows.jsonl", content: "c" },
@@ -1240,7 +1231,6 @@ describe("dispatchToolSpecs", () => {
 
     const description = json.properties.priority?.description;
     expect(typeof description).toBe("string");
-    // It names the two ends of the scale the schema takes, and the null that clears it.
     expect(namesMissing(description ?? "", ["P0", "P3", "null"])).toEqual([]);
   });
 
@@ -1309,8 +1299,6 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  // An option needs only its label, so eight bare options are taken and a ninth is refused by the
-  // bound alone. Each ask tool declares the bound of its own options.
   test("both ask tools take up to eight options that each need only a label, and refuse a ninth", () => {
     const options = (count: number) =>
       Array.from({ length: count }, (_, index) => ({ label: `Option ${index}` }));
@@ -1508,9 +1496,6 @@ describe("dispatchToolSpecs", () => {
     ).toBe(false);
   });
 
-  // A create takes at most one source: a file, inline text, or neither, which makes an empty
-  // document under the name. The name of a document is Markdown whichever of the three it is, so
-  // the Markdown-name rule holds a name-only create as it holds inline content.
   test("takes at most one artifact upload source", () => {
     const schema = schemaFor("dispatch_artifact");
     const shared = { issue: "DSP-1", name: "spec.md" };
@@ -1682,7 +1667,6 @@ describe("dispatchToolSpecs", () => {
         content: "# Runbook",
       }).success
     ).toBe(true);
-    // A project alone is the read of its documents' list.
     expect(schemaFor("dispatch_read").safeParse({ project: "CORE" }).success).toBe(true);
   });
 
@@ -2058,10 +2042,8 @@ describe("dispatchToolSpecs", () => {
       const schema = schemaFor(name);
       expect(schema.safeParse({ ask: "ask-1" }).success).toBe(true);
       expect(schema.safeParse({ comment: "comment-1" }).success).toBe(true);
-      // The tool is the action: the argument that named it once is gone.
       expect(schema.safeParse({ ask: "ask-1", action: "follow" }).success).toBe(false);
       expect(schema.safeParse({ ask: "ask-1", issue: "DSP-1" }).success).toBe(false);
-      // Both, or neither, is one refusal that names the two.
       for (const call of [{ ask: "ask-1", comment: "comment-1" }, {}]) {
         const parsed = schema.safeParse(call);
         expect(parsed.success, JSON.stringify(call)).toBe(false);
@@ -2086,8 +2068,6 @@ describe("dispatchToolSpecs", () => {
     expect(unfollow).toContain(
       "A reply that mentions this session still reaches it, and this session's next comment in the thread rejoins it."
     );
-    // Releasing the claim ends what the claim delivers; the route delivers while it names the
-    // session, whatever the claim does.
     expect(unfollow).toContain(
       "The session that holds the issue's claim keeps getting every reply, and the thread's resolution and reopening, until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
     );
@@ -2112,7 +2092,6 @@ const generatedTools = readFileSync(
   "utf8"
 );
 
-/** One tool's entry of the generated Go, from its name to the next tool's. */
 function generatedTool(name: string): string {
   const start = generatedTools.search(new RegExp(`^\\t\\tName: +${JSON.stringify(name)},$`, "m"));
   if (start < 0) throw new Error(`the generated Go holds no ${name}`);
@@ -2121,14 +2100,12 @@ function generatedTool(name: string): string {
   return next < 0 ? rest : rest.slice(0, next);
 }
 
-/** Each bound a stretch of the generated Go writes, in its order, as `Min:N` or `Max:N`. */
 function goBounds(text: string): string[] {
   return [...text.matchAll(/\b(Min|Max): new\(float64\(([^()]+)\)\)/g)].map(
     ([, side, value]) => `${side}:${value}`
   );
 }
 
-/** The bounds one field's line of the generated Go writes: its own, and its list item's. */
 function goFieldBounds(tool: string, field: string): { own: string[]; item: string[] } {
   const line = generatedTool(tool)
     .split("\n")
@@ -2138,7 +2115,6 @@ function goFieldBounds(tool: string, field: string): { own: string[]; item: stri
   return { own: goBounds(own), item: goBounds(item) };
 }
 
-/** A schema node that keeps the bounds its builder states and those of the nodes it holds. */
 interface Bounded extends SchemaNode<Bounded> {
   readonly bounds: readonly string[];
 }
@@ -2247,7 +2223,6 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
         expect(messages, JSON.stringify(components)).toHaveLength(1);
         for (const message of messages) refusals.add(message);
       }
-      // The four calls get one refusal, the rule, and it is not empty.
       expect(refusals.size).toBe(1);
       const [rule = ""] = refusals;
       expect(rule.trim()).not.toBe("");
@@ -2267,10 +2242,6 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     }
   );
 
-  // POST /api/v1/issues refuses the import of a GitHub issue already imported into another
-  // project with 400 EXTERNAL_PROJECT_MISMATCH (createIssue).
-  // TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers in server_test.go holds the route to
-  // that code, and the tool's generated copy to naming it.
   test("dispatch_issue's external names the code its route refuses an import into another project with", () => {
     const description = argumentDescription("dispatch_issue", "external");
     expect(namesMissing(description, ["400 EXTERNAL_PROJECT_MISMATCH"])).toEqual([]);

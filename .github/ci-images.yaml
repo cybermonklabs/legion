@@ -71,7 +71,10 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 images:
-  # Postgres with pgvector: the `services:` Postgres of ten CI jobs, and testpg.Image.
+  # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2): the
+  # `services:` Postgres of CI's jobs, the server LEGION_TEST_PG_DSN names for the daemon's tests in
+  # CI and on a development box (docs/testing.md, "The server LEGION_TEST_PG_DSN names"), and
+  # Envoy's testpg.Image.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -89,7 +92,8 @@ images:
   # PostgreSQL 16.16, the server internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting
   # starts with docker, directly and behind the PgBouncer row above. 16.4 is the first 16 release
   # with restrict_nonsystem_relation_kind, which every transaction of the session client sets.
-  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone.
+  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone. No test reads it
+  # through LEGION_TEST_PG_DSN; the daemon's tests read the pgvector row above through it.
   - upstream: docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
