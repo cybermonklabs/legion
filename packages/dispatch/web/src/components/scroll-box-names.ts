@@ -32,6 +32,16 @@ function overflows(element: Element): boolean {
   return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
 }
 
+/** Whether `record` is text changed in place inside an editable region: a keystroke in an editor
+ *  that a watched box holds, such as a Spec statement's document stage (`SpecFilterBody.tsx`).
+ *  It changes no scroller a watcher owns: a scroller inside the editor is never owned from
+ *  outside it (`ownerOf`), the editor names its own (`@legion/proof-editor`'s
+ *  `scrollerNamesPlugin`), and the box an editor scrolls in takes no Tab stop (`EditorBox`'s
+ *  `tabIndex={-1}`). So a watcher skips it, and a keystroke costs no pass. */
+function typedInEditor(record: MutationRecord): boolean {
+  return record.type === "characterData" && record.target.parentElement?.isContentEditable === true;
+}
+
 /** The name a scroller carries while its content runs past its box, by what it scrolls: a code
  *  block; a table, itself or the one its wrapper holds; a drawn diagram; and anything else by the
  *  word for content. */
@@ -147,8 +157,8 @@ function notifyOverlapping(watcher: RegisteredWatcher): void {
 
 /**
  * Watches `element` for scroll boxes and names (or takes out of the tab order) each scroller it
- * owns, watching both child-list changes and size changes, and restoring each scroller's own
- * `aria-label` and `role` when its content fits or on cleanup.
+ * owns, watching child-list changes, text changed in place and size changes, and restoring each
+ * scroller's own `aria-label` and `role` when its content fits or on cleanup.
  */
 export function observeScrollers(
   element: HTMLElement,
@@ -293,8 +303,15 @@ export function observeScrollers(
   notifyOverlapping(watcher);
   pass();
 
-  const watching = new MutationObserver(sync);
-  watching.observe(element, { childList: true, subtree: true });
+  // Text changed in place counts as much as a node added or removed: React writes each longer
+  // text into an element's one text node, so a tool call's arguments that stream in run past their
+  // box with nothing added and the box's size held (dispatch://INFRA-5614). The observer hands
+  // every change of one task to one callback, so a streaming body runs one pass per frame, after
+  // the frame's commit and not inside it.
+  const watching = new MutationObserver((records) => {
+    if (!records.every(typedInEditor)) sync();
+  });
+  watching.observe(element, { characterData: true, childList: true, subtree: true });
 
   return () => {
     disposed = true;
