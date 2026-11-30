@@ -13,8 +13,8 @@ sign-in. Its source is `packages/envoy/cmd/dispatch`, and the web app it serves 
 Pin the image by digest. Each `ghcr.io/cybermonklabs/legion/envoy:<commit>` image that
 `.github/workflows/release-envoy-listener.yaml` publishes carries a GitHub artifact attestation
 from that workflow (images published before attestation began carry none), and a tag does not say
-which run pushed it (a run dispatched by hand from any branch pushes one too), so accept a digest
-only when a run on `main` built it:
+which run pushed it (a branch's run gets one too, pushed by `.github/workflows/image-candidate.yaml`
+with no attestation), so accept a digest only when a run on `main` built it:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
