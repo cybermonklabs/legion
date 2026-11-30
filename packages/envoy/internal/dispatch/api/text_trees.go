@@ -104,14 +104,7 @@ type displayTreeReader struct {
 	// goroutine - the one that shapes its answer, which is also the one that resolves them -
 	// so a shaper that fans out gathers its parts before it registers them or calls resolve.
 	texts []readDisplayText
-	at    map[readDisplayKey]int
-}
-
-// readDisplayKey is what makes two registrations one slot: the text, by its sum, and the mode it
-// is read in.
-type readDisplayKey struct {
-	sum  [32]byte
-	mode pmdoc.DisplayMode
+	at    map[texttrees.Key]int
 }
 
 // readDisplayText is one distinct text of a request in one mode, the fields its tree fills, and
@@ -119,8 +112,7 @@ type readDisplayKey struct {
 // - is one of these, so it is asked for once and read once.
 type readDisplayText struct {
 	text   string
-	sum    [32]byte
-	mode   pmdoc.DisplayMode
+	key    texttrees.Key
 	tree   json.RawMessage
 	fields []*model.DisplayTree
 	into   []func(json.RawMessage)
@@ -234,16 +226,19 @@ func (r *displayTreeReader) textExact(field *model.DisplayTree, exact **bool, ma
 // payload path, whose values have no address. assign is called once, by resolve, and never for a
 // text with no tree.
 func (r *displayTreeReader) textInto(assign func(json.RawMessage), markdown string) {
-	if r == nil || markdown == "" {
+	if r == nil {
 		return
 	}
 	r.into(r.mode, assign, markdown)
 }
 
-// into registers assign to be given the tree of markdown in mode, for a caller that has checked
-// the reader and the text already: textInto, a block's text read with stand-in definitions
-// (registerBlockTree), and an event's texts (attachEventTrees), none of them empty.
+// into is textInto in mode rather than the reader's own: it registers nothing on a nil reader or
+// for an empty text, which has no tree, and otherwise passes the tree read in mode to assign once,
+// when resolve runs.
 func (r *displayTreeReader) into(mode pmdoc.DisplayMode, assign func(json.RawMessage), markdown string) {
+	if r == nil || markdown == "" {
+		return
+	}
 	slot := r.slotOf(markdown, mode)
 	slot.into = append(slot.into, assign)
 }
@@ -251,15 +246,15 @@ func (r *displayTreeReader) into(mode pmdoc.DisplayMode, assign func(json.RawMes
 // slotOf is markdown's own slot in mode, made on its first registration in that mode. The pointer
 // is used before the next registration can move the slice.
 func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *readDisplayText {
-	key := readDisplayKey{sum: pmdoc.TextSum(markdown), mode: mode}
+	key := texttrees.Key{Sum: pmdoc.TextSum(markdown), Mode: mode}
 	if index, held := r.at[key]; held {
 		return &r.texts[index]
 	}
 	if r.at == nil {
-		r.at = make(map[readDisplayKey]int, 8)
+		r.at = make(map[texttrees.Key]int, 8)
 	}
 	r.at[key] = len(r.texts)
-	r.texts = append(r.texts, readDisplayText{text: markdown, sum: key.sum, mode: mode})
+	r.texts = append(r.texts, readDisplayText{text: markdown, key: key})
 	return &r.texts[len(r.texts)-1]
 }
 
@@ -307,14 +302,14 @@ func (r *displayTreeReader) resolve() {
 	var ask []texttrees.Key
 	for index := range r.texts {
 		slot := &r.texts[index]
-		if tree, held := pmdoc.HeldDisplayTree(slot.sum, slot.mode); held {
+		if tree, held := pmdoc.HeldDisplayTree(slot.key.Sum, slot.key.Mode); held {
 			slot.tree = tree
 			continue
 		}
 		if ask == nil {
 			ask = make([]texttrees.Key, 0, len(r.texts)-index)
 		}
-		ask = append(ask, texttrees.Key{Sum: slot.sum, Mode: slot.mode})
+		ask = append(ask, slot.key)
 	}
 	missing := make([]int, 0, len(ask))
 	if len(ask) > 0 {
@@ -324,9 +319,9 @@ func (r *displayTreeReader) resolve() {
 			if slot.tree != nil {
 				continue
 			}
-			if tree, held := stored[texttrees.Key{Sum: slot.sum, Mode: slot.mode}]; held {
+			if tree, held := stored[slot.key]; held {
 				slot.tree = tree
-				pmdoc.PutStoredDisplayTree(slot.sum, slot.mode, tree)
+				pmdoc.PutStoredDisplayTree(slot.key.Sum, slot.key.Mode, tree)
 				continue
 			}
 			missing = append(missing, index)
@@ -334,7 +329,7 @@ func (r *displayTreeReader) resolve() {
 	}
 	buildDisplayTrees(len(missing), func(at int) {
 		slot := &r.texts[missing[at]]
-		slot.tree = builtDisplayTree(slot.sum, slot.text, slot.mode)
+		slot.tree = builtDisplayTree(slot.key.Sum, slot.text, slot.key.Mode)
 	})
 	var judged []int
 	for index := range r.texts {
@@ -342,7 +337,7 @@ func (r *displayTreeReader) resolve() {
 		if len(slot.exact) == 0 || slot.tree == nil {
 			continue
 		}
-		if exact, held := pmdoc.HeldDisplayExact(slot.sum); held {
+		if exact, held := pmdoc.HeldDisplayExact(slot.key.Sum); held {
 			slot.verdict = exact
 			continue
 		}
@@ -350,7 +345,7 @@ func (r *displayTreeReader) resolve() {
 	}
 	buildDisplayTrees(len(judged), func(at int) {
 		slot := &r.texts[judged[at]]
-		slot.verdict = judgedDisplayExact(slot.sum, slot.text)
+		slot.verdict = judgedDisplayExact(slot.key.Sum, slot.text)
 	})
 	for index := range r.texts {
 		slot := &r.texts[index]
@@ -425,7 +420,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 		if slot.tree == nil {
 			continue
 		}
-		built = append(built, texttrees.ModeTree{Key: texttrees.Key{Sum: slot.sum, Mode: slot.mode}, Tree: slot.tree})
+		built = append(built, texttrees.ModeTree{Key: slot.key, Tree: slot.tree})
 	}
 	if len(built) == 0 {
 		return

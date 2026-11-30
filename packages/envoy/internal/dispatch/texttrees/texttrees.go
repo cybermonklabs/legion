@@ -138,11 +138,7 @@ func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...strin
 	}
 	trees := make([]ModeTree, 0, len(texts))
 	for _, text := range texts {
-		tree := pmdoc.DisplayTreeToStore(text, mode)
-		if tree == nil {
-			continue
-		}
-		trees = append(trees, ModeTree{Key: Key{Sum: pmdoc.TextSum(text), Mode: mode}, Tree: tree})
+		trees = appendStoredTree(trees, text, mode)
 	}
 	return t.StoreModeTrees(ctx, trees)
 }
@@ -155,16 +151,17 @@ func (t Table) StoreModes(ctx context.Context, texts []ModeText) error {
 	}
 	trees := make([]ModeTree, 0, len(texts))
 	for _, text := range texts {
-		tree := pmdoc.DisplayTreeToStore(text.Text, text.Mode)
-		if tree == nil {
-			continue
-		}
-		trees = append(trees, ModeTree{
-			Key:  Key{Sum: pmdoc.TextSum(text.Text), Mode: text.Mode},
-			Tree: tree,
-		})
+		trees = appendStoredTree(trees, text.Text, text.Mode)
 	}
 	return t.StoreModeTrees(ctx, trees)
+}
+
+func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []ModeTree {
+	tree := pmdoc.DisplayTreeToStore(text, mode)
+	if tree == nil {
+		return trees
+	}
+	return append(trees, ModeTree{Key: Key{Sum: pmdoc.TextSum(text), Mode: mode}, Tree: tree})
 }
 
 // StoreModeTrees stores each of trees, keyed by its sum, the mode it was read in and the display
