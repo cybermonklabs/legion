@@ -962,9 +962,12 @@ func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMess
 	}
 }
 
+// decodeReview decodes a pull request review's event: a submitted review is the review
+// (PullRequestReview), and a dismissed one the dismissal of its id (ReviewDismissed), which a
+// dismissal with no id or no commit cannot name, so it is no fact. Every other action is no fact.
 func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || action != "submitted" && action != "dismissed" {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
@@ -982,6 +985,12 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 			return nil, nil, fmt.Errorf("review_id %q is not a positive integer", text)
 		}
 		id = parsed
+	}
+	if action == "dismissed" {
+		if id == 0 || commitID == "" {
+			return nil, nil, nil
+		}
+		return ReviewDismissed{Repo: repository.String(), Number: number, ID: id, CommitID: commitID, Author: author}, nil, nil
 	}
 	// submitted_at is GitHub's RFC 3339 time; a listener that predates it carries none. One that
 	// cannot be read is taken as none, and reported: a review without a time is ordered by its id,

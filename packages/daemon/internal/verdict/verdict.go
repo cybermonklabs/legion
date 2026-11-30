@@ -38,10 +38,13 @@ const (
 )
 
 // The review states that decide, as intake spells a GitHub review's state; every other state (a
-// comment, a dismissal) decides nothing.
+// comment) decides nothing. StateDismissed is the row GitHub's dismissal of a review leaves under
+// that review's id: GitHub never submits a dismissed review again, so a dismissed approval decides
+// nothing (withdrawn).
 const (
 	StateApproved         = "approved"
 	StateChangesRequested = "changes_requested"
+	StateDismissed        = "dismissed"
 )
 
 // Word is the side reviewer's verdict on a head, the reviewer a controller named. The store records
@@ -115,11 +118,12 @@ func Decide(in Inputs) Conclusion {
 // personsAt is whether a person's last deciding review at the head refuses it, and whether one
 // approves it. Each author's last approval or request for changes at the head is that author's
 // word, so a person's refusal is lifted by the same login's later approval alone; the CI
-// reviewer's reviews are read apart (ciReviewerAt).
+// reviewer's reviews are read apart (ciReviewerAt). An approval GitHub dismissed is no word at all.
 func personsAt(in Inputs) (refused, approved bool) {
+	withdrawn := withdrawnApprovals(in)
 	last := map[string]Review{}
 	for _, review := range in.Reviews {
-		if review.Head != in.Head || !deciding(review.State) || isCIReviewer(in, review.Author) {
+		if review.Head != in.Head || !counts(review, withdrawn) || isCIReviewer(in, review.Author) {
 			continue
 		}
 		if kept, ok := last[review.Author]; !ok || later(review, kept) {
@@ -134,16 +138,36 @@ func personsAt(in Inputs) (refused, approved bool) {
 }
 
 // ciReviewerAt is the state of the entry's ci_reviewer's last deciding review at the head, "" for
-// none.
+// none. An approval GitHub dismissed is none.
 func ciReviewerAt(in Inputs) string {
+	withdrawn := withdrawnApprovals(in)
 	var kept Review
 	found := false
 	for _, review := range in.Reviews {
-		if review.Head == in.Head && deciding(review.State) && isCIReviewer(in, review.Author) && (!found || later(review, kept)) {
+		if review.Head == in.Head && counts(review, withdrawn) && isCIReviewer(in, review.Author) && (!found || later(review, kept)) {
 			kept, found = review, true
 		}
 	}
 	return kept.State
+}
+
+// withdrawnApprovals is GitHub's id of each review in.Reviews holds a dismissal of. A review with
+// no id can be matched to no dismissal.
+func withdrawnApprovals(in Inputs) map[int64]bool {
+	withdrawn := map[int64]bool{}
+	for _, review := range in.Reviews {
+		if review.State == StateDismissed && review.GitHubID != 0 {
+			withdrawn[review.GitHubID] = true
+		}
+	}
+	return withdrawn
+}
+
+// counts is whether review decides anything: an approval or a request for changes, but not an
+// approval GitHub dismissed (withdrawn). A dismissed request for changes still refuses, since only
+// its author's approval lifts a person's refusal.
+func counts(review Review, withdrawn map[int64]bool) bool {
+	return deciding(review.State) && (review.State != StateApproved || !withdrawn[review.GitHubID])
 }
 
 // later is whether review replaces kept as its author's last: GitHub submitted it after kept, or

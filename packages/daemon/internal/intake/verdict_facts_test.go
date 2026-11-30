@@ -181,3 +181,93 @@ func TestLegionVerdictAnOutsidePullRequestIsAFactOnAVerdictRepositoryAlone(t *te
 		}
 	})
 }
+
+// dismissedReview is the captured review envelope as the listener publishes GitHub's dismissal of
+// review id: the action dismissed and the state dismissed, with the commit the review read and its
+// author as the captured review carries them, and no review id where id is empty.
+func dismissedReview(t *testing.T, id string) []byte {
+	t.Helper()
+	var envelope map[string]any
+	if err := json.Unmarshal(reviewInState(t, id, "dismissed"), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["action"] = "dismissed"
+	if id == "" {
+		delete(payload, "review_id")
+	}
+	text, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope["payload"], envelope["event_id"], envelope["dedupe_key"] = string(text), "dismissed-"+id, "dismissed-"+id
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// GitHub's dismissal of a review decodes to the dismissal of that review's id, with the commit it
+// read and its author, for any pull request: a dismissed approval is no verdict. One that carries
+// no review id names no review, and is no fact. Like a merge group, it is a fact only on a
+// repository the daemon writes legion-verdict on, whoever's pull request it is, and the consumer
+// acknowledges it with no transaction on every other repository.
+func TestLegionVerdictADismissedReviewIsAFactOnAVerdictRepositoryAlone(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.sjawhar.legion.pr.42.review"
+	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, dismissedReview(t, "74"))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	dismissed, ok := decoded.Fact.(ReviewDismissed)
+	if !ok || dismissed.Repo != "sjawhar/legion" || dismissed.Number != 42 || dismissed.ID != 74 || dismissed.CommitID == "" || dismissed.Author == "" {
+		t.Fatalf("fact = %#v, want the dismissal of review 74 of pull request 42 with the commit it read and its author", decoded.Fact)
+	}
+	if decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, dismissedReview(t, "")); err != nil || decoded.Fact != nil {
+		t.Fatalf("a dismissal with no review id decodes to %#v, %v; want no fact", decoded.Fact, err)
+	}
+
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.AckWait = time.Minute
+	var mu sync.Mutex
+	var applied []Fact
+	recorder := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		applied = append(applied, fact)
+		return Result{}, nil
+	})
+	seen := func() []Fact {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(applied)
+	}
+	t.Run("a repository no verdict entry names", func(t *testing.T) {
+		stop := startConsume(t, js, spec, pool, recorder)
+		defer stop()
+		assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), publish(t, js, subject, dismissedReview(t, "75")))
+		if facts := seen(); len(facts) != 0 {
+			t.Fatalf("applied %#v, want nothing of a dismissal there", facts)
+		}
+	})
+	t.Run("a verdict repository", func(t *testing.T) {
+		withVerdicts := spec
+		withVerdicts.VerdictRepositories = []ghrepo.Repository{ghrepo.MustParse("SJawhar/Legion")}
+		stop := startConsume(t, js, withVerdicts, pool, recorder)
+		defer stop()
+		assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), publish(t, js, subject, dismissedReview(t, "76")))
+		facts := seen()
+		if len(facts) != 1 {
+			t.Fatalf("applied %#v, want the dismissal of review 76", facts)
+		}
+		if dismissed, ok := facts[0].(ReviewDismissed); !ok || dismissed.ID != 76 {
+			t.Fatalf("applied %#v, want the dismissal of review 76", facts)
+		}
+	})
+}

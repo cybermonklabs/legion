@@ -1042,6 +1042,22 @@ type OutsideReview struct{ PullRequestReview }
 
 func (OutsideReview) namedIssue() (string, bool) { return "", false }
 
+// ReviewDismissed is GitHub's dismissal of review ID of pull request Number of Repo: the commit
+// the review read and its author, as the pull_request_review event's dismissed action carries them.
+// GitHub never submits a dismissed review again, so a dismissed approval is no verdict on that
+// commit. It is a fact only on a repository the daemon writes legion-verdict on
+// (ConsumerSpec.VerdictRepositories), whoever's pull request it is; the consumer acknowledges it
+// with no transaction on every other repository (outsideFact), and the workflow reads none.
+type ReviewDismissed struct {
+	Repo     string
+	Number   int
+	ID       int64
+	CommitID string
+	Author   string
+}
+
+func (ReviewDismissed) namedIssue() (string, bool) { return "", false }
+
 // OutsidePullRequest is one sighting of a pull request on a branch that is no issue's
 // (claim.BranchIssue) at its head: opened, reopened, or moved by a push (decodePullRequest). It is
 // a fact only on a repository the daemon writes legion-verdict on (ConsumerSpec.VerdictRepositories);

@@ -11,14 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/verdict"
 )
 
 // verdictFacts is the intake handler of the facts a verdict reads that the workflow does not
-// record: an outside pull request's sighting and its reviews, and the reviews of a Legion head
-// delivered by webhook. It runs in each fact's transaction, before the workflow, and records what
-// the fact says; a review asks, on the fact's commit, for a write on the commit it read. It runs
-// first so that ask is made on the commit before the workflow's ask for a merge-state read of the
-// same issue, which waits for the write (verdictWriter.await).
+// record: an outside pull request's sighting and its reviews, the reviews of a Legion head
+// delivered by webhook, and a review's dismissal. It runs in each fact's transaction, before the
+// workflow, and records what the fact says; a review or a dismissal asks, on the fact's commit, for
+// a write on the commit the review read. It runs first so that ask is made on the commit before
+// the workflow's ask for a merge-state read of the same issue, which waits for the write
+// (verdictWriter.await).
 func (w *workflowRuntime) verdictFacts() intake.Handler { return verdictFacts{w: w} }
 
 type verdictFacts struct{ w *workflowRuntime }
@@ -31,6 +33,8 @@ func (h verdictFacts) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 		return intake.Result{}, h.w.recordOutsideReview(ctx, tx, fact)
 	case intake.PullRequestReview:
 		return intake.Result{}, h.w.recordLegionReview(ctx, tx, fact)
+	case intake.ReviewDismissed:
+		return intake.Result{}, h.w.recordDismissal(ctx, tx, fact)
 	case intake.PullRequestOpened:
 		h.w.noteIssueBranch(ctx, fact.Repo, fact.Number, fact.Branch)
 	case intake.PullRequestSynchronized:
@@ -105,6 +109,38 @@ func (w *workflowRuntime) recordLegionReview(ctx context.Context, tx pgx.Tx, fac
 	}
 	key, repo, number := pr.Issue, pr.Repo, pr.Number
 	store.OnCommit(ctx, func() { w.queueVerdictWrite(key, repo, number, head) })
+	return nil
+}
+
+// recordDismissal records GitHub's dismissal of a review of a verdict repository's pull request as
+// a row of its own under the review's id (verdict.StateDismissed), under the repository the pull
+// request's record keeps where the project records it, and asks, on the commit, for a write on the
+// commit the review read: a dismissed approval is no verdict, so a success it gave turns to
+// failure (decideHead).
+func (w *workflowRuntime) recordDismissal(ctx context.Context, tx pgx.Tx, fact intake.ReviewDismissed) error {
+	if !w.namesVerdictRepository(fact.Repo) {
+		return nil
+	}
+	repo, issue := fact.Repo, ""
+	pr, err := ghrepo.Under(w.renames(), fact.Repo, func(name string) (*record.PullRequest, error) {
+		return w.records.PullRequestByNumber(ctx, tx, name, fact.Number)
+	})
+	if err != nil {
+		return err
+	}
+	if pr != nil {
+		repo, issue = pr.Repo, pr.Issue
+	}
+	repository, err := ghrepo.Parse("the repository of a dismissed review", repo)
+	if err != nil {
+		return err
+	}
+	if _, err := store.RecordVerdictReviewTx(ctx, tx, store.VerdictReview{Repository: repository, Number: fact.Number, GitHubID: fact.ID,
+		Head: fact.CommitID, Author: fact.Author, State: verdict.StateDismissed, RecordedAt: w.clockNow().UTC()}); err != nil {
+		return err
+	}
+	number, head := fact.Number, fact.CommitID
+	store.OnCommit(ctx, func() { w.queueVerdictWrite(issue, repo, number, head) })
 	return nil
 }
 

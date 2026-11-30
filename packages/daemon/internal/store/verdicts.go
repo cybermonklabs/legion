@@ -64,7 +64,8 @@ type VerdictReview struct {
 	// AuthorCanWrite is whether GitHub gives Author write access or higher to the repository, as
 	// intake read it (intake.PullRequestReview.AuthorCanWrite).
 	AuthorCanWrite bool
-	// State is the review's state as intake spells it (approved, changes_requested, commented).
+	// State is the review's state as intake spells it (approved, changes_requested, commented), or
+	// dismissed for the row GitHub's dismissal of the review with GitHubID leaves.
 	State string
 	// SubmittedAt is when GitHub says the review was submitted, zero when the event did not carry
 	// it.

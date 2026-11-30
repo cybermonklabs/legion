@@ -205,9 +205,9 @@ type ConsumerSpec struct {
 	// legion-verdict on (config.Config.VerdictRepositories). On them alone a pull request no
 	// recorded issue owns is a fact: its sighting at a head (OutsidePullRequest), and each review of
 	// it (OutsideReview), which recordedPullRequest would otherwise acknowledge unread
-	// (outsideFact); and so is a merge queue's group (MergeGroup). Every other repository's are
-	// acknowledged with no transaction, as before. Each is matched without case, as GitHub matches
-	// names.
+	// (outsideFact); and so are a merge queue's group (MergeGroup) and a review's dismissal
+	// (ReviewDismissed), whoever's pull request it is. Every other repository's are acknowledged
+	// with no transaction, as before. Each is matched without case, as GitHub matches names.
 	VerdictRepositories []ghrepo.Repository
 	// ReviewBody restores a review-App review's full body from GitHub when Envoy's normalizer
 	// capped it (PullRequestReview.BodyTruncated), since the capped body can cut the trailing
@@ -1372,9 +1372,9 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 // recordedPullRequest says whether the daemon records the pull request a review or a checks
 // settlement names (PullRequestReview, PullRequestChecks), by repository and number as the workflow
 // looks it up (record.PullRequestRecorded), false for an outside pull request's sighting
-// (OutsidePullRequest), whose pull request no issue records, and for a merge group (MergeGroup),
-// which is a fact only on a verdict repository whoever's pull request it holds (outsideFact), and
-// true for every other fact. It asks under the
+// (OutsidePullRequest), whose pull request no issue records, and for a merge group (MergeGroup) and
+// a review's dismissal (ReviewDismissed), each a fact only on a verdict repository whoever's pull
+// request it is (outsideFact), and true for every other fact. It asks under the
 // name the fact carries and then, when that finds nothing, under the other name of the pair that
 // names it (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull request
 // already open when its repository was transferred is recorded under the name it moved from,
@@ -1394,7 +1394,7 @@ func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 		repo, number = fact.Repo, fact.Number
 	case PullRequestChecks:
 		repo, number = fact.Repo, fact.Number
-	case OutsidePullRequest, MergeGroup:
+	case OutsidePullRequest, MergeGroup, ReviewDismissed:
 		return false, nil
 	default:
 		return true, nil
@@ -1410,9 +1410,9 @@ func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 
 // outsideFact is the fact to apply for fact of a pull request the daemon does not record, and
 // whether there is one: on a verdict repository (ConsumerSpec.VerdictRepositories), an outside
-// pull request's sighting as it is, a review as an OutsideReview, and a merge group as it is;
-// nothing on any other repository, where nothing writes legion-verdict, and nothing for a checks
-// settlement anywhere, since no verdict reads one.
+// pull request's sighting as it is, a review as an OutsideReview, and a merge group and a review's
+// dismissal as they are; nothing on any other repository, where nothing writes legion-verdict, and
+// nothing for a checks settlement anywhere, since no verdict reads one.
 func outsideFact(spec ConsumerSpec, fact Fact) (Fact, bool) {
 	switch fact := fact.(type) {
 	case OutsidePullRequest:
@@ -1420,6 +1420,8 @@ func outsideFact(spec ConsumerSpec, fact Fact) (Fact, bool) {
 	case PullRequestReview:
 		return OutsideReview{PullRequestReview: fact}, verdictRepository(spec, fact.Repo)
 	case MergeGroup:
+		return fact, verdictRepository(spec, fact.Repo)
+	case ReviewDismissed:
 		return fact, verdictRepository(spec, fact.Repo)
 	}
 	return nil, false

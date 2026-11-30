@@ -626,6 +626,34 @@ func TestLegionVerdictRecordsAnOutsidePullRequestWithItsHeadAndReviews(t *testin
 	}
 }
 
+// GitHub's dismissal of a review is how a maintainer takes back a mistaken approval. A person's
+// approval of the outside pull request 90 at out-1 writes success; its dismissal is recorded under
+// the review's id, and the run turns to failure, since no verdict stands at out-1 once the approval
+// is withdrawn. The CI reviewer's approval, dismissed, turns its success to failure the same way.
+func TestLegionVerdictADismissedApprovalTakesItsSuccessBack(t *testing.T) {
+	t.Parallel()
+	for _, author := range []string{"a-writer", ciReviewer} {
+		t.Run(author, func(t *testing.T) {
+			rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
+			rig.apply(t, outsideOpened)
+			rig.review(t, outsideReview(1, author, "approved"))
+			rig.written(t)
+			if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+				t.Fatalf("legion-verdict runs on out-1 = %+v, want one at success: the case's premise", runs)
+			}
+			rig.apply(t, intake.ReviewDismissed{Repo: "acme/widgets", Number: 90, ID: 1, CommitID: "out-1", Author: author})
+			rig.written(t)
+			if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "failure" {
+				t.Fatalf("legion-verdict runs on out-1 after the dismissal = %+v, want the one run turned to failure", runs)
+			}
+			reviews := verdictReviews(t, rig.pool, 90)
+			if len(reviews) != 2 || reviews[1].GitHubID != 1 || reviews[1].State != verdict.StateDismissed || reviews[1].Head != "out-1" {
+				t.Fatalf("the reviews of pull request 90 read %+v, want the approval and then its dismissal under id 1", reviews)
+			}
+		})
+	}
+}
+
 // otherProjectsLine is what a daemon logs, once per pull request, of a legion/<KEY> head of
 // another project on one of its verdict repositories.
 const otherProjectsLine = "verdict: the head is another project's issue branch, of whose steps this daemon holds none, so no verdict stands there"
