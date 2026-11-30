@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -920,6 +921,210 @@ func holderMount(mounts []corev1.VolumeMount, file string) *corev1.VolumeMount {
 		}
 	}
 	return holder
+}
+
+// overlayHold is what a kept pod's stored template shows of one overlay entry (overlayHolding):
+// that the pod holds a file there, that it holds none, or that the template cannot say.
+type overlayHold int
+
+const (
+	// overlayUnseen is an entry whose file is there or not by what the kubelet, a disk or the node
+	// held when the pod was set up, which no field of the template records. It is the zero hold,
+	// so an answer the held test has not decided is never read as a file the pod holds.
+	overlayUnseen overlayHold = iota
+	// overlayHeld is an entry the pod surely holds a file at: the kubelet starts no container of
+	// the pod without it.
+	overlayHeld
+	// overlayAbsent is an entry the pod surely holds no file at: the volume that holds the path
+	// writes nothing there, or is a directory there.
+	overlayAbsent
+)
+
+// overlayAnswer is the held test's answer for one overlay entry of a kept pod (overlayHolding),
+// and what told decides from. volume is the volume the deepest mount of the pod at or above the
+// entry names, which the reason an absent entry is left out names; "" where no mount of the pod
+// is at or above it. noPodMount is whether none is. noConfiguredMount is set beside noPodMount
+// alone, and is whether none of the operator's mounts (runtime.kubernetes.pod volume_mounts) is at
+// or above the entry either: such an entry is a file of the image, which neither the pod nor the
+// configuration mounts, while an entry the configuration mounts and the pod does not was mounted
+// since the pod was made.
+type overlayAnswer struct {
+	hold              overlayHold
+	volume            string
+	noPodMount        bool
+	noConfiguredMount bool
+}
+
+// overlayHolding is the held test: whether a kept pod whose container's mounts are seen, as a role
+// sees them (roleMounts), over volumes, its template's volumes, holds a file at the overlay entry
+// file. It reads that template alone, no configured volume, item or subPath, and makes no API
+// call: the configuration may have changed since the pod was made, and a ConfigMap or Secret as
+// the cluster holds it now says nothing of what the kubelet found when it set the pod up. The
+// operator's mounts are read only where no mount of the pod is at or above the entry, to tell a
+// file of the image from an entry mounted since (overlayAnswer).
+//
+// The deepest mount of the pod at or above the entry decides, as the kernel resolves the path
+// (holderMount): a deeper mount hides a shallower one, and a mount below the entry holds nothing
+// at it. The entry's path in that mount's volume is the mount's subPath joined with the rest of
+// the entry below the mount path, and an item's path is compared with it cleaned. A mount that
+// names a volume the template does not declare, or that takes its subPath from the pod's
+// variables (subPathExpr), reaches what the template does not say, so it is unseen. Every other
+// mount answers by its volume (volumeHolds).
+func (r *Runtime) overlayHolding(seen []corev1.VolumeMount, volumes []corev1.Volume, file string) overlayAnswer {
+	mount := holderMount(seen, file)
+	if mount == nil {
+		return overlayAnswer{noPodMount: true, noConfiguredMount: holderMount(r.pod.VolumeMounts, file) == nil}
+	}
+	answer := overlayAnswer{volume: mount.Name}
+	at := slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == mount.Name })
+	if at < 0 || mount.SubPathExpr != "" {
+		return answer
+	}
+	rest := strings.TrimPrefix(strings.TrimPrefix(file, mount.MountPath), "/")
+	answer.hold = volumeHolds(volumes[at].VolumeSource, path.Clean(path.Join(mount.SubPath, rest)))
+	return answer
+}
+
+// volumeHolds is what a volume of source holds at at, a cleaned path in the volume, "." for its
+// root.
+//
+// At the root, which a whole volume mounted at the entry itself reaches, a hostPath of type File
+// or FileOrCreate holds a file, since the kubelet requires a file there or makes one before the
+// container starts; a hostPath with no type set is whatever the node holds at its path, unseen;
+// every other volume, and a hostPath of any other type, is a directory or no regular file there,
+// absent.
+//
+// Below the root:
+//   - A ConfigMap or Secret holds what its items list (itemsHold).
+//   - A projected volume holds what its sources write (projectionHolds).
+//   - A downwardAPI volume holds a file at each of its items' paths; elsewhere it is unseen.
+//   - A hostPath of type File or FileOrCreate is a file, which holds nothing below it: absent.
+//   - Everything else — a claim, an NFS export, an emptyDir, the issue's ephemeral disk, a
+//     hostPath of any other type, and any other source, csi, image or gitRepo among them, and
+//     every source a later Kubernetes adds — holds whatever was written to it, which no field of
+//     the template records: unseen.
+func volumeHolds(source corev1.VolumeSource, at string) overlayHold {
+	var hostPath corev1.HostPathType
+	if source.HostPath != nil && source.HostPath.Type != nil {
+		hostPath = *source.HostPath.Type
+	}
+	hostFile := source.HostPath != nil && (hostPath == corev1.HostPathFile || hostPath == corev1.HostPathFileOrCreate)
+	if at == "." {
+		switch {
+		case hostFile:
+			return overlayHeld
+		case source.HostPath != nil && hostPath == corev1.HostPathUnset:
+			return overlayUnseen
+		}
+		return overlayAbsent
+	}
+	switch {
+	case source.ConfigMap != nil:
+		return itemsHold(source.ConfigMap.Items, source.ConfigMap.Optional, at)
+	case source.Secret != nil:
+		return itemsHold(source.Secret.Items, source.Secret.Optional, at)
+	case source.Projected != nil:
+		return projectionHolds(source.Projected.Sources, at)
+	case source.DownwardAPI != nil && downwardItemAt(source.DownwardAPI.Items, at):
+		return overlayHeld
+	case hostFile:
+		return overlayAbsent
+	}
+	return overlayUnseen
+}
+
+// itemsHold is what a ConfigMap or Secret, a volume or a projected source, holds at at, a cleaned
+// path in the volume, by its items and whether it is optional. The kubelet writes the listed items
+// alone, so an unlisted path, a directory of item paths among them, holds no file: absent. It sets
+// up a source that is not optional only where the object and each key it lists exist, so a listed
+// path of one is held; an optional source may lack a listed key, or the whole object, so a listed
+// path of one is unseen. A source with no items holds whatever keys the object had when the pod was
+// set up, which the template does not record: unseen, optional or not.
+func itemsHold(items []corev1.KeyToPath, optional *bool, at string) overlayHold {
+	if len(items) == 0 {
+		return overlayUnseen
+	}
+	if !slices.ContainsFunc(items, func(item corev1.KeyToPath) bool { return path.Clean(item.Path) == at }) {
+		return overlayAbsent
+	}
+	if optional != nil && *optional {
+		return overlayUnseen
+	}
+	return overlayHeld
+}
+
+// downwardItemAt is whether a downwardAPI item of items writes its file at at, a cleaned path in
+// the volume. The kubelet writes every item, so one at the path is a file the pod holds.
+func downwardItemAt(items []corev1.DownwardAPIVolumeFile, at string) bool {
+	return slices.ContainsFunc(items, func(item corev1.DownwardAPIVolumeFile) bool { return path.Clean(item.Path) == at })
+}
+
+// projectionHolds is what a projected volume of sources holds at at, a cleaned path in the volume:
+// held where any source surely writes the path, else unseen where any source may write it, else
+// absent, since one source writing the file is enough for it to be there. A ConfigMap or Secret
+// source holds what its items list (itemsHold); the kubelet writes a serviceAccountToken, a
+// clusterTrustBundle and each downwardAPI item at its own path when it sets the volume up, before
+// any container of the pod starts, so each is held there. A podCertificate source may write its
+// three paths, though nothing here counts it as surely written, and a source of a kind this daemon
+// does not read may write any path: each is unseen where it may write the entry's.
+func projectionHolds(sources []corev1.VolumeProjection, at string) overlayHold {
+	hold := overlayAbsent
+	for _, source := range sources {
+		switch sourceHolds(source, at) {
+		case overlayHeld:
+			return overlayHeld
+		case overlayUnseen:
+			hold = overlayUnseen
+		}
+	}
+	return hold
+}
+
+// sourceHolds is what one source of a projected volume holds at at, a cleaned path in the volume
+// (projectionHolds).
+func sourceHolds(source corev1.VolumeProjection, at string) overlayHold {
+	writes := func(paths ...string) bool {
+		return slices.ContainsFunc(paths, func(p string) bool { return p != "" && path.Clean(p) == at })
+	}
+	switch {
+	case source.ConfigMap != nil:
+		return itemsHold(source.ConfigMap.Items, source.ConfigMap.Optional, at)
+	case source.Secret != nil:
+		return itemsHold(source.Secret.Items, source.Secret.Optional, at)
+	case source.ServiceAccountToken != nil && writes(source.ServiceAccountToken.Path),
+		source.ClusterTrustBundle != nil && writes(source.ClusterTrustBundle.Path),
+		source.DownwardAPI != nil && downwardItemAt(source.DownwardAPI.Items, at):
+		return overlayHeld
+	case source.ServiceAccountToken != nil, source.ClusterTrustBundle != nil, source.DownwardAPI != nil:
+		return overlayAbsent
+	case source.PodCertificate != nil:
+		if writes(source.PodCertificate.CredentialBundlePath, source.PodCertificate.KeyPath, source.PodCertificate.CertificateChainPath) {
+			return overlayUnseen
+		}
+		return overlayAbsent
+	}
+	return overlayUnseen
+}
+
+// told is whether a role started in the kept pod is told the overlay entry this answer is for, in
+// its PI_CONFIG_FILES, given whether the pod's record holds the entry (inRecord), and why where it
+// is left out. Oh My Pi refuses to start on an entry that is not there, so a role is told only what
+// the pod can be shown to hold: a held entry always, and an absent one never. An unseen entry is
+// told only where the pod's record says the pod was made with it, save one: an entry no mount
+// holds, in the pod or in the configuration, is a file of the image, which this daemon has no
+// mount to read it by, and it is told as written, as an operator's own entries always were.
+func (a overlayAnswer) told(inRecord bool) (told bool, why string) {
+	switch {
+	case a.hold == overlayHeld:
+		return true, ""
+	case a.hold == overlayAbsent:
+		return false, "volume " + a.volume + " projects no item at it"
+	case a.noPodMount && a.noConfiguredMount, inRecord:
+		return true, ""
+	case a.noPodMount:
+		return false, "no mount of the pod holds it, while the configuration mounts it"
+	}
+	return false, "the daemon cannot see it and the pod's record does not hold it"
 }
 
 // volumeFillName names what the volume called name among volumes is filled from, by the fields
