@@ -1,7 +1,12 @@
-/** The server decides each write and each refusal, and the server writes the key on each event,
- *  so these rows time Graph's changes against the real stack. */
+/**
+ * These rows time Graph's changes against the real stack. The server decides each write and each
+ * refusal. The server writes the key on each event.
+ * Each timed key needs an outline mutation after its own press before a frame can end the reading.
+ * Each slowed run reports its measured CPU ratio. A ratio below 75% of the requested rate fails
+ * the row. The slowed latency readings have no bound.
+ */
 
-import type { CDPSession, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import { type Body, routeUrl } from "../web/src/api/paths";
 import { baseUrl, e2eAgentToken } from "./api";
@@ -10,7 +15,9 @@ import { asPlanner, PLANNER } from "./issue-layout-seed-support";
 import { phase } from "./issue-page";
 import {
   assertGateSpread,
+  type CpuThrottle,
   classifyTreeRequests,
+  cpuThrottleAtWidth,
   deleteTest,
   END_MS,
   type EndArg,
@@ -27,6 +34,7 @@ import {
   logSlowedSpread,
   markWindow,
   moveTest,
+  type PressSample,
   pairOrder,
   type ResolvedClockRequest,
   type RouteHold,
@@ -236,16 +244,38 @@ async function leaveCaret(page: Page, what: string): Promise<void> {
     .toBe(false);
 }
 
-/** Options shared by `timeHeldKey` and `timeMenuPick`. */
-interface PressOptions {
-  readonly cdp?: CDPSession;
-  readonly failMessage?: string;
-  readonly hold?: RouteHold;
-  readonly rate?: number;
+type PressSpread = Record<(typeof WIDTHS)[number]["key"], PressSample[]>;
+
+function newPressSpread(): PressSpread {
+  return { desktop: [], phone: [] };
 }
 
-/** Arms `chord` for `end(arg)` and presses it, optionally holding `hold` around the press and
- *  throttling CPU via `cdp` at `rate`. Returns `pressToDrawn` in ms. */
+function reportPressSpreads(
+  entries: readonly (readonly [string, PressSpread])[],
+  slowed: boolean
+): void {
+  for (const [label, { desktop, phone }] of entries) {
+    if (slowed) {
+      logSlowedSpread(label, desktop, phone);
+    } else {
+      assertGateSpread(
+        label,
+        desktop.map(({ ms }) => ms),
+        phone.map(({ ms }) => ms)
+      );
+    }
+  }
+}
+
+/** Options shared by `timeHeldKey` and `timeMenuPick`. */
+interface PressOptions {
+  readonly failMessage?: string;
+  readonly hold?: RouteHold;
+  readonly throttle?: CpuThrottle;
+}
+
+/** Times the first frame that holds `end(arg)` after an outline mutation follows the press.
+ * Holds `hold` around the press when given. Calibrates before a slowed press. */
 async function timeHeldKey(
   page: Page,
   chord: string,
@@ -253,19 +283,16 @@ async function timeHeldKey(
   arg: EndArg,
   what: string,
   options: PressOptions = {}
-): Promise<number> {
-  const run = async () => {
+): Promise<PressSample> {
+  const { reading, ratio } = await withCpuThrottle(page, options.throttle, what, async () => {
     options.hold?.hold();
     try {
-      const reading = await timeKey(page, chord, end, arg, what, options.failMessage);
-      return reading.pressToDrawn;
+      return await timeKey(page, chord, end, arg, what, options.failMessage);
     } finally {
       await options.hold?.release();
     }
-  };
-  return options.cdp !== undefined && options.rate !== undefined
-    ? withCpuThrottle(options.cdp, options.rate, run)
-    : run();
+  });
+  return { ms: reading.pressToDrawn, ratio };
 }
 
 /** Opens the node menu of the focused row, focuses `word`, arms `Enter` and presses it while
@@ -277,7 +304,7 @@ async function timeMenuPick(
   arg: EndArg,
   what: string,
   options: PressOptions = {}
-): Promise<number> {
+): Promise<PressSample> {
   await openRowMenu(page, "m", what);
   await expectOffered(page, word, `${what}: ${word} is grey`);
   await menuEntry(page, word).focus();
@@ -319,9 +346,8 @@ async function makeProseRows(
  * Runs every move change (Indent, Outdent, Move up, Move down by key and from the node menu, plus
  * two move keys with no pause) 5x at each width. When `slowed` is false, holds the gate bound
  * (<= 200 ms), checks 3 s post-answer stability, checks prose move requests (`a move reads no tree
- * page`), and checks `Dispatch-Write-Key` on writes and `/ws/live` frames. When `slowed` is true,
- * runs under CDP CPU throttling (2x at 1440, 4x at 390) and records all 10 readings under
- * `slowed, recorded, not gated` with no timing assertion.
+ * page`), and checks `Dispatch-Write-Key` on writes and `/ws/live` frames.
+ * The slowed runs check the CPU ratio before each act. They record latency without a bound.
  */
 async function runMoveSuite(
   page: Page,
@@ -335,22 +361,22 @@ async function runMoveSuite(
 ): Promise<void> {
   const cdp = slowed ? await page.context().newCDPSession(page) : undefined;
   const results = {
-    indentKey: { desktop: [] as number[], phone: [] as number[] },
-    indentMenu: { desktop: [] as number[], phone: [] as number[] },
-    moveDownKey: { desktop: [] as number[], phone: [] as number[] },
-    moveDownMenu: { desktop: [] as number[], phone: [] as number[] },
-    moveUpKey: { desktop: [] as number[], phone: [] as number[] },
-    moveUpMenu: { desktop: [] as number[], phone: [] as number[] },
-    outdentKey: { desktop: [] as number[], phone: [] as number[] },
-    outdentMenu: { desktop: [] as number[], phone: [] as number[] },
-    twoKeysFirst: { desktop: [] as number[], phone: [] as number[] },
-    twoKeysSecond: { desktop: [] as number[], phone: [] as number[] },
+    indentKey: newPressSpread(),
+    indentMenu: newPressSpread(),
+    moveDownKey: newPressSpread(),
+    moveDownMenu: newPressSpread(),
+    moveUpKey: newPressSpread(),
+    moveUpMenu: newPressSpread(),
+    outdentKey: newPressSpread(),
+    outdentMenu: newPressSpread(),
+    twoKeysFirst: newPressSpread(),
+    twoKeysSecond: newPressSpread(),
   };
 
   for (const width of WIDTHS) {
     await page.setViewportSize(width.size);
     await landOn(page, key, post, `the first post at ${width.label}`);
-    const rate = slowed ? width.rate : undefined;
+    const throttle = await cpuThrottleAtWidth(page, cdp, width.rate);
 
     await expect
       .poll(
@@ -378,7 +404,7 @@ async function runMoveSuite(
           moveTest,
           { anchor: pair.above, focus: "caret", moved: pair.below, shape: "indented" },
           `${width.label} indent key run ${run}`,
-          { cdp, failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, rate }
+          { failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, throttle }
         )
       );
       await expectWrite200(sent, countBefore + 1, `${width.label} indent key run ${run}`);
@@ -402,7 +428,7 @@ async function runMoveSuite(
           moveTest,
           { anchor: pair.above, focus: "caret", moved: pair.below, shape: "after" },
           `${width.label} outdent key run ${run}`,
-          { cdp, failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, rate }
+          { failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, throttle }
         )
       );
       await expectWrite200(sent, outdentCount + 1, `${width.label} outdent key run ${run}`);
@@ -422,7 +448,7 @@ async function runMoveSuite(
           moveTest,
           { anchor: pair.above, focus: "caret", moved: pair.below, shape: "before" },
           `${width.label} move up key run ${run}`,
-          { cdp, failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, rate }
+          { failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, throttle }
         )
       );
       await expectWrite200(sent, upCount + 1, `${width.label} move up key run ${run}`);
@@ -439,7 +465,7 @@ async function runMoveSuite(
           moveTest,
           { anchor: pair.above, focus: "caret", moved: pair.below, shape: "after" },
           `${width.label} move down key run ${run}`,
-          { cdp, failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, rate }
+          { failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, throttle }
         )
       );
       await expectWrite200(sent, downCount + 1, `${width.label} move down key run ${run}`);
@@ -450,7 +476,8 @@ async function runMoveSuite(
 
     // 3. Two move keys pressed with no pause (Tab then Shift+Tab), both PATCHes held.
     for (let run = 1; run <= RUNS; run += 1) {
-      await untilQuiet(traffic, `${width.label} two move keys run ${run}`);
+      const what = `${width.label} two move keys run ${run}`;
+      await untilQuiet(traffic, what);
       const twoCount = nodeWrites(sent).length;
       const runTwo = async () => {
         writesHold.hold();
@@ -463,18 +490,16 @@ async function runMoveSuite(
             "Shift+Tab",
             moveTest,
             { anchor: pair.above, focus: "caret", moved: pair.below, shape: "after" },
-            `${width.label} two move keys run ${run}`
+            what
           );
         } finally {
           await writesHold.release();
         }
       };
-      const reading =
-        cdp !== undefined && rate !== undefined
-          ? await withCpuThrottle(cdp, rate, runTwo)
-          : await runTwo();
-      results.twoKeysFirst[width.key].push(reading.first.pressToDrawn);
-      results.twoKeysSecond[width.key].push(reading.second.pressToDrawn);
+      // Calibrate once for the pair so no work is inserted between the presses.
+      const { reading, ratio } = await withCpuThrottle(page, throttle, what, runTwo);
+      results.twoKeysFirst[width.key].push({ ms: reading.first.pressToDrawn, ratio });
+      results.twoKeysSecond[width.key].push({ ms: reading.second.pressToDrawn, ratio });
       await expectWrite200(sent, twoCount + 1, `${width.label} two move keys first PATCH ${run}`);
       await expectWrite200(sent, twoCount + 2, `${width.label} two move keys second PATCH ${run}`);
     }
@@ -493,10 +518,9 @@ async function runMoveSuite(
           { anchor: pair.above, focus: "row", moved: pair.below, shape: "indented" },
           `${width.label} menu indent run ${run}`,
           {
-            cdp,
             failMessage: DRAWN_BEFORE_ANSWER,
             hold: writesHold,
-            rate,
+            throttle,
           }
         )
       );
@@ -516,10 +540,9 @@ async function runMoveSuite(
           { anchor: pair.above, focus: "row", moved: pair.below, shape: "after" },
           `${width.label} menu outdent run ${run}`,
           {
-            cdp,
             failMessage: DRAWN_BEFORE_ANSWER,
             hold: writesHold,
-            rate,
+            throttle,
           }
         )
       );
@@ -542,10 +565,9 @@ async function runMoveSuite(
           { anchor: pair.above, focus: "row", moved: pair.below, shape: "before" },
           `${width.label} menu move up run ${run}`,
           {
-            cdp,
             failMessage: DRAWN_BEFORE_ANSWER,
             hold: writesHold,
-            rate,
+            throttle,
           }
         )
       );
@@ -565,10 +587,9 @@ async function runMoveSuite(
           { anchor: pair.above, focus: "row", moved: pair.below, shape: "after" },
           `${width.label} menu move down run ${run}`,
           {
-            cdp,
             failMessage: DRAWN_BEFORE_ANSWER,
             hold: writesHold,
-            rate,
+            throttle,
           }
         )
       );
@@ -579,7 +600,7 @@ async function runMoveSuite(
     }
   }
 
-  const entries: readonly (readonly [string, { desktop: number[]; phone: number[] }])[] = [
+  const entries = [
     ["Indent by key (Tab)", results.indentKey],
     ["Outdent by key (Shift+Tab)", results.outdentKey],
     ["Move up by key (Alt+Shift+ArrowUp)", results.moveUpKey],
@@ -590,11 +611,8 @@ async function runMoveSuite(
     ["Move down from menu", results.moveDownMenu],
     ["Two move keys with no pause (1st: Tab)", results.twoKeysFirst],
     ["Two move keys with no pause (2nd: Shift+Tab)", results.twoKeysSecond],
-  ];
-  for (const [label, readings] of entries) {
-    if (slowed) logSlowedSpread(label, readings.desktop, readings.phone);
-    else assertGateSpread(label, readings.desktop, readings.phone);
-  }
+  ] as const;
+  reportPressSpreads(entries, slowed);
 }
 
 /** What a room-held pick asks of the document transport (`e2e/editor.ts`'s
@@ -686,21 +704,21 @@ async function runNewRowsAndDeleteSuite(
 ): Promise<void> {
   const cdp = slowed ? await page.context().newCDPSession(page) : undefined;
   const results = {
-    deleteConfirm: { desktop: [] as number[], phone: [] as number[] },
-    fieldTab: { desktop: [] as number[], phone: [] as number[] },
-    newBelowKey: { desktop: [] as number[], phone: [] as number[] },
-    newBelowMenu: { desktop: [] as number[], phone: [] as number[] },
-    newUnderMenu: { desktop: [] as number[], phone: [] as number[] },
-    unplacedEnter: { desktop: [] as number[], phone: [] as number[] },
-    unplacedNewUnder: { desktop: [] as number[], phone: [] as number[] },
-    unplacedTab: { desktop: [] as number[], phone: [] as number[] },
+    deleteConfirm: newPressSpread(),
+    fieldTab: newPressSpread(),
+    newBelowKey: newPressSpread(),
+    newBelowMenu: newPressSpread(),
+    newUnderMenu: newPressSpread(),
+    unplacedEnter: newPressSpread(),
+    unplacedNewUnder: newPressSpread(),
+    unplacedTab: newPressSpread(),
   };
   let seq = 0;
 
   for (const width of WIDTHS) {
     await page.setViewportSize(width.size);
     await landOn(page, key, post, `the first post at ${width.label}`);
-    const rate = slowed ? width.rate : undefined;
+    const throttle = await cpuThrottleAtWidth(page, cdp, width.rate);
 
     // 1. New row below by Enter (5 runs). The row draws its field with the caret at the press,
     // and the room's editor takes both when it is made, so either holds the end.
@@ -720,7 +738,7 @@ async function runNewRowsAndDeleteSuite(
             shape: "below",
           },
           `${width.label} new below key run ${run}`,
-          { cdp, rate }
+          { throttle }
         )
       );
       await leaveCaret(page, `${width.label} new below key run ${run}`);
@@ -754,7 +772,7 @@ async function runNewRowsAndDeleteSuite(
               shape: "below",
             },
             what,
-            { cdp, failMessage: NO_CARET_BEFORE_ROOM, rate }
+            { failMessage: NO_CARET_BEFORE_ROOM, throttle }
           )
         );
         nodeId = (await caretRow(page).getAttribute("data-node-id")) ?? "";
@@ -767,7 +785,7 @@ async function runNewRowsAndDeleteSuite(
             unplacedIndentTest,
             { anchor: anchorRow, fieldAttr: NEW_ROW_FIELD, nodeId },
             `${what} field Tab`,
-            { cdp, failMessage: FIELD_TAB_BEFORE_ROOM, rate }
+            { failMessage: FIELD_TAB_BEFORE_ROOM, throttle }
           )
         );
       } finally {
@@ -801,7 +819,7 @@ async function runNewRowsAndDeleteSuite(
               shape: "under",
             },
             what,
-            { cdp, failMessage: NO_CARET_BEFORE_ROOM, rate }
+            { failMessage: NO_CARET_BEFORE_ROOM, throttle }
           )
         );
         nodeId = (await caretRow(page).getAttribute("data-node-id")) ?? "";
@@ -850,7 +868,7 @@ async function runNewRowsAndDeleteSuite(
             unplacedIndentTest,
             { anchor: anchorRow, nodeId },
             `${width.label} unplaced Tab run ${run}`,
-            { cdp, failMessage: DRAWN_BEFORE_ANSWER, rate }
+            { failMessage: DRAWN_BEFORE_ANSWER, throttle }
           )
         );
         await leaveCaret(page, `${width.label} unplaced Tab run ${run}`);
@@ -911,7 +929,7 @@ async function runNewRowsAndDeleteSuite(
               shape: "below",
             },
             `${width.label} unplaced Enter run ${run}`,
-            { cdp, rate }
+            { throttle }
           )
         );
         await page.keyboard.type(`Enter ${seq}b.`);
@@ -980,7 +998,7 @@ async function runNewRowsAndDeleteSuite(
               shape: "under",
             },
             `${width.label} unplaced New under run ${run}`,
-            { cdp, rate }
+            { throttle }
           )
         );
         await page.keyboard.type(`Under ${seq}b.`);
@@ -1040,7 +1058,7 @@ async function runNewRowsAndDeleteSuite(
           deleteTest,
           { confirmTitle: EDIT_LINES.delete_confirm_title, gone: target },
           `${width.label} Delete run ${run}`,
-          { cdp, failMessage: "the row is gone before the answer", hold: writesHold, rate }
+          { failMessage: "the row is gone before the answer", hold: writesHold, throttle }
         )
       );
       await expectWrite200(sent, delCount + 1, `${width.label} Delete run ${run}`);
@@ -1073,7 +1091,7 @@ async function runNewRowsAndDeleteSuite(
     }
   }
 
-  const entries: readonly (readonly [string, { desktop: number[]; phone: number[] }])[] = [
+  const entries = [
     ["New row below by Enter", results.newBelowKey],
     ["New row below from menu, room held", results.newBelowMenu],
     ["Tab in the new row's field, room held", results.fieldTab],
@@ -1082,11 +1100,8 @@ async function runNewRowsAndDeleteSuite(
     ["Enter on unplaced new row", results.unplacedEnter],
     ["New row under on unplaced new row", results.unplacedNewUnder],
     ["Delete from confirm", results.deleteConfirm],
-  ];
-  for (const [label, readings] of entries) {
-    if (slowed) logSlowedSpread(label, readings.desktop, readings.phone);
-    else assertGateSpread(label, readings.desktop, readings.phone);
-  }
+  ] as const;
+  reportPressSpreads(entries, slowed);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1271,7 +1286,7 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
       await untilQuiet(traffic, `before ${label}`);
       const stmtMark = await markWindow(page);
       const stmtCount = nodeWrites(sent).length;
-      const ms = await timeMenuPick(
+      const { ms } = await timeMenuPick(
         page,
         EDIT_LABELS.edit_indent,
         moveTest,
