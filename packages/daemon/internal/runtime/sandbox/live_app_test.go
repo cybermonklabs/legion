@@ -41,9 +41,9 @@ func (t implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (str
 	return lease.Token, err
 }
 
-// Credential is the credential the harness's bundles are over (bundlesOf): the daemon's own bundle
-// (appauth.GitHubCredential) over the owners the implement App is installed on, with every
-// lease minted as that App, the one the harness holds — at most one directory per owner, each
+// Credential is the credential the harness's bundles are over (appauth.BundlesOf): the daemon's
+// own bundle (appauth.GitHubCredential) over the owners the implement App is installed on, with
+// every lease minted as that App, the one the harness holds — at most one directory per owner, each
 // holding that owner's lease at the App's permissions cut to its grant (INFRA-2543). Every role is
 // rendered as the implementer's, so Stage 4a proves the files reach each role, follow the lease
 // and pick the directory a command names, not which App a role writes as; Stage 4b's daemon

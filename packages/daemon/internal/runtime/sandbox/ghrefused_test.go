@@ -182,7 +182,7 @@ func TestAPodProjectsTheGhDirectoriesEveryRolesBundleHolds(t *testing.T) {
 func TestALaunchWhoseRolesShareNoGhDirectoryFails(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.GitHubBundles = bundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			bundle, err := staticCredential(ctx, role, repo)
 			if err != nil {
 				return bundle, err

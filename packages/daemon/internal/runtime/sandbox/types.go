@@ -247,8 +247,10 @@ type Options struct {
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
 	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the
-	// GitHub App it acts as, which a pod's Apps are read over (podAppRoles, PodAppRoles). Nil is a
-	// deployment that defines no role.
+	// GitHub App it acts as. The runtime reads a pod's Apps over it (podAppRoles) in its drift
+	// check (movedGhDirs), and the daemon builds the runtime's bundle source over the same map
+	// (internal/daemon's sandboxRuntime, appauth.GitHubBundles). Nil is a deployment that
+	// defines no role.
 	DeploymentApps appauth.DeploymentApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's

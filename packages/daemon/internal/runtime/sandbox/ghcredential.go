@@ -20,11 +20,12 @@ import (
 )
 
 // gitHubRefreshInterval is how often refreshGitHubCredentials walks the pod store unless the
-// runtime's Options set another (Options.GitHubRefreshInterval). The daemon's bundles
-// (Options.GitHubBundles) hold each App's lease and re-mint it as the lease nears its expiry,
-// so most ticks render the hosts.yml the Secret already holds and write nothing; a minute keeps the
-// time a role's gh runs on a token the daemon has already replaced short against an installation
-// token's hour, at one Secret read per live role.
+// runtime's Options set another (Options.GitHubRefreshInterval). The token source the daemon's
+// bundles are built over (Options.GitHubBundles, an appauth.Manager) holds each App's lease and
+// re-mints it as the lease nears its expiry, so most ticks render the hosts.yml the Secret
+// already holds and write nothing; a minute keeps the time a role's gh runs on a token the
+// daemon has already replaced short against an installation token's hour, at one Secret read per
+// live role.
 const gitHubRefreshInterval = time.Minute
 
 // refreshGitHubCredentialsEvery runs refreshGitHubCredentials, then refreshCacheTokens, then

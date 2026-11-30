@@ -709,15 +709,15 @@ type launchGitHubCredential struct {
 }
 
 // mintGitHubCredential mints spec's role its GitHub credential for the repository spec names,
-// the one its write token reaches, through a memo of its own from the daemon's source
-// (Options.GitHubBundles), the one the refresher's walks take theirs from. The controller's is
-// asked for by owner instead (Options.ControllerCredential), the one function a controller's
-// bundle is made from here, by this launch and by the refresh of the pane it opens
-// (refreshGitHubCredentials): it works no repository, and the launch asks for no owner, which
-// takes the first owner the project serves, sorted, and is the default the tracked pane then
-// records. A tree pane whose claim the daemon records no repository for names none either, and
-// gets a bundle that is read-only throughout, its default the first owner
-// (runtime.GitHubCredential).
+// through a memo of its own from the daemon's source (Options.GitHubBundles), the one the
+// refresher's walks take theirs from. The controller's is asked for by owner instead
+// (Options.ControllerCredential), the one function a controller's bundle is made from here, by
+// this launch and by the refresh of the pane it opens (refreshGitHubCredentials): it works no
+// repository, and the launch asks for no owner, which takes the first owner the project serves,
+// sorted, and is the default the tracked pane then records. A tree pane whose claim the daemon
+// records no repository for names none either, and gets a bundle that holds the role's own
+// leases as any other pane's does, its default the first owner the mint answered for, sorted
+// (appauth.RoleCredential).
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
 // directories are written only after the refusal (writeGitHubCredential).

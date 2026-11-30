@@ -96,20 +96,20 @@ type fakeServerRuntime struct {
 
 // bundlesOf is the bundle source over credential for a deployment that defines no role of its own
 // (appauth.BundlesOf), nil for none: a runtime given nil holds no gh files.
-func bundlesOf(credential runtime.GitHubCredential) func() *appauth.Bundles {
+func bundlesOf(credential appauth.RoleCredential) func() *appauth.Bundles {
 	if credential == nil {
 		return nil
 	}
-	return appauth.BundlesOf(credential, nil)
+	return appauth.BundlesOf(credential)
 }
 
-func newFakeServerRuntime(t *testing.T, credential runtime.GitHubCredential, log *slog.Logger) *fakeServerRuntime {
+func newFakeServerRuntime(t *testing.T, credential appauth.RoleCredential, log *slog.Logger) *fakeServerRuntime {
 	t.Helper()
 	return newFakeServerRuntimeWith(t, credential, log, nil)
 }
 
 // newFakeServerRuntimeWith is newFakeServerRuntime over the Options change makes, when not nil.
-func newFakeServerRuntimeWith(t *testing.T, credential runtime.GitHubCredential, log *slog.Logger, change func(*Options)) *fakeServerRuntime {
+func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, log *slog.Logger, change func(*Options)) *fakeServerRuntime {
 	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {

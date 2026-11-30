@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// gitHubRefreshInterval is how often refreshGitHubCredentials walks the tracked panes. The daemon's
-// bundles (Options.GitHubBundles) hold each App's lease and re-mint it as the lease nears its
-// expiry, so most ticks render the hosts.yml the pane's directory already holds and write nothing;
-// a minute keeps the time a role's gh runs on a token the daemon has already replaced short against
-// an installation token's hour, at one file read per tracked pane.
+// gitHubRefreshInterval is how often refreshGitHubCredentials walks the tracked panes. The token
+// source the daemon's bundles are built over (Options.GitHubBundles, an appauth.Manager) holds
+// each App's lease and re-mints it as the lease nears its expiry, so most ticks render the
+// hosts.yml the pane's directory already holds and write nothing; a minute keeps the time a
+// role's gh runs on a token the daemon has already replaced short against an installation
+// token's hour, at one file read per tracked pane.
 const gitHubRefreshInterval = time.Minute
 
 // refreshGitHubCredentialsEvery runs refreshGitHubCredentials every interval until ctx ends: the

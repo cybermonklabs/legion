@@ -340,7 +340,7 @@ func TestAWalksMemoRefusesARoleNothingDefinesBeforeItsCredentialIsAsked(t *testi
 		asked = append(asked, role)
 		return ghconfig.Bundle{}, errors.New("the credential was asked")
 	}
-	_, err := BundlesOf(credential, DeploymentApps{"checker": Implement})().Bundle(context.Background(), "ghost", ghrepo.MustParse("sjawhar/legion"))
+	_, err := bundlesOver(credential, DeploymentApps{"checker": Implement})().Bundle(context.Background(), "ghost", ghrepo.MustParse("sjawhar/legion"))
 	if !errors.Is(err, ErrRoleNotDefined) || len(asked) != 0 {
 		t.Errorf("the ghost's bundle = %v, asking the credential for %q; want an error that is ErrRoleNotDefined and no ask", err, asked)
 	}
