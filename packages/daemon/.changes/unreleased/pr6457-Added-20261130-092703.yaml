@@ -17,4 +17,4 @@ body: |-
   (contract entry `20261130090804`, `stall-stopped`). The daemon treats it as an alert.
 time: 2026-11-30T09:27:03Z
 custom:
-  Issue: alert-route
+  Issue: pr6457

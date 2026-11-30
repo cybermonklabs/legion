@@ -5,4 +5,4 @@ body: |-
   controller tool call can reach its deadline without blocking the next model request.
 time: 2026-11-30T11:36:15Z
 custom:
-  Issue: controller-requests
+  Issue: pr6457

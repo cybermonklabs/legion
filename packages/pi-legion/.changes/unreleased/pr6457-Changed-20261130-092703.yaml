@@ -6,4 +6,4 @@ body: |-
   It retries the report while the daemon restarts.
 time: 2026-11-30T09:27:03Z
 custom:
-  Issue: alert-route
+  Issue: pr6457

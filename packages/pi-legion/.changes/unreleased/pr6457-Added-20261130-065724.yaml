@@ -7,4 +7,4 @@ body: |-
   call it retries across a daemon restart, so the controller is sent one notice.
 time: 2026-11-30T06:57:24Z
 custom:
-  Issue: architect-escalation
+  Issue: pr6457

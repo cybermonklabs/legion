@@ -4,4 +4,4 @@ body: |-
   reads notices back from the daemon before showing them and excludes unrelated agent messages.
 time: 2026-11-30T11:36:15Z
 custom:
-  Issue: controller-inbox
+  Issue: pr6457
