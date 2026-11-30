@@ -458,11 +458,12 @@ func TestTheShortAnswerNamesEachItemByItsKey(t *testing.T) {
 // answer by running the read its spec names, so the run checks a reply against that read. Beside a
 // chart whose read the run made, a reply that says Dispatch holds no answer, or that gives none of
 // the counts that read holds, is asked for once more, in the same conversation, with a sentence
-// that names the read and says it holds the answer; beside a chart whose read the run has not
-// made, a reply of no answer is asked to make that read first. A reply that gives the counts, one
-// beside a block the server does not draw and one beside no block are accepted at once. The
-// reader is shown the reply the run accepts and no word of a refused one: its text frames could
-// not be taken back once sent, so none was.
+// that names the read and says it holds the answer, or, beside a chart that read cannot fill, says
+// why and names the tables the read holds; beside a chart whose read the run has not made, a reply
+// of no answer is asked to make that read first. A reply that gives the counts, one beside a block
+// the server does not draw and one beside no block are accepted at once. The reader is shown the
+// reply the run accepts and no word of a refused one: its text frames could not be taken back once
+// sent, so none was.
 func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 	const (
 		words    = "Show a chart of the DEMO project's issues by status."
@@ -476,6 +477,9 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
 	// A chart's spec takes no series and names no source, so the server draws no block from it.
 	undrawn := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status", Spec: `{"series":[{"name":"issues","points":[3,2]}]}`}
+	// A chart of a table the read does not hold, which the server drops.
+	unfilled := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"by_status","x":"status","y":"count"}`}
 	// The read the chart names, written with other spacing: one object is one read.
 	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{ "project": "DEMO" }`}}}
 	reply := func(answer string, block goingtest.Block) goingtest.Reply {
@@ -495,6 +499,14 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 			replies: []goingtest.Reply{read, reply(noAnswer, chart), reply(counts, chart)},
 			askedAt: 2,
 			again:   "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, " + source + ", holds the answer: write the answer from what that read holds.",
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "no answer beside a chart its read cannot fill",
+			replies: []goingtest.Reply{read, reply(noAnswer, unfilled), reply(counts, chart)},
+			askedAt: 2,
+			again:   "Your answer says Dispatch holds no answer, and the block you drew cannot be filled from the read you made in this run, " + source + `: the read holds no table "by_status". That read holds the tables statuses: draw a block one of them fills and write the answer from what that read holds, or, where it holds no answer, say so and write block kind none.`,
 			answer:  counts,
 			reads:   1,
 		},

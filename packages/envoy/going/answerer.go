@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -85,13 +86,16 @@ const noAnswerWords = "Dispatch holds no answer"
 
 // The sentences check asks the model again with, each naming the read that fills the block the
 // model drew, by its tool and its arguments: an answer of no answer beside a block filled by a
-// read the run made, an answer that gives none of the counts that read holds, and an answer of no
-// answer beside a block filled by a read the run has not made, which says nothing of what that
-// read holds.
+// read the run made, an answer that gives none of the counts that read holds, the same two beside
+// a block that read cannot fill, which say why and name the tables the read holds, and an answer
+// of no answer beside a block filled by a read the run has not made, which says nothing of what
+// that read holds.
 const (
-	noAnswerBesideRead   = "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, %s with %s, holds the answer: write the answer from what that read holds."
-	noCountBesideRead    = "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, %s with %s, holds them: write the answer with the counts that read holds."
-	noAnswerBesideUnread = "Your answer says Dispatch holds no answer beside a block filled by %s with %s, a read you have not made in this run: call %[1]s with those arguments, then write the answer from what it holds, or, where it holds none, say so and write block kind none."
+	noAnswerBesideRead     = "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, %s with %s, holds the answer: write the answer from what that read holds."
+	noCountBesideRead      = "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, %s with %s, holds them: write the answer with the counts that read holds."
+	noAnswerBesideUnfilled = "Your answer says Dispatch holds no answer, and the block you drew cannot be filled from the read you made in this run, %s with %s: %s. That read holds the tables %s: draw a block one of them fills and write the answer from what that read holds, or, where it holds no answer, say so and write block kind none."
+	noCountBesideUnfilled  = "Your answer gives none of the counts the question asks for, and the block you drew cannot be filled from the read you made in this run, %s with %s: %s. That read holds the counts, and its tables are %s: draw a block one of them fills and write the answer with the counts that read holds."
+	noAnswerBesideUnread   = "Your answer says Dispatch holds no answer beside a block filled by %s with %s, a read you have not made in this run: call %[1]s with those arguments, then write the answer from what it holds, or, where it holds none, say so and write block kind none."
 )
 
 // countedKinds are the kinds of block whose spec draws numbers of its read - a chart's y, a
@@ -649,11 +653,15 @@ func (r *answerRun) answered() bool {
 // run made that read, so the check holds the answer to that read alone. It refuses a reply only
 // where its block parses (ParseBlock) and the words name the block's kind (Drawn), and then:
 //
-//   - where the run made the block's read, with the same arguments (readSource), and the block
-//     fills from what that read answered: an answer that says Dispatch holds no answer
-//     (noAnswerWords, in any case; noAnswerBesideRead), or, beside a block of a kind that draws
-//     counts (countedKinds), which says the question asks for them, an answer that gives none of
-//     the whole numbers that read holds (givesACount; noCountBesideRead);
+//   - where the run made the block's read, with the same arguments (readSource): an answer that
+//     says Dispatch holds no answer (noAnswerWords, in any case), or, beside a block of a kind
+//     that draws counts (countedKinds), which says the question asks for them, an answer that
+//     gives none of the whole numbers that read holds (givesACount). Where the block fills from
+//     what that read answered, the sentence says the read holds the answer (noAnswerBesideRead,
+//     noCountBesideRead). Where it does not (Block.Fill), the server drops the block and the
+//     reader is shown the words alone, so the sentence says why the read cannot fill the block
+//     and names the tables the read holds, so that the model can draw a block it fills, and asks
+//     for the answer from that read (noAnswerBesideUnfilled, noCountBesideUnfilled);
 //   - where the run did not make the block's read, but holds that read and has a read left: an
 //     answer that says Dispatch holds no answer. The check cannot tell what that read holds, so
 //     it says nothing of it and asks the model to make the read and answer from it
@@ -690,16 +698,30 @@ func (r *answerRun) check(value json.RawMessage) error {
 		}
 		return fmt.Errorf(noAnswerBesideUnread, source.tool, source.arguments)
 	}
-	if _, err := block.Fill(made.answer); err != nil {
-		return nil
-	}
+	_, unfilled := block.Fill(made.answer)
+	lacksCount := slices.Contains(countedKinds, block.Kind) && len(made.counts) > 0 && !givesACount(final.Answer, made.counts)
 	switch {
+	case !noAnswer && !lacksCount:
+		return nil
+	case unfilled != nil:
+		why, tables := strings.TrimPrefix(unfilled.Error(), "going: "), readTables(made.answer)
+		if noAnswer {
+			return fmt.Errorf(noAnswerBesideUnfilled, source.tool, source.arguments, why, tables)
+		}
+		return fmt.Errorf(noCountBesideUnfilled, source.tool, source.arguments, why, tables)
 	case noAnswer:
 		return fmt.Errorf(noAnswerBesideRead, source.tool, source.arguments)
-	case slices.Contains(countedKinds, block.Kind) && len(made.counts) > 0 && !givesACount(final.Answer, made.counts):
-		return fmt.Errorf(noCountBesideRead, source.tool, source.arguments)
 	}
-	return nil
+	return fmt.Errorf(noCountBesideRead, source.tool, source.arguments)
+}
+
+// readTables is the names of the tables read holds, in order, as the model is told them: a block's
+// spec names one of them as its table.
+func readTables(read Read) string {
+	if len(read.Tables) == 0 {
+		return "none"
+	}
+	return strings.Join(slices.Sorted(maps.Keys(read.Tables)), ", ")
 }
 
 // withheld reports whether a structured reply's answer, as far as the model has written it, is
@@ -720,9 +742,10 @@ func (r *answerRun) withheld(answer string) bool {
 }
 
 // countsAwaited reports whether answer gives none of the counts check may refuse a reply for
-// lacking, where there are some: the whole numbers held by each read the run made that fills a
-// kind of block the words name that draws counts (countedKinds). A number at the end of answer may
-// still grow, as 3 grows to 30, so it counts only once a character that ends it follows.
+// lacking, where there are some: the whole numbers held by each read the run made whose tool fills
+// a kind of block the words name that draws counts (countedKinds), whether or not that read fills
+// the block the reply draws, as in check. A number at the end of answer may still grow, as 3 grows
+// to 30, so it counts only once a character that ends it follows.
 func (r *answerRun) countsAwaited(answer string) bool {
 	written := strings.TrimRightFunc(answer, func(c rune) bool { return '0' <= c && c <= '9' || c == ',' || c == '.' })
 	r.mu.Lock()
