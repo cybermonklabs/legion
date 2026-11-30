@@ -99,8 +99,8 @@ func declared(name string) routeDecl {
 }
 
 // rowAnswersAsOf reports whether the row named name answers as_of. It reads the declarations
-// (declaredClass) and not the mounted row (apiRoute.Read), as readOnlyAnswer does, so a table
-// routes() built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
+// (declaredClass) and not the mounted route, as readOnlyAnswer does, so a table routes() or
+// mountRow built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
 // row answers no as_of.
 func rowAnswersAsOf(route apiRoute) bool {
 	return route.Method == http.MethodGet && declaredClass(route).AsOf == asOfAnswers
@@ -146,8 +146,8 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 
 // TestEveryGETRowNamesItsAsOfKind walks every GET row of the table with its test hooks in
 // (readOnlyTable), read off the table and not listed, so a GET row added later fails here until
-// its declaration's read class names its as_of kind: a route file's, or a routeRow's entry of
-// v2ReadClasses (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
+// its declaration's read class names its as_of kind: a route file's, or a routeRow's own Read
+// (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
 // or holds no kind. Then it takes the as_of kind away from one route's declaration and holds
 // register to refuse the table, naming that route, as it refuses a GET route stating no class.
 // Register also refuses asOfCaller on a route but GET /api/v1/whoami and GET /api/v2/me, which
@@ -156,6 +156,8 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 // the route each time. The refusals replace the package's declarations for their length
 // (withRouteRegistry), so the test is not parallel.
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
+	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
+	// the package reads at Register (plantedRefusal, withRouteRegistry).
 	gets := 0
 	kinds := map[asOfKind]int{}
 	var problems []string
@@ -228,6 +230,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 // asOfCaller, and no /api/v2 row answers as_of, since /api/v2 stands at main's freeze
 // (dispatch://INFRA-4071/spec R2).
 func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
+	t.Parallel()
 	listed := map[string]bool{}
 	for _, name := range thePlansAnswersRows {
 		if listed[name] {
@@ -294,6 +297,7 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 // once its assertions have run, and the count is held to the rows the registered server mounts at
 // both versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
+	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
@@ -384,6 +388,10 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 // a semicolon. A time with nine fractional digits is taken rounded down to the microsecond, never
 // up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
+	// Not parallel: it holds its rows to a wall-clock budget, one second (`now.Add(time.Second)`):
+	// the as_of one second after the database's now() must still be ahead of the database's clock
+	// when its row is sent, after every row before it, and the package's parallel tests would share
+	// the machine with them.
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	const name = "GET /api/v1/issues/{key}"
 	var route apiRoute

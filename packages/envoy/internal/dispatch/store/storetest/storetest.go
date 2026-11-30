@@ -153,8 +153,8 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // statement's connection, failed though it had given every connection back
 // (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
 // connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
-// and never released: the count leaves it out once fill has closed it, and the record takes its
-// backend, since no pool closes it.
+// and never released: it stays in the count, which split reads as closed once fill has closed it,
+// and the record takes its backend, since no pool closes it.
 //
 // Where a connection the count holds is still open as fill returns, fillThroughStore does not wait:
 // it answers an error that names key, how many are held and what holds one, joined with fill's own
@@ -177,9 +177,14 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		}
 		config := opened.Pool.Config()
 		config.BeforeClose = closed.record
-		// store.Open's configuration carries the store's own tracer (argumentReleaser), which the
-		// Fill's pools keep.
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, &held)
+		// store.Open's configuration carries the store's own tracer (withArgumentRelease, never
+		// nil), which New keeps under each tracer interface it implements, so the Fill's pools keep
+		// it. held traces only acquires and releases, which pgxpool reads from ConnConfig.Tracer,
+		// so it joins those two lists alone.
+		tracer := multitracer.New(config.ConnConfig.Tracer)
+		tracer.PoolAcquireTracers = append(tracer.PoolAcquireTracers, &held)
+		tracer.PoolReleaseTracers = append(tracer.PoolReleaseTracers, &held)
+		config.ConnConfig.Tracer = tracer
 		pool, err := pgxpool.NewWithConfig(ctx, config)
 		if err != nil {
 			return fmt.Errorf("open the Fill's pool: %w", err)
@@ -242,20 +247,11 @@ func (c *closedConnections) backends() []int32 {
 // inside a transaction on a goroutine of its own (pgxpool/conn.go:28-40): so a connection given
 // back is forgotten whatever its pool still does with it. Hijack calls no tracer, so a connection
 // store.Pool.Listener or Dedicated takes out stays here; split tells it by whether it is closed.
-// Connections are acquired and released on whatever goroutines use them, so it is locked. pgx's
-// multitracer takes only a pgx.QueryTracer, so it is one, and traces no query.
+// Connections are acquired and released on whatever goroutines use them, so it is locked.
 type heldConnections struct {
 	mu          sync.Mutex
 	connections map[*pgx.Conn]struct{}
 }
-
-// TraceQueryStart implements pgx.QueryTracer.
-func (*heldConnections) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-// TraceQueryEnd implements pgx.QueryTracer.
-func (*heldConnections) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // TraceAcquireStart implements pgxpool.AcquireTracer.
 func (*heldConnections) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
@@ -851,28 +847,27 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // As under Main, each template is made by the first test that asks for it (RunEager is the form
 // that makes them before run).
 //
-// Its wait for the drops is bounded, as testdb.Run's is and for its reasons
-// (testdb.TeardownDeadline: testdb.TeardownGrace past the -timeout, counted from the start of the
-// tests, and five minutes from their end under -timeout 0). go test's alarm stops when the tests
-// return, so a wait with no bound for a drop the server never answers held the binary until
-// cmd/go's kill ("ran too long", which names no drop and no database), and for ever under
-// -timeout 0 (TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered). No drop has a deadline of its
-// own: a cancelled drop leaves its database on the server, as testdb.Run says. The templates'
+// Its wait for the drops is bounded (testdb.TeardownDeadline: testdb.TeardownGrace past the
+// -timeout, counted from the start of the tests, and five minutes from their end under -timeout
+// 0). go test's alarm stops when the tests return, so a wait with no bound for a drop the server
+// never answers held the binary until cmd/go's kill ("ran too long", which names no drop and no
+// database), and for ever under -timeout 0 (TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered).
+// No drop has a deadline of its own: a cancel request does end a drop's barrier wait, and ends the
+// drop with it, leaving the database on the server (measured on PostgreSQL 18.6 and 16), so each
+// drop runs to its end or to the process's exit, whose closed socket the server does not read
+// while a drop waits: the server finishes the drop once the backend it waits on accepts the
+// barrier. The templates'
 // drops start as soon as the tests return, beside the drops their cleanups started: a clone is a
 // database of its own, so no template's drop waits on one. One wait, under the one bound, covers
 // them all, so at the bound Run names every database whose drop is still in flight, templates
 // among them, with the statement it ran; a template's drop that could start only after the
 // clones' left every template unnamed and its drop unsent once a clone's drop reached the bound.
-// Each template is dropped as a test's database is, plainly and then with (force)
-// (dropThenForce): a template whose Fill left a session connected to it, or still held a
-// connection of its store, still has that session here, and Postgres refuses a plain drop while
-// one is connected, so a plain drop alone left such a template on the server. Ending the session
-// here, after the template's error named the Fill's key, hides no leak. It then reads once what
-// the server's backends wait on (testdb.WaitingOn), and returns the tests' exit code with the
-// failures of the drops that ended, since every test has reported by then. It leaves the admin
-// pool open, because closing it waits for the connections those drops hold; the process's exit
-// closes them, and a database whose drop the server never read stays on the server under the name
-// Run printed.
+// Each template is dropped through dropThenForce, as a test's database is. At the bound Run reads
+// once what the server's backends wait on (testdb.WaitingOn), and returns the tests' exit code
+// with the failures of the drops that ended, since every test has reported by then. It leaves the
+// admin pool open, because closing it waits for the connections those drops hold; the process's
+// exit closes them, and a database whose drop the server never read stays on the server under the
+// name Run printed.
 func Run(run func() int) int {
 	shared.main = true
 	started := time.Now()
@@ -1088,21 +1083,25 @@ func dropDatabase(name string) {
 // "template database", one of Run's templates), and answers the failure Run prints for it, "" where
 // the database was dropped.
 //
-// `with (force)` terminates whatever is still connected, which needs pg_signal_backend: a login
-// that is only the database's owner is refused `permission denied to terminate process`. A test's
-// own pool is closed before its database is dropped (Open's cleanups are LIFO), but Postgres tears
-// a backend down after the client has closed its socket, so a drop that lands inside that window
-// finds a connection and, without that right, cannot clear it. So the drop is tried plainly
-// and tried again while Postgres answers SQLSTATE 55006 (object_in_use), the code it gives
-// whatever words it puts on the message, up to dropWindow; `force` is the last attempt, for a
-// connection that really is somebody else's.
+// Postgres ends each backend for `drop database ... with (force)` under pg_terminate_backend's rule
+// (TerminateOtherDBBackends): a login may end a backend of a role whose privileges it has, its own
+// among them, or any non-superuser's backend where it has pg_signal_backend, and only a superuser
+// ends a superuser's; a backend it may not end makes the force fail with `permission denied to
+// terminate process`. Every connection storetest makes (the admin pool's, each clone's, each Fill's)
+// is the one login's (databaseURL(shared.server, ...)), so the force can end each of them. An
+// autovacuum worker on the database is not the login's: a login without pg_signal_backend fails the
+// force on it, where a plain drop makes the server end that worker itself. So the drop is tried
+// plainly first, and tried again while Postgres answers SQLSTATE 55006 (object_in_use), the code it
+// gives whatever words it puts on the message, up to dropWindow: a test's own pool is closed before
+// its database is dropped (Open's cleanups are LIFO), and Postgres tears a backend down a moment
+// after the client closes its socket. `with (force)` is the last attempt, whose failure Run prints,
+// for whatever is still connected past dropWindow.
 //
 // A template whose Fill left a session connected to it, or still held a connection of its store,
 // can still have that session when Run drops it, and a plain drop alone left such a template on
 // the server. The force ends the session. That hides no leak: the template failed as its Fill
 // returned, with an error that named the Filled's key (fillThroughStore, noSessionLeftOpen), and
-// every test that asked for it failed with that error. The Fill's sessions are the login's own,
-// which Postgres lets it end without pg_signal_backend.
+// every test that asked for it failed with that error.
 func dropThenForce(name, what string) string {
 	deadline := time.Now().Add(dropWindow)
 	var err error
@@ -1147,7 +1146,8 @@ func dropThenForce(name, what string) string {
 func openAdmin(raw string, end time.Time, bounded bool) error {
 	server, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("parse %s: %w", DatabaseURLEnv, err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		return fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
 	shared.server = *server
 	ctx := context.Background()

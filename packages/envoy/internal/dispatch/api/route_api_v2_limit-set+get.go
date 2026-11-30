@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/limit-set", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/limits"),
 		Description: "The bounds a write is held to, each read from the constant that enforces it: block_units, how " +
 			"long one block of a body may be; item_blocks, how many blocks a body may hold; ask_options and " +
 			"ask_units, how many options an ask may have and how long its question and options are together; " +

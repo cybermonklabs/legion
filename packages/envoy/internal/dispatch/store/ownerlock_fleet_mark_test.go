@@ -160,9 +160,9 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 // race across the mark's expiry below runs to: how many writes the earlier build's writers commit
 // while this build's commit as many beside them, how many this build's writers commit beside the
 // earlier build before the mark expires, and how many they commit in the advisory mode after it.
-// They are the overlaps main's race drove - its mark expired 2 s after its stamp, its earlier
-// build wrote for the first second and this build for 4 s - which came to 87 to 135, 172 to 202
-// and 293 to 301 commits over three runs of it (-race, GOMAXPROCS=2). The race runs to counts
+// They are the overlaps a race run for spans drove - its mark expired 2 s after its stamp, its
+// earlier build wrote for the first second and this build for 4 s - which came to 87 to 135, 172 to
+// 202 and 293 to 301 commits over three runs of it (-race, GOMAXPROCS=2). The race runs to counts
 // rather than for spans, so a slow machine writes as much as a fast one.
 const (
 	markRaceEarlierCommits  = 100
