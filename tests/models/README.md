@@ -40,7 +40,7 @@ Paths are relative to the repository root unless stated otherwise.
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. |
 | `depths.<depth>.exhaustive.timeout` | Positive Go duration for each TLC run, default `1800s`. |
 | `depths.<depth>.exhaustive.timeouts` | Optional object that overrides `timeout` by run kind: `hold`, `violate`, `temporal`, `witness` or `fault`. |
-| `depths.<depth>.fuzz` | Positive Go duration for each Go fuzz target of a Lean model. |
+| `depths.<depth>.fuzz` | Positive Go duration per Go fuzz target. Required at each Lean depth if any `go_tests` entry names a `fuzz` target; not allowed otherwise. |
 | `inputs` | Array of additional test inputs, each with a `path`, a `depth` of `ci` or `deep`, and a `use` of `quint-test` or `go-test-data`. |
 
 The validator checks the shape of `limit`, `seeds` and `cases`.

@@ -99,6 +99,12 @@ def quint_entry(config, bounds):
     return Path(bounds.get('main', config['main'])), bounds.get('module', config['module'])
 
 
+def tlc_only_fault_targets(properties):
+    """Name the properties whose faults simulation cannot decide."""
+    return {prop['name'] for prop in properties
+            if 'go_test' not in prop and (prop.get('temporal') or prop['kind'] == 'witness')}
+
+
 def tlc_run_count(model, depth, stages):
     """Count TLC runs by kind when every hold passes and simulation finds every trace."""
     counts = dict.fromkeys(TLC_KINDS, 0)
@@ -107,21 +113,19 @@ def tlc_run_count(model, depth, stages):
     config = model['quint']
     backed = ('simulate' in stages and 'simulate' in depth
               and quint_entry(config, depth['simulate']) == quint_entry(config, depth['exhaustive']))
-    fault_targets = set()
+    fault_targets = tlc_only_fault_targets(model['properties'])
     for prop in model['properties']:
         if 'go_test' in prop:
             continue
         kind = prop['kind']
         if prop.get('temporal'):
             counts['temporal'] += 1
-            fault_targets.add(prop['name'])
-        else:
-            if kind == 'hold':
-                counts['hold'] = 1
-            elif not backed:
-                counts[kind] += 1
-            if kind == 'witness' or (kind == 'hold' and not backed):
+        elif kind == 'hold':
+            counts['hold'] = 1
+            if not backed:
                 fault_targets.add(prop['name'])
+        elif not backed:
+            counts[kind] += 1
     counts['fault'] = sum(fault['violates'] in fault_targets for fault in model['faults'])
     return counts
 
@@ -164,22 +168,97 @@ def quint_definitions(path, module):
 
 
 def patch_paths(path):
-    """Read the repository paths from a -p1 unified diff (including new/deleted files)."""
+    """Map the repository paths of a -p1 unified diff to whether the patch creates them."""
     lines = path.read_text().splitlines()
-    paths = set()
+    paths = {}
     for old, new, hunk in zip(lines, lines[1:], lines[2:]):
         if not (old.startswith('--- ') and new.startswith('+++ ') and hunk.startswith('@@ ')):
             continue
+        creates_file = old[4:].split('\t', 1)[0] == '/dev/null'
         for line, prefix in ((old, 'a/'), (new, 'b/')):
             name = line[4:].split('\t', 1)[0]
             if name == '/dev/null':
                 continue
             if not name.startswith(prefix) or not relative_path(name[2:]):
                 raise ValueError('diff paths must use a/<path> and b/<path>')
-            paths.add(name[2:])
+            name = name[2:]
+            paths[name] = paths.get(name, False) or creates_file
     if not paths:
         raise ValueError('expected a unified diff with a/<path> and b/<path> headers')
     return paths
+
+
+def manifest_path(value):
+    if not relative_path(value):
+        raise UsageError('expected a relative path without ..')
+    return Path(value)
+
+
+def fault_patch_paths(model, root):
+    for _, fault in Validator(root).array(model['faults'], 'faults'):
+        yield manifest_path(fault['patch'])
+
+
+def nearest_existing_parent(root, path):
+    return next(parent for parent in path.parents if (root / parent).is_dir())
+
+
+def validation_paths(model, root):
+    """List the paths Validator.model checks, for the CI gate that runs validate."""
+    directory = manifest_path(model['dir'])
+    array = Validator(root).array
+    yield directory, 'model directory'
+    for _, path in array(model['code'], 'code'):
+        yield manifest_path(path), 'modelled code path'
+    for patch in fault_patch_paths(model, root):
+        yield patch, 'fault patch'
+        if not (root / patch).is_file():
+            continue
+        if not (root / patch).resolve().is_relative_to(root.resolve()):
+            raise UsageError('fault patch leaves the repository')
+        for name, creates_file in sorted(patch_paths(root / patch).items()):
+            path = Path(name)
+            if creates_file and not (root / path).exists():
+                # The target does not exist until the patch is applied.
+                path = nearest_existing_parent(root, path)
+            yield path, 'fault patch target'
+    for _, item in array(model['inputs'], 'inputs'):
+        yield manifest_path(item['path']), 'input path'
+    if model['kind'] == 'lean':
+        yield directory / manifest_path(model['lean']['proofs']), 'Lean proofs file'
+        yield manifest_path(model['lean']['axioms_script']), 'Lean axioms script path'
+    # The model directory already covers the Quint main, tests and depth overrides.
+    for _, test in array(model.get('go_tests', []), 'go_tests'):
+        module = manifest_path(test['module'])
+        yield module / 'go.mod', 'Go module file'
+        yield module / manifest_path(test['package']), 'Go package directory'
+
+
+def model_manifest_reads(root, *, patches_only=False):
+    """Return (glob, model id, role) reads without running the validator or printing errors."""
+    found = []
+    try:
+        for model in read_manifest(root)['models']:
+            model_id = model['id']
+            if not isinstance(model_id, str):
+                return []
+            paths = ((patch, 'fault patch') for patch in fault_patch_paths(model, root)) if patches_only else (
+                validation_paths(model, root))
+            for path, role in paths:
+                full = root / path
+                if full.is_file():
+                    found.append((path.as_posix(), model_id, role))
+                else:
+                    if not full.exists():
+                        # A deletion or rename can leave the manifest pointing at the old path.
+                        path = nearest_existing_parent(root, path)
+                    elif patches_only or not full.is_dir():
+                        continue
+                    found.append(((path / '**').as_posix(), model_id, role))
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        # The manifest check reports malformed input. Do not stop CI filter generation.
+        return []
+    return found
 
 
 def relative_path(value):
@@ -301,7 +380,6 @@ class Validator:
         names = set()
         fault_targets = set()
         quint_props = set()
-        witness_names = set()
         temporal_fields = {}
         for i, prop in self.array(model['properties'], 'properties'):
             field = f'properties[{i}]'
@@ -311,8 +389,6 @@ class Validator:
             self.require(prop['kind'] in ('hold', 'violate', 'witness'), field + '.kind', 'expected hold, violate or witness')
             if prop['kind'] != 'violate':
                 fault_targets.add(name)
-            if prop['kind'] == 'witness':
-                witness_names.add(name)
             if 'go_test' in prop:
                 self.require(prop['kind'] == 'hold', field + '.go_test', 'only hold properties can name a Go test')
                 self.require(isinstance(prop['go_test'], str) and prop['go_test'] in go_names,
@@ -343,6 +419,7 @@ class Validator:
         self.require(go_names <= {p.get('go_test') for p in model['properties']},
                      'go_tests', 'each Go test must be named by a property')
 
+        tlc_fault_targets = tlc_only_fault_targets(model['properties'])
         faults = set()
         exhaustive_fault_fields = []
         for i, fault in self.array(model['faults'], 'faults'):
@@ -351,7 +428,7 @@ class Validator:
             self.unique(fault['name'], faults, field + '.name')
             self.require(isinstance(fault['violates'], str) and fault['violates'] in fault_targets,
                          field + '.violates', 'must name a hold or witness property of this model')
-            if fault['violates'] in temporal_fields or fault['violates'] in witness_names:
+            if fault['violates'] in tlc_fault_targets:
                 exhaustive_fault_fields.append(field + '.violates')
             patch = self.path(fault['patch'], field + '.patch', kind='file')
             try:
@@ -368,10 +445,11 @@ class Validator:
             field = 'depths.' + name
             required = 'limit' if name == 'ci' else ''
             optional = 'seeds cases' if name == 'ci' else 'limit seeds cases'
-            if kind == 'lean':
-                self.fields(depth, field, f'{required} fuzz', optional)
-            else:
-                self.fields(depth, field, required, f'{optional} simulate exhaustive')
+            if fuzz_targets:
+                required += ' fuzz'
+            if kind == 'quint':
+                optional += ' simulate exhaustive'
+            self.fields(depth, field, required, optional)
             if 'limit' in depth:
                 limit_ns = duration_nanoseconds(depth['limit'])
                 self.require(limit_ns > 0, field + '.limit', 'expected a positive Go duration')
@@ -385,7 +463,8 @@ class Validator:
             if 'cases' in depth:
                 self.require(positive(depth['cases']), field + '.cases', 'expected a positive integer')
             if kind == 'lean':
-                self.require(duration_nanoseconds(depth['fuzz']) > 0, field + '.fuzz', 'expected a positive Go duration')
+                if fuzz_targets:
+                    self.require(duration_nanoseconds(depth['fuzz']) > 0, field + '.fuzz', 'expected a positive Go duration')
                 continue
             stages = [stage for stage in SEARCH_STAGES if stage in depth]
             self.require(stages, field, 'a Quint depth needs simulate or exhaustive')
@@ -430,26 +509,34 @@ class Validator:
             self.require(item['depth'] in ('ci', 'deep'), field + '.depth', 'expected ci or deep')
 
         deep = model['depths']['deep']
-        deep_ns = (fuzz_targets * duration_nanoseconds(deep['fuzz']) if kind == 'lean'
-                   else tlc_budget_nanoseconds(model, deep, SEARCH_STAGES))
+        if kind == 'lean':
+            deep_ns = fuzz_targets * duration_nanoseconds(deep['fuzz']) if fuzz_targets else 0
+        else:
+            deep_ns = tlc_budget_nanoseconds(model, deep, SEARCH_STAGES)
         limit = DEEP_JOB_TIMEOUT_MINUTES * 60
         deep_seconds = Decimal(deep_ns) / NS_PER_SECOND
         self.require(deep_ns <= limit * NS_PER_SECOND, 'depths.deep',
                      f'check bounds total {deep_seconds:f}s, exceeding the {DEEP_JOB_TIMEOUT_MINUTES}-minute job limit ({limit}s)')
 
 
-def load_manifest(root):
-    if shutil.which('git') is None:
-        raise RuntimeError('missing prerequisite: git is not on PATH')
+def read_manifest(root):
     try:
         data = json.loads((root / MANIFEST).read_text())
-    except (OSError, ValueError) as err:
+    except (OSError, ValueError, RecursionError) as err:
         raise UsageError(f'manifest: {err}') from err
     top = Validator(root)
     top.fields(data, '', 'schema models')
     top.require(type(data['schema']) is int and data['schema'] == 1, 'schema', 'expected 1')
+    top.array(data['models'], 'models')
+    return data
+
+
+def load_manifest(root):
+    if shutil.which('git') is None:
+        raise RuntimeError('missing prerequisite: git is not on PATH')
+    data = read_manifest(root)
     ids = set()
-    for i, model in top.array(data['models'], 'models'):
+    for i, model in enumerate(data['models']):
         name = model.get('id', '?') if isinstance(model, dict) else '?'
         if not matches(r'[^\s()]+', name):
             name = '?'

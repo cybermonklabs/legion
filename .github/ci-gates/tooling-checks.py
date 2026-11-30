@@ -4,6 +4,21 @@
 # models' manifest. No go command runs here. The
 # typechecks' programs are check-ts-filters.sh's to list (ci_ts_programs.py); what is declared
 # here is what a step reads outside any program.
+from ci_filter_coverage import Expander
+from runpy import run_path
+
+
+def model_manifest_reads():
+    derive_reads = run_path("tests/models/models.py")["model_manifest_reads"]
+    files = Expander(repository_files())
+    check = at(TOOLING_JOB, "Check the model manifest")
+    return reads(*(
+        (glob, f"{check} checks {model_id}'s {role}")
+        for glob, model_id, role in derive_reads(Path("."))
+        if not glob.startswith("tests/models/") and files.expand(glob)
+    ))
+
+
 GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     (CONTRACTS_SRC, f"`scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload` ({at(TOOLING_JOB, 'Typecheck the Dispatch census script')}); "
                     f"`scripts/e2e/lib/envoy-bridge.ts#EnvelopeSchema` and `scripts/e2e/lib/envoy-bridge.ts#githubSubject` ({at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')})"),
@@ -34,12 +49,8 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/*/.changie.yaml", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: fold-check renders each listed package's fragments with that package's own changie configuration"),
     ("packages/*/.changes/unreleased/**", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: fold-check renders every fragment a listed package holds"),
     ("tests/models/**", f"{at(TOOLING_JOB, 'Check the model manifest')}: validator, tests, manifest and fixture"),
-    ("packages/envoy/go.mod", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the models' Go module"),
-    ("packages/envoy/internal/modelreplay/fixturelock/lock.go", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the fixture's code path"),
-    ("packages/envoy/internal/fold/**", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the airlock's fold code path"),
-    ("packages/envoy/internal/cipher/proxyrules/**", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the airlock's paths and proofs and whether its fault patches apply"),
-    ("packages/envoy/scripts/airlock-lean-axioms.sh", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the airlock's axioms script path"),
-) + envoy_client_dep("`scripts/dispatch/ask-census.ts#DispatchClient` (tsc -p scripts/dispatch)")
+) + model_manifest_reads()
+  + envoy_client_dep("`scripts/dispatch/ask-census.ts#DispatchClient` (tsc -p scripts/dispatch)")
   + dispatch_api_types(at(TOOLING_JOB, "Typecheck the Dispatch census script"))
   + biome(at(TOOLING_JOB, "Lint the Dispatch census script")) + bun_job(TOOLING_JOB)
   + bun_test_run(TOOLING_JOB, BUILD_INPUTS_STEP))
