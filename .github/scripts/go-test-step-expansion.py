@@ -69,7 +69,8 @@ merge base in a clone under a temporary directory:
     git clone --no-local "$(cd "$store" && realpath "$(cat git_target)")" "$TMPDIR/base"
     git -C "$TMPDIR/base" checkout <merge base>
     cp .github/scripts/go-test-step-expansion.py .github/scripts/go_test_steps.py \
-      .github/scripts/audited_scripts.py .github/scripts/go_test_step_exceptions.py "$TMPDIR/base/.github/scripts/"
+      .github/scripts/audited_scripts.py .github/scripts/go_test_step_exceptions.py \
+      "$TMPDIR/base/.github/scripts/"
     (cd "$TMPDIR/base" && python3 .github/scripts/go-test-step-expansion.py) > "$TMPDIR/base.txt"
     echo "base: $?"
     grep '^PAIR' "$TMPDIR/head.txt" > "$TMPDIR/head.pairs"

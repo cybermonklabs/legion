@@ -311,8 +311,9 @@ packages/envoy:
     # Each time is the package's longest `Elapsed` over the legs 3-5 of the same three runs (jobs
     # 140647302877, 140647302738 and 140647302865; 140647425996, 140647426132 and 140647426423;
     # 140646999931, 140646999777 and 140646999843): 1,876 s in all, 469 s over four cores. Four
-    # packages added since, internal/dispatch/specform, internal/dispatch/asof and the merge
-    # window's two, carry the time beside each, measured elsewhere, and add 133 s.
+    # packages added since, internal/dispatch/specform, internal/dispatch/asof,
+    # internal/dispatch/mergewindow and internal/dispatch/mergewindow/conflicts, carry the time
+    # beside each, measured elsewhere, and add 133 s.
     6:
       - cmd/dispatch                            # 326 s
       - internal/dispatch/pmdoc                 # 264 s
@@ -411,8 +412,8 @@ packages/envoy:
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
-      - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
+      - cmd/merge-window
       - internal/legionagents
       - internal/legionrole
       - natsversion

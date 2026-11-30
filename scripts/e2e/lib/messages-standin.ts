@@ -8,8 +8,8 @@
 //   bun scripts/e2e/lib/messages-standin.ts <port-file> <key-file> <requests-file> \
 //     [<reply> [<model>...]]
 //
-// answers every turn with one text block, <reply> (default `ready`): stage2-tmux-supervision.sh,
-// clean-session-stop-tmux.sh and nats-callout-sessions.sh run it so. Each <model> is one its model
+// answers every turn with one text block, <reply> (default `ready`): clean-session-stop-tmux.sh
+// and nats-callout-sessions.sh run it so. Each <model> is one its model
 // listing names: a Responses endpoint's preflight (lib/model-endpoint.sh's responses_key_preflight)
 // asks the listing for the model Codex runs, which nats-callout-sessions.sh names. A proof whose
 // agents must call tools, or answer what they were asked, runs a script of its own instead, a
