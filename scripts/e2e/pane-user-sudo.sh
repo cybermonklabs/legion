@@ -141,6 +141,18 @@ EOF
     fail "the daemon user $daemon_user was not put in the pane user's group $pane_group"
   note "the daemon user is $(id "$daemon_user"), and the pane user $(id "$pane_account")"
 
+  # The pane user's Oh My Pi plugins, where the boot gate reads them as that user: an operator
+  # installs them for the pane user, and this run stands in for that install with the two plugin
+  # manifests the rig writes (pane_rig_write_plugin_manifests). The directory is made here, as
+  # root, and given to the daemon user, who writes the manifests; the pane user's home is opened
+  # to its own group, the daemon user among it, for that write, and every file under it stays
+  # readable by the pane user. Nothing else of the pane user's home is the daemon's.
+  pane_home=$(home_of "$pane_account")
+  chmod 0750 "$pane_home" || fail "the pane user's home $pane_home could not be opened to its group"
+  install -d -o "$daemon_user" -g "$pane_group" -m 0755 "$pane_home/.omp" ||
+    fail "the pane user's plugin directory $pane_home/.omp could not be made"
+  note "the pane user's plugin directory is $pane_home/.omp, which the daemon user writes the gate's manifests into"
+
   password=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   sql=$(mktemp /root/pane-user-sudo-sql.XXXXXXXX)
   # The role the daemon connects as, with a database of its own to connect to; the rig makes the
