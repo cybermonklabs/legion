@@ -233,46 +233,71 @@ const (
 // Written is the text a replace writes over a quote's match, as KeptOnSpace weighs it beside the
 // parts of a bold or italic span the quote leaves: the marks the renderer writes its first and last
 // characters under, in the order it writes them (TextblockAt.WrittenBy), and Empty where it writes
-// no character, as a replace whose with is empty does. The zero value is text whose first and last
-// characters are written under no mark.
+// no character, as a replace whose with is empty does; or, where Blocks says the text is blocks of
+// their own, Removed, what that write removes from the textblock (BlocksOver). The zero value is
+// text written inline whose first and last characters are written under no mark.
 type Written struct {
 	First, Last []Mark
 	Empty       bool
+	Blocks      bool
+	Removed     Range
+}
+
+// BlocksOver is the text a write of blocks writes where it removes removed from the textblock: the
+// match, and the whitespace beside it that the write drops where it drops any. The blocks stand
+// outside the textblock, which the write splits at removed's edges, so no part of a span meets a
+// written character: the part before ends at the end of the half the split leaves before the
+// blocks, and the part after starts at the start of the half after them, and markdown can no more
+// close or open a bold or italic span's delimiters beside a space there (KeptOnSpace).
+func BlocksOver(removed Range) Written {
+	return Written{Blocks: true, Removed: removed}
 }
 
 // WrittenBy is the text inline, the inline nodes a replace writes over a quote's match in the
 // textblock, as KeptOnSpace weighs it (Written): the marks the renderer writes its first node and
-// its last one under (writtenMarks), with the pipes of a table cell escaped as the renderer escapes
-// them there and a www link written bare, as its first spelling writes one after a space, and Empty
-// where inline holds no node. A node that is not text, an image or a hard break, is written under
-// no mark, so the delimiters of a span beside it close before it; and a link written as its own
-// text, which the renderer writes as that text alone, opens no delimiter of its own.
+// its last one under (TextblockAt.writtenMarks), and Empty where inline holds no node. A node that
+// is not text, an image or a hard break, is written under no mark, so the delimiters of a span
+// beside it close before it; and a link written as its own text, which the renderer writes as that
+// text alone, opens no delimiter of its own.
 func (at TextblockAt) WrittenBy(inline []*Node) Written {
 	if len(inline) == 0 {
 		return Written{Empty: true}
 	}
-	cell := len(at.Ancestors) > 0 && (at.Ancestors[0].Type == "table_cell" || at.Ancestors[0].Type == "table_header")
-	return Written{First: writtenMarks(inline[0], cell, true), Last: writtenMarks(inline[len(inline)-1], cell, true)}
+	return Written{First: at.writtenMarks(inline[0]), Last: at.writtenMarks(inline[len(inline)-1])}
 }
 
-// joinsSpan reports whether a written character the renderer writes under written, in the order it
-// writes them (writtenMarks), joins a part of mark's span beside it whose run there carries kept, so
-// the renderer writes the two inside one run of mark's delimiters: written carries mark, and each
-// mark it writes outside mark (visibleMarks' order), which the renderer would have to close mark to
-// open, the part carries too. The renderer writes a link outside bold and italic, and bold outside
-// italic, so `[**X**](…)` over `said` in `**Sami said bold**` is written `**Sami&#32;**[**X**](…)`
-// and `***that***` over `this` in `*keep this text*` is written `*keep&#32;****that****&#32;text*`:
-// such a character closes the span at the part's space as one without its mark does.
+// writtenMarks is the marks the renderer writes node under in the textblock (writtenMarks), in the
+// order it writes them: with the pipes of a table cell escaped as the renderer escapes them there,
+// and a www link written bare, as its first spelling writes one after a space.
+func (at TextblockAt) writtenMarks(node *Node) []Mark {
+	cell := len(at.Ancestors) > 0 && (at.Ancestors[0].Type == "table_cell" || at.Ancestors[0].Type == "table_header")
+	return writtenMarks(node, cell, true)
+}
+
+// joinsSpan reports whether a written character the renderer writes under written joins a part of
+// mark's span beside it whose edge run the renderer writes under kept (TextblockAt.writtenMarks),
+// so the renderer writes the two inside one run of mark's delimiters: written carries mark, and the
+// marks the renderer writes outside mark (renderMarkRank) are the same over both. A mark outside
+// mark that one of them carries and the other does not is opened or closed between them, and the
+// renderer closes mark first, at the part's space, as it does beside a character without mark. It
+// writes a link outside bold and italic, and bold outside italic, so `[**X**](…)` over `said` in
+// `**Sami said bold**` is written `**Sami&#32;**[**X**](…)`, `***that***` over `this` in
+// `*keep this text*` is written `*keep&#32;****that****&#32;text*`, and `**X**` over `said` in
+// `[**Sami said bold**](…)` is written `[**Sami&#32;**](…)**X**`.
 func joinsSpan(mark Mark, written, kept []Mark) bool {
-	for _, other := range written {
-		if sameMark(other, mark) {
-			return true
-		}
-		if !containsSameMark(kept, other) {
+	rank := renderMarkRank(mark.Type)
+	return containsSameMark(written, mark) && carriesOutside(kept, written, rank) && carriesOutside(written, kept, rank)
+}
+
+// carriesOutside reports whether to carries each mark of from that the renderer writes outside a
+// mark of rank (renderMarkRank).
+func carriesOutside(to, from []Mark, rank int) bool {
+	for _, mark := range from {
+		if renderMarkRank(mark.Type) < rank && !containsSameMark(to, mark) {
 			return false
 		}
 	}
-	return false
+	return true
 }
 
 // CrossedSpan is the first span of the textblock, in the order the spans end, that the quote
@@ -326,10 +351,13 @@ func joinsSpan(mark Mark, written, kept []Mark) bool {
 // the quote starts and where it ends, so the same holds of the part before it and the part after
 // it: `**said**` there leaves `Sami ` and ` bold`, and `**bold**` leaves `Sami said `, each
 // SplitsOnSpace where the written character beside such a part does not join it. A written
-// character under the span's own mark, and under no mark the renderer writes outside it that the
-// part does not carry, joins the part beside it, so the span carries on across that space into the
+// character under the span's own mark joins the part beside it where the marks the renderer writes
+// outside that mark are the same over both, so the span carries on across that space into the
 // written text and stays whole (`**said**` written as `**X**` leaves `**Sami X bold**`); one under
-// a link the part does not carry, or bold over an italic span, closes the span there (joinsSpan).
+// a link the part does not carry, or bold over an italic span, closes the span there, and so does
+// one without the link the part carries (joinsSpan). Blocks written over r join no part: they split
+// the textblock where they remove r and the whitespace beside it, so a part is kept on a space only
+// where it still ends or starts on one at that split (BlocksOver).
 // A link written as its own text has no markup but that text, so a quote that covers the whole of
 // it spells it, however the finder read the quote. The test is the span's own: a quote that spells
 // one span's markup and covers a second span of the type whose markup it does not spell
@@ -603,21 +631,28 @@ func (at TextblockAt) FindOver(mark Mark, r, quoted Range, spelled Spelling) (st
 // references (`**Sami said&#32;**loud`); a link's text and a code span's may start or end on a
 // space, so no part of theirs is kept on one. Nor is a struck span's: no find spells its markup,
 // so no find keeps the text of one it crosses, whatever that text ends on
-// (TextblockAt.CrossedSpan). A written character that carries mark, under no mark written outside
-// it that the part does not carry, joins the part beside it, so the span carries on across that
-// space into the written text, whole (`**Sami X bold**` for `X` written bold over `said` in
-// `**Sami said bold**`, `**Sami *X* bold**` for `X` written bold and italic). Text written empty,
-// a replace's whose with is empty, holds no character for a part to meet, so it takes nothing
-// apart: the parts it leaves meet each other, or the text beside the span, as a delete's do.
+// (TextblockAt.CrossedSpan). A written character that carries mark, where the marks written outside
+// mark are the same over it and over the part's run beside it, joins the part, so the span carries
+// on across that space into the written text, whole (`**Sami X bold**` for `X` written bold over
+// `said` in `**Sami said bold**`, `**Sami *X* bold**` for `X` written bold and italic). Text written
+// empty, a replace's whose with is empty, holds no character for a part to meet, so it takes
+// nothing apart: the parts it leaves meet each other, or the text beside the span, as a delete's
+// do. Blocks written over r meet no part, and split the textblock where they remove written.Removed
+// (BlocksOver), so the parts are what that split leaves, at its edges: `**said**` written as blocks
+// in `See **Sami said bold** now.` leaves `Sami` and `bold` where the split drops the spaces beside
+// the find, and `Sami ` and ` bold` where it drops none.
 func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range, written Written) []string {
 	if (mark.Type != "strong" && mark.Type != "emphasis") || written.Empty {
 		return nil
+	}
+	if written.Blocks {
+		r = written.Removed
 	}
 	var kept []string
 	if span.From < r.From && r.From < span.To {
 		if runs, err := inlineRange(at.Node, at.Content.From-1, span.From, r.From); err == nil && len(runs) > 0 {
 			text := TextContent(&Node{Type: "paragraph", Children: runs})
-			if edge, _ := utf8.DecodeLastRuneInString(text); unicode.IsSpace(edge) && !joinsSpan(mark, written.First, runs[len(runs)-1].Marks) {
+			if edge, _ := utf8.DecodeLastRuneInString(text); unicode.IsSpace(edge) && !joinsSpan(mark, written.First, at.writtenMarks(runs[len(runs)-1])) {
 				kept = append(kept, text)
 			}
 		}
@@ -625,7 +660,7 @@ func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range, written Written) []s
 	if span.From < r.To && r.To < span.To {
 		if runs, err := inlineRange(at.Node, at.Content.From-1, r.To, span.To); err == nil && len(runs) > 0 {
 			text := TextContent(&Node{Type: "paragraph", Children: runs})
-			if edge, _ := utf8.DecodeRuneInString(text); unicode.IsSpace(edge) && !joinsSpan(mark, written.Last, runs[0].Marks) {
+			if edge, _ := utf8.DecodeRuneInString(text); unicode.IsSpace(edge) && !joinsSpan(mark, written.Last, at.writtenMarks(runs[0])) {
 				kept = append(kept, text)
 			}
 		}
