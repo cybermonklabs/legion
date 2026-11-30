@@ -10,7 +10,7 @@ import { inboxThreadRow } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
 import { holdRequests } from "./held-press";
-import { inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, inboxRow, readingView, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { READING_PANE_WIDTH } from "./reading-pane";
@@ -155,6 +155,83 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
             inboxRow(page, id),
             `${label}: the thread leaves before the response`
           ).toHaveCount(0);
+          await expectHandoff(page, target, label);
+        } finally {
+          await held.release();
+        }
+      });
+    }
+  }
+}
+
+for (const action of ["Dismiss", "Move to Inbox"] as const) {
+  for (const surface of ["e key on a focused thread row", "reading view at 1024 px"] as const) {
+    const inReadingView = surface === "reading view at 1024 px";
+    for (const position of ["next row", "previous row", "empty list"] as const) {
+      const label = `${action} ${inReadingView ? "in the" : "using the"} ${surface} with ${position}`;
+      test(`${label} hands off focus`, async ({ page }) => {
+        if (inReadingView) await page.setViewportSize({ height: 900, width: 1024 });
+        await setLiveSessions([THREAD_SESSION]);
+        await createProject({ key: "CORE", name: "Core" });
+        const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+        const count = position === "empty list" ? 1 : 2;
+        const first = replyRowId(await seedCommentThread(issue.key, "How far back?", "One hour."));
+        const second =
+          count === 1
+            ? first
+            : replyRowId(await seedCommentThread(issue.key, "Which mirror?", "The first mirror."));
+        const restore = action === "Move to Inbox";
+        if (restore) await seedDismissedRows(count);
+        await page.goto(restore ? "/?show=dismissed" : "/");
+        const rows = inboxList(page).locator("[data-inbox-row]");
+        await expect(rows, `${label}: seeded rows are present`).toHaveCount(count);
+        const index = position === "previous row" ? 1 : 0;
+        const rowAtIndex = rows.nth(index);
+        const id = await settledState(`${label}: seeded thread at index ${index}`, [
+          [first, rowAtIndex.and(inboxRow(page, first))],
+          [second, rowAtIndex.and(inboxRow(page, second))],
+        ]);
+        const other = id === first ? second : first;
+        const row = inboxRow(page, id);
+        const view = readingView(page);
+        await selectRow(page, id);
+        if (!inReadingView) await row.focus();
+        // Selecting the thread clicks its row. Move the pointer away so hover cannot keep it drawn.
+        await page.mouse.move(0, 0);
+
+        const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
+        try {
+          if (inReadingView) {
+            const button = view.locator(`[data-inbox-dismiss="${id}"]`);
+            await expect(button, `${label}: reading view action`).toHaveText(action);
+            await button.press("Enter");
+          } else {
+            await expect(row, `${label}: row itself has focus before the press`).toBeFocused();
+            await page.keyboard.press("e");
+          }
+          await expect
+            .poll(held.count, { message: `${label}: first press sends one request` })
+            .toBe(1);
+          await expect(row, `${label}: the thread leaves before the response`).toHaveCount(0);
+          if (inReadingView) {
+            if (count === 1) {
+              await expect(view, `${label}: reading view closes`).toHaveCount(0);
+            } else {
+              // The view moves to the thread below the removed one, else to the one above it.
+              await expect(
+                view,
+                `${label}: reading view opens the surviving thread`
+              ).toHaveAttribute("data-inbox-reading-row", other);
+            }
+          }
+          const fallback = page.getByRole("region", {
+            exact: true,
+            name: inReadingView ? "Inbox" : "Inbox items",
+          });
+          const successor = inReadingView
+            ? view.locator(`[data-inbox-dismiss="${other}"]`)
+            : inboxRow(page, other);
+          const target = count === 1 ? fallback : successor;
           await expectHandoff(page, target, label);
         } finally {
           await held.release();
