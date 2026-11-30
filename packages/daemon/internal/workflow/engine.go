@@ -3910,20 +3910,26 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 // on to the task's next step, or to the retro, told the report of the step the acceptance
 // accepted (acceptedRoleOn) with pr, the pull request its caller read (nil where it has none), and
 // told no report where no step stands before the acceptance, since none ran. The report handed on
-// names the commit the acceptance read where the acceptance's own row holds one (HandoffCommit:
-// the owner's end of its review step writes it, recordOwnersReview, and so does the fresh agent's
-// completion, handoff), in place of the commit of the step before it, with a pull request record as
-// with none, and keeps that step's record line: the step after an acceptance is told the commit the
-// acceptance read. The owner's sign-off and the fresh agent of acceptance's pass both move by it,
-// past signOffRefusal.
+// to a next step names the commit the acceptance read where the acceptance's own row holds one
+// (HandoffCommit: the owner's end of its review step writes it, recordOwnersReview, and so does the
+// fresh agent's completion, handoff), in place of the commit of the step before it, with a pull
+// request record as with none, and keeps that step's record line: the step after an acceptance is
+// told the commit the acceptance read. The retro, after an acceptance that is its task's last step,
+// is told that report with its own commit, as on main, or none where it holds none: its
+// `Handoff commit:` names only a commit of the record its `Handoff:` line names, and the next run
+// of a review step reads the acceptance's commit from the acceptance's row. The owner's sign-off
+// and the fresh agent of acceptance's pass both move by it, past signOffRefusal.
 func (e *Engine) accept(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest) error {
 	accepted, err := acceptedRoleOn(issue, w)
 	if err != nil {
 		return err
 	}
+	// onward is an acceptance with a step after it on its task; the step after the task's last one
+	// is the retro.
 	step, stands := standingStep(w, issue)
+	onward := stands && step.place.Place < len(w.Steps)
 	var report record.PhaseRow
-	if accepted != "" || stands {
+	if accepted != "" || onward {
 		rows, err := e.store.Phases(ctx, tx, issue.Key)
 		if err != nil {
 			return err
@@ -3931,7 +3937,7 @@ func (e *Engine) accept(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 		if accepted != "" {
 			report = phaseRowAmong(rows, issue, w, accepted)
 		}
-		if stands {
+		if onward {
 			if acceptance := phaseRowAmong(rows, issue, w, claim.Role(step.role)); acceptance.HandoffCommit != "" {
 				report.HandoffCommit = acceptance.HandoffCommit
 			}
