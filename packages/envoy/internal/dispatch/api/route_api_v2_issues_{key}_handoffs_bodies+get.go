@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/handoffs/bodies"),
 		Description: fmt.Sprintf("The bodies of the issue's handoffs ?ids= names, comma-separated, 1 to %[1]d whole "+
 			"uuids, in one answer: {bodies: [{id, body}], left: [id]}. bodies holds one entry for each id answered, in "+
 			"the order asked, body the exact text written, or null for an id that is no handoff of this issue, another "+
