@@ -42,8 +42,11 @@ bootstrap() {
     codename=$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")
     printf 'deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' \
         "$codename" > /etc/apt/sources.list.d/pgdg.list
+    # The Go image carries Debian's libpq-dev, older than postgresql-server-dev-18 needs, so
+    # libpq-dev takes PGDG's archive with the server packages.
     printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
-        'Package: postgresql* libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' > /etc/apt/preferences.d/pgdg
+        'Package: postgresql* libpq5 libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
+        > /etc/apt/preferences.d/pgdg
     apt-get update -q
     apt-get install -y -q --no-install-recommends postgresql-18 postgresql-18-pgvector \
         postgresql-server-dev-18 python3 openssl jq git util-linux build-essential
