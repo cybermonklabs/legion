@@ -86,11 +86,18 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
-    // In place of the list and the header above it, which stay mounted, hidden.
+    // In place of the list and the header line's search box, which stay mounted, hidden; the
+    // title and Answered by you stay drawn.
     expect(list.closest("[hidden]")).not.toBeNull();
     expect(
       screen.getByRole("searchbox", { hidden: true, name: "Search asks" }).closest("[hidden]")
     ).not.toBeNull();
+    expect(
+      screen.getByRole("heading", { hidden: true, level: 1, name: "Inbox" }).closest("[hidden]")
+    ).toBeNull();
+    expect(
+      screen.getByRole("link", { hidden: true, name: "Answered by you" }).closest("[hidden]")
+    ).toBeNull();
     // The row the reader picked went with the list, so the view takes the focus.
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
 
@@ -510,21 +517,31 @@ async function markOpenThread(user: UserEvent): Promise<HTMLElement> {
 // that one commit, before the selection is handed on to the next row, whose view hides the list
 // again in the commit after. The hand-off reads the open row from the selection, so its landing
 // waits through that commit and is made on the next row's view's scroller. At 390 px the bar
-// stands at the foot (`SelectionBar`'s `foot`), and with no float on the page no foot pass is
-// pending, so a landing is made in the commit that asks for it.
+// replaces the reading strip, which comes back when the bar goes.
 test("at 390 px the bar's Dismiss of the open row lands on the next row's view's scroller, never in the hidden list", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(390);
+  // The movable fixture only changes the reading-column query; use a phone viewport here.
+  const { happyDOM, innerWidth } = window as unknown as {
+    happyDOM: { setViewport: (size: { width: number }) => void };
+    innerWidth: number;
+  };
+  happyDOM.setViewport({ width: 390 });
   const threads = serveThreads();
   const { unmount } = renderInbox("/?group=none");
   const focus = recordFocus();
   try {
     await markOpenThread(user);
+    expect(
+      screen.getByTestId("inbox-reading-view").querySelector("[data-inbox-reading-bar]")
+    ).toBeNull();
     const from = focus.landed.length;
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(viewRow()).toBe("reply:c3"));
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
+    expect(
+      screen.getByTestId("inbox-reading-view").querySelector("[data-inbox-reading-bar]")
+    ).not.toBeNull();
     // Still there once every frame and task the going asked for has run.
     await afterFrameAndTasks();
     expect(placeOf(document.activeElement)).toBe(placeOf(viewMark()));
@@ -533,7 +550,7 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's view's
     focus.stop();
     await threads.restore();
     unmount();
-    width.restore();
+    happyDOM.setViewport({ width: innerWidth });
   }
 });
 
@@ -1891,7 +1908,7 @@ test("below 1280 px clearing the agent filter beside the column keeps a row's wa
     // link does, that is no row's opening.
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: "Clear agent filter" }));
+    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 

@@ -38,7 +38,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { inboxThreadsQuery } from "../../api/queries";
+import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
@@ -397,7 +397,7 @@ test("Inbox keeps rows waiting on agents below Waiting on you without duplicatin
     expect(headings).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
     expect(screen.getByText(wholeText("Waiting on session:session-…"))).toBeTruthy();
     // No `?agent=`, so no agent filter to clear.
-    expect(screen.queryByRole("button", { name: "Clear agent filter" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Remove Asks from / })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -685,7 +685,7 @@ test("a credential request alone is listed and counted by the Blocked on you con
 
 // INFRA-3921: an expired credential request stays in the section until somebody dismisses it, but
 // nobody can decide it, so nothing waits on the reader there: the Inbox still says nothing needs
-// them, draws no Blocked on you control, and lists the expired request above that, marked and
+// them, draws no number on Blocked on you, and lists the expired request above that, marked and
 // with Dismiss.
 test("an expired credential request alone is listed with Dismiss, and the Inbox still says nothing needs you", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -705,9 +705,9 @@ test("an expired credential request alone is listed with Dismiss, and the Inbox 
   try {
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
-    // The control is found by its role and its name, which is `Blocked on you` alone or with its
-    // count after a colon; its text is `Blocked on you · N`.
-    expect(screen.queryByRole("button", { name: /^Blocked on you\b/ })).not.toBeInTheDocument();
+    const blocked = screen.getByRole("button", { name: "Blocked on you" });
+    expect(blocked).toHaveTextContent(/^Blocked on you$/);
+    expect(blocked).toHaveAttribute("aria-pressed", "false");
     const section = screen.getByRole("region", { name: "Credential requests" });
     expect(within(section).getByText("Expired")).toBeTruthy();
     expect(
@@ -766,7 +766,7 @@ test("a credential list that fails to load keeps the Inbox from saying nothing n
 // F2 item 3: `Blocked on you · N` counted a credential request as none while its list was out or
 // its first read had failed, so the number beside the control was a number of a read nobody had
 // answered. It names its narrowing alone until both of its reads are in.
-test("Blocked on you draws no number while the credential list is out, and the number once it lands", async () => {
+test("the switch's count is the needs-you count, and no number while it is not known", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
   const listed = Promise.withResolvers<{ pending: CredentialPendingRow[] }>();
   mocks.getCredentialPending.mockReturnValue(listed.promise);
@@ -787,7 +787,7 @@ test("Blocked on you draws no number while the credential list is out, and the n
     const counted = await screen.findByRole("button", {
       name: /^Blocked on you: 2 items, oldest /,
     });
-    expect(counted.textContent).toBe("Blocked on you · 2");
+    expect(counted).toHaveTextContent("Blocked on you 2");
   } finally {
     unmount();
     getCredentialCapabilities.mockRestore();
@@ -873,19 +873,17 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
-    const chip = await screen.findByRole("button", { name: "Clear agent filter" });
+    const chip = await screen.findByRole("button", { name: "Remove Asks from Planner filter" });
     expect(chip.textContent).toBe("Asks from Planner×");
-    // The agent's live link sits beside the clear-filter chip, never inside it.
-    const chipAgent = chip.closest<HTMLElement>("[data-agent-name]");
-    if (chipAgent === null) throw new Error("the agent filter chip is not drawn by AgentName");
-    const live = await within(chipAgent).findByRole("link", {
-      name: "Open live conversation with Planner",
-    });
+    // The agent's live link sits beside the chip, in the chip's own box, never inside it.
+    const box = chip.parentElement?.parentElement;
+    if (box === null || box === undefined) throw new Error("the agent chip is drawn in no box");
+    const live = within(box).getByRole("link", { name: "Open live conversation with Planner" });
     expect(live).toHaveAttribute("href", "/agents/session-1/live");
     expect(chip.contains(live)).toBe(false);
-    // The Blocked on you control counts the whole inbox, which would contradict the filtered
-    // list, so it is absent beside an agent filter. It is found by its role and its name, which
-    // is `Blocked on you` alone or with its count after a colon; its text is `Blocked on you · N`.
+    // The switch counts the whole inbox, which would contradict the filtered list, so it is not
+    // drawn beside an agent filter.
+    expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Blocked on you\b/ })).not.toBeInTheDocument();
 
     await user.click(chip);
@@ -898,7 +896,12 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
   }
 });
 
-test("Inbox ?section=needs-you keeps only the agent's asks waiting on the viewer", async () => {
+// The Agents page's Needs you link named `section` beside the agent before it named the agent
+// alone. Such an address reads as the agent narrowing alone: every ask of the agent's on
+// the reader's work is listed, the switch is not drawn, and the address drops `section` with a
+// replace, so Back leaves for the page before rather than to an address the Inbox does not draw.
+test("an address with an agent and section=needs-you lists every ask of the agent's and drops section with a replace", async () => {
+  const user = userEvent.setup();
   const fromPlanner = issueAsk({ id: "ask-planner", question: "Planner question" });
   const plannerWaits = issueAsk({
     id: "ask-planner-waits",
@@ -909,40 +912,31 @@ test("Inbox ?section=needs-you keeps only the agent's asks waiting on the viewer
   });
   const rows = [fromPlanner, plannerWaits];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id: string) => ({
-    ask: rows.find((ask) => ask.id === id) ?? fromPlanner,
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  }));
+  const getAsk = mockAskReads(rows);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/?agent=session-1&section=needs-you&group=waiting-on"]}>
-      <QueryClientProvider client={queryClient}>
-        <Inbox />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const { unmount } = renderInbox([
+    "/agents",
+    "/?agent=session-1&section=needs-you&group=waiting-on",
+  ]);
 
   try {
     await screen.findByText("Planner question");
-    expect(screen.queryByText("Planner waits on alice")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe("/?agent=session-1&group=waiting-on")
+    );
+    expect(screen.getByText("Planner waits on alice")).toBeTruthy();
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
-    ).toEqual(["Waiting on you (1)"]);
+    ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
     // No live agent carries the title, so the chip falls back to the asks' author label.
-    expect(screen.getByRole("button", { name: "Clear agent filter" }).textContent).toBe(
-      "Asks from session:session-… waiting on you×"
-    );
+    expect(
+      screen.getByRole("button", { name: "Remove Asks from session:session-… filter" }).textContent
+    ).toBe("Asks from session:session-…×");
+    expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "History back" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/agents"));
   } finally {
-    view.unmount();
+    unmount();
     listAgents.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -981,7 +975,9 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     // A session the registry does not list and no listed ask names reads by its short id.
     expect(within(emptyState).getByText("No open asks from session:idle-ses…")).toBeTruthy();
     expect(screen.queryByText("Which approach?")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Clear agent filter" }));
+    await user.click(
+      screen.getByRole("button", { name: "Remove Asks from session:idle-ses… filter" })
+    );
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
   } finally {
     view.unmount();
@@ -1044,7 +1040,7 @@ test("an agent title longer than the chips line draws the agent chip no wider th
   );
 
   try {
-    const chip = await screen.findByRole("button", { name: "Clear agent filter" });
+    const chip = await screen.findByRole("button", { name: `Remove Asks from ${title} filter` });
     await waitFor(() => expect(chip.textContent).toBe(`Asks from ${title}×`));
     const strip = chip.closest<HTMLElement>("[data-chip-strip]");
     if (strip === null) throw new Error("the agent chip is drawn outside the chips line");
@@ -1101,7 +1097,7 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   const { unmount } = renderInbox(["/agents", narrowed]);
   try {
     // Found by its name alone, so a chip drawn as anything but the shared one is read, not missed.
-    const chip = await screen.findByLabelText("Clear agent filter");
+    const chip = await screen.findByLabelText("Remove Asks from Planner filter");
     const type = screen.getByRole("button", { name: "Remove Type: Question filter" });
     expect([chip.tagName, chip.getAttribute("data-control"), chip.className]).toEqual([
       "BUTTON",
@@ -1115,7 +1111,7 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/?q=Planner&assignee=everyone")
     );
-    expect(screen.queryByLabelText("Clear agent filter")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Remove Asks from Planner filter")).not.toBeInTheDocument();
     // The press pushed an entry, as following a link does: Back gives the agent's asks back.
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(narrowed));
@@ -1149,7 +1145,7 @@ test("under a host that owns the filter, the agent chip's press tells the host a
     </MemoryRouter>
   );
   try {
-    await user.click(await screen.findByLabelText("Clear agent filter"));
+    await user.click(await screen.findByLabelText("Remove Asks from Planner filter"));
     // The host is told what every other chip's removal tells it, and the page under it stays.
     expect(changes).toEqual([{ assignees: [], item: undefined, q: "Planner" }]);
     expect(screen.getByTestId("location").textContent).toBe("/agents");
@@ -2121,7 +2117,7 @@ async function handOnTo(user: UserEvent, scope: HTMLElement, login: string): Pro
  *  own user: this file's rows read where the pointer rests, and a user of this helper's own would
  *  leave it somewhere the test does not know about. */
 async function openFilterFields(user: UserEvent): Promise<void> {
-  const filter = screen.getByRole("button", { name: "Filter" });
+  const filter = screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ });
   if (filter.getAttribute("aria-expanded") !== "true") await user.click(filter);
 }
 
@@ -2564,6 +2560,60 @@ test("the Type list draws no count for the thread kinds while the thread read is
     getInbox.mockRestore();
   }
 });
+
+// A count beside a value is drawn only once the read the listed rows come from has answered,
+// never as a 0 that stands for "not read yet". The Dismissed view's bar does not wait for its
+// thread read: while that read is out, and once it is refused, the Type list offers each thread
+// kind with no count; once it answers, it counts the threads it lists. The Dismissed view lists
+// no ask, whatever that read says, and the asks' own read answered before the bar was drawn,
+// so each ask kind keeps its count of 0 throughout.
+test.each(["out", "refused", "answered"] as const)(
+  "the Dismissed view drops Blocked on you and counts the types with known counts when its read is %s",
+  async (how) => {
+    const user = userEvent.setup();
+    const rows = [issueAsk()];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+      if (how === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
+      if (how === "out") return new Promise<never>(() => {});
+      return {
+        as_of: "2026-10-12T00:00:00Z",
+        limit: 50,
+        offset: 0,
+        rows: [replyRow("d1"), replyRow("d2")],
+        total: 2,
+      };
+    });
+    const { queryClient, unmount } = renderInbox("/?section=needs-you&group=none");
+    try {
+      await screen.findByText("Which approach?");
+      await user.click(screen.getByRole("button", { name: "View" }));
+      await user.click(screen.getByRole("radio", { name: "Dismissed" }));
+      expect(address()).toBe("/?show=dismissed&group=none");
+      expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
+      const status = how === "out" ? "pending" : how === "refused" ? "error" : "success";
+      await waitFor(() =>
+        expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe(status)
+      );
+      if (how === "answered") {
+        await waitFor(() => expect(rowIds()).toHaveLength(2));
+      }
+      expect(await fieldOptionNames(user, "Type")).toEqual([
+        "Question, 0 rows",
+        "Decision, 0 rows",
+        "Approval, 0 rows",
+        how === "answered" ? "Reply, 2 rows" : "Reply",
+        how === "answered" ? "Agent message, 0 rows" : "Agent message",
+      ]);
+    } finally {
+      unmount();
+      listMyReplies.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 test("a failed people read says so and leaves the assignee filter working from the address", async () => {
   const user = userEvent.setup();
@@ -3132,7 +3182,7 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   }
 });
 
-test("the needs-you control narrows the list to what waits on the reader and offers the way back", async () => {
+test("choosing Blocked on you narrows the list to what waits on the reader, with no chip and no count, and All takes it off", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -3140,6 +3190,8 @@ test("the needs-you control narrows the list to what waits on the reader and off
   const { unmount } = renderInbox("/?assignee=everyone");
   try {
     await screen.findByText("Bob's question?");
+    const all = screen.getByRole("button", { name: "All" });
+    expect(all).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: /Blocked on you: 1 item/ }));
 
     // The press writes the section and takes the assignee parameter off, so the list is the
@@ -3148,11 +3200,18 @@ test("the needs-you control narrows the list to what waits on the reader and off
       expect(screen.getByTestId("location").textContent).toBe("/?section=needs-you")
     );
     expect(rowIds()).toEqual(["ask-mine"]);
-
-    // The narrowing is a chip like any other, so **Clear filters** is the way back out of it.
-    expect(screen.getByRole("button", { name: "Remove Waiting on you filter" })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    // The switch's choice is no narrowing of the Filter panel's: no chip, no count, nothing for
+    // Clear filters to take off. All is the way back.
+    expect(screen.queryByRole("button", { name: /^Remove .+ filter$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
+    await user.click(all);
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
+    expect(all).toHaveAttribute("aria-pressed", "true");
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -3163,7 +3222,7 @@ test("the needs-you control narrows the list to what waits on the reader and off
 // The number counts the whole inbox, so a press that kept a field narrowing or the search text on
 // would list fewer asks than it says (R7: the page shows every item the number counts). It takes
 // both off, as it takes the assignee off, and keeps how the list is sorted and banded.
-test("the needs-you control takes the fields and the search off, so the list holds every ask it counts", async () => {
+test("choosing Blocked on you takes the fields and the search off, so the list holds every ask it counts", async () => {
   const user = userEvent.setup();
   const rows = [
     issueAsk({ id: "ask-mine" }),
@@ -3184,6 +3243,36 @@ test("the needs-you control takes the fields and the search off, so the list hol
     );
     expect([...rowIds()].sort()).toEqual(["ask-mine", "ask-urgent"]);
     expect(screen.getByRole("searchbox", { name: "Search asks" })).toHaveValue("");
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// Clear filters takes the Filter panel's narrowings off and leaves the switch's choice, so
+// `section=needs-you` stays in the address (R8; ST7 row 6).
+test("Clear filters under Blocked on you takes the field off and keeps the section", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox(
+    "/?section=needs-you&q=approach&sort=urgency&group=none&type=question"
+  );
+  try {
+    await screen.findByText("Which approach?");
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/?section=needs-you&q=approach&sort=urgency&group=none"
+      )
+    );
+    expect(screen.getByRole("button", { name: /^Blocked on you\b/ })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -3298,7 +3387,9 @@ test("an agent's reply on a snoozed row leaves it in Later and off Waiting on yo
 
     expect(headings()).toEqual(["Later (1)"]);
     expect(screen.queryByText("Waiting on you")).not.toBeInTheDocument();
-    expect(screen.queryByText(/Blocked on you/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Blocked on you" })).toHaveTextContent(
+      /^Blocked on you$/
+    );
     expect(rowIds()).toEqual([]);
 
     // Opening the band shows it there, still deferred, with its return time.
@@ -4427,13 +4518,12 @@ test("a bulk Dismiss of marked threads that all stood above the view hands the f
   }
 });
 
-// The bar's Dismiss over the list's last two unread threads, on a phone. **Mark all read** is
-// offered only while the list holds an unread thread, so it goes in the commit that takes the
-// threads away, and below `sm` the header's line it stood on goes with it: 52 px, the button's 44
-// and the row's 8 px gap. The threads free their space, and that line is made up for as any other
-// change above the list is: the window scrolls up by the line, and the row after the threads,
-// which holds the focus, stands where the row marked last stood.
-test("a bulk Dismiss of the last unread threads, whose going takes Mark all read's line out of the header, makes up for that line, and the row after them stands at their place", async () => {
+// The bar's Dismiss over the list's last two unread threads. **Mark all read** is offered only
+// while the list holds an unread thread, so it goes in the commit that takes the threads away,
+// and the bar's **More**, which held it alone, goes with it. The bar is one line that never wraps
+// (R8), so nothing above the list moves: the window stays where it was, and the row after the
+// threads, which holds the focus, stands where the row marked last stood.
+test("a bulk Dismiss of the last unread threads, whose going takes Mark all read out of the bar, moves nothing above the list, and the row after them stands at their place", async () => {
   const user = userEvent.setup();
   // Six questions newer than the threads and six older, so the threads stand between them.
   const asks = Array.from({ length: 12 }, (_, index) =>
@@ -4444,12 +4534,8 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
   const reads = listThreads(2, asks);
   const settle = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
-  const MARK_ALL_LINE = 52;
-  // Five rows above the window. The rows stand below the header's Mark all read line while it is
-  // drawn.
-  const laidOut = layRowsDown(5 * LAID_ROW_PX, () =>
-    document.querySelector("[data-inbox-mark-all]") === null ? 0 : MARK_ALL_LINE
-  );
+  // Five rows above the window.
+  const laidOut = layRowsDown(5 * LAID_ROW_PX);
   const moves = watchMoves();
   const { unmount } = renderInbox("/?group=none");
   try {
@@ -4457,7 +4543,7 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
     const order = rowIds();
     const marked = order.slice(6, 8);
     expect(marked).toEqual(["reply:c1", "reply:c2"]);
-    expect(document.querySelector("[data-inbox-mark-all]")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
     // The upper thread is marked last, as a reader marking upward does.
     for (const id of [...marked].reverse()) await user.click(markOf(id));
     await screen.findByText("2 selected");
@@ -4465,12 +4551,12 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
-    expect(document.querySelector("[data-inbox-mark-all]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     // The landing waits for the foot's own pass (`hooks/useFootInset.ts`).
     await afterFrameAndTasks();
     const landing = shortRow(order[8] as string);
     await waitFor(() => expect(landing).toHaveFocus());
-    expect(window.scrollY).toBe(5 * LAID_ROW_PX - MARK_ALL_LINE);
+    expect(window.scrollY).toBe(5 * LAID_ROW_PX);
     expect(landing.getBoundingClientRect().top).toBe(place);
     expect(moves.scrolled.length).toBe(0);
   } finally {
@@ -10511,6 +10597,50 @@ test("a row the reader defers hands the selection to the next one, and the last 
   }
 });
 
+// The header line holds the page's title, the search box and the link to the answers page, in
+// that order, and the control bar holds no search box. The box shows `f`, the key that puts the
+// reader in it, inside its own wrapper and as its shortcut, and keeps its `data-control` on the
+// field itself.
+test("the header line's search box shows its f hint, and f focuses it", async () => {
+  const user = userEvent.setup();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Ship it?")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    const box = screen.getByRole("searchbox", { name: "Search asks" });
+    expect(box).toHaveAttribute("data-control", "search-box");
+    expect(box).toHaveAttribute("placeholder", "Search");
+    expect(box).toHaveAttribute("aria-keyshortcuts", "f");
+    const wrapper = box.parentElement;
+    if (wrapper === null) throw new Error("the search box is drawn in no wrapper");
+    const hint = wrapper.querySelector("kbd");
+    expect(hint).toHaveTextContent("f");
+    expect(hint?.closest('[aria-hidden="true"]')).not.toBeNull();
+
+    const line = box.closest<HTMLElement>("[data-inbox-header-line]");
+    if (line === null) throw new Error("the search box is in no header line");
+    expect([...line.children]).toEqual([
+      screen.getByRole("heading", { level: 1, name: "Inbox" }),
+      wrapper,
+      screen.getByRole("link", { name: "Answered by you" }),
+    ]);
+    expect(box.closest('[data-control="control-row"]')).toBeNull();
+    expect(document.querySelectorAll('[data-control="search-box"]')).toHaveLength(1);
+
+    // `f` from the page itself, with the focus on nothing.
+    box.blur();
+    expect(document.body).toHaveFocus();
+    await user.keyboard("f");
+    expect(box).toHaveFocus();
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 /** Narrows happy-dom's window to a phone's 390 px, as `widenToReadingPane` widens it: the page
  *  reads its width through `matchMedia`, which happy-dom answers from its own window. Answers the
  *  function that puts the width back. */
@@ -10529,7 +10659,7 @@ function narrowToPhone(): () => void {
 async function renderPhoneInbox(): Promise<() => void> {
   const widthWas = narrowToPhone();
   const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "high" }),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -10565,7 +10695,8 @@ function flowAboveList(): string[] {
 
 // On a phone Inbox options opens the control row's panel (`ControlRow`'s `phone`), which is
 // portalled over the page: nothing is drawn in the page's flow above the list's first row that
-// was not there before, so no row moves. The panel holds Answered by you, Filter and View.
+// was not there before, so no row moves. The panel holds Answered by you, the switch, Filter,
+// Mark all read when offered, and View.
 test("on a phone, Inbox options opens its panel over the list, and nothing above the first row moves it", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();
@@ -10584,6 +10715,15 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
     ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
     expect(flowAboveList()).toEqual(before);
     expect(within(panel).getByRole("link", { name: "Answered by you" })).toBeTruthy();
+    const section = within(panel).getByRole("group", { name: "Inbox section" });
+    expect(within(section).getByRole("button", { name: "All" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    const blocked = await within(section).findByRole("button", {
+      name: /^Blocked on you: 2 items/,
+    });
+    expect(blocked).toHaveTextContent("Blocked on you 2");
     expect(within(panel).getByRole("button", { name: "Filter" })).toBeTruthy();
     expect(within(panel).getByRole("button", { name: "View" })).toBeTruthy();
   } finally {
@@ -10635,6 +10775,9 @@ test("on a phone, Filter opened from Inbox options nests in its panel: a press i
     await user.click(type);
     const list = await screen.findByRole("listbox", { name: "Type options" });
     await user.click(within(list).getAllByRole("option")[0] as HTMLElement);
+    expect(options).toHaveTextContent("1");
+    expect(options).toHaveAttribute("aria-description", "1 active filter");
+    expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
     expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
 
@@ -10650,12 +10793,46 @@ test("on a phone, Filter opened from Inbox options nests in its panel: a press i
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
+    expect(filter).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Inbox options" })).toBeNull();
     expect(options).toHaveFocus();
   } finally {
     done();
+  }
+});
+
+test("on a phone the reading strip holds the question's urgency", async () => {
+  const user = userEvent.setup();
+  const done = await renderPhoneInbox();
+  try {
+    await user.click(shortRow("ask-a"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    const strip = view.querySelector<HTMLElement>("[data-inbox-reading-bar]");
+    if (strip === null) throw new Error("the opened item is missing its strip");
+    expect(within(strip).getByRole("button", { name: "Back to the Inbox list" })).toBeTruthy();
+    expect(await within(strip).findByText("HIGH")).toBeTruthy();
+  } finally {
+    done();
+  }
+});
+
+test("on a phone Mark all read is an Inbox options action, not another menu", async () => {
+  const user = userEvent.setup();
+  const widthWas = narrowToPhone();
+  const reads = listThreads(1);
+  const { unmount } = renderInbox("/?group=none");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Inbox options" }));
+    const options = screen.getByRole("dialog", { name: "Inbox options" });
+    expect(within(options).getByRole("button", { name: "Mark all read" })).toBeTruthy();
+    expect(within(options).queryByRole("button", { name: "More" })).toBeNull();
+  } finally {
+    unmount();
+    reads();
+    widthWas();
   }
 });
 

@@ -2702,12 +2702,11 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
-// INFRA-2947 R15 and check 0abe1d81 (Verification v69): a project's Issues tab, the one page
-// outside the priorities pages this change reaches. At 1280 by 800 the search box, View, Columns
-// and Filters each stand 34 px high; at 900 px wide the search box takes a row of its own above
-// the other controls; and at 390 by 844 each of those controls is at least 44 px high.
+// The project List keeps the toolbar heights of the priorities work (#4316): 34 px at
+// 1280 px and at least 44 px on a phone. The search box shares the toolbar's one line
+// at 900 px, rather than taking a row of its own.
 // SLOW(>=2s): a project and one issue written, and the tab read at three sizes.
-test("a project's Issues tab draws its toolbar 34 px high at 1280, its search box on a row of its own at 900, and each control 44 px or more on a phone", async ({
+test("a project's Issues tab draws a 34 px toolbar at 1280, one line at 900, and controls at least 44 px high on a phone", async ({
   browser,
 }) => {
   await createProject({ key: "TOOLS", name: "Tools" });
@@ -2771,15 +2770,15 @@ test("a project's Issues tab draws its toolbar 34 px high at 1280, its search bo
       "at 1280 every control of the Issues tab's toolbar is 34 px high"
     ).toEqual([]);
 
-    // At 900 px wide, the search box on a row of its own, above every other control.
     const narrow = await read({ height: 800, width: 900 }, "at 900");
     const box = narrow.find((control) => control.name === "Search issues");
     if (box === undefined) throw new Error("at 900 the toolbar draws no search box");
+    const centre = (box.top + box.bottom) / 2;
     soft(
       narrow
-        .filter((control) => control !== box && control.top < box.bottom - 0.5)
+        .filter((control) => Math.abs((control.top + control.bottom) / 2 - centre) > 1)
         .map((control) => control.name.slice(0, 20)),
-      "at 900 the search box takes a row of its own above the other controls"
+      "at 900 every control shares the search box's line"
     ).toEqual([]);
 
     // At 390 by 844, each control at least 44 px high.

@@ -1,6 +1,7 @@
 import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 
+import { badged } from "../../components/bar-look";
 import type { PhoneRowParts } from "../../components/ControlRow";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { InboxCountBadge } from "./InboxCountBadge";
@@ -16,10 +17,12 @@ import { PhoneShape, phoneControl } from "./phone-controls";
  *
  * The bar is the Inbox's control row's head on a phone (`ControlRow`'s `phone`): the row hands it
  * its search box (`searchBox`) and the props of Inbox options (`options`), which opens the row's
- * panel over the list - Answered by you, Filter, Mark all read, the needs-you control and View.
+ * panel over the list - Answered by you, the Inbox section switch, Filter, Mark all read and
+ * View. Its badge counts the narrowings even when the panel is closed.
  */
 export function PhoneInboxBar({
   count,
+  narrowingCount,
   onCloseSearch,
   onOpenSearch,
   options,
@@ -28,6 +31,8 @@ export function PhoneInboxBar({
 }: {
   /** The shell's one Inbox number. */
   count: number;
+  /** How many narrowings Filter lists, not counting the Inbox section switch. */
+  narrowingCount: number;
   /** Empties the search and closes the box. */
   onCloseSearch: () => void;
   /** Opens the box with the focus in it. */
@@ -77,10 +82,15 @@ export function PhoneInboxBar({
       <button
         {...options}
         aria-label="Inbox options"
+        aria-description={
+          narrowingCount === 0
+            ? undefined
+            : `${narrowingCount} active ${narrowingCount === 1 ? "filter" : "filters"}`
+        }
         className={`-mr-2.5 ${phoneControl}`}
         type="button"
       >
-        <PhoneShape shape="options" />
+        {badged(<PhoneShape shape="options" />, narrowingCount)}
       </button>
     </header>
   );

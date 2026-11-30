@@ -8,6 +8,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 
 import { focusOnDocument } from "../features/shell/roving";
@@ -15,6 +16,7 @@ import { useMediaQuery } from "../features/shell/useDialog";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
 import { inputMethodKey } from "../lib/input-method-key";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/classes";
+import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
   armHandOff,
@@ -37,6 +39,7 @@ import {
   visibleMarkPoint,
   yieldMarkPressTo,
 } from "./focus-place";
+import { PanelTrigger } from "./PanelTrigger";
 import { ROW_SELECTOR } from "./row-marker";
 
 export interface SelectionBarProps {
@@ -52,15 +55,6 @@ export interface SelectionBarProps {
   /** What stands after the count in one group with it, which moves as one when the line wraps:
    *  the project List's **Select all N matching**. Unset, the count stands alone. */
   readonly countAction?: ReactNode;
-  /** Whether the bar stands at the foot of the screen at every width, as it does from `sm` up,
-   *  rather than under the shell's header below `sm`: for a page the shell draws no header over -
-   *  the Inbox on a phone (#6159), whose own bar of 44 px scrolls away with its list - where a bar
-   *  under that header would stand over the list's first rows and an opened item's strip. At the
-   *  foot it publishes its band, as every bar at the foot does (`SELECTION_BAR_TOP_PROPERTY`),
-   *  from which the page keeps that much room at its list's end while the bar is drawn, and a
-   *  landing of its hand-off counts it as a cover at the bottom edge (`barAtFoot`), so a mark it
-   *  lands on stands wholly above it. */
-  readonly foot?: boolean;
   /** The toolbar's accessible name. */
   readonly label: string;
   /** The rows the page's own selection holds, as the page draws them now: the element of each
@@ -74,6 +68,12 @@ export interface SelectionBarProps {
   /** A refusal, or anything else the reader must read before pressing again: its own line inside
    *  the bar, so it never squeezes the actions off the end of theirs. */
   readonly notice?: ReactNode;
+  /** Replaces the phone Inbox's own top bar. The leading control and count stay in the line;
+   *  the overflow action and any notice go in More. */
+  readonly phone?: {
+    readonly leading?: ReactNode;
+    readonly overflowAction?: { readonly label: string; readonly run: () => void };
+  };
   /** What takes the keyboard focus when the bar goes while it holds it, or when the control in it
    *  that holds the focus goes from a bar that stays, asked once the commit that took it away is
    *  in the page. It is never the body. The first that applies takes the focus: the target the
@@ -208,10 +208,10 @@ export interface MarkedList {
  * dispatch://INFRA-2160, the row of the item after the marked ones, or the list's empty message),
  * that target is the place instead, and the place of the row marked last is not read: it takes the
  * focus and is shown whole at its nearest edge the same way. While the bar stays
- * drawn under the header, below `sm`, its band covers the rows as that head does, so the mark is
- * shown whole below the bar's bottom edge too (`barOverRows`); while it stays drawn at the foot,
- * from `sm` up or at every width (`foot`), the mark is shown whole above its top edge, in the
- * window and in a box the bar stands over (`barAtFoot`). The rows
+ * drawn over the rows at the top, below `sm` or in the phone Inbox, its band covers the rows as
+ * the head does, so the mark is shown whole below the bar's bottom edge too (`barOverRows`);
+ * while it stays drawn at the foot from `sm` up, the mark is shown whole above its top edge, in
+ * the window and in a box the bar stands over (`barAtFoot`). The rows
  * are read as they stand when the landing is made, so a landing after the reader's wheel is
  * chosen from what they can see after it and never scrolls back to where they scrolled away from,
  * unless the page named a target.
@@ -957,23 +957,19 @@ function refitAfterLand(live: MarkedList, mark: HTMLElement): void {
   }
 }
 
-/** The selection bar while it is drawn under the header, below `sm` (`SM_VIEWPORT_QUERY`), else
- *  null. It is fixed over the top of the rows there and the list keeps no room for it, so a
- *  landing of the hand-off reads its bottom edge as it reads the sticky head's: a mark under the
- *  bar is not whole in sight, and the window scrolls the least that shows it whole below the bar
- *  (`scrollToNearest`'s `over`). From `sm` up, and at every width for a bar at the foot at every
- *  width (`foot`, `BAR_FOOT`), the bar stands at the foot instead, which is `barAtFoot`'s, and a
- *  bar that has gone covers nothing. */
+/** The selection bar while it is drawn at the top: under the shell header below `sm`, or in
+ *  the phone Inbox's own bar slot. A landing reads its bottom edge as it reads the sticky head's:
+ *  a mark under the bar is not whole in sight, and the window scrolls the least that shows it
+ *  whole below the bar (`scrollToNearest`'s `over`). A bar at the foot or gone covers no top edge. */
 function barOverRows(): Element | null {
   const bar = document.querySelector(SELECTION_BAR);
-  return window.matchMedia(SM_VIEWPORT_QUERY).matches || bar?.hasAttribute(BAR_FOOT) === true
-    ? null
-    : bar;
+  if (bar?.hasAttribute(BAR_AT_TOP)) return bar;
+  return window.matchMedia(SM_VIEWPORT_QUERY).matches ? null : bar;
 }
 
-/** The selection bar while it is drawn at the foot - from `sm` up, and at every width for a bar
- *  at the foot at every width (`foot`, `BAR_FOOT`) - else null. It is fixed over the bottom edge
- *  of the screen, so a landing of the hand-off reads its top edge as a cover there: in the window,
+/** The selection bar while it is drawn at the foot, from `sm` up except in the phone Inbox,
+ *  else null. It is fixed over the bottom edge of the screen, so a landing of the hand-off
+ *  reads its top edge as a cover there: in the window,
  *  and in each box whose scrollport it stands over, such as the Inbox's list column from 1280 px,
  *  a mark under the bar is not whole in sight, and that scroller moves the least that shows it
  *  whole above the bar (`scrollToNearest`'s `foot`); a mark wholly under it is no mark the reader
@@ -984,12 +980,12 @@ function barOverRows(): Element | null {
  *  one with no box, or beside the mark rather than under it, covers nothing either. */
 function barAtFoot(): Element | null {
   const bar = document.querySelector(SELECTION_BAR);
-  if (bar === null) return null;
-  return window.matchMedia(SM_VIEWPORT_QUERY).matches || bar.hasAttribute(BAR_FOOT) ? bar : null;
+  if (bar === null || bar.hasAttribute(BAR_AT_TOP)) return null;
+  return window.matchMedia(SM_VIEWPORT_QUERY).matches ? bar : null;
 }
 
-/** The mark of a bar that stands at the foot at every width (`SelectionBarProps`'s `foot`). */
-const BAR_FOOT = "data-bar-foot";
+/** The phone Inbox's bar stays at the top across the `sm` breakpoint. */
+const BAR_AT_TOP = "data-bar-at-top";
 
 /** Puts the focus on a list's own stop with no scroll, as a component's hand-off gives a region
  *  its own (`focusOwnStop`). It is where the selection bar's hand-off ends when no row in sight can
@@ -1064,7 +1060,13 @@ function firstMarkShown(
  *  the mark's own centre can be hidden even when part of it is visible. The hit must be in the
  *  mark's row. When happy-dom reports no hit, use the geometry alone. */
 function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Element | null): boolean {
-  const point = visibleMarkPoint(mark, clips, head, barAtFoot());
+  const top = document.querySelector(`[${BAR_AT_TOP}]`);
+  const cover =
+    top !== null &&
+    (head === null || top.getBoundingClientRect().bottom > head.getBoundingClientRect().bottom)
+      ? top
+      : head;
+  const point = visibleMarkPoint(mark, clips, cover, barAtFoot());
   if (point === null) return false;
   const drawn = document.elementFromPoint(point.x, point.y);
   return drawn === null || (mark.closest(ROW_SELECTOR) ?? mark).contains(drawn);
@@ -1074,12 +1076,10 @@ function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Elemen
  * The one bar a page shows while rows are marked: how many, what one press does to all of them,
  * and the way out.
  *
- * It is `fixed`, over the list rather than in it, which is what keeps the list's height:
- * selecting a row leaves the top of the list's first row where it was, and a bar drawn in the
- * page would push every row down the moment the first one was marked. It sits under the header
- * on a narrow screen and at the foot of the screen from `sm`, so the rows a reader is marking
- * stay in sight at either width; on a page the shell draws no header over (`foot`), at the foot
- * at every width.
+ * It is normally `fixed`, over the list rather than in it, which is what keeps the list's
+ * height: under the header on a narrow screen and at the foot of the screen from `sm`.
+ * In the phone Inbox it instead replaces the list's bar or the reading strip at the top,
+ * in a single 44 px line. The first row stays where it was in either case.
  *
  * The comfortable and toolbar bars are one line of actions that scrolls sideways - an action
  * pushed onto a second line would make the bar taller under the reader's hand - and a notice,
@@ -1163,8 +1163,8 @@ const BAR_LINE: Record<ControlSize, string> = {
 /** The property on the document element that holds how far above the screen's bottom edge the
  *  bar's top stands while it is drawn at the foot - its whole height and the 1rem under it - and
  *  is unset while it is not. The foot inset writes it from the band of every bar at the foot,
- *  whatever its size: from `sm` up, and at every width for a bar at the foot at every width
- *  (`foot`) (`useFootInset`'s `topProperty`). From `sm` up the project List keeps that much room
+ *  whatever its size, from `sm` up except in the phone Inbox (`useFootInset`'s `topProperty`).
+ *  From `sm` up the project List keeps that much room
  *  at its end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its last
  *  rows scroll clear of the bar whatever lines the bar wraps onto; the Inbox keeps that much room
  *  after its list, in the window or in its column (`Inbox`), so its last row scrolls clear of the
@@ -1215,10 +1215,10 @@ function DrawnBar({
   children,
   count,
   countAction,
-  foot = false,
   label,
   marked,
   notice,
+  phone,
   rows,
   size = "comfortable",
   state,
@@ -1236,10 +1236,15 @@ function DrawnBar({
   // its band, its box on the screen, and the floats keep clear of its controls. The band gives the
   // list under it its room as well, whatever the bar's size (`SELECTION_BAR_TOP_PROPERTY`). Below
   // `sm` the bar sits under the header, at the top of the screen and not at its foot, so it counts
-  // nothing there and publishes no band - save on a page that asks for the foot at every width
-  // (`foot`).
-  const atFoot = useMediaQuery(SM_VIEWPORT_QUERY) || foot;
+  // nothing there and publishes no band. The phone Inbox's top bar never publishes one.
+  const atFoot = useMediaQuery(SM_VIEWPORT_QUERY) && phone === undefined;
   useFootInset(ref, atFoot, "page", SELECTION_BAR_TOP_PROPERTY);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const overflowAction = phone?.overflowAction;
+  const hasPhoneNotice = phone !== undefined && notice !== undefined;
+  useEffect(() => {
+    if (hasPhoneNotice) setMoreOpen(true);
+  }, [hasPhoneNotice]);
   // What inside the bar took the focus last, the bar's own element included, until the reader
   // moves the focus off it: a focus event bubbles up to the bar from every control in it.
   const focused = useRef<Element | null>(null);
@@ -1317,9 +1322,13 @@ function DrawnBar({
   return (
     <div
       aria-label={label}
-      className={`fixed inset-x-2 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 ${foot ? "bottom-4" : "top-14 sm:top-auto sm:bottom-4"} ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`}
+      className={
+        phone === undefined
+          ? `fixed inset-x-2 top-14 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+          : `sticky top-0 z-30 flex h-11 min-w-0 items-center gap-1 text-sm outline-none focus-visible:ring-2 ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+      }
       data-control={CONTROL.selectionBar}
-      data-bar-foot={foot ? "" : undefined}
+      {...(phone === undefined ? undefined : { [BAR_AT_TOP]: "" })}
       onChangeCapture={armAtRoot}
       onClickCapture={armAtRoot}
       onKeyDownCapture={(event) => armOnBarKey(event, rows)}
@@ -1334,27 +1343,79 @@ function DrawnBar({
       // the press it answered took the row they came from off the list.
       tabIndex={-1}
     >
-      <div
-        className={`flex items-center gap-2 whitespace-nowrap [&>*]:shrink-0 ${BAR_LINE[size]}`}
-        // The comfortable and toolbar lines scroll sideways where their actions outrun them
-        // (`BAR_LINE`), and Firefox makes a box that scrolls and holds controls a Tab stop of its
-        // own, which Chromium and WebKit do not. The line always holds the bar's actions, so -1
-        // takes that stop away at every size alike, and each action still takes the focus by Tab
-        // and is scrolled into view.
-        tabIndex={-1}
-      >
-        {countAction === undefined ? (
-          <span className="mr-1 font-semibold">{state ?? `${count} selected`}</span>
-        ) : (
-          // The count's group: the count and what stands after it, which move as one.
-          <span className="flex flex-wrap items-center gap-2">
+      {phone === undefined ? (
+        <div
+          className={`flex items-center gap-2 whitespace-nowrap [&>*]:shrink-0 ${BAR_LINE[size]}`}
+          // The comfortable and toolbar lines scroll sideways where their actions outrun them
+          // (`BAR_LINE`), and Firefox makes a box that scrolls and holds controls a Tab stop of its
+          // own, which Chromium and WebKit do not. The line always holds the bar's actions, so -1
+          // takes that stop away at every size alike, and each action still takes the focus by Tab
+          // and is scrolled into view.
+          tabIndex={-1}
+        >
+          {countAction === undefined ? (
             <span className="mr-1 font-semibold">{state ?? `${count} selected`}</span>
-            {countAction}
+          ) : (
+            // The count's group: the count and what stands after it, which move as one.
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="mr-1 font-semibold">{state ?? `${count} selected`}</span>
+              {countAction}
+            </span>
+          )}
+          {children}
+        </div>
+      ) : (
+        <>
+          {phone.leading}
+          <span
+            className="min-w-0 flex-1 truncate font-semibold"
+            title={typeof state === "string" ? state : undefined}
+          >
+            {state ?? `${count} selected`}
           </span>
-        )}
-        {children}
-      </div>
-      {notice === undefined ? null : (
+          {children}
+          {overflowAction === undefined && !hasPhoneNotice ? null : (
+            <PanelTrigger
+              align="right"
+              appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
+              focusOnOpen={!hasPhoneNotice}
+              label="More selection actions"
+              onOpenChange={setMoreOpen}
+              open={moreOpen}
+              size="toolbar"
+              stacked
+            >
+              {(close) => (
+                <>
+                  {hasPhoneNotice ? (
+                    <p className={dangerText} role="alert">
+                      {notice}
+                    </p>
+                  ) : null}
+                  {overflowAction === undefined ? null : (
+                    <button
+                      className="min-h-11 whitespace-nowrap px-2"
+                      onClick={() => {
+                        close();
+                        const trigger = document.activeElement;
+                        const bar = ref.current;
+                        if (trigger !== null && bar?.contains(trigger)) {
+                          armHandOff(trigger, bar, rows);
+                        }
+                        overflowAction.run();
+                      }}
+                      type="button"
+                    >
+                      {overflowAction.label}
+                    </button>
+                  )}
+                </>
+              )}
+            </PanelTrigger>
+          )}
+        </>
+      )}
+      {notice === undefined || hasPhoneNotice ? null : (
         <p className={dangerText} role="alert">
           {notice}
         </p>

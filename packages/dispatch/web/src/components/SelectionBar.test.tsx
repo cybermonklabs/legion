@@ -327,23 +327,23 @@ test("below sm the compact bar stands under the header and publishes no band whi
   }
 });
 
-// A page the shell draws no header over - the Inbox on a phone (#6159), whose own bar scrolls away
-// with its list - asks for the foot (`foot`): its bar stands at the foot below `sm` too, clear of
-// the list's first rows and of an opened item's strip, and is a foot element there, as it is from
-// `sm` up. It publishes its band at the Inbox's comfortable size too, the room the page keeps at
-// its list's end (`SELECTION_BAR_TOP_PROPERTY`), and the band goes with the bar.
-test("a bar that asks for the foot stands at the foot below sm too, and publishes its band there at any size until it goes", () => {
-  const restoreWidth = windowWidth(390);
-  // One line, laid out 16 px above the screen's bottom edge: happy-dom lays nothing out.
-  const own = Element.prototype.getBoundingClientRect;
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    if (this.getAttribute("role") !== "toolbar") return own.call(this);
-    return new DOMRect(8, window.innerHeight - 16 - 44, 374, 44);
-  });
+// The phone Inbox replaces its own bar with a sticky 44 px line and gives the list no foot
+// room. This remains true at 700 px, where other bars already sit at the foot.
+test("the phone bar stays at the top across sm, publishes no foot band and puts Select all in More", async () => {
+  const restoreWidth = windowWidth(700);
+  const user = userEvent.setup();
+  let selectedAll = false;
+  const selectAll = () => {
+    selectedAll = true;
+  };
   const bar = (count: number) => (
-    <SelectionBar count={count} foot label="Selected rows" marked={tickedRows} size="comfortable">
+    <SelectionBar
+      count={count}
+      label="Selected rows"
+      marked={tickedRows}
+      phone={{ overflowAction: { label: "Select all", run: selectAll } }}
+      size="comfortable"
+    >
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -351,15 +351,25 @@ test("a bar that asks for the foot stands at the foot below sm too, and publishe
     document.documentElement.style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY);
   const view = render(bar(2));
   try {
-    const place = placeUnder(screen.getByRole("toolbar", { name: "Selected rows" }), PLACE_CSS);
-    expect(place).toContain("bottom 16px");
-    expect(place).not.toContain("top 56px");
-    expect(property()).toBe("60px");
+    const toolbar = screen.getByRole("toolbar", { name: "Selected rows" });
+    withCss(
+      `${PLACE_CSS}${SM_PLACE_CSS}.sticky{position:sticky}.top-0{top:0}.h-11{height:44px}`,
+      () => {
+        const style = getComputedStyle(toolbar);
+        expect([style.position, style.top, style.height]).toEqual(["sticky", "0px", "44px"]);
+        expect(style.bottom).not.toBe("16px");
+      }
+    );
+    expect(property()).toBe("");
+    expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "More selection actions" }));
+    await user.click(screen.getByRole("button", { name: "Select all" }));
+    expect(selectedAll).toBe(true);
     view.rerender(bar(0));
+    expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
     expect(property()).toBe("");
   } finally {
     view.unmount();
-    rect.mockRestore();
     restoreWidth();
   }
 });
@@ -1129,12 +1139,12 @@ function PlacedList({
   dismissals = false,
   drawRow,
   fit,
-  foot = false,
   head = null,
   headings = [],
   last,
   leaving = [],
   listed,
+  phone = false,
   selectAll = false,
   to,
   undrawn = [],
@@ -1145,10 +1155,9 @@ function PlacedList({
   /** Draws a listed, undrawn row and lands on its mark once drawn (`MarkedList`'s `drawRow`). */
   drawRow?: (id: string, onLand?: (mark: HTMLElement) => void) => () => void;
   fit?: () => void;
-  /** The bar stands at the foot at every width, as the phone Inbox's does (`foot`). */
-  foot?: boolean;
   head?: Element | null;
   headings?: readonly string[];
+  phone?: boolean;
   last: string | null;
   leaving?: readonly string[];
   listed: readonly string[];
@@ -1194,10 +1203,10 @@ function PlacedList({
       </ul>
       <SelectionBar
         count={count}
-        countAction={selectAll ? <button type="button">Select all</button> : undefined}
-        foot={foot}
+        countAction={!phone && selectAll ? <button type="button">Select all</button> : undefined}
         label="Selected rows"
         marked={tickedRows}
+        phone={phone ? {} : undefined}
         returnFocus={() =>
           landAtPlace.land(
             to === undefined
@@ -1208,6 +1217,7 @@ function PlacedList({
             : focusListStop(list.current)
         }
       >
+        {phone && selectAll ? <button type="button">Select all</button> : null}
         <button type="button">Dismiss</button>
       </SelectionBar>
     </>
@@ -3133,19 +3143,12 @@ test("a landing while the bar stays under the header below sm shows a checkbox u
   });
 });
 
-// A bar at the foot - every bar from `sm` up, and the phone Inbox's at every width (`foot`) -
-// stands fixed over the window's foot, and a landing of its hand-off counts it as a cover there,
-// as the bar under the header is one at the window's top: a press that takes its own control out
-// of the bar while the bar stays hands the focus to the checkbox of the row marked last, and a
-// checkbox the bar's top edge cuts is shown wholly above that edge by the least scroll of the
-// window.
-test("a landing while a bar at the foot stays shows a checkbox the bar cuts wholly above it by the least scroll, from sm up and on a page that asks for the foot below it", async () => {
-  /** Where the landing on the checkbox of CORE-11, the row marked last and laid out from 600 to
-   *  700 px (`layRowsOut`), leaves it on a window `width` px wide, under a bar that asks for the
-   *  foot or not (`foot`), one line of 60 px at the foot, and every scroll of the window. */
-  const landAt = async (width: number, foot: boolean) => {
+// A press takes its own control out of a bar that stays. The checkbox the bar cuts must be
+// shown whole by the least scroll: above the ordinary bar at the foot, below the phone bar.
+test("a landing while the bar stays scrolls a cut mark wholly above the desktop bar or wholly below the phone bar", async () => {
+  const landAt = async (width: number, phone: boolean) => {
     const restoreWidth = windowWidth(width);
-    let first = 4;
+    let first = phone ? 9.875 : 4;
     let laidOut = layRowsOut("[data-row]", first);
     const scroll = spyOn(window, "scrollBy").mockImplementation((options?: ScrollToOptions) => {
       first += (options?.top ?? 0) / 100;
@@ -3153,16 +3156,17 @@ test("a landing while a bar at the foot stays shows a checkbox the bar cuts whol
       laidOut = layRowsOut("[data-row]", first);
     });
     const view = render(
-      <PlacedList count={1} foot={foot} last="CORE-11" listed={PLACED_KEYS} selectAll />
+      <PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} phone={phone} selectAll />
     );
     const moves = watchMoves();
     try {
       const bar = screen.getByRole("toolbar", { name: "Selected rows" });
-      // At the foot, 16 px above the window's 768 px bottom edge, one line of 60 px: from 692 to
-      // 752 px, over the checkbox's last 8 px. happy-dom lays nothing out.
-      bar.getBoundingClientRect = () => new DOMRect(8, window.innerHeight - 16 - 60, 374, 60);
+      // At the foot the bar cuts the checkbox's last 8 px. At the top the checkbox starts
+      // at 12.5 px, under the bar's first 44 px. Happy-dom lays neither out.
+      bar.getBoundingClientRect = () =>
+        phone ? new DOMRect(8, 0, 374, 44) : new DOMRect(8, window.innerHeight - 76, 374, 60);
       pressInBar("Select all");
-      view.rerender(<PlacedList count={20} foot={foot} last="CORE-11" listed={PLACED_KEYS} />);
+      view.rerender(<PlacedList count={20} last="CORE-11" listed={PLACED_KEYS} phone={phone} />);
       // The landing looks again in a microtask, once the commit it landed in is done.
       await Promise.resolve();
       const mark = rowBox("CORE-11");
@@ -3182,11 +3186,13 @@ test("a landing while a bar at the foot stays shows a checkbox the bar cuts whol
       restoreWidth();
     }
   };
-  const wholeAbove = { mark: [592, 692], scrolls: [[{ top: 8 }]] };
-  expect({
-    "at 390 with foot": await landAt(390, true),
-    "at 640 without": await landAt(640, false),
-  }).toEqual({ "at 390 with foot": wholeAbove, "at 640 without": wholeAbove });
+  expect(await landAt(640, false)).toEqual({ mark: [592, 692], scrolls: [[{ top: 8 }]] });
+  for (const width of [390, 700]) {
+    const landed = await landAt(width, true);
+    expect(landed.scrolls).toEqual([[{ top: -32 }]]);
+    expect(landed.mark[0]).toBeCloseTo(44.5);
+    expect(landed.mark[1]).toBeCloseTo(144.5);
+  }
 });
 
 // A select-all marks no row of the reader's own. Deep in a long list, the reader's press on the

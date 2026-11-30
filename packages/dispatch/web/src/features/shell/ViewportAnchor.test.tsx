@@ -3385,30 +3385,30 @@ function NarrowedByControlRow(): ReactNode {
   return (
     <>
       <ControlRow
-        chips={
-          narrowed ? (
-            <button key="type" onClick={() => setNarrowed(false)} type="button">
-              Remove Type: question filter
-            </button>
-          ) : undefined
-        }
-        trigger={
-          <button data-control={CONTROL.panelTrigger} type="button">
-            Filter
-          </button>
-        }
+        chips={narrowed ? [{ label: "Type: question", remove: () => setNarrowed(false) }] : []}
+        trigger={{
+          children: () => null,
+          count: narrowed ? 1 : 0,
+          label: "Filter",
+          onOpenChange: () => undefined,
+          open: false,
+        }}
       />
       <List rows={narrowed ? ids(9, 4) : ids(12)} />
     </>
   );
 }
 
+/** The width the control row and its chips are laid out at: past the bar's 640 px, so the chip
+ *  stands in the bar's line, where the reader presses it, and not behind **Filter**'s badge. */
+const BAR_WIDTH = 1280;
+
 /**
  * The reader takes the only narrowing of `NarrowedByControlRow` off from the keyboard, with the
- * control row 60 px down the page and 104 px tall, its Filter trigger on its first line, 44 px
- * tall, and the window scrolled to `scrolled`. Expects the focus on Filter, the scrolls into view
- * and of the window to be `moves`, in order, and Filter's top at the window's top once the press
- * is done.
+ * control row 60 px down the page, `BAR_WIDTH` px wide and 104 px tall, its Filter trigger on its
+ * first line, 44 px tall, and the window scrolled to `scrolled`. Expects the focus on Filter, the
+ * scrolls into view and of the window to be `moves`, in order, and Filter's top at the window's
+ * top once the press is done.
  */
 async function expectChipsHandOff({
   moves: expected,
@@ -3418,6 +3418,15 @@ async function expectChipsHandOff({
   readonly scrolled: number;
 }): Promise<void> {
   const user = userEvent.setup();
+  // The row, its chips' box and its chip `BAR_WIDTH` px wide, as the bar reads them when it lays
+  // its line out; every other box as the list's layout above gives it.
+  const listBoxes = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    const box = listBoxes.call(this);
+    return this.closest(`[data-control="${CONTROL.controlRow}"]`) === null
+      ? box
+      : new DOMRect(box.x, box.y, BAR_WIDTH, box.height);
+  };
   const view = render(<NarrowedByControlRow />);
   // Every scroll into view and every scroll of the window, in order: a scroll into view moves the
   // window the least that shows the element whole, as `{ block: "nearest" }` does.
@@ -3439,9 +3448,9 @@ async function expectChipsHandOff({
   }) as typeof window.scrollBy;
   try {
     const row = document.querySelector(`[data-control="${CONTROL.controlRow}"]`);
-    const filter = screen.getByRole("button", { name: "Filter" });
+    const filter = screen.getByRole("button", { name: /^Filter\b/ });
     if (row === null) throw new Error("no control row is drawn");
-    row.getBoundingClientRect = () => new DOMRect(0, 60 - window.scrollY, 100, 104);
+    row.getBoundingClientRect = () => new DOMRect(0, 60 - window.scrollY, BAR_WIDTH, 104);
     filter.getBoundingClientRect = () => new DOMRect(0, 60 - window.scrollY, 100, 44);
     setScrollY(scrolled);
     screen.getByRole("button", { name: "Remove Type: question filter" }).focus();
@@ -3452,6 +3461,7 @@ async function expectChipsHandOff({
     expect(filter.getBoundingClientRect().top).toBe(0);
   } finally {
     scrolls.mockRestore();
+    Element.prototype.getBoundingClientRect = listBoxes;
     disarm();
     view.unmount();
   }

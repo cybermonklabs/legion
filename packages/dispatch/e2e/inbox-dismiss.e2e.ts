@@ -10,7 +10,7 @@ import {
   listMyReplies,
   patchIssue,
 } from "./api";
-import { openDisplayMenu } from "./filters";
+import { chooseShow, controlRow } from "./filters";
 import { typeFilterCount } from "./inbox-filter";
 import {
   backToList,
@@ -37,7 +37,6 @@ import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
-import { expandedState } from "./settled";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -170,15 +169,6 @@ async function seenReplies(): Promise<Record<string, InboxDismissSeen>> {
           : { version: row.version },
       ])
   );
-}
-
-/** Picks one choice of the **View** menu's **Show** section and shuts the menu again. */
-async function chooseShow(page: Page, label: string): Promise<void> {
-  const menu = await openDisplayMenu(page);
-  const trigger = page.getByRole("button", { exact: true, name: "View" });
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
-  await expect(menu).toHaveCount(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -644,7 +634,11 @@ test("Show: Dismissed lists the dismissed threads, survives a reload, and Move t
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toBeVisible();
     await expect(page.locator(`[data-inbox-row="${agentId}"]`)).toBeVisible();
     expect(await bandHeadings(page)).toEqual([]);
-    await expect(page.locator("[data-inbox-mark-all]")).toHaveCount(0);
+    // No **Mark all read**: the bar's **More**, which holds it alone in the bar's wide line, is
+    // not drawn.
+    await expect(controlRow(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
+      0
+    );
 
     // The view is in the address, so a reload opens it again.
     await page.reload();

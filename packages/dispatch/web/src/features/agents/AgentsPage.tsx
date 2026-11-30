@@ -35,7 +35,7 @@ import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
-import { filterChips } from "../../components/filter-chips";
+import type { FilterChip } from "../../components/filter-chips";
 import {
   ARM_ON_PRESS,
   controlsLikeRow,
@@ -48,12 +48,10 @@ import {
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { SearchBox } from "../../components/SearchBox";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -545,15 +543,16 @@ function AgentMessageList({
 
 /** A whose-turn pill: a non-zero ask count linking to the Inbox narrowed to this agent's asks.
  *  `assignees` is the list's own filter: absent leaves the Inbox's default, the reader's own,
- *  which is what the `Needs you` pill counts and, with `section`, exactly what it opens; an
- *  empty array clears it, which is what the `Waiting on agent` pill needs, since the questions
+ *  which is what the `Needs you` pill counts and opens, the agent's asks on the reader's work;
+ *  an empty array clears it, which is what the `Waiting on agent` pill needs, since the questions
  *  it counts sit on anybody's issue - that list is this session's whole open list, both turns,
- *  rather than the counted part alone. */
+ *  rather than the counted part alone. Neither link names the Inbox's `section`: an agent
+ *  narrowing is drawn beside no Blocked on you switch, and the Inbox drops `section` from an
+ *  address that holds an agent (`inbox-route.ts`). */
 function AskCountPill({
   agent,
   assignees,
   count,
-  section,
   selected = false,
   title,
   wording,
@@ -561,7 +560,6 @@ function AskCountPill({
   agent: Agent;
   assignees?: readonly string[];
   count: number;
-  section?: "needs-you";
   selected?: boolean;
   title: string;
   wording: string;
@@ -570,7 +568,7 @@ function AskCountPill({
     <Link
       className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
       title={title}
-      to={buildInboxPath({ agent: agent.session_id, assignees, section })}
+      to={buildInboxPath({ agent: agent.session_id, assignees })}
     >
       <LabelPill selected={selected}>
         {wording} {count}
@@ -830,7 +828,6 @@ function AgentRow({
             <AskCountPill
               agent={agent}
               count={needsYou}
-              section="needs-you"
               selected
               title={`Open asks from ${label} waiting on your answer`}
               wording="Needs you"
@@ -843,8 +840,7 @@ function AgentRow({
               // own, so the link clears the filter: left at the default it would hide the ones
               // on issues the reader does not hold, and show none at all when no question of
               // this session's sits on one of theirs. What it opens is this session's whole
-              // open list, both turns, of which this number is the agent-turn part; only the
-              // `Needs you` pill above has a `section` to narrow by.
+              // open list, both turns, of which this number is the agent-turn part.
               assignees={[]}
               count={waitingOnAgent}
               title={`Open asks from ${label} whose next move is ${label}'s`}
@@ -1022,12 +1018,19 @@ const GROUP_FILTER_LABELS: ReadonlyMap<string, string> = new Map(
 );
 
 /**
- * The one row the page's controls sit in: the search box, the one **Filter** trigger over the
- * three narrowings that are no column of a table here - group, machine and role - and the chips
- * of the values that are on. Each narrowing is a multi-select whose panel holds a text box that
- * narrows its own options, because forty machines cannot be read in a list that does not search.
+ * The control bar the page's controls sit in (`ControlRow`), handed each control as its props:
+ * the search box, **Filter** over the three narrowings that are no column of a table here -
+ * group, machine and role - and the chips of the values that are on, which the trigger's panel
+ * lists at its top too. Each narrowing is still a multi-select whose panel holds a text box that
+ * narrows its own options, because forty machines cannot be read in a list that does not search;
+ * all three sit behind one trigger rather than three of their own. The page has no **Clear
+ * filters**: each chip takes its own value off.
  * A pick that would take the machine or the role list past what the address keeps is refused, in
  * words under that list (`boundedList`).
+ *
+ * The placeholder is the box's name, `Search agents`, which still says what it searches where the
+ * bar gives the box its least room, at the phone's width (the measurement of 2026-11-24,
+ * INFRA-4948's `r8-bar-measurement-md`).
  */
 function AgentFilterBar({
   agents,
@@ -1086,7 +1089,7 @@ function AgentFilterBar({
   };
   // One chip per value the reader has ticked, in the order the panel lists the three controls;
   // a press takes that one value off and leaves the rest of the narrowing alone.
-  const chosen = [
+  const chosen: FilterChip[] = [
     ...filters.groups.map((value) => ({
       key: `group:${value}`,
       label: `Group: ${AGENT_GROUP_LABELS[value]}`,
@@ -1105,64 +1108,58 @@ function AgentFilterBar({
   ];
   return (
     <ControlRow
+      chips={chosen}
       className="mb-3"
-      chips={filterChips(chosen)}
-      search={
-        <SearchBox
-          className="w-full"
-          data-testid="agents-filter-search"
-          label="Search agents"
-          onChange={(value) => onFilters({ search: value })}
-          placeholder="Title, directory, machine, session or open issue"
-          ref={searchInputRef}
-          value={filters.search}
-        />
-      }
-      trigger={
-        <PanelTrigger
-          count={chosen.length}
-          label="Filter"
-          onOpenChange={setFilterOpen}
-          open={filterOpen}
-          stacked
-        >
-          {() => (
-            <>
-              <MultiSelect
-                {...filterPanel("group")}
-                emptyMessage="No group matches that."
-                label="Group"
-                // The control picks strings; these are the four group keys, read back in the one
-                // order the page draws them in, whatever order they were ticked in.
-                onChange={(next) =>
-                  onFilters({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) })
-                }
-                optionLabel={(value) => GROUP_FILTER_LABELS.get(value)}
-                options={AGENT_GROUPS}
-                searchLabel="Search groups"
-                selected={filters.groups}
-                triggerAriaLabel="Filter by group"
-              />
-              <MultiSelect
-                {...boundedList("machine", filters.machines)}
-                emptyMessage="No machine matches that."
-                label="Machine"
-                options={machines}
-                searchLabel="Search machines"
-                triggerAriaLabel="Filter by machine"
-              />
-              <MultiSelect
-                {...boundedList("role", filters.roles)}
-                emptyMessage="No role matches that."
-                label="Role"
-                options={roles}
-                searchLabel="Search roles"
-                triggerAriaLabel="Filter by role"
-              />
-            </>
-          )}
-        </PanelTrigger>
-      }
+      search={{
+        "data-testid": "agents-filter-search",
+        label: "Search agents",
+        onChange: (value) => onFilters({ search: value }),
+        placeholder: "Search agents",
+        ref: searchInputRef,
+        value: filters.search,
+      }}
+      trigger={{
+        children: () => (
+          <>
+            <MultiSelect
+              {...filterPanel("group")}
+              emptyMessage="No group matches that."
+              label="Group"
+              // The control picks strings; these are the four group keys, read back in the one
+              // order the page draws them in, whatever order they were ticked in.
+              onChange={(next) =>
+                onFilters({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) })
+              }
+              optionLabel={(value) => GROUP_FILTER_LABELS.get(value)}
+              options={AGENT_GROUPS}
+              searchLabel="Search groups"
+              selected={filters.groups}
+              triggerAriaLabel="Filter by group"
+            />
+            <MultiSelect
+              {...boundedList("machine", filters.machines)}
+              emptyMessage="No machine matches that."
+              label="Machine"
+              options={machines}
+              searchLabel="Search machines"
+              triggerAriaLabel="Filter by machine"
+            />
+            <MultiSelect
+              {...boundedList("role", filters.roles)}
+              emptyMessage="No role matches that."
+              label="Role"
+              options={roles}
+              searchLabel="Search roles"
+              triggerAriaLabel="Filter by role"
+            />
+          </>
+        ),
+        count: chosen.length,
+        label: "Filter",
+        onOpenChange: setFilterOpen,
+        open: filterOpen,
+        stacked: true,
+      }}
     />
   );
 }

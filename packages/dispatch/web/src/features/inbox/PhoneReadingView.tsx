@@ -85,6 +85,7 @@ const SCROLL_SLACK = 4;
  *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
  *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
  *   in place.
+ *   While rows are marked the selection bar uses this slot instead.
  * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
  *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
  *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
@@ -97,6 +98,7 @@ export function PhoneReadingView({
   more,
   onBack,
   row,
+  selectionShown,
   steps,
   viewRef,
 }: {
@@ -104,6 +106,7 @@ export function PhoneReadingView({
   more: RefObject<PhoneMore | null>;
   onBack: () => void;
   row: InboxListRow;
+  selectionShown: boolean;
   steps: ReadingViewSteps;
   /** The view's box, where the Inbox's keys act while it shows (`holdPane`). */
   viewRef: RefCallback<HTMLDivElement>;
@@ -123,6 +126,12 @@ export function PhoneReadingView({
     setStripHiddenFor(undefined);
   }, [id]);
   const closeMenu = useCallback(() => setMenuFor(undefined), []);
+  useLayoutEffect(() => {
+    if (selectionShown) {
+      closeMenu();
+      setStripHiddenFor(undefined);
+    }
+  }, [closeMenu, selectionShown]);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
@@ -181,6 +190,7 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
+      if (selectionShown) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moved > SCROLL_SLACK) {
@@ -190,7 +200,7 @@ export function PhoneReadingView({
     };
     element.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => element.removeEventListener("scroll", onScroll, { capture: true });
-  }, [id]);
+  }, [id, selectionShown]);
   // The next row opens at its top, not where the reader left the last one: the pane's scroller
   // outlives the row. Set before the step, so a flow that places its row (a decision block at
   // its section) places it after this.
@@ -214,55 +224,57 @@ export function PhoneReadingView({
       data-testid="inbox-reading-view"
       ref={viewRef}
     >
-      <div
-        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
-        data-inbox-reading-bar=""
-        data-inbox-strip-hidden={stripHidden ? "" : undefined}
-      >
-        <button
-          aria-label="Back to the Inbox list"
-          className={phoneControl}
-          data-inbox-back=""
-          onClick={onBack}
-          type="button"
+      {selectionShown ? null : (
+        <div
+          className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          data-inbox-reading-bar=""
+          data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
-          <PhoneShape shape="back" />
-        </button>
-        <ReadingViewTitle row={row} />
-        <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
-        <button
-          aria-label="Previous item"
-          className={phoneControl}
-          data-inbox-previous=""
-          disabled={previous === undefined}
-          onClick={previous}
-          type="button"
-        >
-          <PhoneShape shape="previous" />
-        </button>
-        <button
-          aria-label="Next item"
-          className={phoneControl}
-          data-inbox-next=""
-          disabled={next === undefined}
-          onClick={next}
-          type="button"
-        >
-          <PhoneShape shape="next" />
-        </button>
-        <button
-          aria-controls={menuId}
-          aria-expanded={menuOpen}
-          aria-label="More"
-          className={phoneControl}
-          data-inbox-more=""
-          onClick={menuOpen ? closeMenu : openMenu}
-          ref={triggerRef}
-          type="button"
-        >
-          <PhoneShape shape="more" />
-        </button>
-      </div>
+          <button
+            aria-label="Back to the Inbox list"
+            className={phoneControl}
+            data-inbox-back=""
+            onClick={onBack}
+            type="button"
+          >
+            <PhoneShape shape="back" />
+          </button>
+          <ReadingViewTitle row={row} />
+          <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
+          <button
+            aria-label="Previous item"
+            className={phoneControl}
+            data-inbox-previous=""
+            disabled={previous === undefined}
+            onClick={previous}
+            type="button"
+          >
+            <PhoneShape shape="previous" />
+          </button>
+          <button
+            aria-label="Next item"
+            className={phoneControl}
+            data-inbox-next=""
+            disabled={next === undefined}
+            onClick={next}
+            type="button"
+          >
+            <PhoneShape shape="next" />
+          </button>
+          <button
+            aria-controls={menuId}
+            aria-expanded={menuOpen}
+            aria-label="More"
+            className={phoneControl}
+            data-inbox-more=""
+            onClick={menuOpen ? closeMenu : openMenu}
+            ref={triggerRef}
+            type="button"
+          >
+            <PhoneShape shape="more" />
+          </button>
+        </div>
+      )}
       <div
         className={`absolute inset-x-0 top-11 z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
