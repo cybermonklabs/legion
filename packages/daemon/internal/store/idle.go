@@ -21,9 +21,8 @@ import (
 // task it carries, a stop), an architect's notice, the message that tells a parent's worker the
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
 // back puts in front of a role (record.HookPrompt), the ask an update round puts to a role of the
-// pod (record.UpdateAsk), the messages that tell the merger its pull request left the merge queue
-// (record.MergeQueueRemoval) and that the project's merge holds changed
-// (record.MergeHoldsChanged), each message of a merge forward, the ask to the implementer or,
+// pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
+// (record.MergeQueueRemoval), each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
 // (record.MergeForwardMessage), and a message that came for an agent while its claim was
 // released, which wakes it (record.AgentMessage). Two reads of GitHub reach no session
@@ -42,7 +41,7 @@ import (
 // its role (the daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for
 // that wait only while its role has a claim this pod answers (idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "merge_holds_changed", "conflict_confirm", "merge_forward", "agent_message"}
+	"merge_queue_removal", "conflict_confirm", "merge_forward", "agent_message"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
 // waits for a role of the pod, and so holds the pod and cancels its release at the boundary

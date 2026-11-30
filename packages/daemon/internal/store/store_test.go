@@ -40,13 +40,9 @@ import (
 // pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
 // connections than it allows.
 //
-// These tests name no internal/testpg helper, and the file imports that package nowhere: testpg
-// imports this one, to migrate the template its Clone copies, so an import of it here would be a
-// cycle in this package's test binary. internal/testpg's own skip message holds the pinned
-// Postgres image to start, and testdb.Drop, which waits out an autovacuum worker and a backend
-// that has not exited yet, is the one copy of that wait: internal/testpg/testdb imports no package
-// of this module except internal/testwait, which imports none, so this package's own tests can
-// take it where they cannot take internal/testpg.
+// These tests use testdb directly: internal/testpg imports this package to migrate its
+// fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
+// lifecycle while TestMain supplies this package's migration callback.
 func testDSN(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
@@ -108,10 +104,11 @@ func emptyStore(t *testing.T) *Store {
 // migratedStore is an empty database with the schema applied.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
-	store := emptyStore(t)
-	if _, err := store.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
+	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
+	if err != nil {
+		t.Fatalf("open the cloned database: %v", err)
 	}
+	t.Cleanup(store.Close)
 	return store
 }
 
@@ -1092,12 +1089,14 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261114031356, the role-holders publication's 20261116165926, the step record's
 // 20261117000528, the plan record's 20261117023932, dispatch://INFRA-4374's 20261119003157
 // (conflict_confirm and merge_forward), dispatch://INFRA-175's 20261119203047 (design_changes),
-// dispatch://INFRA-3320's 20261122154643 (the two basis seeds), cybermonklabs/legion#4065's
-// 20261126110259 (merge_holds_changed), dispatch://INFRA-3931's state events' 20261126163320
-// (state_change, state_admission and state_boot), dispatch://INFRA-5602's 20261126164240
-// (retro_bound) and the answer loop's 20261129042008 (agent_message) do: the case of a
-// database main migrated applies a version left out of the list before the list's own rewrites of
-// that check, which do not name the later kind, so the row seeded of that kind fails the upgrade.
+// dispatch://INFRA-3320's 20261122154643 (the two basis seeds), 20261126110259,
+// dispatch://INFRA-3931's state events' 20261126163320 (state_change, state_admission and
+// state_boot), dispatch://INFRA-5602's 20261126164240 (retro_bound) and the answer loop's
+// 20261129042008 (agent_message) do: the case of a database main migrated applies a version left
+// out of the list before the list's own rewrites of that check, which do not name the later kind,
+// so the row seeded of that kind fails the upgrade. So does the removal of the merge holds'
+// 20261129041016, whose list names every kind a lane runs: applied as main's, the seeds take a row
+// of each later kind, and the upgrade fails on those rows at an earlier rewrite (20261105081500).
 // So does one that reads a column or a table a version of the list adds, as t-e-54's
 // 20261116144907 reads claims.abandoned_session (20261029121200), dispatch://INFRA-5463's
 // 20261123212127 reads claims.last_start_failure (20261029121000), 20261126164240 fills
@@ -1108,16 +1107,16 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // and the parent of a plan task (20261124022547) add a column to 20261117034837's issue_plans and
 // plan_tasks: applied as main's, before that table exists, each fails on the missing table. So
 // does the launch totals' 20261125171320, which alters step_starts (20261117004117).
-// 20261129042008 is now the last migration that writes outbox_kind_check: it stands above
-// 20261126164240, which stands above main's 20261126163320, which stands above 20261126110259, and
-// those three, 20261122154643, 20261119203047 and 20261119003157 write it too, while main's
-// 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write none. The cache
-// trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
-// either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
-// (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
-// outbox_kind_check, and each changes only tables and columns that versions outside the list
-// create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim and
-// readmitted_approvals). Nor are the answer loop's other seven, 20261129042000 through
+// 20261129042008 is now the last migration that writes outbox_kind_check: it stands above main's
+// 20261129041016, which stands above 20261126164240, which stands above main's 20261126163320,
+// which stands above 20261126110259, and those, 20261122154643, 20261119203047 and 20261119003157
+// write it too, while main's 20261111090000, 20261111091500, 20261116144907 and 20261123212127
+// write none. The cache trimmer's two, 20261111090000 and 20261111091500, read no column a
+// version of the list adds either, so neither is in the list, and nor are the four of main's
+// cybermonklabs/legion#3712 (20261112012123, 20261112215432, 20261118073048 and 20261122212816):
+// none writes outbox_kind_check, and each changes only tables and columns that versions outside
+// the list create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim
+// and readmitted_approvals). Nor are the answer loop's other seven, 20261129042000 through
 // 20261129042005 and 20261129042007: none writes outbox_kind_check, and each creates or changes
 // only the answer loop's own tables (answer_tool_calls, agent_conversations, answer_questions and
 // answer_spend), which no version of the list touches. The project pause's 20261115194357 is in
@@ -1137,7 +1136,7 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261129042006: true, 20261129042008: true,
+	20261129041016: true, 20261129042006: true, 20261129042008: true,
 }
 
 const idleRelease = 20261101222956
@@ -1161,15 +1160,15 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // fresh database the rewrite with the highest version is the last word, so a kind that only a
 // lower one names is refused there: design_changes would be, had its 20261119203047 stood below
 // the role-holders kind's 20261116165926 or the merge forward's 20261119003157, whose lists leave
-// it out, and the three state kinds would be, had the state events' 20261126163320 stood below the
-// merge holds' 20261126110259, whose list leaves them out. step_record, plan_record,
-// conflict_confirm, merge_forward, design_changes, the two basis seeds of 20261122154643
-// (pending_basis_seed, reparent_seed), merge_holds_changed of 20261126110259, the three state
-// kinds of 20261126163320 (state_change, state_admission, state_boot) and retro_bound of
-// 20261126164240 are refused too, unless the answer loop's list (20261129042008), which runs after
-// each list that names them, names them too, beside its own agent_message: 20261129042008 is now
-// the last migration that writes outbox_kind_check, standing above the run retros'
-// 20261126164240, which stands above main's 20261126163320 and 20261126110259.
+// it out, and the three state kinds would be, had the state events' 20261126163320 stood below
+// 20261126110259, whose list leaves them out. step_record, plan_record, conflict_confirm,
+// merge_forward, design_changes, the two basis seeds of 20261122154643 (pending_basis_seed,
+// reparent_seed), the three state kinds of 20261126163320 (state_change, state_admission,
+// state_boot) and retro_bound of 20261126164240 are refused too, unless the answer loop's list
+// (20261129042008), which runs after each list that names them, names them too, beside its own
+// agent_message: 20261129042008 is now the last migration that writes outbox_kind_check, standing
+// above main's 20261129041016, which takes merge_holds_changed out, and above 20261126164240,
+// 20261126163320 and 20261126110259.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

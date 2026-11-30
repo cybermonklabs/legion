@@ -275,6 +275,8 @@ func (m *Machine) giveBackHeld() {
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.
 //   - storeFaultTold: the hour bound of a session store's notice, which a rebuild must not tell
 //     again.
+//   - adoptionBackgroundHold: a daemon start begins with no adoption notice cached. Rebuild
+//     keeps the cache so a refused claim write does not repeat a log or notice already sent.
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.

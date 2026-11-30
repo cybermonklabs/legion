@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,22 +16,6 @@ const agentMessageKindVersion = 20261129042008
 // agentMessageKindRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
-
-// admittedOutboxKinds is every kind the outbox's kind check on store admits, read off the check
-// itself (pg_get_constraintdef), in the check's order.
-func admittedOutboxKinds(t *testing.T, store *Store) []string {
-	t.Helper()
-	var check string
-	if err := store.pool.QueryRow(context.Background(), `select pg_get_constraintdef(oid) from pg_constraint
-		where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`).Scan(&check); err != nil {
-		t.Fatalf("read the outbox's kind check: %v", err)
-	}
-	var kinds []string
-	for _, kind := range regexp.MustCompile(`'([a-z_]+)'::`).FindAllStringSubmatch(check, -1) {
-		kinds = append(kinds, kind[1])
-	}
-	return kinds
-}
 
 // 20261129042008 writes the outbox's kind check again with agent_message added to the list of
 // 20261126164240, so the check admits the kind of every outbox lane and nothing else. The negative
