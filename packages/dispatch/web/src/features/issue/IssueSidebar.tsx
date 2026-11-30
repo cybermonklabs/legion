@@ -117,10 +117,18 @@ export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNod
  * press opens, so the tabs and the first lines of the body show on the first screen
  * (dispatch://INFRA-6758; the INFRA-1196 architect's ruling of 2026-11-30). `slot` is the box
  * the header draws the groups into. It stays mounted while folded, so an editor of a group keeps
- * its draft across a fold and a press opens the groups as they were.
+ * its draft across a fold and a press opens the groups as they were. Whether it is open is the
+ * page's (`IssuePage`), so the header's Set the parent opens it with the editor.
  */
-export function SidebarFold({ slot }: { slot: (box: HTMLElement | null) => void }): ReactNode {
-  const [open, setOpen] = useState(false);
+export function SidebarFold({
+  onOpenChange,
+  open,
+  slot,
+}: {
+  onOpenChange: (open: boolean) => void;
+  open: boolean;
+  slot: (box: HTMLElement | null) => void;
+}): ReactNode {
   const groupsId = useId();
   return (
     <aside
@@ -133,7 +141,7 @@ export function SidebarFold({ slot }: { slot: (box: HTMLElement | null) => void 
         aria-controls={groupsId}
         aria-expanded={open}
         className={`ds-control -ml-2 inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 text-sm outline-none focus-visible:ring-2 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
-        onClick={() => setOpen((was) => !was)}
+        onClick={() => onOpenChange(!open)}
         type="button"
       >
         <span className="truncate">{SIDEBAR_GROUPS.join(" · ")}</span>

@@ -79,6 +79,7 @@ import { gatedStepEntries, isProjectRoot } from "./gated-steps";
 import { HeaderTree } from "./HeaderTree";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
+import { IssueHeaderMenu } from "./IssueHeaderMenu";
 import { IssueLabels } from "./IssueLabels";
 import { CollaboratorsValue, EmptyValue, SidebarGroup, SidebarRow } from "./IssueSidebar";
 import { PriorityEditor } from "./PriorityControl";
@@ -135,6 +136,7 @@ export function IssueHeader({
   documentArtifact,
   isClosed,
   issue,
+  onRevealSidebar,
   priorityWrite,
   sidebar = null,
   state,
@@ -142,6 +144,9 @@ export function IssueHeader({
   documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
+  /** Opens the sidebar's place where it is folded, so an editor the header opens in it shows
+   *  (`IssuePage`); absent where the place never folds. */
+  onRevealSidebar?: () => void;
   /** The page's one priority write, shared with the keyboard's `0`–`3` and the palette's Set
    *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
@@ -552,19 +557,6 @@ export function IssueHeader({
         <SidebarRow label="Collaborators">
           <CollaboratorsValue issueKey={issue.key} />
         </SidebarRow>
-        <SidebarRow label="Agents following">
-          <button
-            aria-expanded={subscribersOpen}
-            aria-label={
-              subscribersCounted ? `Agents following: ${subscriberList.length}` : "Agents following"
-            }
-            className={quietButton}
-            onClick={() => setSubscribersOpen((open) => !open)}
-            type="button"
-          >
-            {subscribersCounted ? subscriberList.length : "Show"}
-          </button>
-        </SidebarRow>
       </SidebarGroup>
       <SidebarGroup title="Labels">
         <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
@@ -680,15 +672,6 @@ export function IssueHeader({
           )}
         </SidebarRow>
       </SidebarGroup>
-      {subscribersOpen ? (
-        <div className="col-span-full">
-          <SubscribedAgents
-            onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
-            ownerLabel={issue.key}
-            subscribers={subscriberList}
-          />
-        </div>
-      ) : null}
       {referencesOpen ? (
         <div className="col-span-full">
           <ReferencedBy reference={issueReference} toggle={{ id: referencesPanelId }} />
@@ -742,8 +725,27 @@ export function IssueHeader({
               {pendingStatus === "done" ? "Closing…" : "Close issue"}
             </button>
           )}
+          <IssueHeaderMenu
+            agentsFollowing={subscribersCounted ? subscriberList.length : undefined}
+            issueKey={issue.key}
+            onAgentsFollowing={() => setSubscribersOpen((open) => !open)}
+            onSetParent={() => {
+              setParentEditing(true);
+              onRevealSidebar?.();
+            }}
+            setParentDisabled={isClosed}
+          />
         </span>
       </div>
+      {subscribersOpen ? (
+        <div className="mt-2">
+          <SubscribedAgents
+            onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
+            ownerLabel={issue.key}
+            subscribers={subscriberList}
+          />
+        </div>
+      ) : null}
       {/* The title, then the one line of state. At 760 px and below the state stands before the
           title and the pull request after it, so a 1,000-character title never pushes the
           status off the first screen (the design's 11.1, "Order"). */}

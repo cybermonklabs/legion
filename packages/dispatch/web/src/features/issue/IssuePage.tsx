@@ -256,8 +256,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // collapsed to its rail, beside the body where the page's column holds both. From 761 to
   // 1279 px, unless the reader chose the desktop or the phone layout for those widths, it stands
   // under the header folded to one line of its group names (`SidebarFold`); on a phone, after
-  // the body. The header draws the sidebar's groups into whichever box this is.
+  // the body. The header draws the sidebar's groups into whichever box this is, and opens the
+  // fold when a press of its own opens an editor in it (the "⋯" menu's Set the parent).
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const marginSidebar = useMarginSidebarBox();
   const desktopLayout = useDesktopLayout();
   const phoneLayout = usePhoneLayout();
@@ -474,6 +476,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}
+        onRevealSidebar={() => setSidebarOpen(true)}
         state={issueState}
         sidebar={marginSidebar ?? sidebar}
       />
@@ -485,7 +488,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         }
       >
         {marginSidebar !== null ? null : !desktopLayout && !phoneLayout ? (
-          <SidebarFold slot={setSidebar} />
+          <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />
         ) : (
           <aside
             aria-label="Issue properties"
