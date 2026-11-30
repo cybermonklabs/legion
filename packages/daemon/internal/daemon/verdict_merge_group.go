@@ -56,7 +56,7 @@ func (w *workflowRuntime) writeMergeGroup(ctx context.Context, target verdictTar
 		return err
 	}
 	if decided.conclusion == verdict.Success {
-		if decided, err = w.atHead(ctx, entry, verdictTarget{repository: target.repository, number: target.number}, decided); err != nil {
+		if decided, err = w.atHead(ctx, entry, target, decided); err != nil {
 			return err
 		}
 	}
