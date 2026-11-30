@@ -82,13 +82,14 @@ import {
  * first - it is written right after the sibling the answer names, or, where the read holds no such
  * node, at the place in its band the body's `after` asked for. An `after` that names the issue's
  * memo puts the node where the memo stands among the ranked children, after the issue's
- * conversation, and the memo goes where the walk then stands it: right after the node where the
- * place stands before it by rank and the server's read shows that place, first among the issue's
- * children otherwise (`placement.ts`' `siblingPlace`). Whether the server's read shows a place is
- * read on that read, with the child an `after` names looked up where the earlier entries put it,
- * and with no node whose latest taken move it does not show as evidence (`readingOf`). Each read
- * of the server is drawn over anew, every taken move in order, so each is placed among the
- * children that read holds, a page read since among them.
+ * conversation. Where the server's read shows the place, the memo goes where the walk then stands
+ * it: right after the node where the place stands before it by rank, first among the issue's
+ * children otherwise (`placement.ts`' `siblingPlace`); where that read does not show the place,
+ * the memo stays where the held read holds it. Whether the server's read shows a place is read on
+ * that read, with the child an `after` names looked up where the earlier entries put it, and with
+ * no node whose latest taken move it does not show as evidence (`readingOf`). Each read of the
+ * server is drawn over anew, every taken move in order, so each is placed among the children that
+ * read holds, a page read since among them.
  *
  * The page draws each move from its press until its answer (this issue's R1 and R2): the move's
  * body, made at the press on the read the page draws (`drawnRead`), is a pending change of the
@@ -1052,13 +1053,15 @@ function shownOn(server: TreeAnswer, entry: TakenMove, taken: readonly TakenEntr
  * there is no answer, among all of that parent's children the pages hold, at the place
  * `placement.ts`' `siblingPlace` gives (`placeIn`), in the walk's order, so each later entry reads
  * it there, and the node's `placement_seq` the answer's, where there is one. The place is read on
- * `read` as it stands, the node set aside where it stands there. The issue's memo, where that
- * parent holds one (`SiblingPlace`'s `memo`), goes where the walk then stands it: right after the
- * node's subtree where the place stands before it by rank and `shown` says the server's read
- * shows the place, and first among the issue's children otherwise. Where `read` holds no such node
- * its nodes are answered as they are, but for a new row's placing, whose node as the prose read
- * gave it (`Placed.held`) is put there alone; where it holds no such parent, the node keeps its
- * place and takes the answer's `placement_seq` alone, and a node it does not hold is put nowhere.
+ * `read` as it stands, the node set aside where it stands there. Where `shown` says the server's
+ * read shows the place, the issue's memo, where that parent holds one (`SiblingPlace`'s `memo`),
+ * goes where the walk then stands it: right after the node's subtree where the place stands
+ * before it by rank, and first among the issue's children otherwise. Where that read does not
+ * show the place - one past the loaded pages - the memo stays where `read` holds it, and the next
+ * read of the tree stands it where the server's walk does. Where `read` holds no such node its
+ * nodes are answered as they are, but for a new row's placing, whose node as the prose read gave
+ * it (`Placed.held`) is put there alone; where it holds no such parent, the node keeps its place
+ * and takes the answer's `placement_seq` alone, and a node it does not hold is put nowhere.
  */
 function movedIn(read: TreeAnswer, entry: Placed, shown: boolean): TreeAnswerNode[] {
   const { answer } = entry;
@@ -1080,12 +1083,11 @@ function movedIn(read: TreeAnswer, entry: Placed, shown: boolean): TreeAnswerNod
   const top = { ...renewed, parent: ref };
   const moved = [...rest.slice(0, to), top, ...subtree.slice(1), ...rest.slice(to)];
   const { memo } = place;
-  if (memo === undefined) return moved;
+  if (memo === undefined || !shown) return moved;
   const cut = cutSubtree(moved, moved.indexOf(memo.node));
-  const end =
-    memo.first || !shown
-      ? cut.rest.indexOf(parent) + 1
-      : subtreeEnd(cut.rest, cut.rest.indexOf(top));
+  const end = memo.first
+    ? cut.rest.indexOf(parent) + 1
+    : subtreeEnd(cut.rest, cut.rest.indexOf(top));
   return [...cut.rest.slice(0, end), ...cut.subtree, ...cut.rest.slice(end)];
 }
 

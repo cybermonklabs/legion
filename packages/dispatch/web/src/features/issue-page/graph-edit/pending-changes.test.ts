@@ -547,22 +547,24 @@ function graphRows(client: QueryClient): string[] {
   );
 }
 
-// R1, R2: Graph's read of a long issue is its first page, shaped as such a page is: the posts the
-// issue placed, by their placement_seq; a reply of the newest comment page whose head comment
-// stands on an older one, where the server's walk stands that head among the posts; the posts
-// placed nowhere; then the issue's own ranked blocks, which go on past that page. A new prose row
-// under a post is outdented under the issue: its old parent is no block of its document, so the
-// body names no sibling, and the server puts it last of the issue's own blocks, past the loaded
-// pages. It is drawn at its press after the last row of the issue's children the page holds, at
-// their level - only the reply, which the outline draws under the issue for want of its head,
-// comes after it - and the server's answer, which names a sibling past that page, draws it
-// nowhere else. The next page then draws its row above it.
-test("an outdent from under a post of a long issue is drawn after the issue's last row the page holds, and its answer moves nothing", async () => {
-  const QUESTION = "<question>";
-  const POST = "<post>";
-  const REPLY = "<reply-to-older-post>";
-  const STATEMENT_1 = "<statement-1>";
-  const ROW = `${KEY}/tree#<row-under-post>`;
+/** The long issue's question; a comment on it, placed nowhere (a post); a reply of the newest
+ *  comment page whose head comment stands on an older one; the first statement of the spec under
+ *  the issue; and a new prose row under the post (`longIssue`). */
+const QUESTION = "<question>";
+const POST = "<post>";
+const REPLY = "<reply-to-older-post>";
+const STATEMENT_1 = "<statement-1>";
+const ROW = `${KEY}/tree#<row-under-post>`;
+
+/** A long issue, as the cases below read it: Graph's first page of it, with the new prose row
+ *  under a post (`firstPage`); the server's answer to the row's Outdent, which names the issue's
+ *  last ranked block, past that page, as `after` (`answer`); and the server's next page once it
+ *  took that Outdent (`secondPage`). */
+function longIssue(): {
+  readonly answer: Exchange;
+  readonly firstPage: TreeAnswer;
+  readonly secondPage: TreeAnswer;
+} {
   const underIssue = nodeOf(converted, QUESTION).parent;
   const { anchor: _anchor, ...comment } = nodeOf(converted, "<comment-on-statement-3>");
   const commentBlock = nodeOf(converted, "comment/<comment-on-statement-3>#b1");
@@ -619,6 +621,21 @@ test("an outdent from under a post of a long issue is drawn after the issue's la
       ...context,
     ],
   };
+  return { answer, firstPage, secondPage };
+}
+
+// R1, R2: Graph's read of a long issue is its first page, shaped as such a page is: the posts the
+// issue placed, by their placement_seq; a reply of the newest comment page whose head comment
+// stands on an older one, where the server's walk stands that head among the posts; the posts
+// placed nowhere; then the issue's own ranked blocks, which go on past that page. A new prose row
+// under a post is outdented under the issue: its old parent is no block of its document, so the
+// body names no sibling, and the server puts it last of the issue's own blocks, past the loaded
+// pages. It is drawn at its press after the last row of the issue's children the page holds, at
+// their level - only the reply, which the outline draws under the issue for want of its head,
+// comes after it - and the server's answer, which names a sibling past that page, draws it
+// nowhere else. The next page then draws its row above it.
+test("an outdent from under a post of a long issue is drawn after the issue's last row the page holds, and its answer moves nothing", async () => {
+  const { answer, firstPage, secondPage } = longIssue();
   const page = Promise.withResolvers<void>();
   const reads = answerTreeReads([firstPage, secondPage], page.promise);
   const out = Promise.withResolvers<void>();
@@ -664,6 +681,53 @@ test("an outdent from under a post of a long issue is drawn after the issue's la
     `2 ${REPLY}`,
   ]);
   expect(reads.cursors, "a page was read twice, or the outline again").toEqual([firstPage.cursor]);
+});
+
+// R2: the same Outdent on a first page that holds the issue's memo at its rank, right after the
+// posts, where the server read it: a callout of the spec, the issue's first child past its
+// conversation. The answer names a sibling past that page, so the server's read does not show its
+// place, and the memo stays where the read holds it: the press draws the outdented row alone
+// elsewhere, and the answer draws no row again. The next page, read from the press, is held out.
+test("a taken answer whose place is past the loaded pages leaves the issue's memo where the read holds it", async () => {
+  const MEMO = "<memo>";
+  const long = longIssue();
+  const nodes = long.firstPage.nodes ?? [];
+  const at = nodes.findIndex((node) => node.id === STATEMENT_1);
+  const firstPage: TreeAnswer = {
+    ...long.firstPage,
+    nodes: [...nodes.slice(0, at), nodeOf(converted, MEMO), ...nodes.slice(at)],
+  };
+  answerTreeReads([firstPage], new Promise<void>(() => {}));
+  const out = Promise.withResolvers<void>();
+  const patches = answerPatches({ ...long.answer, gate: out.promise });
+  const { client, writes } = mount(firstPage);
+  const issueRows = [`1 ${KEY}`, `2 ${QUESTION}`, `2 ${POST}`];
+  const ranked = [`2 ${MEMO}`, `2 ${STATEMENT_1}`, `2 ${STATEMENT_2}`];
+  expect(graphRows(client), "the memo is not drawn at its rank, after the posts").toEqual([
+    ...issueRows,
+    `3 ${ROW}`,
+    ...ranked,
+    `2 ${REPLY}`,
+  ]);
+  let taken: Promise<MoveOutcome> | undefined;
+  act(() => {
+    taken = writes().move(ROW, "outdent");
+  });
+  const pressed = graphRows(client);
+  expect(pressed, "a row other than the outdented one moved at the press").toEqual([
+    ...issueRows,
+    ...ranked,
+    `2 ${ROW}`,
+    `2 ${REPLY}`,
+  ]);
+  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  let outcome: MoveOutcome | undefined;
+  await act(async () => {
+    out.resolve();
+    outcome = await taken;
+  });
+  expect(outcome, "the outdent was not taken").toEqual({ status: "taken" });
+  expect(graphRows(client), "the answer moved the memo, or drew a row again").toEqual(pressed);
 });
 
 // R2: a taken answer that names the place the press drew changes no drawing: at each change of the
