@@ -178,6 +178,15 @@
 // and none is parsed of a reply whose first byte that is not white space can start no JSON value,
 // which no schema's object is (partial.go). The reply's value is read whole as the call ends.
 //
+// The SDK hands the snapshots on through a stream of their own, which says nothing of the model
+// call each is of, and the run reads it on a goroutine of its own while the SDK gives OnStep each
+// call that ended on another, so a call's last snapshots can reach OnPartial after OnStep was
+// given that call. Each snapshot therefore rides that stream tagged with the call whose reply it
+// is, set as the SDK prepares each call, and OnPartial is given it with that call, counted from
+// the run's first call as Result.Steps counts them, every snapshot of a call before any of the
+// next: a caller tells where a call's snapshots end from the calls they are of, in the order it
+// is given them.
+//
 // # The Final schema is held to the strict subset
 //
 // A provider enforces a schema by compiling it into the grammar it generates against, and both

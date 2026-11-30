@@ -320,8 +320,9 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 
 // A run's callbacks see it as it happens: the reply's prose reaches OnText in the order it
 // streams and in full, the Final object reaches OnPartial as it is built, the last snapshot being
-// the value the run answers with and an earlier one already carrying part of the prose, and
-// OnStep is given each model call as it finishes, with that call's own usage and finish reason.
+// the value the run answers with and an earlier one already carrying part of the prose, each told
+// it is of the run's second call, the one that wrote it, and OnStep is given each model call as it
+// finishes, with that call's own usage and finish reason.
 func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t,
@@ -332,6 +333,7 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	f.req.Final = json.RawMessage(proseSchema)
 	var mu sync.Mutex
 	var texts, partials []string
+	var calls []int
 	var steps []Step
 	f.req.OnText = func(delta string) error {
 		mu.Lock()
@@ -339,10 +341,10 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 		texts = append(texts, delta)
 		return nil
 	}
-	f.req.OnPartial = func(snapshot json.RawMessage) error {
+	f.req.OnPartial = func(call int, snapshot json.RawMessage) error {
 		mu.Lock()
 		defer mu.Unlock()
-		partials = append(partials, string(snapshot))
+		partials, calls = append(partials, string(snapshot)), append(calls, call)
 		return nil
 	}
 	f.req.OnStep = func(step Step) error {
@@ -378,6 +380,9 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	}
 	if first := partials[0]; !strings.Contains(first, "The note") || sameJSON(t, []byte(first), result.Value) {
 		t.Errorf("the first snapshot is %s, want part of the prose before the object is whole", first)
+	}
+	if slices.ContainsFunc(calls, func(call int) bool { return call != 1 }) {
+		t.Errorf("OnPartial was told the snapshots are of the calls %v, want each of the second call, 1", calls)
 	}
 
 	if !reflect.DeepEqual(steps, result.Steps) {
@@ -441,7 +446,7 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 		exact bool
 	}{
 		{name: "OnText", set: func(r *Request) { r.OnText = func(string) error { return stopped } }, bound: 3},
-		{name: "OnPartial", set: func(r *Request) { r.OnPartial = func(json.RawMessage) error { return stopped } }, bound: 3},
+		{name: "OnPartial", set: func(r *Request) { r.OnPartial = func(int, json.RawMessage) error { return stopped } }, bound: 3},
 		{name: "OnStep", set: func(r *Request) { r.OnStep = func(Step) error { return stopped } }, bound: 1, exact: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -480,6 +485,59 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 				t.Errorf("the result's usage is %+v, want what the calls that finished spent", result.Usage)
 			}
 		})
+	}
+}
+
+// OnPartial is told the model call each snapshot is of, counted from the run's first call as
+// Result.Steps counts them, across a call that calls a tool and an ask again, and is given every
+// snapshot of a call before any of the next, the last of each being that call's whole reply.
+func TestOnPartialIsToldTheCallEachSnapshotIsOf(t *testing.T) {
+	t.Parallel()
+	replies := []string{`{"prose":"Reading the note."}`, `{"prose":"The note says plum."}`, strings.Join(proseDeltas, "")}
+	s := newStandIn(t,
+		anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 5},
+			anthropicTexts(`{"prose":"Reading `, `the note."}`), anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
+		anthropicStream("end_turn", anthropicUsage{Input: 20, Output: 9}, anthropicTexts(`{"prose":"The note `, `says plum."}`)),
+		anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 7}, anthropicTexts(proseDeltas...)),
+	)
+	f := newFixture(t, s, AnthropicMessages, 3)
+	asked := false
+	f.req.Final, f.req.AskAgain = json.RawMessage(proseSchema), 1
+	f.req.Check = func(json.RawMessage) error {
+		if asked {
+			return nil
+		}
+		asked = true
+		return errors.New(askAgainSentence)
+	}
+	// OnPartial is given the snapshots one at a time, and Run returns once every one was given.
+	var calls []int
+	var partials []json.RawMessage
+	f.req.OnPartial = func(call int, snapshot json.RawMessage) error {
+		calls, partials = append(calls, call), append(partials, snapshot)
+		return nil
+	}
+	result, err := Run(context.Background(), f.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Fault != "" || len(result.Steps) != 3 || result.Steps[1].AskedAgain != askAgainSentence {
+		t.Fatalf("result %+v (%s), want three calls, the second asked again, and no fault", result, result.Detail)
+	}
+	if !slices.IsSorted(calls) || !slices.Equal(slices.Compact(slices.Clone(calls)), []int{0, 1, 2}) {
+		t.Fatalf("OnPartial was told the snapshots are of the calls %v, want each call's, 0, 1 and 2, in order", calls)
+	}
+	lasts := make([]json.RawMessage, len(replies))
+	for i, call := range calls {
+		lasts[call] = partials[i]
+	}
+	for call, reply := range replies {
+		if !sameJSON(t, lasts[call], []byte(reply)) {
+			t.Errorf("call %d's last snapshot is %s, want its whole reply %s", call, lasts[call], reply)
+		}
+	}
+	if !sameJSON(t, lasts[2], result.Value) {
+		t.Errorf("the last snapshot is %s, want the run's value %s", lasts[2], result.Value)
 	}
 }
 

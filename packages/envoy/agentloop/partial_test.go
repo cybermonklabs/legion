@@ -32,30 +32,27 @@ func (c *countingOutput) ParsePartial(text string) (any, bool) {
 }
 
 // countedFinal is a Final output of proseSchema whose partial parses are counted.
-func countedFinal(t *testing.T) (aisdk.Output, *countingOutput) {
+func countedFinal(t *testing.T) (*finalPartials, *countingOutput) {
 	t.Helper()
 	out, err := finalOutput(json.RawMessage(proseSchema))
 	if err != nil {
 		t.Fatal(err)
 	}
-	partials, ok := out.(*finalPartials)
-	if !ok {
-		t.Fatalf("the Final output is a %T, want its partials bounded", out)
-	}
-	counting := &countingOutput{Output: partials.Output}
-	partials.Output = counting
+	counting := &countingOutput{Output: out.Output}
+	out.Output = counting
 	return out, counting
 }
 
 // A Final reply of 4 MiB streamed in 32 KiB deltas, as a service past its bounds sends one, hands
-// on snapshots that add up to at most three times its length, each valid JSON and each holding
-// more of the prose than the one before.
+// on snapshots that add up to at most three times its length, each valid JSON, each tagged with
+// the model call whose reply it is and each holding more of the prose than the one before.
 func TestAFinalReplysSnapshotsAddUpToAFewTimesItsLength(t *testing.T) {
 	t.Parallel()
 	out, err := finalOutput(json.RawMessage(proseSchema))
 	if err != nil {
 		t.Fatal(err)
 	}
+	out.begin(2)
 	reply := `{"prose":"` + strings.Repeat("word ", (4<<20)/5)
 	var snapshots, handed, prose int
 	streamDeltas(reply, 32<<10, func(text string) {
@@ -63,12 +60,16 @@ func TestAFinalReplysSnapshotsAddUpToAFewTimesItsLength(t *testing.T) {
 		if !ok {
 			return
 		}
-		raw, isRaw := value.(json.RawMessage)
+		tagged, isRaw := value.(json.RawMessage)
+		if !isRaw || !json.Valid(tagged) {
+			t.Fatalf("snapshot %d is %T %.80q, want the tagged object as JSON", snapshots+1, value, value)
+		}
+		call, raw := untag(tagged)
 		var snapshot struct {
 			Prose string `json:"prose"`
 		}
-		if !isRaw || json.Unmarshal(raw, &snapshot) != nil {
-			t.Fatalf("snapshot %d is %T %.80q, want the object as JSON", snapshots+1, value, value)
+		if call != 2 || json.Unmarshal(raw, &snapshot) != nil {
+			t.Fatalf("snapshot %d is of call %d, %.80q, want the object of call 2", snapshots+1, call, raw)
 		}
 		if len(snapshot.Prose) <= prose {
 			t.Fatalf("snapshot %d holds %d bytes of prose, want more than the %d before it", snapshots+1, len(snapshot.Prose), prose)
@@ -85,7 +86,7 @@ func TestAFinalReplysSnapshotsAddUpToAFewTimesItsLength(t *testing.T) {
 // A reply whose first byte that is not white space can start no JSON value is parsed at no delta,
 // however long it streams: the command bar's 4 MiB of words is never scanned. A reply that starts
 // as JSON after white space is parsed, and so is the reply of the next model call, which starts
-// the count again.
+// the count again (begin).
 func TestAReplyThatCannotBeJSONIsNeverParsed(t *testing.T) {
 	t.Parallel()
 	out, counting := countedFinal(t)
@@ -94,6 +95,7 @@ func TestAReplyThatCannotBeJSONIsNeverParsed(t *testing.T) {
 		t.Errorf("4 MiB of words was parsed %d times, %d bytes read, want never", counting.parses, counting.read)
 	}
 
+	out.begin(1)
 	if _, ok := out.ParsePartial("\n  {\"prose\":\"The note"); !ok || counting.parses != 1 {
 		t.Errorf("the next call's reply starting as JSON after white space was parsed %d times (snapshot %t), want once into a snapshot", counting.parses, ok)
 	}

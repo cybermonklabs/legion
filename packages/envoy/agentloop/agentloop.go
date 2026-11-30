@@ -318,11 +318,17 @@ type Request struct {
 	// reply and the call made again after it, and a reply out of form the run drops, stream to
 	// them like any other. OnPartial is given a snapshot at each delta of a reply up to 16 KiB
 	// long, and past that each time the reply has grown by half, and none of a reply that does
-	// not start as JSON (doc.go, "The structured reply"). An error from any of them ends the
-	// run at that point and Run returns it with the Result so far, and so does a panic in one,
-	// which the run recovers and returns as an error naming it. A nil callback is not called.
+	// not start as JSON (doc.go, "The structured reply"). It is given each snapshot with the
+	// model call whose reply it is, counted from the run's first call as Result.Steps counts
+	// them, one at a time and in the order they were built, so every snapshot of a call comes
+	// before any of the next. OnStep is given a call on a goroutine of the SDK's own, which
+	// waits for none of them, so a call's last snapshots can reach OnPartial after OnStep was
+	// given that call or a later one: where a call's snapshots end is told by the call each is
+	// of. An error from any of them ends the run at that point and Run returns it with the
+	// Result so far, and so does a panic in one, which the run recovers and returns as an error
+	// naming it. A nil callback is not called.
 	OnText    func(delta string) error
-	OnPartial func(snapshot json.RawMessage) error
+	OnPartial func(call int, snapshot json.RawMessage) error
 	OnStep    func(Step) error
 	// Log takes the warning for a call whose Final schema could not be put back in Final's order
 	// (doc.go, "The structured reply"), and no other: a 429 the model service answers is logged on

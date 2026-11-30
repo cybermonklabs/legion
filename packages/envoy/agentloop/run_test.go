@@ -2193,7 +2193,7 @@ func TestAPanicInACallbackIsRecovered(t *testing.T) {
 		set  func(*Request)
 	}{
 		{name: "OnText", set: func(r *Request) { r.OnText = func(string) error { panic("OnText's own bug") } }},
-		{name: "OnPartial", set: func(r *Request) { r.OnPartial = func(json.RawMessage) error { panic("OnPartial's own bug") } }},
+		{name: "OnPartial", set: func(r *Request) { r.OnPartial = func(int, json.RawMessage) error { panic("OnPartial's own bug") } }},
 		{name: "OnStep", set: func(r *Request) { r.OnStep = func(Step) error { panic("OnStep's own bug") } }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

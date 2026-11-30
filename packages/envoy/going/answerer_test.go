@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -759,6 +760,82 @@ func TestTheShortAnswerBeginsAgainWhereALaterCallGoesBackOnWhatStreamed(t *testi
 				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, counts)
 			}
 		})
+	}
+}
+
+// TestTheShortAnswerBeginsAgainWhereAnEarlierCallsWordsReachTheCardAfterItsStep: agentloop gives
+// OnStep each model call on the SDK's goroutine and the snapshots that feed the card on one of its
+// own, and nothing orders the two, so the words a model call writes as its answer beside a read it
+// calls, such as "Calling read_progress for DEMO.", can reach the card after OnStep was given that
+// call, and after it was given the call after the read, as where the card's writer is slower than
+// the model. The loop here holds every snapshot of the first call until OnStep has been given both
+// calls. The run marks where the first call's words end by the call each snapshot is of, so the
+// reader is sent one replace frame as the later call's answer begins and then that answer, the one
+// the run accepted, and is never left the first call's words.
+func TestTheShortAnswerBeginsAgainWhereAnEarlierCallsWordsReachTheCardAfterItsStep(t *testing.T) {
+	const (
+		words  = "Show a chart of the DEMO project's issues by status."
+		counts = "DEMO has 3 issues in progress and 2 done."
+	)
+	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	read := []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}
+	model := goingtest.NewModel(t,
+		goingtest.Reply{Final: &goingtest.Final{Answer: "Calling read_progress for DEMO.", Block: chart}, ToolCalls: read, Chunk: 5},
+		goingtest.Reply{Final: &goingtest.Final{Answer: counts, Block: chart}, Chunk: 5})
+	// stepped is closed once OnStep has been given both model calls, given counts them.
+	stepped := make(chan struct{})
+	var given atomic.Int32
+	loop := func(ctx context.Context, call agentloop.Request) (agentloop.Result, error) {
+		onStep, onPartial := call.OnStep, call.OnPartial
+		call.OnStep = func(step agentloop.Step) error {
+			err := onStep(step)
+			if given.Add(1) == 2 {
+				close(stepped)
+			}
+			return err
+		}
+		if onPartial != nil {
+			call.OnPartial = func(modelCall int, snapshot json.RawMessage) error {
+				if modelCall == 0 {
+					select {
+					case <-stepped:
+					case <-ctx.Done():
+					}
+				}
+				return onPartial(modelCall, snapshot)
+			}
+		}
+		return agentloop.Run(ctx, call)
+	}
+	answerer := testAnswerer(t, model, going.AnswererConfig{Loop: loop})
+	stream := &answerStream{}
+	request := testReads().request(words, stream)
+	request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+		return going.Read{Tables: map[string][]map[string]any{"statuses": {
+			{"status": "in_progress", "count": 3},
+			{"status": "done", "count": 2},
+		}}}, nil
+	}}
+	// The run's context ends at the test binary's deadline less the margin, so a run whose
+	// OnStep is never given both calls ends there rather than holding the first call's snapshots
+	// for good.
+	if err := answerer.Run(testwait.Context(t), request, stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	stream.ended(t)
+	if got, n := model.Calls(), given.Load(); got != 2 || n != 2 {
+		t.Fatalf("model served %d calls and OnStep was given %d, want 2 of each: the read, then the answer the check accepts", got, n)
+	}
+	stream.replaced(t, true)
+	// The text frames escape every punctuation byte, the full stop among them.
+	if got, want := stream.answer(), strings.ReplaceAll(counts, ".", `\.`); got != want {
+		t.Errorf("the reader was shown %q as the answer, want the reply the run accepted alone, %q", got, want)
+	}
+	outcome := stream.reported(t)
+	if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != counts {
+		t.Errorf("outcome = %+v, want the reply %q accepted", outcome, counts)
 	}
 }
 

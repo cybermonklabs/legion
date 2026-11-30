@@ -279,6 +279,8 @@ type Outcome struct {
 type Answerer struct {
 	model agentloop.Model
 	pacer *Pacer
+	// loop makes each answer call: agentloop.Run, or AnswererConfig.Loop.
+	loop func(context.Context, agentloop.Request) (agentloop.Result, error)
 
 	// formatRefused is set by the first structured request the service answered 400 for the
 	// structured output itself (structuredOutputRefusal), and makes every later run ask for prose
@@ -300,6 +302,9 @@ type AnswererConfig struct {
 	TokensPerMinute int
 	// Now replaces time.Now; a test drives the pacer with it.
 	Now func() time.Time
+	// Loop replaces agentloop.Run, which makes each answer call; a test wraps the callbacks a
+	// call is given with it, to order them as no stream decides.
+	Loop func(context.Context, agentloop.Request) (agentloop.Result, error)
 }
 
 // NewAnswerer checks cfg's shape and returns an Answerer. It makes no call, so a model service
@@ -317,7 +322,11 @@ func NewAnswerer(cfg AnswererConfig) (*Answerer, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Answerer{model: cfg.Model, pacer: NewPacer(cfg.TokensPerMinute, answerQuotaShare, now)}, nil
+	loop := cfg.Loop
+	if loop == nil {
+		loop = agentloop.Run
+	}
+	return &Answerer{model: cfg.Model, pacer: NewPacer(cfg.TokensPerMinute, answerQuotaShare, now), loop: loop}, nil
 }
 
 // Blocks reports whether this process's model answers with blocks: blocks once a structured reply
@@ -377,6 +386,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	run := &answerRun{
 		request:   request,
 		emit:      emit,
+		loop:      a.loop,
 		citations: make(map[string]Hit),
 		runesLeft: contracts.GoingRequestRuneMax,
 		pacer:     a.pacer,
@@ -445,8 +455,10 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 			_ = json.Unmarshal(result.Value, &final)
 			// The reader is given the answer whole: whatever of it the snapshots had not
 			// fed the filter, the whole of an answer withheld kept among it, is fed now,
-			// from its first byte where it goes back on words a finished model call left
-			// (beginAgain). The error is emit's, which run.send kept.
+			// from its first byte where it goes back on words a model call before the
+			// reply's left (answerEnded, beginAgain): the reply is the attempt's last call's.
+			// The error is emit's, which run.send kept.
+			run.answerEnded(len(result.Steps) - 1)
 			run.beginAgain(filter, final.Answer, true)
 			if err := run.grow(filter, final.Answer); err != nil {
 				return err
@@ -616,6 +628,8 @@ func (a *Answerer) paced(run *answerRun) agentloop.Model {
 type answerRun struct {
 	request Request
 	emit    func(Event) error
+	// loop makes the attempts' answer calls (Answerer.loop).
+	loop func(context.Context, agentloop.Request) (agentloop.Result, error)
 
 	// mu orders the run's two writers: the search tool, which adds the hits it finds to the
 	// citations, and the callback that feeds the answer to the filter, which reads them at
@@ -628,9 +642,11 @@ type answerRun struct {
 	// across the structured reply's snapshots, or the prose's. restart empties it where the
 	// check refused a reply whose answer had begun to stream, and where a later model call's
 	// answer goes back on it. fedEnded says a model call that has since ended wrote it
-	// (answerEnded), and the answer has not grown since.
-	fed      strings.Builder
-	fedEnded bool
+	// (answerEnded), and the answer has not grown since; snapshotCall is the model call of the
+	// last snapshot answerEnded was told of, as agentloop counts the calls of an attempt.
+	fed          strings.Builder
+	fedEnded     bool
+	snapshotCall int
 	// searches counts the searches made, the seeding search included; runesLeft is what is left
 	// of the run's body budget, and spent says it is gone, so the hits after the first body that
 	// did not fit are named to the model without one.
@@ -731,7 +747,8 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 			return refusal
 		}
 		call.AskAgain = 1
-		call.OnPartial = func(snapshot json.RawMessage) error {
+		call.OnPartial = func(modelCall int, snapshot json.RawMessage) error {
+			r.answerEnded(modelCall)
 			var partial struct {
 				Answer *string `json:"answer"`
 			}
@@ -752,11 +769,10 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		settled.Add(1)
 		r.settle(step.Usage)
 		r.steps.stepGiven(time.Now())
-		r.answerEnded()
 		return nil
 	}
 	r.steps.beginAttempt()
-	result, err := agentloop.Run(ctx, call)
+	result, err := r.loop(ctx, call)
 	for _, step := range result.Steps[min(int(settled.Load()), len(result.Steps)):] {
 		r.settle(step.Usage)
 	}
@@ -819,12 +835,21 @@ func (r *answerRun) answered() bool {
 	return r.fed.Len() > 0
 }
 
-// answerEnded marks the answer fed so far as written by a model call that has ended, as every
-// call but a run's last ends, by calling a tool (agentloop's OnStep).
-func (r *answerRun) answerEnded() {
+// answerEnded marks the answer fed so far as written by a model call that has ended, where call,
+// the model call of a snapshot or of the reply the run accepts, is later than the call of every
+// snapshot before it: every call but an attempt's last ends by calling a tool. agentloop gives
+// OnPartial each snapshot with its call, every snapshot of a call before any of the next, on the
+// goroutine that feeds the filter, so the mark falls where one call's words end on the card and
+// the next call's begin, whatever OnStep, on a goroutine of the SDK's own, has been given by
+// then: a call's last snapshots can reach OnPartial after OnStep was given that call or a later
+// one.
+func (r *answerRun) answerEnded(call int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.fedEnded = r.fed.Len() > 0
+	if call > r.snapshotCall {
+		r.snapshotCall = call
+		r.fedEnded = r.fed.Len() > 0
+	}
 }
 
 // beginAgain starts the answer again where answer, the run's answer as far as the model has

@@ -95,6 +95,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			return Result{}, err
 		}
 		opts = append(opts, aisdk.WithOutput(final))
+		r.final = final
 	}
 	set, err := r.toolSet()
 	if err != nil {
@@ -183,39 +184,6 @@ func (r *run) ask(ctx context.Context, model provider.LanguageModel, opts []aisd
 	}, opts)...)
 	r.drain(stream)
 	return stream
-}
-
-// refusal is the sentence the run asks the model again with, and whether it asks again at all:
-// it does where the last reply answered with a value, Request.Check refuses that value, and the
-// run has an ask, a model call and time left; the call after a dropped reply out of form is the
-// run's last, so it leaves none. A run that does not ask again returns its last reply as it
-// stands. A CallOneOf refusal also names the tools the ask that answers it must first call one of
-// (prepareStep); any other refusal clears them.
-func (r *run) refusal(ctx context.Context, result Result) (string, bool) {
-	if r.req.Check == nil || result.Fault != "" || result.Value == nil || r.asked >= r.req.AskAgain ||
-		len(result.Steps) >= r.bound || ctx.Err() != nil {
-		return "", false
-	}
-	if err := r.req.Check(result.Value); err != nil {
-		r.required = nil
-		var one CallOneOf
-		if errors.As(err, &one) {
-			r.required = r.offered(one.Tools)
-		}
-		return err.Error(), true
-	}
-	return "", false
-}
-
-// offered is the names of tools the request offers, in the order names gives them, each once.
-func (r *run) offered(names []string) []string {
-	var offered []string
-	for _, name := range names {
-		if !slices.Contains(offered, name) && slices.ContainsFunc(r.req.Tools, func(tool Tool) bool { return tool.Name == name }) {
-			offered = append(offered, name)
-		}
-	}
-	return offered
 }
 
 // callAgain is whether the run makes its last model call again: it does where the provider cut
@@ -355,12 +323,12 @@ func languageModel(req Request, client *http.Client) (provider.LanguageModel, pr
 // finalOutput is Request.Final as the SDK's output: the schema is held to the strict
 // structured-output subset both providers enforce (strict.go), the last reply is validated
 // against it and read back as the object itself, and its snapshots as it streams are parsed
-// within finalPartials' bounds. A schema outside that subset, or one the SDK refuses, is a
-// request the loop cannot run: no model call is made. The check runs here, before the run's
-// first call, because the SDK sends a schema on as it is written and a provider that cannot
-// compile a constraint drops it silently. Each Run builds its own, since finalPartials keeps the
-// state of the reply it is reading.
-func finalOutput(final json.RawMessage) (aisdk.Output, error) {
+// within finalPartials' bounds, each tagged with its call. A schema outside that subset, or one
+// the SDK refuses, is a request the loop cannot run: no model call is made. The check runs here,
+// before the run's first call, because the SDK sends a schema on as it is written and a provider
+// that cannot compile a constraint drops it silently. Each Run builds its own, since
+// finalPartials keeps the state of the reply it is reading.
+func finalOutput(final json.RawMessage) (*finalPartials, error) {
 	if err := strictFinal(final); err != nil {
 		return nil, fmt.Errorf("agentloop: the request's final schema: %w", err)
 	}
@@ -405,6 +373,10 @@ type run struct {
 	// call one of, of those the request offers: set by refusal between two asks, like the counts
 	// above, cleared by dropped, whose next ask answers no refusal, and read by prepareStep.
 	required []string
+	// final is the Final object's output, nil where the request asks for none: prepareStep tells
+	// it each model call the SDK makes (finalPartials.begin), on the goroutine the SDK parses
+	// the reply on.
+	final *finalPartials
 
 	mu sync.Mutex
 	// steps are the model calls that finished, in order; text and reason are the last of
@@ -448,20 +420,22 @@ type rawCall struct {
 }
 
 // drain reads both of the run's streams to their end, which the SDK needs for the run to finish
-// at all: the Final object's snapshots in a goroutine, the stream's own parts here. Each is read
-// to the end whether or not the caller takes it, and after a callback has failed. The parts a
-// protocol reads its reply back out of are kept as they go by, because the stream is the only
-// place they are said. Each call's prose, reasoning and tool arguments are counted as they go
-// by, and a call whose reply passes Request.ReplyLimit ends the run.
+// at all: the Final object's snapshots in a goroutine, each given to OnPartial with the model
+// call whose reply it is, which it carries on that stream (finalPartials), and the stream's own
+// parts here. Each is read to the end whether or not the caller takes it, and after a callback
+// has failed. The parts a protocol reads its reply back out of are kept as they go by, because
+// the stream is the only place they are said. Each call's prose, reasoning and tool arguments
+// are counted as they go by, and a call whose reply passes Request.ReplyLimit ends the run.
 func (r *run) drain(stream *aisdk.StreamTextResult) {
 	partials := make(chan struct{})
 	go func() {
 		defer close(partials)
-		for snapshot := range stream.PartialOutputStream() {
+		for tagged := range stream.PartialOutputStream() {
 			if r.req.OnPartial == nil || r.failure() != nil {
 				continue
 			}
-			r.callback("OnPartial", func() error { return r.req.OnPartial(snapshot) })
+			call, snapshot := untag(tagged)
+			r.callback("OnPartial", func() error { return r.req.OnPartial(call, snapshot) })
 		}
 	}()
 	for part := range stream.FullStream() {
@@ -593,8 +567,15 @@ func (r *run) failure() error {
 // offered, so the call's prompt begins as the call before it did and the provider's cache serves
 // it; several by offering those tools alone and requiring a call of any. No other call is changed
 // by it, a later call of the same ask included.
+//
+// It also starts the Final object's read of the call's reply (finalPartials.begin), so each
+// snapshot of that reply carries the call's number, counted from the run's first call as
+// Result.Steps counts them.
 func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResult, error) {
 	r.order.forget()
+	if r.final != nil {
+		r.final.begin(r.before + state.StepNumber)
+	}
 	result := &aisdk.PrepareStepResult{}
 	last := r.before+state.StepNumber == r.bound-1
 	answering := state.StepNumber == 0 && len(r.required) > 0

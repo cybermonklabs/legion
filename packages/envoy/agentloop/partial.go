@@ -1,7 +1,8 @@
 package agentloop
 
 import (
-	"strings"
+	"encoding/json"
+	"strconv"
 
 	aisdk "github.com/grafana/ai-sdk"
 )
@@ -14,11 +15,8 @@ import (
 // reply's length.
 const partialEveryDelta = 16 << 10
 
-// partialHead is how much of a reply's start a finalPartials keeps to tell a new model call's
-// reply from more of the one it was reading.
-const partialHead = 64
-
-// finalPartials is a Final object's output with its partial parse kept linear in the reply.
+// finalPartials is a Final object's output with its partial parse kept linear in the reply, and
+// each snapshot tagged with the model call whose reply it is.
 //
 // The SDK parses the whole reply so far on every text delta of a structured call: it copies the
 // text and scans each byte of it, and hands each snapshot on, which its own check and the run's
@@ -30,13 +28,21 @@ const partialHead = 64
 // whole by ParseComplete either way.
 //
 // The SDK calls ParsePartial from the one goroutine that reads the stream, with the text of the
-// model call in flight, which only grows within a call; a new call's reply starts shorter or
-// starts otherwise, and starts the count again.
+// model call in flight, which only grows within a call; before each call it calls the run's
+// prepareStep on that goroutine too, which starts the count again (begin).
+//
+// The SDK hands the snapshots on through a stream of their own (PartialOutputStream), which says
+// nothing of the call each is of, to the goroutine drain reads them on, while it gives OnStep
+// each call that ended on the goroutine that reads the stream: nothing orders the two, so a
+// call's last snapshot can reach OnPartial after OnStep was given that call, or the call after
+// it. So each snapshot rides that stream tagged with its call (tag), which the SDK hands on as
+// ParsePartial answers it, and drain reads the call back off it (untag): the order of the
+// snapshots of two calls is the order OnPartial is given them in.
 type finalPartials struct {
 	aisdk.Output
-	// head is the start of the text read so far, at most partialHead bytes, and seen its length.
-	head string
-	seen int
+	// call is the model call whose reply is read, counted from the run's first call as
+	// Result.Steps counts them.
+	call int
 	// blank is how many bytes of the text's start are white space, read up to the first other
 	// byte; decided says that byte has been read, and json whether it can start a JSON value.
 	blank   int
@@ -46,17 +52,15 @@ type finalPartials struct {
 	parsed int
 }
 
-// ParsePartial is a snapshot of text, a Final reply in the making, where the parse is due
-// (finalPartials), and false where it is not or the text does not parse yet.
+// begin starts the read of the reply of call, the model call the SDK makes next.
+func (p *finalPartials) begin(call int) {
+	*p = finalPartials{Output: p.Output, call: call}
+}
+
+// ParsePartial is a snapshot of text, a Final reply in the making, tagged with the call whose
+// reply it is (tag), where the parse is due (finalPartials), and false where it is not or the
+// text does not parse yet. The object's own parse answers a snapshot as its JSON text.
 func (p *finalPartials) ParsePartial(text string) (any, bool) {
-	if len(text) < p.seen || !strings.HasPrefix(text, p.head) {
-		*p = finalPartials{Output: p.Output}
-	}
-	if len(p.head) < partialHead {
-		// A copy, so the head holds none of the SDK's buffer, which grows with the reply.
-		p.head = strings.Clone(text[:min(len(text), partialHead)])
-	}
-	p.seen = len(text)
 	if !p.decided {
 		for p.blank < len(text) && isJSONSpace(text[p.blank]) {
 			p.blank++
@@ -70,7 +74,31 @@ func (p *finalPartials) ParsePartial(text string) (any, bool) {
 		return nil, false
 	}
 	p.parsed = len(text)
-	return p.Output.ParsePartial(text)
+	snapshot, parsed := p.Output.ParsePartial(text)
+	raw, isRaw := snapshot.(json.RawMessage)
+	if !parsed || !isRaw {
+		return nil, false
+	}
+	return tag(p.call, raw), true
+}
+
+// tag is snapshot tagged with call, the model call whose reply it is: the JSON array
+// [call,snapshot], which the SDK checks as JSON and hands on byte for byte, as it hands on any
+// snapshot an output answers as a json.RawMessage.
+func tag(call int, snapshot json.RawMessage) json.RawMessage {
+	tagged := make(json.RawMessage, 0, len(snapshot)+24)
+	tagged = append(strconv.AppendInt(append(tagged, '['), int64(call), 10), ',')
+	return append(append(tagged, snapshot...), ']')
+}
+
+// untag is the call and the snapshot tag tagged together: the digits before the array's first
+// comma, and the bytes between that comma and the array's end.
+func untag(tagged json.RawMessage) (int, json.RawMessage) {
+	call, at := 0, 1
+	for ; tagged[at] != ','; at++ {
+		call = call*10 + int(tagged[at]-'0')
+	}
+	return call, tagged[at+1 : len(tagged)-1]
 }
 
 // isJSONSpace is whether b is white space JSON allows between tokens.
