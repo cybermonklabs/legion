@@ -300,12 +300,12 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 // TestTheKeywordFillWritesWhileTheServerAnswers runs the fill as a serving process runs it
 // (textversions.Run, its process serving) beside the handler of a server whose log holds 2,000
 // earlier events, and once the fill has begun catching them up, runs rounds of requests that write
-// issues, comments, asks and messages and read them, until the fill has caught up. Each batch after
-// the fill's first waits at its first statement until a round runs (keywordBatchTurns). A second
-// server, with the same log and no fill, answers the same rounds: each request answers alike,
-// status and body, but for the ids and times each server draws. At the end every event has its
-// rows: each earlier event the rows it starts, and the table is the one a fill run on the quiet
-// database from no row writes.
+// issues, comments, asks and messages and read them, until the fill has caught up. Once a batch of
+// the fill has committed, each later batch waits at its first statement until a round runs
+// (keywordBatchTurns). A second server, with the same log and no fill, answers the same rounds:
+// each request answers alike, status and body, but for the ids and times each server draws. At the
+// end every event has its rows: each earlier event the rows it starts, and the table is the one a
+// fill run on the quiet database from no row writes.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t, nil), newKeywordServer(t, nil)
@@ -319,10 +319,10 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	if cursor := textversionstest.Cursor(t, filled.database); cursor >= last {
 		t.Fatalf("the fill's first batch took the cursor to %d, the backlog's last event %d: nothing is left to catch up beside the requests", cursor, last)
 	}
-	// Each later batch waits at its first statement until a round runs, so every batch after the
-	// first runs while the server answers, however long it or its rest takes, and only the batches
-	// that ran while a round ran count. A round runs only while a batch waits, so a fill that stops
-	// writing fails at the cursor's wait.
+	// Once a batch has committed, each later batch waits at its first statement until a round runs,
+	// so every later batch runs while the server answers, however long it or its rest takes, and
+	// only the batches that ran while a round ran count. A round runs only while a batch waits, so a
+	// fill that stops writing fails at the cursor's wait.
 	var rounds [][]keywordAnswer
 	testwait.Until(t, fmt.Sprintf("the keyword fill's cursor to reach the backlog's last event %d while rounds of requests run", last), func() (int64, bool) {
 		cursor := textversionstest.Cursor(t, filled.database)
@@ -711,17 +711,16 @@ func (g *keywordBatchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 func (g *keywordBatchGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // keywordBatchTurns is a tracer (storetest.Traced) that lets the batches of the keyword fill on
-// the pool it traces go at their first statement (keywordBatchFirstStatement) in turn: the first at
-// once, and each later one while a round runs (during) or once open has run. Until then it holds
-// the batch, which has run only its BEGIN: it holds no lock and has set no timeout yet. A batch
-// whose context ends stops waiting. It records each round's span and, for each batch it let go
-// that committed, the span from the moment it let it go to the end of the COMMIT on its connection;
-// a batch that rolled back or whose statement failed is dropped. Every other statement passes, the
-// transactions of the fill's hold on the same pool among them.
+// the pool it traces go at their first statement (keywordBatchFirstStatement) in turn: each at once
+// until one has committed, so a batch that rolls back before then is tried again at once, and each
+// later one while a round runs (during) or once open has run. Until then it holds the batch, which
+// has run only its BEGIN: it holds no lock and has set no timeout yet. A batch whose context ends
+// stops waiting. It records each round's span and, for each batch it let go that committed, the
+// span from the moment it let it go to the end of the COMMIT on its connection; a batch that rolled
+// back or whose statement failed is dropped. Every other statement passes, the transactions of the
+// fill's hold on the same pool among them.
 type keywordBatchTurns struct {
-	mu sync.Mutex
-	// free is how many batches still go with no round: the fill's first.
-	free            int
+	mu              sync.Mutex
 	running, opened bool
 	// held is how many batches wait at their first statement for turn to close, which during and
 	// open do, each making the next turn.
@@ -735,9 +734,9 @@ type keywordBatchTurns struct {
 // keywordSpan is when a batch or a round of keywordBatchTurns began and ended.
 type keywordSpan struct{ from, to time.Time }
 
-// newKeywordBatchTurns is a keywordBatchTurns that lets the first batch it sees go at once.
+// newKeywordBatchTurns is a keywordBatchTurns that lets batches go at once until one has committed.
 func newKeywordBatchTurns() *keywordBatchTurns {
-	return &keywordBatchTurns{free: 1, turn: make(chan struct{}), inFlight: map[*pgx.Conn]time.Time{}}
+	return &keywordBatchTurns{turn: make(chan struct{}), inFlight: map[*pgx.Conn]time.Time{}}
 }
 
 func (k *keywordBatchTurns) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -746,7 +745,7 @@ func (k *keywordBatchTurns) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	for k.free == 0 && !k.running && !k.opened {
+	for len(k.batches) > 0 && !k.running && !k.opened {
 		turn := k.turn
 		k.held++
 		k.mu.Unlock()
@@ -759,9 +758,6 @@ func (k *keywordBatchTurns) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 		if ctx.Err() != nil {
 			return ctx
 		}
-	}
-	if k.free > 0 {
-		k.free--
 	}
 	k.inFlight[conn] = time.Now()
 	return ctx
