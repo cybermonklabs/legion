@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead(asOfCallerRow),
 		Description: "Who the server takes the caller for. " +
 			"kind is user for a person at a browser and agent for every " +
 			"other credential, a personal token holding the person scope included, since the kind names the " +

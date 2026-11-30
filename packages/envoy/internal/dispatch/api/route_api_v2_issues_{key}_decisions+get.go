@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/decisions"),
 		Description: "The issue's decisions: the `##` sections of its decisions.md in document order - a `###` " +
 			"section under `## Replaced` for a replaced one - with its heading block, ref and markdown, its text_sha256, " +
 			"the ask ids its blocks mention (kind person when it has any, agent otherwise), whether a paragraph of it " +

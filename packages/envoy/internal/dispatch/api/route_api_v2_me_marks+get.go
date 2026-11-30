@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/marks", Auth: authAny, Versions: onlyV2,
+		Read: readNoHistory, // Pages stored issue, agent, document, thread, message and ask marks.
 		Description: "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message " +
 			"or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names " +
 			"none), by kind in that order and then by id. " + markText + ". An agent mark is listed for the sessions " +

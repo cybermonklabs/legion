@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/comments", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/comments"),
 		Description: "List an issue's comments, oldest first: its own, those anchored in its documents, the replies and " +
 			"the ask threads' comments. " +
 			"artifact=<document id> keeps the comments anchored in one document of the issue, which are its root comments " +

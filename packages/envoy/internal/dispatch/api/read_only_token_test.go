@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,8 +219,8 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 // meets among them: each rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
 // as the decoder reads it, which names no query key and no body member a read takes, so a rule
 // that holds for a key's absence (a list form that names no slug) holds for it. The class and the
-// kind are read from the declarations (declaredClass) and not from the row (apiRoute.Read), so a
-// table routes() stamped wrong fails the walks rather than agreeing with the gate.
+// kind are read from the declarations (declaredClass) and not from the mounted route, so a table
+// routes() or mountRow built wrong fails the walks rather than agreeing with the gate.
 func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	if route.Method != http.MethodGet {
 		return contracts.DispatchReadOnlyToken
@@ -252,11 +253,13 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 }
 
 // declaredClass is the read class the declarations state for a mounted route: a route file's Read,
-// at its /api/v1 pattern and, for a test hook, at its /api/v2/_test one too, and a routeRow
-// mount's entry of v2ReadClasses. The zero entry, which classes nothing, is a route none states.
+// at its /api/v1 pattern and, for a test hook, at its /api/v2/_test one too, and for a routeRow's
+// mount the Read of that row as its row file builds it (declaredRowReads), never the mount's own
+// copy, which is what mountRow wrote and the gates read. The zero entry, which classes nothing, is
+// a route none states.
 func declaredClass(route apiRoute) readEntry {
 	if route.columns {
-		return v2ReadClasses()[v2ReadClassKey(route)]
+		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
 	}
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range routeRegistry {
@@ -267,6 +270,17 @@ func declaredClass(route apiRoute) readEntry {
 	}
 	return readEntry{}
 }
+
+// declaredRowReads is the Read of every routeRow as its row file builds it (routeRows), by
+// "<method> <pattern>" with the row's own pattern, which carries no version prefix: one row
+// answers for each version it is mounted at.
+var declaredRowReads = sync.OnceValue(func() map[string]readEntry {
+	reads := map[string]readEntry{}
+	for _, row := range (&server{}).routeRows() {
+		reads[row.Method+" "+row.Pattern] = row.Read
+	}
+	return reads
+})
 
 // liveSocketAnswer is the refusal GET /ws/live answers token: AS_OF_TOKEN_NOT_SERVED for a token
 // that carries a cut, since the cut is read first, and READ_ONLY_TOKEN for every other.

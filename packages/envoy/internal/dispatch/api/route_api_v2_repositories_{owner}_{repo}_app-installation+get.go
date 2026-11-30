@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/github/app-installation/{owner}/{repo}"),
 		Description: "Whether Dispatch's GitHub App, which GitHub sends the repository's webhook events through, is " +
 			"installed on the repository, read from GitHub on every call: installed, false when GitHub answers 404, " +
 			"for a repository no mapping names too. 400 INVALID_REPOSITORY, before GitHub is asked anything, when " +

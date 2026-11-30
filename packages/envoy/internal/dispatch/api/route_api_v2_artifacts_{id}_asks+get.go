@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/asks", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/artifacts/{id}/asks"),
 		Description: "List a project document's asks, oldest first, each as GET /api/v2/asks answers it. state=all " +
 			"(the default), open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, artifactAsksV2Query{}) +
 			" an issue's document is 400 ARTIFACT_LINKED, its asks being GET " +

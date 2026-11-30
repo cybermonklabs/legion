@@ -69,6 +69,10 @@ const artifactIncludeText = "include=text adds to each document its canonical ma
 	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
 	"they index. A file or an image carries neither."
 
+// artifactIncludeRead is the read class of each /api/v2 read of documents that takes include=
+// (artifactIncludeText).
+var artifactIncludeRead = readNoHistoryNoted("include=text or blocks reads live document text or blocks. " + docsCompactionNote)
+
 // artifactSlugText is what the description of an issue's artifact list says of slug=, which
 // answers for the /api/v1 read by slug (J7); a project's list, which holds several owners, says
 // its own.
