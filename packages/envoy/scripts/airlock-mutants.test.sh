@@ -221,9 +221,8 @@ check "the SKIPPED line names the skipped mutant" 3 "SKIPPED: requests-fixture-c
 
 : >"$work/timeouts"
 out="$(run "$live" requests-fixture-hangs)"
-hangs_exit=$?
 check "a mutant whose named test hangs is caught at its -timeout, not read as one it passed" 0 \
-	"PASS: requests-fixture-hangs" "$out" "$hangs_exit"
+	"PASS: requests-fixture-hangs" "$out" $?
 # The bounds those two runs took, which the stand-in go wrote; the exits are the check above's.
 check "the unpatched run takes the floor, the mutant's run the bound its time there gives" 0 \
 	"60s 65s" "$(tr '\n' ' ' <"$work/timeouts")" 0

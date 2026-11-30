@@ -113,14 +113,14 @@ func TestMarkdownlintCopiesOnlyTheLintedFiles(t *testing.T) {
 	}
 }
 
-func TestMarkdownlintIgnoresTheHeadsOwnConfig(t *testing.T) {
+func TestIntegrationMarkdownlintIgnoresTheHeadsOwnConfig(t *testing.T) {
 	requireTools(t, "bun", "git")
 	env, base, head := markdownlintFixture(t, "docs/a.md")
 	testgit.Commit(t, env.HeadRoot, map[string]string{".markdownlint.jsonc": `{"default":false,"MD001":false}`, "docs/.markdownlint.jsonc": `{"MD001":false}`}, nil, "turn off the planted rule")
 	markdownlintAssertChange(t, env, base, head)
 }
 
-func TestMarkdownlintPathWithGlobCharactersIsLiteral(t *testing.T) {
+func TestIntegrationMarkdownlintPathWithGlobCharactersIsLiteral(t *testing.T) {
 	requireTools(t, "bun", "git")
 	env, base, head := markdownlintFixture(t, "docs/a[1] b.md")
 	testgit.Write(t, head.Root, map[string]string{"docs/a1 b.md": "# A\n"})

@@ -469,6 +469,11 @@ class Session:
     problems: list[Annotation] = field(default_factory=list)
     cache: dict = field(default_factory=dict)
     toolchains: dict = field(default_factory=dict)
+    # unreduced_reads's memos, one per run of the check, so one tree's `files`: what a go command
+    # this check does not reduce leaves out and reads, by (a Run's workdir, the command and all that
+    # can move it), and what a command that leaves those modules out reads, by the modules.
+    unreduced: dict = field(default_factory=dict)
+    left_out_reads: dict = field(default_factory=dict)
     tmp: str = ""
     # The future of the CompletedProcess of each run's listing start() began, by the key the cache
     # keeps the listing under, until listing() drops it once the answer is cached; the pool that
@@ -1056,6 +1061,28 @@ def module_trees_and_go_files(files: list, left_out: frozenset) -> list:
 
     return [f for f in files if not f.startswith(prefixes)
             and (f.endswith(".go") or os.path.basename(f) in GO_FILE_NAMES or in_module(f))]
+
+
+@dataclass(frozen=True)
+class Unreduced:
+    """What a go command this check does not reduce leaves out, and what it counts as reading."""
+
+    left_out: frozenset
+    reads: set
+
+
+def unreduced_reads(session: Session, files: list, own_modules: list, workdir: str, text: str) -> Unreduced:
+    """The Unreduced of one go command this check does not reduce, `text` run in `workdir`:
+    modules_left_out and module_trees_and_go_files of it, each kept in the session, since each
+    walks every file of the repository while the gates ask the same command, and the same modules
+    left out, again and again. `files` is the one tree the session reads, which nothing changes."""
+    found = session.unreduced.get((workdir, text))
+    if found is None:
+        left_out = modules_left_out(files, own_modules, workdir, text)
+        if left_out not in session.left_out_reads:
+            session.left_out_reads[left_out] = set(module_trees_and_go_files(files, left_out))
+        found = session.unreduced[(workdir, text)] = Unreduced(left_out, session.left_out_reads[left_out])
+    return found
 
 
 # ---------------------------------------------------------------- files and filters
@@ -2124,6 +2151,9 @@ ENV_ALLOWED = frozenset({
     # failed root tests stop that rerun. A rerun runs the same compiled test binary again, so go
     # compiles the same files with them set as without. go reads neither.
     "GO_TEST_RERUN_MAX_FAILURES", "GO_TEST_RETRY",
+    # How many harnesses .github/scripts/harness-pool.sh runs at once, set in the env of
+    # envoy-session-stall's job. go reads it nowhere.
+    "HARNESS_POOL_SLOTS",
     # The job's state, success, failure or cancelled, which the step "Wait for the script
     # harnesses and judge them" of envoy-go-checks and envoy-session-stall hands
     # .github/scripts/harness-pool.sh to choose --allow-none. go reads it nowhere.
@@ -3855,7 +3885,6 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
               for path in files for read, source in inside.get(path, ())}
     missed: dict = {key: [] for key in needed}
     walked: dict = {}  # a Run -> the files its closure reads through go list alone
-    fallback: dict = {}  # the modules a go command leaves out -> the files such a command reads
     own_modules = own_workspace_modules(files)
     before = len(session.problems)
     for g in data.GATES:
@@ -3880,10 +3909,7 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
                 walked[r] = set().union(*(read_files(read, expander) for read in closure(session, {}, r, set())))
             held |= walked[r]
         for r, command, _, moves in unreduced.get(g.filter, []):
-            left_out = modules_left_out(files, own_modules, r.workdir, f"{command}\n{moves}")
-            if left_out not in fallback:
-                fallback[left_out] = set(module_trees_and_go_files(files, left_out))
-            held |= fallback[left_out]
+            held |= unreduced_reads(session, files, own_modules, r.workdir, f"{command}\n{moves}").reads
         for key in asked:
             if not needed[key] <= held:
                 missed[key].append(g.job + (f' step "{g.step}"' if g.step else ""))
@@ -4176,7 +4202,6 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     jobs = session.prefetch(runs)
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "
                   f"{jobs} at a time")
-    fallback: dict = {}  # the modules left out -> what a command that leaves them out counts as reading
     own_modules = own_workspace_modules(files)
     for g in data.GATES:
         found: dict = {}  # (glob, but) -> one Read of it; whys are kept on the Reads themselves
@@ -4189,11 +4214,9 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         reads = set().union(*(read_files(read, expander) for read in found.values()))
         widened = []
         for r, command, why_not, moves in unreduced.get(g.filter, []):
-            text = f"{command}\n{moves}"
-            left_out = modules_left_out(files, own_modules, r.workdir, text)
-            if left_out not in fallback:
-                fallback[left_out] = module_trees_and_go_files(files, left_out)
-            reads.update(fallback[left_out])
+            unreduced_by = unreduced_reads(session, files, own_modules, r.workdir, f"{command}\n{moves}")
+            reads.update(unreduced_by.reads)
+            left_out = unreduced_by.left_out
             less = ""
             if left_out:
                 kind = "a module with its own go.work" if len(left_out) == 1 else "modules with their own go.work"

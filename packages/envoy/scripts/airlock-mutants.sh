@@ -256,9 +256,6 @@ fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airlock-mutants.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
-# Each go test below names a jsonfile of its own through events_jsonfile: on a runner it goes to
-# $RUNNER_TEMP/go-test-events, which the job's upload step keeps, and elsewhere under WORK_DIR,
-# which the EXIT trap removes.
 
 # events_jsonfile names the file one go test keeps its test2json events in, GO_TEST_JSONFILE for
 # .github/scripts/go-test.sh. <run> says which mutant made the run and which of its runs it was,
@@ -282,6 +279,12 @@ copy_envoy() {
 	fi
 }
 
+# alarm_fired reports whether go test's alarm ended the run in <log>: the panic a test binary
+# past its -timeout dies in.
+alarm_fired() { # <log>
+	grep -q '^panic: test timed out after ' "$1"
+}
+
 # timed_out reports whether go test's alarm ended the run in <log> with <test>, or a subtest of
 # it, still running: the test binary passed its -timeout, and the panic it dies in lists each
 # test that was running then (testing, M.startAlarm). No `--- FAIL: <test>` line is printed for
@@ -290,7 +293,7 @@ copy_envoy() {
 # started prints nothing at all, and still reads as one that did not run. The time beside a
 # running test is a time.Duration rounded to the second, which reads `1m5s` past a minute.
 timed_out() { # <log> <test>
-	grep -q '^panic: test timed out after ' "$1" &&
+	alarm_fired "$1" &&
 		grep -qE "^[[:space:]]+$2(/[^[:space:]]+)? \(([0-9]+h)?([0-9]+m)?[0-9]+(\.[0-9]+)?s\)\$" "$1"
 }
 
@@ -399,7 +402,7 @@ named_tests() {
 	) >"$log" 2>&1
 	MISSED=""
 	TIMED_OUT=""
-	if grep -q '^panic: test timed out after ' "$log"; then
+	if alarm_fired "$log"; then
 		TIMED_OUT="$timeout"
 	fi
 	while read -r test; do
@@ -464,6 +467,9 @@ failures=0
 unrun=()
 skipped=()
 for name in "${mutants[@]}"; do
+	# The copy of the mutant before this one, whose verdict is printed: each is about 126 MB, and
+	# no iteration reads another's copy. The last one goes with WORK_DIR in the EXIT trap.
+	[[ -z "${copy:-}" ]] || rm -rf -- "$copy"
 	# A mutant whose tests cannot run here is set aside before anything is copied or applied.
 	if database_mutant_unrun "$name"; then
 		if [[ "$SKIP_DATABASE_MUTANTS" == true ]]; then

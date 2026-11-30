@@ -681,15 +681,15 @@ function refusedByGo(changed: Document[], keep: boolean): Map<string, Verdict> {
   } else {
     // On a runner the run keeps its events, as every go test of a job ci-ok needs keeps them and
     // as gen/differential.sh keeps the events of the same test binary (its keepEvents): the
-    // binary runs verbose in test2json's own form, `go tool test2json` turns that output into
-    // events under a name of this run's own, and each event's output is printed, the text
-    // -test.v prints, so a reader of this log reads the lines a run off a runner prints.
-    const run = Bun.spawnSync([...dumpCommand, "-test.v=test2json"], {
-      cwd: pmdoc,
-      env: dumpEnvironment,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    // binary runs verbose in test2json's own form with its stderr on the same pipe its standard
+    // output goes to, as differential.sh runs it under `2>&1`, `go tool test2json` turns that
+    // output into events under a name of this run's own, and each event's output is printed, so
+    // this log carries the text -test.v prints, which a run off a runner, made without -test.v,
+    // does not print.
+    const run = Bun.spawnSync(
+      ["sh", "-c", 'exec "$0" "$@" 2>&1', ...dumpCommand, "-test.v=test2json"],
+      { cwd: pmdoc, env: dumpEnvironment, stdout: "pipe", stderr: "inherit" }
+    );
     const converted = Bun.spawnSync(["go", "tool", "test2json", "-t", "-p", pmdocImportPath()], {
       cwd: pmdoc,
       stdin: run.stdout,
@@ -703,7 +703,6 @@ function refusedByGo(changed: Document[], keep: boolean): Map<string, Verdict> {
       if (event.Action === "output" && event.Output !== undefined)
         process.stdout.write(event.Output);
     }
-    if (run.stderr.length > 0) process.stderr.write(run.stderr);
     if (converted.exitCode !== 0) throw new Error("the pmdoc dump's events could not be read");
     if (run.exitCode !== 0) throw new Error("the pmdoc dump failed");
   }

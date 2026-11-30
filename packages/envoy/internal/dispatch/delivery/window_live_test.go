@@ -33,9 +33,6 @@ import (
 // to, and DISPATCH_WINDOW_LIVE_REPOS reads other repositories than cybermonklabs/legion. It needs
 // the package's test database, as the package's tests do. Run it once, with -benchtime 1x: each
 // run of its body is a complete pass of every repository, whose own waits are most of its time.
-//
-//	DISPATCH_WINDOW_LIVE=1 DISPATCH_WINDOW_LIVE_DIR=<a private capture directory> go test -count=1 -v -run '^$' -bench '^BenchmarkWindowReconcileLive$' -benchtime 1x ./internal/dispatch/delivery
-//
 // The body runs as one test of its own (benchtime.RunOnce, which says why), and a body that
 // failed, or that skipped and so measured nothing, fails the benchmark.
 func BenchmarkWindowReconcileLive(b *testing.B) {

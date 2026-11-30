@@ -43,7 +43,8 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (".github/scripts/harness_line_times.py",
      f"{at('envoy-go-checks', HARNESS_POOL_WAIT_STEP)}: .github/scripts/harness-pool.sh starts it beside each harness it runs, on that harness's log"),
     (".github/actions/harness-times-upload/**", at("envoy-go-checks", "Upload the harness case times")),
-    # The parity fuzz's run of pmdoc's test binary keeps its test2json events, and so do
-    # backend-count.test.sh's runs of its stub go through go-test.sh, so the job uploads them.
 ) + setup_go("envoy-go-checks", f"{ENVOY}/go.mod") + install_gotestsum("envoy-go-checks") + bun_job("envoy-go-checks")
-  + bun_test_run("envoy-go-checks", SCAN_TESTS_STEP) + go_test_events("envoy-go-checks"))
+  + bun_test_run("envoy-go-checks", SCAN_TESTS_STEP)
+  # The parity fuzz's run of pmdoc's test binary keeps its test2json events, and so do
+  # backend-count.test.sh's runs of its stub go through go-test.sh, so the job uploads them.
+  + go_test_events("envoy-go-checks"))
