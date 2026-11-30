@@ -35,11 +35,13 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
   failed: "Could not send your approval.",
 } as const);
 
-/** One document an approval request covers, at the version the request names, and whether it
- *  stands approved at that version: undefined while its read is out. */
+/** One requested document and whether it stands approved at the named version.
+ *  `approved` is undefined while its read is pending or failed. */
 export interface RequestDocument {
   readonly approved: boolean | undefined;
   readonly document: AskApprovalDocument;
+  /** The document read ended in an error. */
+  readonly failed: boolean;
 }
 
 /** Every document an approval request covers, each at the version it names: its own list, or
@@ -58,10 +60,9 @@ function documentsOf(approval: AskApproval): readonly AskApprovalDocument[] {
 }
 
 /**
- * The documents an approval request covers, each with whether it stands approved at the version
- * the request names, read under the document page's own key (`artifactQueryOptions`), which the
- * column's read of the request's first document shares. `enabled` holds every read until the
- * column has settled on the request, as its own read of that document does.
+ * Each requested document's approval state and read failure. Reads use the document page's
+ * own key (`artifactQueryOptions`), which the column's lead document shares. `enabled` holds
+ * these reads until the column has read the lead document.
  *
  * A request's first document alone does not say whether the request still waits on the reader:
  * a request of a spec and its Verification document, whose spec was approved before the request
@@ -79,20 +80,29 @@ export function useRequestDocuments(
     })),
   });
   return documents.map((document, index) => {
-    const read = reads[index]?.data;
+    const read = reads[index];
+    const artifact = read?.data;
+    const failed = read?.isError ?? false;
     return {
       approved:
-        read === undefined
+        failed || artifact === undefined
           ? undefined
-          : read.approval?.state === "approved" && read.approval.version === document.version,
+          : artifact.approval?.state === "approved" &&
+            artifact.approval.version === document.version,
       document,
+      failed,
     };
   });
 }
 
-/** Whether any document of the request waits on the reader's review. */
-export function awaitsReview(documents: readonly RequestDocument[]): boolean {
-  return documents.some(({ approved }) => approved === false);
+/** Draw Approve for a known waiting document or a failed read. The server decides the answer. */
+function awaitsReview(documents: readonly RequestDocument[]): boolean {
+  return documents.some(({ approved, failed }) => approved === false || failed);
+}
+
+/** Whether each document was read and stands approved at the requested version. */
+export function requestDocumentsApproved(documents: readonly RequestDocument[]): boolean {
+  return documents.length > 0 && documents.every(({ approved }) => approved === true);
 }
 
 /** A document's name as a phone's strip says it: without its extension, its first letter
@@ -103,17 +113,14 @@ function stripName(name: string): string {
 }
 
 /**
- * The request's state on a phone's reading strip (`PaneHead`'s `mark`) while a document of it
- * waits on the reader: which one, at the version the request names, in the awaiting pill's
- * colour, or how many. The strip drew the request's first document's chip alone, so a request
- * whose spec stays approved while its Verification document waits read "Approved v1" there, the
- * fault this column fixes (dispatch://INFRA-6757/spec#b-r-approve). One line, as wide as that
- * chip: at 390 px the strip holds the item's key beside about 110 px of mark, and "Verification
- * v2 awaits you" whole, 172 px, pushed the key under it and More off the screen. So "awaits you"
- * is read out and shown as the mark's title, and the pill shows the document and its version.
+ * The phone's strip mark for a request of multiple documents. Show the name and version of one
+ * document known to wait, or count them if several wait. Pending and failed reads contribute
+ * nothing. The strip's mark slot does not shrink, so the pill caps its own width. The title has
+ * the full label. A screen reader also gets "awaits you" when the pill names one document.
  */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
   const waiting = documents.filter(({ approved }) => approved === false);
+  if (waiting.length === 0) return null;
   const only = waiting.length === 1 ? waiting[0] : undefined;
   // Several waiting documents fit as a count; one is named, its "awaits you" read out alone.
   const shown =
@@ -122,11 +129,11 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
       : `${stripName(only.document.name)} v${only.document.version}`;
   return (
     <span
-      className={`${approvalPillClassName("awaiting", "compact")} whitespace-nowrap`}
+      className={`${approvalPillClassName("awaiting", "compact")} max-w-[30vw]`}
       data-request-awaits=""
       title={only === undefined ? shown : `${shown} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
     >
-      {shown}
+      <span className="min-w-0 truncate">{shown}</span>
       {only === undefined ? null : (
         <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span>
       )}

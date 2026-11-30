@@ -18,8 +18,8 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import {
   ApprovalRequestReview,
-  awaitsReview,
   RequestAwaits,
+  requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
@@ -185,22 +185,22 @@ export function ReadingPaneHead({
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  // Each document the request covers, read once the column has read the first of them: the head
-  // draws them with their states, and Approve while any of them waits on the reader. Where none
-  // does, the head says which approval this request follows instead.
+  // More lists the requested documents. It shows the earlier approval only after every
+  // document is confirmed approved at its requested version.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
-  const approveDrawn = awaitsReview(requestDocuments);
+  const allApproved = requestDocumentsApproved(requestDocuments);
+  // One document keeps its compact chip. For several, name what waits or show the lead chip
+  // only when all are approved. RequestAwaits draws nothing if no read confirms a wait.
+  const showChip = requestDocuments.length === 1 || allApproved;
 
   return (
     <PaneHead
-      // A phone's strip: while a document of the request waits on the reader, which one
-      // (`RequestAwaits`), never the first document's chip alone, which read "Approved v1" for a
-      // request whose Verification document waits.
+      // The strip mark is drawn only on a phone.
       mark={
-        artifact === undefined || approval === undefined ? undefined : approveDrawn ? (
-          <RequestAwaits documents={requestDocuments} />
-        ) : (
+        artifact === undefined || approval === undefined ? undefined : showChip ? (
           <ApprovalChip artifact={artifact} size="compact" />
+        ) : (
+          <RequestAwaits documents={requestDocuments} />
         )
       }
     >
@@ -260,7 +260,7 @@ export function ReadingPaneHead({
             onReviewed={() => onAnswered(ask.id)}
             variant="header"
           />
-          {approveDrawn ? null : <EarlierApproval approval={approval} />}
+          {allApproved ? <EarlierApproval approval={approval} /> : null}
         </>
       )}
     </PaneHead>
