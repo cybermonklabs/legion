@@ -31,6 +31,12 @@ from quality_score import (ScoreRefused, UngradedItems, bootstrap_summary, forma
                            score_runs, validate_run_queries)
 from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, read_set
 
+_RUN_LABEL = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _answers_name(label):
+    return f"answers-{label}.jsonl.gz"
+
 
 def _print_counts(query_set):
     print(f"Set version {query_set.version}")
@@ -131,14 +137,27 @@ def _ranked_candidates(query_set, groups, keep_item, run_removals):
     return candidates
 
 
+def _check_judging(args, query_set, artifacts):
+    """Refuse invalid judge choices before uploads or searches."""
+    set_model = query_set.meta["judge_model"]
+    model = args.judge_model or set_model
+    if args.no_judge:
+        if artifacts is None and model != set_model:
+            raise ScoreRefused("--no-judge without the set's prompt requires the set's judge")
+    elif args.judge_workers < 1:
+        raise ScoreRefused("--judge-workers must be positive")
+    sample_model = None
+    if artifacts is not None and model == set_model:
+        sample_model, _ = sample_grades(artifacts.read_sample(query_set))
+    check_models_under_test(model, args.model_under_test, sample_model)
+
+
 def _grade_runs(args, query_set, artifacts, items, *, groups, keep_item, baseline_runs=(), run_removals=None):
     path = args.judgments
     extra = path.read_bytes() if path else b""
     if args.no_judge:
         model = args.judge_model or query_set.meta["judge_model"]
-        # A scratch gate can use stored grades without publishing a prompt.
-        scratch_gate = args.command == "gate" and args.set_issue != REFERENCE_SET_ISSUE
-        judged = read_known_grades(query_set, artifacts, model, extra, allow_missing_prompt=scratch_gate)
+        judged = read_known_grades(query_set, artifacts, model, extra)
         check_models_under_test(model, args.model_under_test, judged.second_model)
         if not (judged.refused or judged.unjudged):
             return judged
@@ -176,11 +195,7 @@ class _Scoring:
                     print(f"  {key}")
 
 
-def _prepare_scoring(args, query_set, artifacts, client, runs, groups, *, baseline_runs=(),
-                     later=None, after_validation=None):
-    validate_run_queries(query_set, runs)
-    if after_validation is not None:
-        after_validation()
+def _prepare_scoring(args, query_set, artifacts, client, runs, groups, *, baseline_runs=(), later=None):
     items = _item_reads(client, args)
     keep_item = keep_items(runs.values(), reference_tree(client), items.owner)
     late, unknown_dates, run_removals = set(), set(), None
@@ -208,7 +223,7 @@ def _score(args):
     paths = {}
     for option in args.run:
         label, equals, path = option.partition("=")
-        if not (re.fullmatch(r"[A-Za-z0-9_.-]+", label) and equals and path):
+        if not (_RUN_LABEL.fullmatch(label) and equals and path):
             raise ScoreRefused("--run requires LABEL=PATH with a filename-safe label")
         if label in paths:
             raise ScoreRefused(f"duplicate run label: {label}")
@@ -233,6 +248,7 @@ def _score(args):
     selected = {label: runs[label] for label in args.compare or ()}
     groups = [selected] if selected else []
     groups.extend({label: run} for label, run in runs.items() if label not in selected)
+    validate_run_queries(query_set, runs)
     scoring = _prepare_scoring(args, query_set, artifacts, client, runs, groups, baseline_runs=baseline.values())
     judge_id, grades = scoring.judged.judge_id, scoring.judged.grades
     scored = {}
@@ -262,7 +278,7 @@ def _score(args):
     scoring.print_unknown_owners(list_items=True)
     if not args.no_save:
         for label, path in paths.items():
-            write_artifact(args.set_issue, f"answers-{label}.jsonl.gz", path, omit_env=args.gateway_key_env)
+            write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
 
 
 def _run(args):
@@ -299,6 +315,7 @@ def _report_outcome(args, query_set, later, artifacts, client, scratch):
 
     groups = [{baseline_label(mode): baseline[mode], later_label(mode): later[mode]} for mode in MODES]
     runs = {label: run for group in groups for label, run in group.items()}
+    validate_run_queries(grading_set, runs)
     scoring = _prepare_scoring(args, grading_set, artifacts, client, runs, groups,
                                baseline_runs=baseline.values(), later=later)
     report_outcome(query_set, version_one, runs, scoring.judged.judge_id, scoring.judged.grades,
@@ -342,6 +359,7 @@ def _production(args):
     data, query_set = artifacts.read_input(args.set_version)
     if "frozen_at" not in query_set.meta:
         raise SetRefused(f"set version {query_set.version} is not frozen")
+    _check_judging(args, query_set, artifacts)
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory)
         set_path = scratch / "set.jsonl.gz"
@@ -352,7 +370,7 @@ def _production(args):
                 # The runner paces within a mode; keep that bound across modes too.
                 time.sleep(args.pace)
             label = f"production-{mode}"
-            name = f"answers-{label}.jsonl.gz"
+            name = _answers_name(label)
             path = scratch / name
             later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path)
             write_artifact(args.set_issue, name, path, token=artifacts.file_token(name), omit_env=args.gateway_key_env)
@@ -392,9 +410,9 @@ def _upload_gate_runs(args, artifacts, client, runs):
     uploads = []
     for (_, path), run in runs.items():
         label = run.header.get("label")
-        if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", label):
+        if not isinstance(label, str) or not _RUN_LABEL.fullmatch(label):
             raise RunRefused(f"{path}: saved run header needs a filename-safe label")
-        uploads.append((f"answers-{label}.jsonl.gz", path))
+        uploads.append((_answers_name(label), path))
     written = set()
     for name, path in uploads:
         # A label shared by distinct runs gets one version per run.
@@ -438,10 +456,15 @@ def _gate(args):
     whole = {mode: read_pair(mode, pair, "whole change") for mode, pair in whole.items()}
     steps = {name: {mode: read_pair(mode, pair, f"step {name}") for mode, pair in modes.items()}
              for name, modes in steps.items()}
-    scoring = _prepare_scoring(
-        args, query_set, artifacts, client, {f"{mode} run {path}": run for (mode, path), run in runs.items()}, groups,
-        after_validation=lambda: _upload_gate_runs(args, artifacts, client, runs),
-    )
+    named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
+    validate_run_queries(query_set, named_runs)
+    # A scratch gate can use stored grades without publishing a prompt.
+    grading_artifacts = artifacts
+    if args.no_judge and args.set_issue != REFERENCE_SET_ISSUE and query_set.meta["judge_prompt"] not in artifacts.documents:
+        grading_artifacts = None
+    _check_judging(args, query_set, grading_artifacts)
+    _upload_gate_runs(args, artifacts, client, runs)
+    scoring = _prepare_scoring(args, query_set, grading_artifacts, client, named_runs, groups)
     judged = scoring.judged
 
     def comparisons(pairs):

@@ -16,9 +16,9 @@ from unittest.mock import patch
 from dispatch_read import DispatchRefused
 from quality_dispatch import ItemMetadata, ItemReads, read_seeded_items, reference_tree, write_artifact
 from quality_run import SavedRun, baseline_label, read_baseline_answers, write_saved_run
-from quality_score import MEASURES, Estimate, ScoreRefused, paired_differences, score_runs
+from quality_score import MEASURES, Estimate, ScoreRefused, keep_items, paired_differences, score_runs
 from quality_set import Query, QuerySet
-from quality_set_test import agent, data, header
+from quality_set_test import agent, data, header, json_lines
 from score_set import main
 
 STAMP = "2026-01-01T00:00:00Z"
@@ -201,12 +201,13 @@ print([key for key in ("issue:ACME-1", "doc:parcel", "issue:ACME-3") if kept(key
                 first = answer("Q1", key, "issue:ACME-1")
                 if key == f"doc:{DOC}":
                     first["results"][0]["owner"] = "ACME-42"
-                scored = score_runs(query_set, {"a": a, "b": run(first)}, "judge", grade_map,
-                                    removed_owners=excluded | {"ACME-9"}, owner_of=items.owner)
+                runs = {"a": a, "b": run(first)}
+                scored = score_runs(query_set, runs, "judge", grade_map,
+                                    keep_item=keep_items(runs.values(), excluded | {"ACME-9"}, items.owner))
                 self.assertEqual(scored["a"].per_query, scored["b"].per_query)
                 self.assertEqual(scored["b"].per_query["Q1"]["nDCG@10"], 1.0)
                 self.assertEqual(scored["b"].per_query["Q1"]["nDCG@10 (stored)"], 1.0)
-        without_tree = score_runs(query_set, {"a": a}, "judge", grade_map, removed_owners={"ACME-9"})["a"]
+        without_tree = score_runs(query_set, {"a": a}, "judge", grade_map, keep_item=keep_items([a], {"ACME-9"}))["a"]
         self.assertAlmostEqual(without_tree.per_query["Q1"]["nDCG@10"], .337351973)
         self.assertEqual(client.paths.count(f"/api/v1/artifacts/{POOLED}"), 1)
 
@@ -214,7 +215,8 @@ print([key for key in ("issue:ACME-1", "doc:parcel", "issue:ACME-3") if kept(key
         query_set = QuerySet({"version": 1}, [query("Q1", pool={})])
         line = answer("Q1", *(f"issue:ACME-{n}" for n in range(1, 12)))
         grades = {("Q1", f"issue:ACME-{n}"): 0 for n in range(1, 11)} | {("Q1", "issue:ACME-11"): 2}
-        side = score_runs(query_set, {"r": run(line)}, "judge", grades, removed_owners={"ACME-1"})["r"]
+        runs = {"r": run(line)}
+        side = score_runs(query_set, runs, "judge", grades, keep_item=keep_items(runs.values(), {"ACME-1"}))["r"]
         # Rank 11 becomes rank 10, so the sole relevant result gives MRR 1/10.
         self.assertEqual(side.first_relevant_rank, {"Q1": 10})
         self.assertEqual(side.per_query["Q1"]["MRR@10"], .1)
@@ -315,7 +317,7 @@ class ScoreCommandTest(unittest.TestCase):
         rows = [{"id": "A001", "mode": mode, "ts": STAMP, "status": 200, "took_ms": 1,
                  "degraded": None, "results": [["issue:ACME-1", "ACME-1"]]}
                 for mode in ("full", "keywords_only")]
-        baseline.write_bytes(gzip.compress("".join(json.dumps(row) + "\n" for row in rows).encode()))
+        baseline.write_bytes(gzip.compress(json_lines(*rows)))
         full, keywords = (run.header["label"] for run in read_baseline_answers(baseline).values())
         self.assertEqual((full, keywords), tuple(map(baseline_label, ("full", "keywords_only"))))
         client = FixtureReads({})

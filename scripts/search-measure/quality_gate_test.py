@@ -17,10 +17,10 @@ from quality_gate import DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_ch
 from quality_judge import Judge, JudgePrompt
 from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_run import MODES, write_saved_run
-from quality_score import Estimate, boot_ci
+from quality_score import BOOTSTRAP_RESAMPLES, Estimate, boot_ci
 from quality_score_test import answer, request
 from quality_set import REFERENCE_SET_ISSUE
-from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, person
+from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
 from score_set import main
 
 CHANGE = "ACME-100"
@@ -165,10 +165,12 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(result, status, err.getvalue() + out.getvalue())
         return out.getvalue(), err.getvalue()
 
-    def gate(self, *extras, status=0, aim="short", options=None):
+    def gate(self, *extras, status=0, aim="short", options=None, model_under_test="none", judge=False):
         options = self.options if options is None else options
         args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE,
-                "--cache", str(self.root / "cache"), "--model-under-test", "none", "--no-judge"]
+                "--cache", str(self.root / "cache"), "--model-under-test", model_under_test]
+        if not judge:
+            args.append("--no-judge")
         if aim is not None:
             args.extend(["--aim", aim])
         return self.invoke([*args, *(word for pair in options.items() for word in pair), *extras], status)
@@ -234,9 +236,9 @@ class GateCommandTest(unittest.TestCase):
     def test_gate_constants_control_verdict_and_printed_limits(self):
         # Ten of 100 queries improve from rank 2 to rank 1.
         main_full = self.write_run("main-resampled", "full", {qid: (BAD, ITEM) for qid in self.held[:10]})
-        with (patch("quality_score.BOOTSTRAP_RESAMPLES", 2, create=True),
-              patch("quality_gate.AGENT_INTERVAL_FLOOR", 0.01, create=True),
-              patch("quality_gate.MIN_HELD_OUT_CLASS_SIZE", 101, create=True)):
+        with (patch("quality_score.BOOTSTRAP_RESAMPLES", 2),
+              patch("quality_gate.AGENT_INTERVAL_FLOOR", 0.01),
+              patch("quality_gate.MIN_HELD_OUT_CLASS_SIZE", 101)):
             out, err = self.gate(status=1, options=self.options | {"--main-full": main_full})
         self.assertEqual(err, "")
         self.assertIn("2 resamples", out)
@@ -245,7 +247,7 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(out.splitlines()[-1], "Gate verdict: fail")
         values = [1 - 1 / math.log2(3)] * 10 + [0] * 90
         _, lo, hi = boot_ci(values, n=2)
-        self.assertNotEqual((lo, hi), boot_ci(values, n=2000)[1:])
+        self.assertNotEqual((lo, hi), boot_ci(values, n=BOOTSTRAP_RESAMPLES)[1:])
         record, = self.client.history(CHANGE, GATE_RECORD)
         estimate = record["numbers"]["modes"]["full"]["readings"]["failed_as_misses"]["agents"]
         self.assertAlmostEqual(estimate["lo"], lo)
@@ -277,6 +279,38 @@ class GateCommandTest(unittest.TestCase):
                         side_effect=lambda *a, **kw: check_before(compare_gate, versions, *a, **kw))):
                 out, _ = self.gate(*args)
             self.assertIn("verdict: pass", out.splitlines()[-1])
+
+    def test_refuses_model_family_clash_before_any_write(self):
+        out, err = self.gate(model_under_test="claude-sonnet", status=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, "judge claude-opus-5-5 shares the anthropic family with a model under test\n")
+        self.assertEqual(list(self.client.records), [])
+
+    def test_refuses_stored_second_judge_family_clash_before_any_write(self):
+        slug = "judge2-sample-v2-jsonl"
+        artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[artifacts].extend([
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            {"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+        ])
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.client.routes[f"{artifacts}/{slug}/versions/1"] = json_lines(
+            {"pair": f"{self.held[0]}|{ITEM}", "score": 3, "model": "gemini-pro"})
+        out, err = self.gate(model_under_test="gemini-flash", status=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, "second judge gemini-pro shares the google family with a model under test\n")
+        self.assertEqual(self.client.records, {})
+
+    def test_refuses_invalid_judging_options_before_any_write(self):
+        for judge, option, value, message in (
+            (True, "--judge-workers", "0", "--judge-workers must be positive"),
+            (False, "--judge-model", OTHER_MODEL, "--no-judge without the set's prompt requires the set's judge"),
+        ):
+            with self.subTest(option=option):
+                out, err = self.gate(option, value, judge=judge, status=1)
+                self.assertEqual(out, "")
+                self.assertEqual(err, message + "\n")
+                self.assertEqual(self.client.records, {})
 
     def test_refused_step_with_bad_last_try_writes_nothing(self):
         path = self.write_run("bad-step", "full", {self.tuning: ()},

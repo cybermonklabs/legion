@@ -259,11 +259,8 @@ listening_holders() {
   # `|| exit "$?"` keeps a caller's ERR trap (`set -E`) from firing inside the substitution for the
   # unreadable entries every walk meets. It names the status, since inside an EXIT trap a bare
   # `exit` exits with the status from before the trap.
-  if listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?"); then
-    status=0
-  else
-    status=$?
-  fi
+  # Read the status on the left side of `||`, which runs no ERR trap of a caller's.
+  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
   [ -z "$listing" ] || mapfile -t holders <<<"$listing"
   complaint=
   [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=

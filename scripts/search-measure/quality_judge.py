@@ -20,7 +20,7 @@ from urllib.request import Request, build_opener
 from dispatch_read import NoRedirect
 from quality_dispatch import write_artifact
 from quality_run import standing_request
-from quality_score import TOP, ScoreRefused, merge_candidate, query_half_summary, weighted_kappa
+from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
 from quality_set import item_key, jsonl_object_lines
 
 DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
@@ -326,9 +326,9 @@ class JudgingResult:
         }
         print(f"Judge {self.judge_id}: {self.calls} judge calls; "
               f"{len(reasons['unjudged'])} unjudged pairs; {len(reasons['refused'])} refused pairs")
+        tuning = {query.id for query in query_set.queries if not query.held_out} if not production else set()
         for label, rows in reasons.items():
             if not production:
-                tuning = set(query_half_summary(query_set, {pair[1] for pair in rows})["tuning"])
                 visible = {pair: reason for pair, reason in rows.items() if pair[1] in tuning}
                 print(f"  {label} pairs, held-out: {len(rows) - len(visible)}")
             else:
@@ -403,10 +403,10 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
     return grades, calls, unjudged, refused
 
 
-def read_known_grades(query_set, artifacts, model, extra, *, allow_missing_prompt=False):
+def read_known_grades(query_set, artifacts, model, extra):
     """Load grades without contacting the gateway or writing judgments."""
     prompt_name = query_set.meta["judge_prompt"]
-    if artifacts is None or (allow_missing_prompt and prompt_name not in artifacts.documents):
+    if artifacts is None:
         if model != query_set.meta["judge_model"]:
             raise ScoreRefused("--no-judge without the set's prompt requires the set's judge")
         rows = _read_judgments(extra, model)
@@ -422,13 +422,13 @@ def read_known_grades(query_set, artifacts, model, extra, *, allow_missing_promp
     grades = _judgment_grades(rows, original)
     unjudged = _pair_reasons(rows, rows, original, model, "unjudged")
     refused = _pair_reasons(rows, rows, original, model, "refused")
-    if artifacts is not None and prompt_name in artifacts.documents and model == query_set.meta["judge_model"]:
+    if artifacts is not None and model == query_set.meta["judge_model"]:
         second_model, sample = sample_grades(artifacts.read_sample(query_set))
         return JudgingResult(judge_id, grades, 0, unjudged, refused, second_model, kappa_text(original, sample))
     return JudgingResult(judge_id, grades, 0, unjudged, refused)
 
 
-def grade_runs(query_set, artifacts, items, candidates, *, baseline_runs=(), model=None, models_under_test=(),
+def grade_runs(query_set, artifacts, items, candidates, *, models_under_test, baseline_runs=(), model=None,
                gateway_url=None, gateway_key_env=DEFAULT_KEY_ENV, workers=DEFAULT_WORKERS, extra_judgments=b""):
     """Grade scored candidates, plus the full stored pool and raw baseline top 10 for a new judge."""
     set_model = query_set.meta["judge_model"]

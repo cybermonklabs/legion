@@ -94,18 +94,13 @@ refuse_leftovers() {
       return 2
     }
     # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-    # find's answer goes to a file, since its pairs are NUL-separated, and its status is the
-    # condition's, which bash gives as find's own. A process substitution's status read with
-    # `wait "$!"` is not: bash 5.2 answers it with -1 about once in 2,000 reads
-    # (.github/scripts/release-push.sh, at its shopt line). A failing command in a condition runs
-    # no ERR trap of a caller's (`set -E`), and the status is read in this shell, so an EXIT trap
-    # that runs this after `exit 1` reads find's status, not the 1.
-    if printf '%s\0' "${undecided[@]}" |
-      LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err"; then
-      status=0
-    else
-      status=$?
-    fi
+    # find's answer goes to a file, since its pairs are NUL-separated. A process substitution's
+    # status read with `wait "$!"` is not reliable: bash 5.2 answers it with -1 about once in 2,000
+    # reads (.github/scripts/release-push.sh, at its shopt line). Read the status on the left side
+    # of `||`, which runs no ERR trap of a caller's (`set -E`). The status is read in this shell,
+    # so an EXIT trap that runs this after `exit 1` reads find's status, not the 1.
+    printf '%s\0' "${undecided[@]}" |
+      LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err" || status=$?
     mapfile -d '' -t cwd_links <"$listing"
     rm -f -- "$listing"
     complaint=

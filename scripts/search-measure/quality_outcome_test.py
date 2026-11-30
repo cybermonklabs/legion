@@ -293,6 +293,41 @@ class OutcomeTest(unittest.TestCase):
         self.assertIn("baseline 0 of 1 (0%), later 0 of 1 (0%), target 0% (met)", out)
         self.assertIn(f"Judge {OTHER_MODEL}@", out)
 
+    def test_production_refuses_model_family_clash_before_search_or_write(self):
+        slug = "set-v1-jsonl-gz"
+        self.client.routes.update({
+            self.artifacts: [
+                {"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+                {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
+            ],
+            f"{self.artifacts}/{slug}/versions/1": data(agent("A052", pool={GOOD: 2}), meta=self.meta),
+            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+        })
+        write_rows(self.baseline, *(baseline_row("A052", mode, GOOD) for mode in MODES))
+        server = self.start_search_server()
+        bearer = self.directory / "bearer"
+        bearer.write_text("stand-in-token\n", encoding="utf-8")
+        with (patch.dict(os.environ, DISPATCH_URL=f"http://127.0.0.1:{server.server_port}",
+                         DISPATCH_TOKEN_FILE=str(bearer), no_proxy="127.0.0.1"),
+              patch("score_set.ReadOnlyDispatch", return_value=self.client),
+              patch("score_set.write_artifact") as write):
+            _, err = self.invoke(["production", "--set-issue", ISSUE, "--baseline", str(self.baseline),
+                                  "--model-under-test", "claude-sonnet", "--no-judge"], expected=1)
+        self.assertEqual(err, f"judge {SET_MODEL} shares the anthropic family with a model under test\n")
+        self.assertEqual(len(server.requests), 0)
+        write.assert_not_called()
+
+    def start_search_server(self):
+        server = HTTPServer(("127.0.0.1", 0), SearchHandler)
+        self.addCleanup(server.server_close)
+        server.requests = []
+        server.answers = [(200, {"results": [{"kind": "issue", "id": "ACME-1"}]}) for _ in MODES]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return server
+
     def test_production_runs_in_order_and_replaces_both_artifact_versions(self):
         one = agent("A052", pool={GOOD: 2})
         versions = {number: data(dict(one, context=context()), meta={**header(number, frozen=number == 2),
@@ -309,14 +344,7 @@ class OutcomeTest(unittest.TestCase):
             "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
             **{f"{self.artifacts}/set-v{n}-jsonl-gz/versions/1": contents for n, contents in versions.items()},
         })
-        server = HTTPServer(("127.0.0.1", 0), SearchHandler)
-        self.addCleanup(server.server_close)
-        server.requests = []
-        server.answers = [(200, {"results": [{"kind": "issue", "id": "ACME-1"}]}) for _ in MODES]
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
+        server = self.start_search_server()
         bearer = self.directory / "bearer"
         bearer.write_text("stand-in-token\n", encoding="utf-8")
         self.client.token = "stand-in-token"

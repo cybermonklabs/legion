@@ -525,11 +525,8 @@ procs_naming() {
   # walk has with no match. It names the status, since inside an EXIT trap a bare `exit` exits with
   # the status from before the trap: in a sweep that an EXIT trap runs after `exit 1`, the walk read
   # 1 and the sweep stopped no process.
-  if naming=$(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit "$?"); then
-    status=0
-  else
-    status=$?
-  fi
+  # Read the status on the left side of `||`, which runs no ERR trap of a caller's.
+  naming=$(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit "$?") || status=$?
   [ -z "$naming" ] || mapfile -t naming_files <<<"$naming"
   case $status in
     0 | 123) ;;

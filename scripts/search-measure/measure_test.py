@@ -84,21 +84,23 @@ def case(case_id, *, question=False, query=None, **source_changes):
 class MeasureTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), StandInDispatch)
-        self.addCleanup(self.server.server_close)
-        self.server.requests = []
-        self.server.search_answers = []
-        self.server.routes = {
+        self.server = self.start_server({
             DOCUMENT_PATH: (200, {"markdown": MARKDOWN}),
             ASK_PATH: (200, {"ask": {"question": QUESTION}}),
             SEARCH_PATH: (200, {"results": [{"kind": "issue", "id": "ACME-1"},
                                             {"kind": "ask", "id": ASK}],
                                 "total": 2, "took_ms": 120}),
-        }
-        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02})
+        })
+
+    def start_server(self, routes):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), StandInDispatch)
+        self.addCleanup(server.server_close)
+        server.requests, server.search_answers, server.routes = [], [], routes
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
         self.addCleanup(thread.join)
-        self.addCleanup(self.server.shutdown)
+        self.addCleanup(server.shutdown)
+        return server
 
     def command(self, cases, *arguments):
         inputs, output = self.directory / "cases.json", self.directory / "run.jsonl"
@@ -243,13 +245,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(row["took_ms"], 8)
 
     def test_authenticated_reads_follow_only_same_origin_redirects(self):
-        other = ThreadingHTTPServer(("127.0.0.1", 0), StandInDispatch)
-        self.addCleanup(other.server_close)
-        other.requests, other.search_answers, other.routes = [], [], {}
-        thread = threading.Thread(target=other.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(other.shutdown)
+        other = self.start_server({})
         self.server.routes["/same"] = (302, {"location": DOCUMENT_PATH})
         self.server.routes["/other"] = (302, {"location": f"http://127.0.0.1:{other.server_port}/parcel"})
         with patch.dict(os.environ, no_proxy="127.0.0.1"):

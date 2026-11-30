@@ -188,15 +188,14 @@ def keep_items(runs, removed_owners, owner_of=None):
     return kept
 
 
-def prepare_rankings(query_set, runs, *, removed_owners=(), run_removals: Mapping[str, set[str]] | None = None,
-                     owner_of=None, keep_item=None):
+def prepare_rankings(query_set, runs, *, run_removals: Mapping[str, set[str]] | None = None, keep_item=None):
     """Apply owner and run-specific exclusions before taking each ranking's top ten."""
     validate_run_queries(query_set, runs)
     if run_removals is None:
         run_removals = {}
     elif not isinstance(run_removals, Mapping):
         raise TypeError("run_removals must map run labels to sets of item keys")
-    kept = keep_item if keep_item is not None else keep_items(runs.values(), removed_owners, owner_of)
+    kept = keep_item or (lambda key: True)
     lines = {label: {line["id"]: line for line in run.lines} for label, run in runs.items()}
     queries = {query.id: query for query in query_set.queries}
 
@@ -214,11 +213,10 @@ def prepare_rankings(query_set, runs, *, removed_owners=(), run_removals: Mappin
     return PreparedRankings(lines, stored, ranked, kept)
 
 
-def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(),
-               run_removals: Mapping[str, set[str]] | None = None, owner_of=None, keep_item=None, seed=7):
+def score_runs(query_set, runs, judge_id, judgments, *,
+               run_removals: Mapping[str, set[str]] | None = None, keep_item=None, seed=7):
     """Score saved runs on one shared pool using only this judge's grades."""
-    prepared = prepare_rankings(query_set, runs, removed_owners=removed_owners,
-                                run_removals=run_removals, owner_of=owner_of, keep_item=keep_item)
+    prepared = prepare_rankings(query_set, runs, run_removals=run_removals, keep_item=keep_item)
     lines, ranked = prepared.lines, prepared.ranked
     queries = {query.id: query for query in query_set.queries}
     pools, stored = {}, {}
