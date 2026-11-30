@@ -199,14 +199,14 @@ function rowsComeAndGo(queries: QueryClient): void {
 
 // The room's work started in the spec's room before the load has ended - by a reader's bind the
 // spec's room serves, as every bind of a converted issue is, or by the room's own start - ends the
-// page's wait for that end (`watchRoomLoadEnd`): no change of the queries after the start, such as
-// the observers a view's rows drop as it goes, runs the wait's check.
+// page's wait for that end once that room has opened (`watchRoomLoadEnd`): no change of the
+// queries after it, such as the observers a view's rows drop as it goes, runs the wait's check.
 for (const [path, startBy] of [
   ["a reader's bind", (f: ReturnType<typeof setup>) => f.bind("first")],
   ["the room's own start", (f: ReturnType<typeof setup>) => f.room.start()],
 ] as const) {
   caseOf(
-    `${path} before the end of the load ends the wait: no change after it runs its check`,
+    `${path} before the end of the load ends the wait once the room has opened: no change after it runs its check`,
     async (f) => {
       const reads = countReads(f.queries);
       const load = watchRoomLoadEnd(f.room, {
@@ -220,16 +220,70 @@ for (const [path, startBy] of [
       try {
         rowsComeAndGo(f.queries);
         await settle();
-        const beforeTheStart = reads();
-        expect(beforeTheStart).toBeGreaterThan(1);
+        expect(reads()).toBeGreaterThan(1);
         startBy(f);
+        await f.drain();
+        await f.admission();
+        const afterTheOpen = reads();
         rowsComeAndGo(f.queries);
         await settle();
-        expect(reads()).toBe(beforeTheStart);
+        expect(reads()).toBe(afterTheOpen);
       } finally {
         load.destroy();
         await f.drain();
       }
+    }
+  );
+}
+
+// An open of the spec's room that a reader's bind began before the load has ended, and that
+// failed before the room opened - its code's import refused, or its socket refused before its
+// first sync - leaves the wait on: the load's end opens the room again, as it does where no bind
+// came first, and the reader's next act finds it opening rather than opening it.
+for (const [failure, failOpen] of [
+  [
+    "its code's import refused",
+    async (f: ReturnType<typeof setup>) => {
+      f.fail("editor");
+      f.bind("first");
+      await f.drain();
+      f.fail(undefined);
+    },
+  ],
+  [
+    "its socket refused before its first sync",
+    async (f: ReturnType<typeof setup>) => {
+      f.bind("first");
+      await f.drain();
+      f.opened[0]?.callbacks.onOutsideSchema();
+      await f.drain();
+    },
+  ],
+] as const) {
+  caseOf(
+    `a bind's open of the spec's room that fails before the end of the load leaves the wait on, and its end opens the room again (${failure})`,
+    async (f) => {
+      await onFakeClock(async () => {
+        const origin = Date.now();
+        const load = watchRoomLoadEnd(f.room, {
+          queryClient: f.queries,
+          ready: () => true,
+          subscribeReady: () => () => {},
+          now: () => Date.now() - origin,
+          observe: () => undefined,
+          mark: () => {},
+        });
+        try {
+          await failOpen(f);
+          expect(f.refused).toEqual(["first"]);
+          const openedBefore = f.opened.map(({ id }) => id);
+          await tick(1_500);
+          await f.drain();
+          expect(f.opened.map(({ id }) => id)).toEqual([...openedBefore, spec.id]);
+        } finally {
+          load.destroy();
+        }
+      });
     }
   );
 }
