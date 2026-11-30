@@ -267,16 +267,16 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	defer func() { close(stop); storm.Wait() }()
 
 	// The storm runs on a real NATS cluster and a real Postgres, so the test waits on the fact, not
-	// on a clock: both kinds of client admitted before the outage, within a ceiling a loaded
-	// machine does not reach.
-	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "connections admitted before the outage", func() bool {
+	// on a clock: both kinds of client admitted before the outage, up to Eventually's minute, a
+	// ceiling a loaded machine does not reach.
+	testwait.Eventually(t, "connections admitted before the outage", func() bool {
 		return before.admitted.Load() >= 4
 	})
 	require.Zero(t, before.refused.Load(), "a client was refused before the outage (%d admitted)", before.admitted.Load())
 	proxy.Cut()
 	// The outage is marked by Postgres's own answer through the relay, not by the view's gauge: a
 	// view that hid the outage would hide it from the gauge too.
-	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "Postgres unreachable through the cut relay", func() bool {
+	testwait.Eventually(t, "Postgres unreachable through the cut relay", func() bool {
 		return postgresAnswers(proxy.URL()) != nil
 	})
 	phase.Store(1)
@@ -284,20 +284,24 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
 	operator.Close()
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "connections during the outage", func() bool {
+	testwait.Eventually(t, "connections during the outage", func() bool {
 		return during.refused.Load()+during.admitted.Load() >= 8
 	})
 	phase.Store(3)
 	require.Zero(t, during.admitted.Load(), "a listener or a session was admitted while the hold's Postgres was down (%d refused)", during.refused.Load())
-	require.Positive(t, refusedFor(t, r.registry, labelHoldUnknown), "no refusal was counted hold_unknown")
+	// The replica counts a refusal after it sends it (callout.go), so the count is waited for.
+	testwait.Until(t, "a refusal counted hold_unknown", func() (int, bool) {
+		refused := refusedFor(t, r.registry, labelHoldUnknown)
+		return refused, refused > 0
+	})
 	require.Equal(t, "1", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown during the outage")
 
 	proxy.Restore()
-	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "Postgres answering through the restored relay", func() bool {
+	testwait.Eventually(t, "Postgres answering through the restored relay", func() bool {
 		return postgresAnswers(proxy.URL()) == nil
 	})
 	phase.Store(2)
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "connections admitted after the outage", func() bool {
+	testwait.Eventually(t, "connections admitted after the outage", func() bool {
 		return after.admitted.Load() >= 8
 	})
 	phase.Store(3)
@@ -349,7 +353,13 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 
 	table.admin(t, `delete from nats_hold`)
 	require.ErrorIs(t, listen(), nats.ErrAuthorization, "the listener %s was admitted after the row was deleted", listenerAccount)
-	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown))
+	// The replica sends its answer before it counts it (callout.go), so the count can come after
+	// the refused connect has returned.
+	refused := testwait.Until(t, "the listener's refusal counted hold_unknown", func() (int, bool) {
+		count := refusedFor(t, r.registry, labelHoldUnknown)
+		return count, count >= 1
+	})
+	require.Equal(t, 1, refused)
 	seen := r.decisions.count(operatorName)
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
