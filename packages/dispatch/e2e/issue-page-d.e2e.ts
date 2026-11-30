@@ -290,13 +290,13 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
     // The pane: 260 px at the left edge of the box every view draws its content in (R24), the
-    // whole width inside the page's 28 px inset up to 1300 px, so at x 98 with no view on; beside
-    // it, past its 28 px of room, the stage has 1012 px; under a view, no pane and the stage has
-    // the box's 1300 px.
+    // whole width inside the page's 28 px inset, so at x 84 with no view on; beside it, past its
+    // 28 px of room, the stage has 1040 px; under a view, no pane and the stage has the box's
+    // 1328 px.
     const pane = await boxOf(contentsPane(page), "the Contents pane");
-    expect(pane.x, "the pane does not stand at the content box's left edge").toBe(98);
+    expect(pane.x, "the pane does not stand at the content box's left edge").toBe(84);
     expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    expect(await stageWidth(page), "the stage beside the pane is not 1012 px").toBe(1012);
+    expect(await stageWidth(page), "the stage beside the pane is not 1040 px").toBe(1040);
     // It is sticky under the identity's height and as tall as the window less that height.
     const paneFit = await contentsPane(page).evaluate((element) => {
       const style = getComputedStyle(element);
@@ -321,7 +321,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, presetPath(key, "spec"));
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-    expect(await stageWidth(page), "the stage under a view is not 1300 px").toBe(1300);
+    expect(await stageWidth(page), "the stage under a view is not 1328 px").toBe(1328);
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open
     // navigation" is not drawn either: the one at 768 px is the rail's own.

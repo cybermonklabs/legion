@@ -1037,10 +1037,11 @@ export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col
  *  pointer. */
 export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 /** The one width every view of the issue page draws its content at (R24): the whole width inside
- *  the page's inset (`issue-page/contents-frame.tsx`'s `PAGE_INSET`), at most 1300 px, centred.
- *  Each view's container takes it in place of a width of its own, so the page's edges stand still
- *  as the reader changes views. */
-export const pageColumn = "mx-auto w-full max-w-[1300px]";
+ *  the page's inset (`issue-page/contents-frame.tsx`'s `PAGE_INSET`) at every window width, with
+ *  no maximum. Each view's container takes it in place of a width of its own, so the page's edges
+ *  stand still as the reader changes views. It stays centred, which a view's narrower phone rule
+ *  (`max-[761px]:max-w-…`, as Plan's and Verification's) stands on below 762 px. */
+export const pageColumn = "mx-auto w-full";
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {

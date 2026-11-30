@@ -747,8 +747,8 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
 // seed writes into one question. A statement on an "informs" line is named within 32 characters
 // and by no address, which G's group reading, of chips alone, does not see. At 1440 px a long
 // question a person answered is cut at six lines and a long one that waits on the reader is
-// drawn whole, in a list 1300 px wide, the width every view draws its content at (R24); at 390 px
-// nothing is wider than the screen.
+// drawn whole, in a list 1328 px wide, the width inside the page's inset, which every view draws
+// its content at (R24); at 390 px nothing is wider than the screen.
 // SLOW(>=2s): the whole issue seeded with three questions, two of them long, then the view
 // loaded and every row read off the page's layout at two widths, with the foot's unfolding and
 // the cut waited on.
@@ -857,8 +857,8 @@ test("under Decisions a row draws the outline's layout, short names and the six-
         ).toMatchObject({ more: null, wordsHidden: 0 });
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
         expect(
-          Math.abs(width - 1300),
-          `${where}: the list is ${width} px wide, not 1300`
+          Math.abs(width - 1328),
+          `${where}: the list is ${width} px wide, not 1328`
         ).toBeLessThanOrEqual(1);
       } else {
         const widths = await page.evaluate(() => ({

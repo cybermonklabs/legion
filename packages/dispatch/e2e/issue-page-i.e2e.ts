@@ -695,13 +695,14 @@ test("with no filter the page is the conversation, each node edited once, folded
     await expectOpeningLanded(page);
 
     // The outline's measure (R24): the whole of the stage beside the Contents pane, which is the
-    // box every view draws its content in, 1300 px at 1440 px, less the pane's 260 px and its
-    // 28 px of room: 1012 px, with no gap to the stage's inner edge at either side.
+    // box every view draws its content in, the width inside the page's inset, 1328 px at 1440 px,
+    // less the pane's 260 px and its 28 px of room: 1040 px, with no gap to the stage's inner edge
+    // at either side.
     const place = await placeInStage(tree(page));
     expect(place, "the tree stands in no stage").not.toBeNull();
     expect(
-      Math.abs((place?.width ?? 0) - 1012),
-      `the tree is ${place?.width} px wide, not the stage's 1012 px beside the pane`
+      Math.abs((place?.width ?? 0) - 1040),
+      `the tree is ${place?.width} px wide, not the stage's 1040 px beside the pane`
     ).toBeLessThanOrEqual(1);
     expect(
       Math.max(

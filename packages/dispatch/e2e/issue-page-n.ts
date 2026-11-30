@@ -1866,9 +1866,9 @@ export const ACT_VIEWPORT_HEIGHT = 844;
 
 /** Plain words in paragraphs, with no link and no mark, sized to about 5,000 characters so a
  *  focused question row is taller than the room between the top band and the foot box at every
- *  width up to 1920 px (at 1440 px a 1,150-character question with three options was measured at
- *  427 px against a 783 px room; 5,000 characters crosses the room with margin at 1440 and 1920 px,
- *  and the content column caps at 1300 px). */
+ *  width up to 1920 px, where the content column, the width inside the page's inset, is 1808 px
+ *  (at 1440 px a 1,150-character question with three options was measured at 427 px against a
+ *  783 px room). */
 export function tallQuestionText(opening: string): string {
   const paragraph =
     "Each paragraph of this question states the facts in plain words, with no links and no marks, " +

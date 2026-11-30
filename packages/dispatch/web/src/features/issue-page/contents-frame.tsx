@@ -39,7 +39,7 @@ export const PAGE_INSET = "px-3.5 md:px-7";
  * Outline control opens (`OutlineSheet`).
  *
  * It stands at the left edge of the box every view draws its content in, the whole width inside
- * the page's inset up to 1300 px (`pageColumn`, R24, which `IssueOutlinePage.tsx` draws), and
+ * the page's inset (`pageColumn`, R24, which `IssueOutlinePage.tsx` draws), and
  * keeps 28 px of room at its right before the column of the outline, which ends at the box's
  * right edge, where every view's content ends. It stands under the band that stays at the top of
  * the screen (`identity-block.ts`'s `--issue-identity-height`), as tall as the window less that
