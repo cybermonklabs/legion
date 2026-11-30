@@ -77,6 +77,22 @@ Each item below names a script, then what it proves.
   a killed pane resumes the same session; suspend and resume keep it;
   a stale hello is refused; an agent that never registers is retired at the deadline and counted; a restart re-adopts every live claim
 
+- `pane-environment-tmux.sh`
+
+  a pane of the tmux runtime inherits the operator's own environment, changed only where Legion needs it (dispatch://INFRA-3930 R1):
+  the daemon is started inside an outer tmux server of the run's own, so it holds a `TMUX` as an operator's daemon does, and its environment carries the run's database URL, its `PGPASSWORD`, an errand service's token and that service's home beside the operator's `XDG_CONFIG_HOME`;
+  the one pane it opens, and the stub Oh My Pi under it, each hold that `ERRANDS_HOME` and that `XDG_CONFIG_HOME` unchanged, the `pane_env` `PATH` and not the daemon's own, and a `TMUX` naming the daemon's private server and not the outer one, and neither holds the database URL, the password or the token;
+  each condition is printed as it was read
+
+- `pane-user-sudo.sh`
+
+  a deployment whose panes run as a Unix user of their own keeps the daemon's keys from its agents (dispatch://INFRA-3930 R4):
+  as root in a throwaway container it makes the daemon user, the pane user and its group, the sudo rule `visudo -c` accepts, a PostgreSQL cluster that asks the daemon's role for a password, and the daemon's keys as an operator writes them;
+  then, as the daemon user, a daemon under `runtime.tmux.pane_user` with a tree's root claim and two worker claims:
+  each stub runs as the pane user with that user's `HOME`, `USER` and `LOGNAME`, every read of a key of the daemon's and of `/proc/<daemon pid>/environ` is refused Permission denied, every file its own launch gave it is read, its shim's hello reached the worker stream socket, `legion claims stop` of the first ends it through the daemon's shutdown frame and of the second through `kill-pane` after the stop grace, and once the tree is closed `ps -u <pane user>` lists nothing;
+  last, the three Go rows that need a real second user and a real sudo, each of which must print `--- PASS`.
+  Throwaway container only
+
 - `stage4a-sandbox-runtime.sh`
 
   the Agent Sandbox runtime (`internal/runtime/sandbox`) on the production cluster, driven through the Legion daemon's restricted identity and nothing more, every check of the run keeping its sessions in a scratch Postgres of the run's own (`session_store: postgres`;
@@ -1008,6 +1024,34 @@ Three things the run had to learn about its surface:
 - OMP takes the session to resume as `--resume=<file>`, one argument.
 
 - The shipped orphan sweep is the only reaper after boot (boot's own reconcile runs with grace 0), so the stray is opened after the restart and the check waits up to five minutes.
+
+## pane-environment-tmux.sh
+
+```sh
+LEGION_E2E_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database> \
+  bash scripts/e2e/pane-environment-tmux.sh   # → "pane-environment-tmux: PASS", exit 0
+```
+
+Needs `go`, `tmux`, `psql`, `python3` and `curl`, and a loopback PostgreSQL server it creates a database of its own on (`LEGION_E2E_PG_DSN`, required).
+It starts no container and takes no model: its nats-server is `/usr/local/bin/nats-server` where the box has one and the pinned one `go run` builds where it has not, and the Oh My Pi its daemon names is a stub of the run's own (`lib/pane-rig.sh`) that answers the plugin gate as [`stage1-skeleton.sh`](#stage1-skeletonsh)'s stub does and launches no agent.
+`PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR` (a fresh directory under `TMPDIR` by default, kept and printed) keeps the transcript, the daemon's log, the nats-server's and the answers the daemon served.
+
+The run's daemon is started inside a tmux server of the run's own, so it holds a `TMUX` as an operator's daemon started from a terminal does, and the pane's own must name the daemon's private server instead.
+Its PATH and its `pane_env` PATH both lead with `<state_dir>/bin`, which boot refuses a PATH without, and the two are different strings, so a pane that took the daemon's own is read as the failure it is.
+
+## pane-user-sudo.sh
+
+```sh
+docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-bookworm \
+  bash scripts/e2e/pane-user-sudo.sh          # → "pane-user-sudo: PASS", exit 0
+```
+
+Needs root in a throwaway Linux container with Go and this checkout, and nothing else: it installs tmux, sudo and PostgreSQL, makes two Unix accounts and a group, writes a rule into `/etc/sudoers.d` and starts a PostgreSQL cluster, so it runs on no shared box.
+It takes no secret, and reaches Debian's package archive and the Go module proxy alone.
+`PANE_USER_SUDO_EVIDENCE_DIR` (a fresh directory under `/tmp` by default, kept and printed) keeps the transcript, the daemon's log, each pane's report and each Go row's output.
+
+The run has two halves in one file: the provisioning, which needs root, and the run itself, which the first half `exec`s as the daemon user it made, so the proof's last line is that run's.
+The daemon's `legion` is built at the path the sudo rule names, because that rule is written before the run and can name no path under the run's own directory.
 
 ## stage3-devbox-workflow.sh
 

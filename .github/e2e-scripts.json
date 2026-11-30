@@ -315,6 +315,17 @@
       "jj": false
     },
     {
+      "script": "pane-environment-tmux.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["postgresql-client", "tmux"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR",
+      "timeout_minutes": 20,
+      "why_hosted": "Run it from a checkout on a Linux host with go, tmux, psql, python3 and curl, as LEGION_E2E_PG_DSN=... bash scripts/e2e/pane-environment-tmux.sh; CI's service is the server it creates its own database on, and the run starts no container: its nats-server is the box's own or the pinned one go run builds, and the Oh My Pi its daemon names is a stub of the run's own that answers the plugin gate and launches no agent, so the job needs no omp. It opens one real pane and reads that pane's environment from /proc; a run takes about half a minute",
+      "jj": false
+    },
+    {
       "script": "step-records.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -476,6 +487,10 @@
     {
       "script": "multi-repo-acceptance.sh",
       "needs": "a live multi-repository run on the production cluster: it is the operator's acceptance observer, reads that run's daemon, Dispatch, GitHub and kubectl, and starts nothing of its own"
+    },
+    {
+      "script": "pane-user-sudo.sh",
+      "needs": "root in a throwaway Linux container: useradd, sudo, tmux, go. It makes Unix accounts, writes a rule into /etc/sudoers.d and starts a PostgreSQL cluster, so it runs on no shared box and in no GitHub-hosted job; it installs tmux, sudo and PostgreSQL itself, builds legion from the checkout at the path its sudo rule names, and runs the daemon, its panes and three Go rows as the daemon user it makes"
     },
     {
       "script": "parked-decision-devbox.sh",
