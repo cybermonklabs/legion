@@ -368,6 +368,8 @@ describe("a setup that fails after install_model_route", () => {
     mkdirSync(path.join(co, "skills/asd-ste100"), { recursive: true });
     writeFileSync(path.join(co, "skills/asd-ste100/SKILL.md"), "# STE\n");
     writeFileSync(path.join(co, ".omp-pin"), "omp@pin\n");
+    mkdirSync(path.join(co, "bin"));
+    writeFileSync(path.join(co, "bin/omp"), "#!/bin/sh\necho omp/1.2.3\n", { mode: 0o755 });
     // The real key-file route, with the libs it sources: model-endpoint.sh for its base URL's
     // check, and omp-home.sh for the line that shuts the setup wizard, whose make_omp_home is then
     // replaced by one that only makes the home's .omp.
@@ -402,6 +404,7 @@ describe("a setup that fails after install_model_route", () => {
         "cmd_profile",
       ].map(fn),
       "checkout_commit() { printf 'fixture parents=base\\n'; }",
+      'rig_omp() { printf "%s\\n" "$co/bin/omp"; }',
       "install_superpowers() { fail 'the superpowers probe failed'; }",
       'work=$1; cmd_profile probe "$2"',
     ].join("\n");
@@ -2046,11 +2049,15 @@ describe("label_tree", () => {
         "",
       ].join("\n")
     );
+    const bin = path.join(work, "mise-omp/bin");
+    mkdirSync(bin, { recursive: true });
+    const omp = path.join(bin, "omp");
+    writeFileSync(omp, "#!/bin/sh\necho omp/1.2.3\n", { mode: 0o755 });
     // The tree's profile copies the record's manifest lines into built-from.
     const profile = bash(
-      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1\ncmd_profile every-verb "$2" >/dev/null`,
+      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "pinned_omp", "rig_omp", "omp_mise", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1\ncmd_profile every-verb "$2" >/dev/null`,
       [work, tree],
-      { SKILL_SCENARIOS_MODEL: "standin" }
+      { SKILL_SCENARIOS_MODEL: "standin", SKILL_SCENARIOS_OMP: omp }
     );
     expect({ code: profile.code, stderr: profile.code === 0 ? "" : profile.stderr }).toEqual({
       code: 0,
@@ -2061,9 +2068,11 @@ describe("label_tree", () => {
       .filter((line) => line.startsWith("manifest"))
       .map((line) => `${line}\n`)
       .join("");
-    expect(readFileSync(path.join(work, "profiles/every-verb/built-from"), "utf8")).toContain(
-      manifestLines
-    );
+    const built = readFileSync(path.join(work, "profiles/every-verb/built-from"), "utf8");
+    expect(built).toContain(manifestLines);
+    expect(built.split("\n").filter((line) => line.startsWith("omp-sha256 "))).toEqual([
+      `omp-sha256 ${sha256(omp)}`,
+    ]);
   });
 
   // Catches: a drop that takes the first of two copies, or that takes out nothing and passes, and
@@ -2816,6 +2825,190 @@ describe("install_provider_route's added forms", () => {
         code: 1,
         refusal,
       });
+    }
+  });
+});
+
+describe("the rig's pinned archive", () => {
+  const pin = "github:example/oh-my-pi@1.2.3-4";
+  const digest = "a".repeat(64);
+
+  function checkout(pinned: string, dockerfile: string) {
+    const top = freshDir("omp-checkout");
+    const rig = "packages/pi-legion/scripts/skill-scenarios/rig.sh";
+    for (const file of [
+      rig,
+      "packages/pi-legion/scripts/skill-scenarios/rpc.sh",
+      "packages/envoy/scripts/lib/pg-url.sh",
+      "scripts/e2e/lib/rig.sh",
+      "scripts/e2e/lib/loopback-dsn.sh",
+      "scripts/e2e/lib/port-file.sh",
+      "scripts/e2e/lib/process-tree.sh",
+    ]) {
+      const dest = path.join(top, file);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      cpSync(path.join(root, file), dest);
+    }
+    writeFileSync(path.join(top, ".omp-pin"), `${pinned}\n`);
+    const worker = path.join(top, "packages/daemon/docker/worker.Dockerfile");
+    mkdirSync(path.dirname(worker), { recursive: true });
+    writeFileSync(worker, dockerfile);
+
+    const scratch = freshDir("omp-command");
+    const bin = path.join(scratch, "bin");
+    const tmp = path.join(scratch, "tmp");
+    const calls = path.join(scratch, "curl-args");
+    const archive = path.join(scratch, "archive");
+    mkdirSync(bin);
+    mkdirSync(tmp);
+    writeFileSync(archive, "not the pinned archive\n");
+    // Substitute the transport, not the URL or digest checks. The stub leaves a partial file
+    // even on a transfer failure.
+    writeFileSync(
+      path.join(bin, "curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" >"$CURL_ARGS"
+while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done
+[ "$1" = -o ] && cp -- "$CURL_ARCHIVE" "$2" || exit 2
+exit "\${CURL_STATUS:-0}"
+`,
+      { mode: 0o755 }
+    );
+    const run = (args: string[], env: Record<string, string> = {}) => {
+      const result = childSpawn(["bash", path.join(top, rig), ...args], {
+        TMPDIR: tmp,
+        SKILL_SCENARIOS_WORK: path.join(scratch, "work"),
+        PATH: `${bin}:${callerPath}`,
+        CURL_ARGS: calls,
+        CURL_ARCHIVE: archive,
+        ...env,
+      });
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        err: result.stderr.toString(),
+      };
+    };
+    return { run, tmp, calls, archive, worker, dir: path.join(scratch, "install") };
+  }
+
+  test("install-omp refuses a non-GitHub pin or a pin with '..' before downloading", () => {
+    for (const invalid of ["npm:example@1.2.3", "github:example/../oh-my-pi@1.2.3", `${pin}..`]) {
+      const { run, calls, dir } = checkout(invalid, `ARG OMP_SHA256=${digest}\n`);
+      const result = run(["install-omp", dir]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.err).toContain(`.omp-pin holds '${invalid}', not a github:`);
+      expect(existsSync(calls)).toBe(false);
+      expect(existsSync(dir)).toBe(false);
+    }
+  });
+
+  test("install-omp refuses a Dockerfile with no ARG OMP_SHA256 before downloading", () => {
+    const { run, calls, dir } = checkout(pin, "FROM scratch\nARG OMP_SHA256\n");
+    const result = run(["install-omp", dir]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.err).toContain("worker.Dockerfile needs one ARG OMP_SHA256");
+    expect(existsSync(calls)).toBe(false);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("install-omp refuses a wrong archive digest and deletes the download", () => {
+    const { run, tmp, calls, archive, dir } = checkout(pin, `ARG OMP_SHA256=${digest}\n`);
+    const result = run(["install-omp", dir]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.err).toContain(
+      `has sha256 ${sha256(archive)}, but ARG OMP_SHA256 pins ${digest}`
+    );
+    expect(readFileSync(calls, "utf8").trimEnd().split("\n")).toEqual([
+      "-fsSL",
+      "--retry",
+      "3",
+      "--retry-all-errors",
+      "--max-time",
+      "300",
+      "-o",
+      expect.stringMatching(new RegExp(`^${tmp}/`)),
+      "https://github.com/example/oh-my-pi/releases/download/v1.2.3-4/omp-v1.2.3-4-linux-x64.tar.gz",
+    ]);
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("install-omp deletes a partial archive when curl fails", () => {
+    const { run, tmp, dir } = checkout(pin, `ARG OMP_SHA256=${digest}\n`);
+    const result = run(["install-omp", dir], { CURL_STATUS: "22" });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.err).toContain(`the release archive of ${pin} did not download`);
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("install-omp refuses a destination with a hidden file", () => {
+    const { run, calls, dir } = checkout(pin, `ARG OMP_SHA256=${digest}\n`);
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, ".keep"), "keep\n");
+    const result = run(["install-omp", dir]);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`${dir} is not empty`);
+    expect(existsSync(calls)).toBe(false);
+    expect(readFileSync(path.join(dir, ".keep"), "utf8")).toBe("keep\n");
+  });
+
+  test("install-omp prints only the binary path and records the verified digest", () => {
+    const { run, tmp, archive, worker, dir } = checkout(pin, "");
+    const tree = freshDir("omp-tar-tree");
+    mkdirSync(path.join(tree, "release/bin"), { recursive: true });
+    const script = '#!/bin/sh\n[ "$1" = --version ] || exit 1\necho omp/1.2.3\n';
+    writeFileSync(path.join(tree, "release/bin/omp"), script, { mode: 0o755 });
+    expect(childSpawn(["tar", "-czf", archive, "-C", tree, "release"]).exitCode).toBe(0);
+    const checked = sha256(archive);
+    writeFileSync(worker, `ARG OMP_SHA256=${checked}\n`);
+    mkdirSync(dir);
+    const result = run(["install-omp", path.relative(childCwd, dir)]);
+    const omp = path.join(dir, "bin/omp");
+    expect({ code: result.code, stdout: result.stdout }).toEqual({ code: 0, stdout: `${omp}\n` });
+    expect(result.err).toContain("omp/1.2.3\n");
+    expect(result.err).toContain(`archive-sha256 ${checked}, omp-sha256 ${sha256(omp)}`);
+    expect(readFileSync(omp, "utf8")).toBe(script);
+    expect(readFileSync(path.join(dir, "archive-sha256"), "utf8")).toBe(`${checked}\n`);
+    expect(readdirSync(tmp)).toEqual([]);
+    // An install made by the command passes the archive gate, then stops on the absent label.
+    const single = run(["run", "attester-commit", "s1", "1", "1", "0", "cleanup"], {
+      SKILL_SCENARIOS_OMP: omp,
+    });
+    expect(single.code).toBe(1);
+    expect(single.err).toContain("no profile for label s1");
+  });
+
+  test.each([
+    ["unset SKILL_SCENARIOS_OMP", undefined, "SKILL_SCENARIOS_OMP is unset or empty"],
+    ["no archive-sha256", "", "has no "],
+    ["a mismatched archive-sha256", `${"b".repeat(64)}\n`, "does not match ARG OMP_SHA256"],
+    ["extra lines in archive-sha256", `${digest}\nextra\n`, "does not match ARG OMP_SHA256"],
+  ] as const)("attester-commit refuses %s before a batch or single run", (_, marker, cause) => {
+    const { run, dir } = checkout(pin, `ARG OMP_SHA256=${digest}\n`);
+    const omp = path.join(dir, "bin/omp");
+    mkdirSync(path.dirname(omp), { recursive: true });
+    writeFileSync(omp, "#!/bin/sh\necho omp/1.2.3\n", { mode: 0o755 });
+    if (marker) writeFileSync(path.join(dir, "archive-sha256"), marker);
+    const env: Record<string, string> = {};
+    if (marker !== undefined) env.SKILL_SCENARIOS_OMP = omp;
+    for (const args of [
+      ["batch", "1", "s1"],
+      ["run", "s1", "1", "1", "0", "cleanup"],
+    ]) {
+      const [cmd, ...rest] = args;
+      const result = run([cmd, "attester-commit", ...rest], env);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.err).toContain(cause);
+      expect(result.err).toContain(
+        "install the pin with `rig.sh install-omp <dir>`; the worker image's /opt/omp is another build than the pin"
+      );
     }
   });
 });

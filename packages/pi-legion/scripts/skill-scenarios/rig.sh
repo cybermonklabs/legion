@@ -3,6 +3,8 @@
 # checkout's skills), each given one task a skill rule governs, scored afterwards from what the
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
+#   rig.sh install-omp <dir>                        verify and unpack this checkout's pinned archive;
+#                                                  print the absolute path to <dir>/bin/omp
 #   rig.sh profile   <label> <checkout> [--envoy-json <file>]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
@@ -256,6 +258,7 @@
 #                                 mise: the label's installers (omp_mise), the superpowers probe,
 #                                 launch and launch_rpc, each through rig_omp; its --version must
 #                                 be the pin's release (rig_omp), as LEGION_TEST_OMP's is
+#                                 attester-commit requires an install from `rig.sh install-omp`
 #   SKILL_SCENARIOS_POSTGRES_URL  a Postgres the batch uses in place of the container it would
 #                                 start, as a postgres:// or postgresql:// URL
 #                                 (postgres://<user>:<password>@<host>:<port>/<database>), never
@@ -794,10 +797,77 @@ cmd_profile() {
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
   route_model_line >>"$P/built-from"
   cp "$co/.omp-pin" "$P/pin"
+  local omp omp_sum
+  omp=$(rig_omp "$(<"$P/pin")") || exit 1
+  omp_sum=$(sha256sum <"$omp") || fail "cannot read the sha256 of $omp"
+  printf 'omp-sha256 %s\n' "${omp_sum%% *}" >>"$P/built-from"
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")"
   touch "$P/ready"
   trap - EXIT HUP INT TERM
   cat "$P/built-from"
+}
+
+# Read the lowercase archive digest from the same declaration as the CI install-omp action.
+omp_archive_digest() {
+  local dockerfile=$root/packages/daemon/docker/worker.Dockerfile digest
+  digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile") || return 1
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$digest"
+}
+
+cmd_install_omp() {
+  [ $# = 1 ] && [ -n "$1" ] || fail "usage: rig.sh install-omp <dir>"
+  local pin part='[A-Za-z0-9._-]+' owner repo tag digest dir entries archive got omp omp_sum
+  pin=$(<"$root/.omp-pin") || fail "install-omp: cannot read $root/.omp-pin"
+  if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
+    fail "install-omp: .omp-pin holds '$pin', not a github:<owner>/<repo>@<version> pin with [A-Za-z0-9._-] parts and no '..'"
+  fi
+  owner=${BASH_REMATCH[1]}
+  repo=${BASH_REMATCH[2]}
+  tag=v${BASH_REMATCH[3]}
+  digest=$(omp_archive_digest) ||
+    fail "install-omp: packages/daemon/docker/worker.Dockerfile needs one ARG OMP_SHA256=<64 lowercase hex digits>"
+  dir=$(realpath -m -- "$1") || fail "install-omp: cannot resolve $1"
+  if [ -e "$dir" ]; then
+    [ -d "$dir" ] || fail "install-omp: $dir is not a directory"
+    entries=$(find "$dir" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+      fail "install-omp: cannot check whether $dir is empty"
+    [ -z "$entries" ] || fail "install-omp: $dir is not empty"
+  fi
+  archive=$(mktemp -t skill-scenarios-omp.XXXXXX) || fail "install-omp: cannot make a temporary archive file"
+  on_exit "$(printf 'rm -f -- %q' "$archive")"
+  if ! curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$archive" \
+    "https://github.com/$owner/$repo/releases/download/$tag/omp-$tag-linux-x64.tar.gz"; then
+    fail "install-omp: the release archive of $pin did not download. Nothing is installed"
+  fi
+  got=$(sha256sum <"$archive") || fail "install-omp: cannot read the sha256 of the archive of $pin"
+  got=${got%% *}
+  [ "$got" = "$digest" ] ||
+    fail "install-omp: the archive of $pin has sha256 $got, but ARG OMP_SHA256 pins $digest. Nothing is installed"
+  mkdir -p -- "$dir"
+  tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner ||
+    fail "install-omp: cannot unpack the archive of $pin into $dir"
+  omp=$dir/bin/omp
+  "$omp" --version >&2 </dev/null || fail "install-omp: $omp --version failed"
+  omp_sum=$(sha256sum <"$omp") || fail "install-omp: cannot read the sha256 of $omp"
+  printf '%s\n' "$digest" >"$dir/archive-sha256"
+  note "installed $pin: archive-sha256 $digest, omp-sha256 ${omp_sum%% *}" >&2
+  printf '%s\n' "$omp"
+}
+
+attester_omp_refusal() {
+  fail "attester-commit: $1; install the pin with \`rig.sh install-omp <dir>\`; the worker image's /opt/omp is another build than the pin"
+}
+
+require_attester_omp() {
+  local omp=${SKILL_SCENARIOS_OMP:-} marker digest
+  [ -n "$omp" ] || attester_omp_refusal "SKILL_SCENARIOS_OMP is unset or empty"
+  marker=$(dirname -- "$(dirname -- "$omp")")/archive-sha256
+  [ -f "$marker" ] || attester_omp_refusal "SKILL_SCENARIOS_OMP $omp has no $marker"
+  digest=$(omp_archive_digest) ||
+    attester_omp_refusal "packages/daemon/docker/worker.Dockerfile has no valid ARG OMP_SHA256"
+  cmp -s -- "$marker" <(printf '%s\n' "$digest") ||
+    attester_omp_refusal "$marker does not match ARG OMP_SHA256 ($digest)"
 }
 
 # pinned_omp PIN prints the path of the omp binary mise installed for PIN. A run names it by path:
@@ -3301,6 +3371,7 @@ cmd_run() {
   [ $# = 5 ] || { [ $# = 6 ] && [ "$1" = attester-commit ]; } ||
     fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|attester-commit|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk> <label> <n> <index> <start> [<attester case>]"
   local scenario=$1 n=$3 index=$4 start=$5 name owner_case='' attester_case=${6:-} known
+  [ "$scenario" != attester-commit ] || require_attester_omp
   load_label "$2"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
@@ -3394,10 +3465,13 @@ batch_runs() {
 
 cmd_batch() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|attester-commit|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
-  local runs=$2 label start cases='' parallel=${SKILL_SCENARIOS_PARALLEL:-5}
+  local runs=$2 label omp_record start cases='' parallel=${SKILL_SCENARIOS_PARALLEL:-5}
   batch_scenario=$1
   case $batch_scenario in
-  attester-commit) cases=$(attester_cases) || exit 1 ;;
+  attester-commit)
+    require_attester_omp
+    cases=$(attester_cases) || exit 1
+    ;;
   ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
   *) fail "unknown batch scenario $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\`" ;;
   esac
@@ -3419,7 +3493,12 @@ cmd_batch() {
     ;;
   esac
   shift 2
-  for label in "$@"; do load_label "$label"; done
+  for label in "$@"; do
+    load_label "$label"
+    if omp_record=$(grep '^omp-sha256 ' "$P/built-from"); then
+      note "$label: $omp_record"
+    fi
+  done
   # A spec run reads its source and the label's superpowers skills: refused here, before any
   # service starts. Its number is one above the label's highest, so no batch removes an earlier run.
   local first=1
@@ -3441,6 +3520,7 @@ cmd_batch() {
 # Bash reads a script as it runs it, so the dispatch and its exit are one command line: a batch
 # outlives any edit to this file, and resuming at its old offset would run whatever lies there now.
 case "${1:-}" in
+install-omp) shift && cmd_install_omp "$@" ;;
 profile) shift && cmd_profile "$@" ;;
 live-read) shift && cmd_live_read "$@" ;;
 batch) shift && cmd_batch "$@" ;;
