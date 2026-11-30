@@ -44,10 +44,7 @@ import (
 // prioritiesReadMergeBase is the commit the copy below is frozen at: 36267ca7, main, on which
 // this branch is built. The read's statements and the terms they splice (priorities.go,
 // priority_queries.go, prioritystore, issueAdvancesTerms and the status lists) are the same text
-// at it as at 90ad5088. The copy before this one was frozen at fd667283, which is older than
-// cybermonklabs/legion#5532, where each form of the read became one statement over one walk: it
-// held a read of two round trips whose faults were statements of their own, so it compared this
-// branch against a read main no longer runs.
+// at it as at 90ad5088.
 const prioritiesReadMergeBase = "36267ca7f326fe9dc622d65c27a76e24c028df27"
 
 var (

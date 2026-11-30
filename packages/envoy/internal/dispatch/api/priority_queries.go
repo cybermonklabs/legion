@@ -108,20 +108,19 @@ const (
 // values, which sizes the walk from the relations of the live priorities and hashes issues once
 // for it; under the generic plan it is not. The generic plan cannot know that $1 holds every live
 // priority id: it sizes members_seed from the table's statistics alone, some 17 rows, and for a
-// walk of so few rows it probes issues_parent_key once for each row the walk makes. On production
-// of 2026-11-30 that probing read 67,676 shared buffers for the full read against the 12,827 of
-// the plan made for its values (dispatch://INFRA-5791). The list is one scan of issues on both
-// plans, and the walk steps through its rows: 20,986 buffers generic and 12,833 custom for the
-// full read, and 9,461 for the summary against 38,480 (production, 2026-11-30; the shape the
-// architect approved in dispatch://INFRA-5609/comment/ef18c1f9-e5a9-49dd-a5a9-02cfd9ff4ce3,
-// point 3). On the corpus of production's counts the generic plan ran the walk's scan of issues
-// 11,336 times, one for each row of the walk, for 33,093 shared buffers against the 3,401 of
-// main's walk; through the list the walk reads 3,401 under both plans, which is one read of the
-// table (Job infra-5791-shape-g9dhj, 2026-11-30). Its parent_key carries `collate "C"`, so each
-// step compares the bytes of a key rather than calling the database's collation, and it joins
-// the same rows: a non-default implicit collation on one side of a comparison decides it, and
-// en_US is deterministic, so it holds two keys equal exactly when their bytes are
-// (issueAdvancesChainOf says the same of its own start).
+// walk of so few rows it probes issues_parent_key once for each row the walk makes. On
+// production that probing read 67,676 shared buffers for the full read under the generic plan
+// against the 12,827 of the plan made for its values. The list is one scan of issues on both
+// plans, and the walk steps through its rows: for the full read 20,986 buffers under the generic
+// plan and 12,833 under the plan made for its values, and for the summary 9,461 under the
+// generic plan, where main's text read 38,480 under that same plan. On the corpus of
+// production's counts the generic plan ran the walk's scan of issues 11,336 times, one for each
+// row of the walk, for 33,093 shared buffers against the 3,401 of main's walk; through the list
+// the walk reads 3,401 under both plans, which is one read of the table. Its parent_key carries
+// `collate "C"`, so each step compares the bytes of a key rather than calling the database's
+// collation, and it joins the same rows: a non-default implicit collation on one side of a
+// comparison decides it, and en_US is deterministic, so it holds two keys equal exactly when
+// their bytes are (issueAdvancesChainOf says the same of its own start).
 //
 // `members` is distinct because an issue inherits the same priority from every issue above it
 // that states it. It is materialized: every part of the full read takes its rows, so the walk runs
@@ -243,8 +242,7 @@ const (
 // compared, and by a `distinct` below the join rather than a `group by` above it: the generic
 // plan sizes the join from the keys it is given, where under a `group by` above the join it
 // probed issues_pkey once for each of the corpus's 10,242 (issue, priority) pairs rather than
-// reading the 9,586 member issues from one scan (the corpus of production's counts, Job
-// infra-5791-shape-g9dhj, 2026-11-30).
+// reading the 9,586 member issues from one scan (the corpus of production's counts).
 //
 // `member_event` is the newest event of each member issue that has one (last_seq > 0): the time
 // of its event of issues.last_seq. Each append sets last_seq to the seq it took, in the statement

@@ -28,12 +28,12 @@ import (
 //
 // The projects and their first issues are written here, by COPY (priority_fixture_test.go); every
 // other row by testdata/priorities-read-corpus.sql, which takes production's shape as production
-// answered it on 2026-11-30 (dispatch://INFRA-5791/comment/f81174df-de25-4762-9ec9-3f5b54e5c7d2),
-// and whose header says what it holds, what it could not reach and why. Nothing is drawn at
-// random, so every run builds the same database. The seed is some 700,000 events and an issues
-// table of production's width, heavy work for a pod, so these tests carry `//go:build !race` and
-// run in build Jobs and in envoy-go-race-impossible's step "Test what the race build cannot run
-// at all or at full size", on the Postgres the job's step before it starts.
+// answered it, and whose header says what it holds, what it could not reach and why. Nothing is
+// drawn at random, so every run builds the same database. The seed is some 700,000 events and
+// an issues table of production's width, heavy work for a pod, so these tests carry
+// `//go:build !race` and run in build Jobs and in envoy-go-race-impossible's step "Test what
+// the race build cannot run at all or at full size", on the Postgres the job's step before it
+// starts.
 
 //go:embed testdata/priorities-read-corpus.sql
 var prioritiesReadCorpusSQL string
@@ -49,12 +49,13 @@ var readCorpusProjects = []string{
 var readCorpusEmptyProjects = []string{"PRDX", "PRDY"}
 
 // readCorpusLargestProject is the first of them, which holds 6,796 of the 15,771 issues, the 43%
-// production's largest project holds. It is the project the readings name
+// production's largest project holds: the file gives the projects their issues in the order the
+// caller writes them, largest first. It is the project the readings name
 // (readCorpusLargestProjects answers it from the rows).
-const readCorpusLargestProject = "PRDA"
+var readCorpusLargestProject = readCorpusProjects[0]
 
-// The counts R1 names, which production answered on 2026-11-30, which the corpus prints in its
-// first line and is held to before anything is read over it (readCorpusCensus.hold).
+// The counts R1 names, as production answered them, which the corpus prints in its first line
+// and is held to before anything is read over it (readCorpusCensus.hold).
 const (
 	readCorpusIssues         = 15771
 	readCorpusLivePriorities = 14
@@ -82,7 +83,7 @@ const (
 	// What the issues cost to read, which is what the planner sizes every plan over them from.
 	// Production holds 3,512 heap pages for 15,802 rows, 13,379 TOAST pages and rows of 7,133
 	// bytes (pg_column_size); the corpus holds 3,401, 12,265 and 5,884 for its 15,771, the same
-	// count in a build Job and in a pod on PostgreSQL 18.7 (2026-11-30). Each is held as a floor:
+	// count in a build Job and in a pod on PostgreSQL 18.7. Each is held as a floor:
 	// which page a row lands on is the server's to decide, and a corpus narrower than this is one
 	// whose plans are not production's.
 	readCorpusHeapPagesLeast  = 3200
@@ -91,9 +92,9 @@ const (
 )
 
 // What the full read and the summary with no project answer over the corpus: production's own
-// answer of 2026-11-30. The open pairs of an issue and a priority by status, the claimed ones,
-// the open asks on them and the pairs closed in the last seven days; 193 open issues in flight
-// advance no priority, which is the first fault. Of the 873 parked issues that advance one, the
+// answer. The open pairs of an issue and a priority by status, the claimed ones, the open asks
+// on them and the pairs closed in the last seven days; 193 open issues in flight advance no
+// priority, which is the first fault. Of the 873 parked issues that advance one, the
 // second fault holds the 222 that state a priority no issue above them carries
 // (priorityBacklogTerms): 180 of the seeds that have no parent, and 42 seeds that hang under a
 // tree of another priority, which no issue above them states. Each of them states one priority of
@@ -281,8 +282,10 @@ func (c readCorpusCensus) String() string {
 }
 
 // hold stops the test where a count is not the one R1 names: a reading over a corpus that is not
-// production's shape is a reading of another corpus. The three widths are held as floors, for the
-// reason their constants give; every other count is held exactly.
+// production's shape is a reading of another corpus. Every count is held exactly but four: the
+// three widths are held as floors, for the reason their constants give, and the most events an
+// issue holds as a ceiling. The total events and the collation the keys are compared under are
+// read and printed (String) and held to nothing.
 func (c readCorpusCensus) hold(t *testing.T) {
 	t.Helper()
 	faults := []string{}

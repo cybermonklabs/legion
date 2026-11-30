@@ -3,10 +3,8 @@
 -- it on one connection, after it has written the projects and the first issue of each, and holds
 -- what it wrote to its counts.
 --
--- Every count below was read from production on 2026-11-30, between 11:20Z and 13:22Z
--- (dispatch://INFRA-5791/comment/f81174df-de25-4762-9ec9-3f5b54e5c7d2 and
--- dispatch://INFRA-5791/comment/e24f147f-2931-4adc-a4d6-771bbdff2849). The shape the architect
--- named is held exactly; what this file could not reach is named at the end of this comment. Each
+-- Every count below was read from production. The shape the architect named is held exactly;
+-- what this file could not reach is named at the end of this comment. Each
 -- row has the shape its writer stores: prioritystore's Create and Advance for the priorities and
 -- the advances tuples, events.Broker's append for the events of the issues, and the ask writer's
 -- row for the open asks. No value is random: what is drawn is drawn by the md5 of a fixed text.
@@ -86,7 +84,7 @@
 --     state 26 and visibility 20. Those values are what give to_id its 215 distinct values, which
 --     is what sizes members_seed under the generic plan (production: 238).
 --
--- What this file does not reach, and why (read back from the corpus it writes, 2026-11-30):
+-- What this file does not reach, and why (read back from the corpus it writes):
 --   * events per issue above the median (above), which build time bounds.
 --   * 2,095 distinct parents against production's 1,897, 2,089 of them in the tree, since the
 --     tree's depth and width are held first and the rows at a level are spread five to a parent.
@@ -100,9 +98,9 @@
 --     avg_width 38 and 27).
 
 create temp table corpus_counts as
-select now() as written_at, 14 as priorities, 6 as gone, 15771 as issues, 23 as firsts,
+select now() as written_at, 14 as priorities, 6 as gone,
        531 as claimed, 72 as asks, 1840 as closed_recently, 1476 as closed_recently_unadvanced,
-       874 as seeds, 31 as second_live, 164 as on_gone, 154 as gone_retracted;
+       164 as on_gone, 154 as gone_retracted;
 
 -- The projects, in the order the caller wrote them, with the issues production holds in each.
 -- Each project's first issue is the caller's, so this file writes one fewer, and `start` is where
@@ -178,7 +176,7 @@ create index corpus_gen_at on corpus_gen (priority, depth, i);
 -- Where each block's seed hangs: the seeds of one (host, level) in block order, five to each
 -- issue of the level above, from its first.
 create temp table corpus_seeds as
-select s.place, s.priority, s.host, s.level, s.shape, s.copy, s.h, up.id as parent
+select s.place, s.priority, s.host, s.shape, s.copy, up.id as parent
 from (
   select b.place, b.priority, b.host, b.level, b.shape, c.copy,
          row_number() over (partition by b.host, b.level order by b.place, c.copy) - 1 as h

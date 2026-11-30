@@ -137,10 +137,6 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 	// (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and
 	// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed) are not; the merge base's comparison
 	// holds none and runs in parallel.
-	if priorityReadWalk != priorityReadWalkOfMains {
-		t.Fatalf("the read's frozen walk is not main's walk with its step taken through %s, so main's walk is no bound on it:\n%s\nwant\n%s",
-			priorityMemberChildrenTerm, priorityReadWalk, priorityReadWalkOfMains)
-	}
 	if !strings.Contains(priorityReadQuery, priorityReadWalk) {
 		t.Fatalf("the priorities read's statement does not carry its walk as priorityReadWalk freezes it, so the walk holds hold no text the read runs")
 	}
@@ -303,50 +299,43 @@ func requireWalkWithinMains(t testing.TB, plan json.RawMessage, subject string, 
 	}
 }
 
-// newestEventWalkChildrenBuffers is the shared buffers, hit plus read, of the children term the
-// walk over the members in plan steps through that the walk's own nodes did not count: the term's
-// own, less what the walk's scans of it counted. A node's buffers count every read made while it
-// runs, so where the walk's scan of the term runs it first, the walk has counted them already and
-// nothing is owed; where another node ran it first, the walk counted none of them, and the read
-// of issues they hold is the walk's all the same. A text that carries no children term owes
-// nothing.
-func newestEventWalkChildrenBuffers(t testing.TB, plan json.RawMessage, subject string) float64 {
+// walkCTEBuffers is what the CTE named term cost in plan and what the walk over the members
+// counted of it: own, the shared buffers, hit plus read, of the term's own top node, which count
+// every node below it; and counted, what the walk's scans of that term counted in theirs. A
+// node's buffers count every read made while it runs, and a materialized CTE runs inside the
+// node that reads it first, so a scan that ran the term counts the term's buffers and a scan
+// that found it run already counts none of them. A plan that carries no such term answers 0 and
+// 0.
+func walkCTEBuffers(t testing.TB, plan json.RawMessage, subject, term string) (own, counted float64) {
 	t.Helper()
-	term := 0.0
-	for _, children := range planSubplans(t, plan, priorityMemberChildrenCTE, subject) {
-		top := explaintest.Nodes(t, children)[0]
-		term += top.SharedHitBlocks + top.SharedReadBlocks
+	for _, subplan := range planSubplans(t, plan, "CTE "+term, subject) {
+		top := explaintest.Nodes(t, subplan)[0]
+		own += top.SharedHitBlocks + top.SharedReadBlocks
 	}
-	if term == 0 {
-		return 0
-	}
-	counted := 0.0
 	for _, node := range explaintest.Nodes(t, newestEventWalk(t, plan, subject)) {
-		if node.Type == "CTE Scan" && node.CTE == priorityMemberChildrenTerm {
+		if node.Type == "CTE Scan" && node.CTE == term {
 			counted += node.SharedHitBlocks + node.SharedReadBlocks
 		}
 	}
-	return term - min(counted, term)
+	return own, counted
 }
 
-// newestEventWalkRelationsBuffers is the shared buffers, hit plus read, that the walk over the
-// members in plan counts in its own (newestEventWalk) for the read of the relations it is seeded
-// from. A node's buffers count every read made while it runs, so where the walk's scan of
-// members_seed runs that CTE first, it counts the CTE's own buffers; a scan of the CTE that
-// another node ran first counts none of them, so the walk's scan counts at most the CTE's own
-// buffers.
+// newestEventWalkChildrenBuffers is the shared buffers of the children term the walk over the
+// members in plan steps through that the walk's own nodes did not count: the term's own, less
+// what the walk's scans of it counted. Where the walk's scan of the term ran it first, the walk
+// has counted them already and nothing is owed; where another node ran it first, the walk
+// counted none of them, and the read of issues they hold is the walk's all the same.
+func newestEventWalkChildrenBuffers(t testing.TB, plan json.RawMessage, subject string) float64 {
+	t.Helper()
+	own, counted := walkCTEBuffers(t, plan, subject, priorityMemberChildrenTerm)
+	return own - min(counted, own)
+}
+
+// newestEventWalkRelationsBuffers is the shared buffers that the walk over the members in plan
+// counts in its own nodes (newestEventWalk) for the read of the relations it is seeded from:
+// what its scans of members_seed counted, which is at most that term's own buffers.
 func newestEventWalkRelationsBuffers(t testing.TB, plan json.RawMessage, subject string) float64 {
 	t.Helper()
-	seed := 0.0
-	if seeds := planSubplans(t, plan, "CTE members_seed", subject); len(seeds) == 1 {
-		top := explaintest.Nodes(t, seeds[0])[0]
-		seed = top.SharedHitBlocks + top.SharedReadBlocks
-	}
-	relations := 0.0
-	for _, node := range explaintest.Nodes(t, newestEventWalk(t, plan, subject)) {
-		if node.Type == "CTE Scan" && node.CTE == "members_seed" {
-			relations += min(node.SharedHitBlocks+node.SharedReadBlocks, seed)
-		}
-	}
-	return relations
+	own, counted := walkCTEBuffers(t, plan, subject, "members_seed")
+	return min(counted, own)
 }

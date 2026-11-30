@@ -69,24 +69,14 @@ const mainNewestEventWalk = `members_spread as (
 		where m.depth < 32
 	)`
 
-// priorityReadWalk is the walk the priorities read runs now (priorityMemberTerms), frozen letter
-// for letter as mainNewestEventWalk freezes main's: the same walk, stepping through the children
-// term (priorityMemberChildrenTerm) in the place of issues, which is the one difference
-// priorityReadWalkOfMains holds the two to. The plan test requires this text of priorityReadQuery
-// before it reads anything of the walk's plan, as it required main's text while the read ran it.
-const priorityReadWalk = `members_spread as (
-		select s.key, s.priority, 0 as depth from members_seed s
-		union all
-		select c.key, m.priority, m.depth + 1
-		from members_spread m join member_children c on c.parent_key = m.key
-		where m.depth < 32
-	)`
-
-// priorityReadWalkOfMains is main's walk with its step taken through the children term, which
-// priorityReadWalk is held to be: the read's walk differs from main's in that step alone, so the
-// buffers the plan test holds the read's walk to, main's walk's, are a bound on the same walk
-// over the same rows.
-var priorityReadWalkOfMains = strings.Replace(mainNewestEventWalk,
+// priorityReadWalk is the walk the priorities read runs now (priorityMemberTerms): main's walk
+// with its step taken through the children term (priorityMemberChildrenTerm) in the place of
+// issues. It is derived from main's rather than written out, so the read's walk differs from
+// main's in that step alone, and the buffers the plan test holds the read's walk to, main's
+// walk's, are a bound on the same walk over the same rows. The plan test requires this text of
+// priorityReadQuery before it reads anything of the walk's plan, as it required main's text
+// while the read ran it.
+var priorityReadWalk = strings.Replace(mainNewestEventWalk,
 	"join issues c on c.parent_key = m.key", "join "+priorityMemberChildrenTerm+" c on c.parent_key = m.key", 1)
 
 // priorityMemberChildrenRead is the children term the read's walk steps through, frozen letter
@@ -777,15 +767,18 @@ func requireMemberIssueReadsIssuesOnce(t testing.TB, plan json.RawMessage, subje
 // the priorities read's statement (priorityReadQuery) whose member_issue reads the issues row of
 // each member issue by a probe of its own, a lateral read keyed on issues_pkey that `offset 0`
 // keeps the planner from flattening into a join, in place of the join of the distinct member keys
-// to issues. It answers the statement's rows, and its member_issue runs its scan of issues once
-// for each member issue. It fails the test where the statement holds no such join to replace.
+// to issues. Its keys are left under the database's own collation, which is issues_pkey's, so the
+// probe reads that index; under `collate "C"` the comparison would match no index and the copy
+// would read issues some other way. It answers the statement's rows, and its member_issue runs
+// its scan of issues once for each member issue. It fails the test where the statement holds no
+// such join to replace.
 func priorityMemberIssueProbedQuery(t testing.TB) string {
 	t.Helper()
 	joined := `from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
 	), member_event`
-	probed := `from (select distinct key collate "C" as key from members) m
+	probed := `from (select distinct key as key from members) m
 		cross join lateral (select * from issues i where i.key = m.key offset 0) i
 		where ` + priorityProjectFilter + `
 	), member_event`

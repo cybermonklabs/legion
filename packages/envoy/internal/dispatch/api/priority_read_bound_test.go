@@ -57,14 +57,13 @@ const (
 // the fill, so this is the steady state: the test fails where a form sends other than 2
 // statements in 2 round trips, and where it probes an event.
 //
-// Last, it holds each form's own statement to the two plans reading alike, the rule
-// dispatch://INFRA-5362 set for this read (planBuffersRatio) and the architect asked of this
-// test too (the reply under dispatch://INFRA-5791/comment/39a78982-ae4a-43dc-8140-6f1c731fb12a):
-// with no project named, the statement reads at most twice the shared buffers on the generic plan
-// that it reads on the plan made for its values. The counts are the top node's, hit plus read, of
-// the plan each form's statement was read under above - the EXPLAIN (ANALYZE, BUFFERS) that runs
-// on each plan's one connection after that plan's warm reads - so nothing is read twice, and it
-// prints one line a form:
+// Last, it holds each form's own statement to the two plans reading alike, the rule this read is
+// held under wherever its plans are read (planBuffersRatio), which this test holds for the
+// statement each form sends with no project named: it reads at most twice the shared buffers on
+// the generic plan that it reads on the plan made for its values. The counts are the top node's,
+// hit plus read, of the plan each form's statement was read under above - the EXPLAIN (ANALYZE,
+// BUFFERS) that runs on each plan's one connection after that plan's warm reads - so nothing is
+// read twice, and it prints one line a form:
 //
 //	c-both-forms: buffers: form=<full|summary> generic=<n> custom=<n> ratio=<generic/custom>
 //
