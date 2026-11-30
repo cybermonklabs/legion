@@ -188,17 +188,14 @@ func agentWaiters(stored *record.StoredPlan) []string {
 	return ids
 }
 
-// handOn starts the step of task id of the issue keyed key that waits for its agent, where no
-// running step of the issue holds that agent: the issue and the task's scope are read again, since
-// each start before it in the same settle changed the issue's running steps. The step starts
-// through Engine.start, the start of every step, which ends its wait where it waited longest for
-// its agent (waitForAgent) and starts it under that agent's claim, raising the entry and telling
-// the task the start that waited kept on its task's row (record.PlanTask.WaitedStart, waitedStart):
-// a move back's report, reason and mark, a move forward's report of the step before, a return's
-// task as written, with the phase the move left. Only a step waits for its agent, so the role it
-// reads is the role of a step place, never the architect's at admitted. The role's handoff is
-// cleared first, as a transition clears it before its start (clearHandoff): the role's phases row
-// can hold the report of the step of another task that freed the agent.
+// handOn starts the act of task id of the issue keyed key that waits for its agent, where no
+// running step of the issue holds that agent. It reads the issue and the task's scope again since
+// each start in the settle changes the issue's running steps. Engine.start ends the act's wait
+// where it waited longest (waitForAgent) and starts it under the agent's claim. It raises the
+// entry and uses the start kept on the task's row (waitedStart): a move back's report, reason and
+// mark, a move forward's report of the step before, or a return's task as written, each with the
+// phase the move left. The role's handoff is cleared first, as it is before a transition's start
+// (clearHandoff): the role's phases row can hold the report of the act that freed the agent.
 func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -208,10 +205,9 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	if err != nil {
 		return err
 	}
-	w := s.walk
-	step, ok := w.stepAt(w.Place)
-	agent := step.AgentName()
-	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok || agent == "" {
+	w := &s.walk
+	agent := waitAgentOf(w, w.Place)
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || agent == "" {
 		return nil
 	}
 	if _, busy := issue.StepOfAgent(agent); busy {

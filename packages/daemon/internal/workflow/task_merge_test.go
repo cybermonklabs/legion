@@ -563,8 +563,8 @@ func TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger(t *testing.T) {
 }
 
 // Both tasks stand at their merges, but a is waiting for the merger while b runs. The
-// merger's move back restarts b's implementer and leaves a at its merge. The control
-// ignores the merger's running step and reads the move on a, sending back the wrong task.
+// merger's move back restarts b's implementer. A stays at its merge and starts on the freed
+// merger. The control ignores the merger's running step and sends a back instead of b.
 func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -576,6 +576,7 @@ func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 		return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "a", record.StepWaitAgent, &since)
 	})
 	before := tasksOf(t, pool, engine, root.Key)["a"]
+	assertNothingStarted(t, pool, root.Key, "a", atMerge)
 	starts := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
 
 	mustTake(t, "the merger's move back", applyFacts(t, pool, engine)("merger-back", intake.BackwardMove{
@@ -585,6 +586,10 @@ func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
+	assertWaits(t, tasks, "a", atMerge, record.StepWaitNone)
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleMerger), root.Key, "a", "merger")
+	// The hand-on ends a's wait, but the move back must change nothing else of a.
+	before.StepWait, before.StepWaitSince = record.StepWaitNone, nil
 	if !reflect.DeepEqual(tasks["a"], before) {
 		t.Fatalf("task a after the merger moved b back = %+v, want %+v", tasks["a"], before)
 	}

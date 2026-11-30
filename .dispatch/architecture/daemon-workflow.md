@@ -7,6 +7,11 @@ Planned: the issue-cap admission line, durable Dispatch and GitHub event intake,
 LEGION-219 (Stage 3) carries them; none exists on `main` yet, so this component has no paths.
 The planned workflow advances phases from facts the coordinator observes; agents do not choose the next phase.
 
+An agent named by a stored plan runs one act of the issue at a time: a step, a retro or a merge.
+When the agent becomes free, the act that has waited longest starts, except that the retro of the task whose step just ended on that agent starts first.
+All merge acts of an issue share one merger, so its next merge waits while the preceding one occupies it.
+A merge GitHub already made does not wait for a merger.
+
 Admission and the workflow read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) wherever they compare a repository's name, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
 in `workflow`, one `Engine.sameRepository` stands where `strings.EqualFold` stood, at `issueForBranch`, `ownPullRequest`, the opened handler's redelivery test, `check.go`'s comparison of a recorded check, and `Engine.ApplyRepositoryChange`, which therefore corrects nothing when Dispatch re-points an issue at the repository the one it is recorded on moved to, or still names the old name after the rename pass wrote the new one.

@@ -600,24 +600,20 @@ func waitedStart(kept record.WaitedStart) stepStart {
 	return stepStart{report: kept.StartReport, reason: kept.StartReason, written: kept.StartTask, from: kept.StepWaitFrom, movedBack: kept.StartMovedBack}
 }
 
-// waitForAgent says whether the step at the place of s's task waits for its agent rather than
-// starts, and writes what it waits for (record.Store.SetStepWait). The step's agent is the agent of
-// the step that works that place (Walk.stepAt, record.PlanStep.AgentName): none for a run with no
-// plan rows, for the merge and for a step of the key owner, whose start waits for nothing. The agent
-// is busy where the issue's running steps, read from the store in this transaction, since each
-// start before this one in it can have changed them, give it a step of another task, or where a step
-// of another task has waited for it since earlier (record.Store.AgentWaiter), so a freed agent goes
-// to the step that waited longest. The step a move just put at s's task's place is a running step
-// until this start (moveTask), and it is of s's task, so it is no busy step. A step that waits keeps
-// the moment its wait began, so its place in the line holds, and the log names the task and the step
-// the agent runs, or the task whose step waits before it. A step whose agent is free waits for
-// nothing: a wait it had, which the settle's hand-on of its freed agent reaches, ends on its task's
-// row and on s's walk, and s's copy reads the issue's running steps again, which now hold it.
+// waitForAgent says whether the act at the place of s's task (a step, retro or merge) waits for
+// its agent (waitAgentOf), and writes what it waits for (record.Store.SetStepWait). The agent is
+// busy where the issue's running steps give it an act of another task. Each start in this
+// transaction can change those steps, so they are read again. An act also waits if an act of
+// another task has waited for the agent longer (record.Store.AgentWaiter), with one exception:
+// the retro of the task whose step on that agent just ended starts before the longest waiter
+// (retroFollowsItsStep). A move can put this act among the running steps before it starts
+// (moveTask); it does not block itself. An act keeps the moment its wait began, and the log
+// names the task the agent runs or the task that waits ahead of it. If the agent is free,
+// the wait ends on the task's row and on s's walk, and s's issue reads its running steps again.
 func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (bool, error) {
 	issue, w := s.issue, &s.walk
-	step, ok := w.stepAt(w.Place)
-	agent := step.AgentName()
-	if !ok || agent == "" {
+	agent := waitAgentOf(w, w.Place)
+	if agent == "" {
 		return false, nil
 	}
 	running, err := e.store.RunningSteps(ctx, tx, issue)
@@ -631,8 +627,14 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		if err != nil {
 			return false, err
 		}
-		if waiter != w.Task {
-			behind = waiter
+		if waiter != "" && waiter != w.Task {
+			follows, err := e.retroFollowsItsStep(ctx, tx, s, agent)
+			if err != nil {
+				return false, err
+			}
+			if !follows {
+				behind = waiter
+			}
 		}
 	}
 	if runs < 0 && behind == "" {
@@ -661,6 +663,46 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	}
 	e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
 	return true, nil
+}
+
+// retroFollowsItsStep reports whether the task stands at its retro and the latest act started
+// on that agent was a step of this task. It compares the latest start at each place the
+// agent works. Once another act starts on the agent, an earlier step gives no priority.
+func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScope, agent claim.Agent) (bool, error) {
+	if s.walk.Place.Kind != record.PlaceRetro || s.plan == nil {
+		return false, nil
+	}
+	var newest record.StepPlace
+	var at time.Time
+	readStart := func(w *Walk, place record.TaskPlace) error {
+		if waitAgentOf(w, place) != agent {
+			return nil
+		}
+		where := place.StepPlace(w.Task)
+		start, err := e.store.StepStarts(ctx, tx, s.issue.Key, where)
+		if err != nil {
+			return err
+		}
+		if start.StartedAt.After(at) {
+			newest, at = where, start.StartedAt
+		}
+		return nil
+	}
+	walks := walksOf(s.issue.Key, s.plan)
+	for i := range walks {
+		w := &walks[i]
+		for _, place := range [...]record.TaskPlace{{Kind: record.PlaceRetro}, {Kind: record.PlaceMerge}} {
+			if err := readStart(w, place); err != nil {
+				return false, err
+			}
+		}
+		for i := range w.Steps {
+			if err := readStart(w, record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}); err != nil {
+				return false, err
+			}
+		}
+	}
+	return newest.Task == s.walk.Task && newest.Kind == record.PlaceStep, nil
 }
 
 // placeWords is place as a log line names it: `step <i>`, `retro` or `merge`.

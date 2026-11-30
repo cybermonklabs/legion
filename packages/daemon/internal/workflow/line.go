@@ -175,6 +175,24 @@ func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 	return record.PlanStep{}, false
 }
 
+// waitAgentOf names the agent whose availability gates a planned act. A step or retro takes its
+// agent from stepAt; a step of the key owner and a run with no plan rows do not wait. Merges
+// share the merger: a held or stopped merge keeps it busy while the merge is recorded as
+// running, so the other merge waits. A merge GitHub already made starts through startStandingStep
+// without waiting.
+func waitAgentOf(w *Walk, place record.TaskPlace) claim.Agent {
+	if !w.Stored {
+		return ""
+	}
+	if place.Kind == record.PlaceMerge {
+		return claim.Agent(w.RoleAt(place))
+	}
+	if step, ok := w.stepAt(place); ok {
+		return step.AgentName()
+	}
+	return ""
+}
+
 // placeIn is where w's task stands while its issue stands in p: for a stored walk, w.Place where
 // the phase it derives for a running task (record.PhaseAt) is p, and no place otherwise; for a
 // walk with no plan rows, and for a stored task at no act whose issue already stands in a step
