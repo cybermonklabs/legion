@@ -91,8 +91,7 @@ const SCROLL_SLACK = 4;
  *   is open. The Inbox shows it through `more` for a key that reaches one of its controls.
  * - **Body**: the pane, whose scroller starts its content under the strip, and whose question
  *   card draws a short top (`AskCard`), so the item's words start right under the strip. An
- *   approval's state, which names every document the request covers, is too wide for the strip
- *   and draws whole at the top of the item, above its question (`ApprovalBody`).
+ *   approval's state draws in the item, under its question, where it wraps (`ApprovalBody`).
  */
 export function PhoneReadingView({
   children,

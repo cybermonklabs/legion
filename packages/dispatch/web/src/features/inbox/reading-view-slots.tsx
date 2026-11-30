@@ -16,10 +16,8 @@ export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(nu
 
 /**
  * One of the open item's marks, drawn in the phone reading view's strip, beside its title: a
- * question's urgency (`AskCard`), a word short enough for the strip's one line. An approval's
- * state names its documents and versions, wider than the strip holds, so it reads at the top of
- * the item instead (`ApprovalBody`). The strip keeps the marks in the order they are drawn.
- * Nothing anywhere else, nor before the strip is drawn.
+ * question's urgency (`AskCard`), a word short enough for the strip's one line. The strip keeps
+ * the marks in the order they are drawn. Nothing anywhere else, nor before the strip is drawn.
  */
 export function StripMark({ children }: { children: ReactNode }): ReactNode {
   const slots = useContext(ReadingViewSlotsContext);

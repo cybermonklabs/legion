@@ -185,11 +185,8 @@ function ApprovalBody({
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
-  // A phone's reading view puts the head's controls under More; the request's state, which names
-  // every document it covers and their versions, is wider than its strip holds at 360 px
-  // (production's "Awaiting approval of spec.md v54 and verification.md v17" pushed Previous,
-  // Next and More past the screen, dispatch://INFRA-5200), so the item draws it whole above its
-  // question, where it wraps.
+  // A phone's reading view has a strip of one line and puts the head's controls under More, so
+  // the item draws the request's state itself, where it wraps.
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   // The version the request is marked against: the document's last approval by any person, read
@@ -340,11 +337,6 @@ function ApprovalBody({
      *  reads as it was written, and a rule tells it from the document's first paragraph. */
     const question = (
       <div className={`mb-3 border-b pb-3 ${borderDefault}`} data-testid="pane-approval-question">
-        {onPhone && artifact !== undefined ? (
-          <div className="mb-2 flex flex-wrap">
-            <ApprovalChip artifact={artifact} size="compact" />
-          </div>
-        ) : null}
         <MarkdownBody
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
@@ -362,33 +354,41 @@ function ApprovalBody({
       latestVersion === undefined ||
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads.
+    // on none of the document's reads. On a phone the request's state takes the skeleton's
+    // place with the document, which its read brings, so nothing drawn above it moves for it.
     return (
       <>
         {question}
         {opening ? (
           <LoadingSkeleton label={`Opening ${approval.name}`} />
         ) : (
-          <VersionView
-            artifactId={artifact.id}
-            // The pane names no asker over a stored version, so it passes no ask rows. Each
-            // block's answer is the server's read of its ask (`servedAsk`).
-            asks={[]}
-            changeBaseline={changeBaseline}
-            createdAt={
-              (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                ?.created_at
-            }
-            highlight={undefined}
-            issueKey={artifact.issue_key}
-            owner={
-              artifact.issue_key === null
-                ? { project: artifact.project, slug: artifact.slug }
-                : undefined
-            }
-            servedAsk={servedAsk}
-            version={latestVersion}
-          />
+          <>
+            {onPhone ? (
+              <div className="mb-3 flex flex-wrap">
+                <ApprovalChip artifact={artifact} size="compact" />
+              </div>
+            ) : null}
+            <VersionView
+              artifactId={artifact.id}
+              // The pane names no asker over a stored version, so it passes no ask rows. Each
+              // block's answer is the server's read of its ask (`servedAsk`).
+              asks={[]}
+              changeBaseline={changeBaseline}
+              createdAt={
+                (artifact.versions ?? []).find((version) => version.number === latestVersion)
+                  ?.created_at
+              }
+              highlight={undefined}
+              issueKey={artifact.issue_key}
+              owner={
+                artifact.issue_key === null
+                  ? { project: artifact.project, slug: artifact.slug }
+                  : undefined
+              }
+              servedAsk={servedAsk}
+              version={latestVersion}
+            />
+          </>
         )}
       </>
     );
