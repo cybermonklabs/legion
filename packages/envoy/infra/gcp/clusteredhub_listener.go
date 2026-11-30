@@ -180,7 +180,7 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 		ServiceAccountName:            pulumi.String(clusteredHubListenerName(s.name)),
 		EnableServiceLinks:            pulumi.Bool(false),
 		TerminationGracePeriodSeconds: pulumi.Int(clusteredHubListenerGraceSeconds),
-		SecurityContext:               tailnetPodSecurity(clusteredHubTailnetUID),
+		SecurityContext:               restrictedPodSecurity(clusteredHubTailnetUID),
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
 			Name: pulumi.String("listener"), Image: pulumi.String(l.image),
 			Env:          clusteredHubListenerEnv(l, natsCredential),
@@ -196,7 +196,7 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 			StartupProbe:    clusteredHubListenerStartupProbe(core.DefaultListenerPort),
 			LivenessProbe:   answersProbe(core.DefaultListenerPort, 10, 6),
 			ReadinessProbe:  answersProbe(core.DefaultListenerPort, 10, 3),
-			SecurityContext: tailnetContainerSecurity(),
+			SecurityContext: restrictedContainerSecurity(),
 		}},
 		Volumes: corev1.VolumeArray{volume},
 	}
