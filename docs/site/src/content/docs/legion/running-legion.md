@@ -165,7 +165,7 @@ decide what they may do there:
 
 A role a plan defines works as the implement App where its type is `implementation` and as the review App otherwise, and a role the deployment defines in `roles` works as the App its `github_app` names (`review` unless it names one).
 While the architect does a step of its own plan (a step whose key is `owner`), its slot works as the App of that step's role, the implement App at an implementer step.
-The retro of a task whose last implementation step is the architect's own acts as the implement App, as that step did.
+The retro of a task whose last implementation step is the architect's own acts as that step's role, so as the App that step did: the implement App after `implementer:owner`, and the App its `github_app` names after a role of the deployment.
 Before `merging`, if the task's implementation step is the architect's (a step of the type implementation whose key is `owner`, such as `implementer:owner`), the daemon asks it to merge the base forward and its slot works as the implement App until that ask ends; in `merging`, the merger is asked instead.
 The architect's ask ends when its merge lands, when a move into the implementation step, a new generation of the issue (a child set back to `todo`, or an adoption into a tree) or the issue's leave of the workflow clears it, when the pull request closes or merges, when the issue is held or its task stopped, and when a newer ask reaches another agent.
 Everywhere else, and always while the issue is held, the architect's slot works as its own App, the review App.

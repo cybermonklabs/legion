@@ -202,19 +202,11 @@ empty so nothing outranks the files, and rewrites each directory's `hosts.yml` i
 minute from its cached leases (the log lines `tmux runtime: github credential written` and `github
 credential refreshed`, with the claim, role, App, `expiresAt` and the directories written); a pane
 it adopted after a restart is refreshed for the repository its claim's issue works, read from the
-daemon's own state, never one read from the pane's directory. While the architect acts as another
-role, its pane's directories hold that role's App instead: at a step of its own plan (one whose key
-is `owner`), the step's role; and at its retro where the task's last implementation step is its
-own, that step's role, the retro after its issue's close among them. The daemon tells the architect
-such a step or retro only once the `hosts.yml` of the directory `GH_CONFIG_DIR` names holds that
-App's token, and waits while it holds another or no pane of the architect is watched. Where that
-App is not the architect's own, it first has the runtime write the pane's directories, for the App
-the runtime judges the pane works as under the lock its writes take (the step's or the retro's,
-unless it has ended since), with the log line `tmux runtime: github credential written for a step`
-(the claim, role, App, `expiresAt` and the directories written); each refresh writes the App the
-pane acts as then, judged the same way; and the end of each such step or retro writes the
-architect's own App back, unless its next step or retro of another App has already begun, and a
-notice to the architect queued after that write waits for it. Each of those tokens reaches every
+daemon's own state, never one read from the pane's directory.
+While the architect acts as another role, its pane's directories hold that role's App instead: at a step of its own plan (one whose key is `owner`), the step's role; at its retro where the task's last implementation step is its own, that step's role, the retro after its issue's close among them; and while a merge forward asked of it runs, the implementer's, whatever step it works then.
+The daemon tells the architect such a step or retro, or a merge-forward message that asks it an act (each but the hold, which only tells it to stop writing the workspace), only once the `hosts.yml` of the directory `GH_CONFIG_DIR` names holds that App's token, and waits while it holds another or no pane of the architect is watched.
+Where that App is not the architect's own, it first has the runtime write the pane's directories, for the App the runtime judges the pane works as under the lock its writes take (that act's, unless it has ended since), with the log line `tmux runtime: github credential written for a step` (the claim, role, App, `expiresAt` and the directories written); each refresh writes the App the pane acts as then, judged the same way; and the end of each such act writes the architect's own App back, unless its next act of another App has already begun, and a notice to the architect queued after that write waits for it.
+Each of those tokens reaches every
 repository its own installation holds, which the account chose when it installed the App, and the
 daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both

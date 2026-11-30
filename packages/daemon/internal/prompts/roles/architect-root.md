@@ -291,11 +291,8 @@ carries every needed child's merge, `skill://legion-architect`, section 4). A ta
 `acceptance` has no `accepting`: its last step passing starts the retro, or holds a parent before
 its retro. At a step `acceptance` with no key, its fresh agent, not you, reads the work in
 `accepting` and ends the step with its verdict.
-A parent whose task does not end with an acceptance step can pass its last step while what refuses
-its sign-off still holds: Legion then holds it before its retro (`retro-held`) and starts the retro
-once nothing does, so give a parent whose finished whole you want to read yourself, with the work
-beneath it in it, the step `acceptance:owner` as its last step. Legion refuses that step's sign-off
-while an issue beneath it is still in the workflow.
+To read a parent's finished whole yourself, with the work beneath it in it, give it the step
+`acceptance:owner` as its last step.
 Before deciding the acceptance, have `goal-red-team` read the issue's goal, every requirement of
 its spec and the plan, and the pull request's body and diff where the issue has one, else the
 handoffs of its steps; `wait` for its report, and answer each `unmet` finding there.

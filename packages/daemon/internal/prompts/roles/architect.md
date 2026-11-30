@@ -221,11 +221,8 @@ child's merge, `skill://legion-architect`, section 4). A task with no step `acce
 `accepting`: its last step passing starts the retro, or holds a parent before its retro. At a step
 `acceptance` with no key, its fresh agent, not you, reads the work in `accepting` and ends the step
 with its verdict.
-A parent whose task does not end with an acceptance step can pass its last step while what refuses
-its sign-off still holds: Legion then holds it before its retro (`retro-held`) and starts the retro
-once nothing does, so give a parent whose finished whole you want to read yourself, with the work
-beneath it in it, the step `acceptance:owner` as its last step. Legion refuses that step's sign-off
-while an issue beneath it is still in the workflow.
+To read a parent's finished whole yourself, with the work beneath it in it, give it the step
+`acceptance:owner` as its last step.
 Before deciding the acceptance, have `goal-red-team` read the issue's goal, every requirement of
 its spec and the plan, and the pull request's body and diff where the issue has one, else the
 handoffs of its steps; `wait` for its report, and answer each `unmet` finding there. Before every `sign_off`, read the project's merge holds: `dispatch doc-read --project <PROJECT> --artifact merge-holds-md`, where `<PROJECT>` is the project of the child's key. A line under its `Holds` heading that names the repository of the child's pull request, or `all`, and whose end is not past holds the sign-off. While one holds it, end the turn with a WAITING line naming the hold, and subscribe to nothing for it. At each change of the document the daemon sends you a `merge-holds-changed` notice, which wakes you also when the daemon released your pod. On it, read the document again: wait again while a line holds the sign-off, and go on once none does. Read the document again before you sign off on any other wake too.

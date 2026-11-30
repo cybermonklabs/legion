@@ -134,7 +134,7 @@ admission to close. The architect:
 4. asks you to approve the spec (the [design gate](#the-design-gate));
 5. decides what to do when a phase gets stuck, a review round cap is reached, or CI keeps failing;
 6. accepts the issue where its plan has the step `acceptance:owner`, once the steps before it have passed (in the default steps, up to the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the issue then goes on to its next step, or to its retro where the acceptance is its last. A step `acceptance` with no key is a fresh agent's reading of the work instead, and an issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on without one;
-7. does each step of the issue's plan whose key is `owner` itself, of any role and at any place, and the retro of a task whose last step of the type implementation is its own or that has none. Legion tells it such a step with an `owner-step` notice, starts no other agent for it, and takes its report with the `legion` tool's `complete_step`. While it does the step, it acts on GitHub as the App of the step's role, and as its own again at the step's end.
+7. does each step of the issue's plan whose key is `owner` itself, of any role and at any place, and the retro of a task whose last step of the type implementation is its own or that has none, each told and reported as [the plan of an issue](#the-plan-of-an-issue) says.
 
 The architect writes code only in a step of its plan that it does itself, such as `implementer:owner`.
 A child issue runs the steps its own plan names, or the default steps, as its root does, with a
@@ -194,7 +194,7 @@ A return to an earlier step runs the steps from there again (below): where the r
 plan requests changes once, `implementing` runs three times, step 1 twice and then step 3 after
 the second review.
 The table below lists them in the order of the default steps.
-A step whose key is `owner` starts no worker: the issue's architect does that step's work itself, acts on GitHub as that worker's App while it does, and reports it with the `legion` tool's `complete_step` ([below](#the-plan-of-an-issue)).
+A step whose key is `owner` starts no worker: the issue's architect does that step's work itself ([below](#the-plan-of-an-issue)).
 An agent keeps its session between its
 assignments, across the roles of its steps, while its issue runs and after it leaves the
 workflow, so its next task reaches the same session. Under the Kubernetes runtime the pod is
@@ -266,6 +266,7 @@ the App of the step's role, and only while the step runs.
 While it runs and no such notice of it is queued, Legion tells it again, with the same task, at a launch of the architect in a session that has not had it, such as a fresh session after a lost one, and when the architect is idle past the silence bound.
 It starts no other agent for the step, and takes its report with the `legion` tool's `complete_step`: the issue, the step's place (1 for the first, 0 for the retro), a summary, and the verdict `pass` or `fail` where the step reports one.
 The tool adds the commit and the handoff record itself, as `handoff_complete` does, but at a review step of the architect's own, its reviewer step or its acceptance, whose report names the commit the architect reviewed.
+While the architect does the step, it acts on GitHub as the App of the step's role, and as its own again at the step's end.
 The retro is done by the agent of the task's last step of the type implementation, as that step's role, and by the architect where that step is its own or the task has none.
 
 The owner writes the plan as the issue's `plan.md` document, with one `plan_task` block such as
