@@ -12,6 +12,7 @@ import type {
   CreateCommentInput,
   TextRewrite,
 } from "../../api/types";
+import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -391,6 +392,44 @@ test("of two cards on a page, the one holding the focus has the keys, and the co
     // Only the options the card has, and no original to show on a text nobody rewrote.
     expect(rows).not.toContain("Pick option 3");
     expect(rows).not.toContain("Show or hide the original wording");
+  } finally {
+    view.unmount();
+  }
+});
+
+// Off the Inbox the card's own Enter acts with the card itself in focus (`askCardLeadKeys`), so
+// the card's root takes the focus a press on its own text gives it - not a control's - and the
+// card is then in hand on every surface that draws it.
+test("a press on the card's own text puts the card in hand, and Enter then puts the cursor in the answer box", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const { view } = renderCard(keyedCard(ask));
+  try {
+    await screen.findByRole("radio", { name: /^Ship/ });
+    await user.click(screen.getByText(ask.question));
+    expect(screen.getByTestId(`ask-${ask.id}`)).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(card().getByRole("textbox", { name: "Your answer" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an ask body with no card around it is in hand the same way, and Enter puts the cursor in its answer box", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const { view } = renderCard(
+    <KeymapProvider>
+      <DashboardAskBody ask={ask} />
+    </KeymapProvider>
+  );
+  try {
+    await screen.findByRole("radio", { name: /^Ship/ });
+    await user.click(screen.getByText(ask.question));
+    const body = view.container.querySelector("[data-ask-body]");
+    expect(body).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveFocus();
   } finally {
     view.unmount();
   }

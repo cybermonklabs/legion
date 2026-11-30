@@ -1128,6 +1128,10 @@ export function AskBody({
   ) : (
     <div
       className={`flex min-w-0 max-w-[75%] items-center justify-end gap-x-1.5 text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+      // The card's own chrome, between the question and the options in the page's order: a quote
+      // of words a drag selects across it leaves it out (`threads/selection-markdown.ts`), and a
+      // screen reader reads it as before.
+      data-quote-skip=""
     >
       {inBlock ? null : (
         <>
@@ -1387,9 +1391,18 @@ export function AskBody({
 
   // The root is the size container the first line reads (`firstLineEnd`). Every caller draws it
   // as a block as wide as the box it gives the body, so the inline-size containment a container
-  // takes - its own content no longer widens it - takes no width from the body.
+  // takes - its own content no longer widens it - takes no width from the body. Where no card
+  // stands around it (Dashboard's bodies), the root is the card in hand: a press on its own text
+  // gives it the focus, as an `AskCard`'s article takes it, so its Enter acts
+  // (`askCardLeadKeys`).
   return (
-    <div className="@container/ask-body" data-ask-answering="" data-ask-body="" ref={setRoot}>
+    <div
+      className="@container/ask-body"
+      data-ask-answering=""
+      data-ask-body=""
+      ref={setRoot}
+      tabIndex={root !== null && keyRoot === root ? -1 : undefined}
+    >
       <AskAnchorHeader
         ask={displayedAsk}
         inBlock={inBlock}

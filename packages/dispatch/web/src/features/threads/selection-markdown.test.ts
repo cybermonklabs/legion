@@ -272,6 +272,17 @@ test("controls, icons and text only a screen reader hears are left out", () => {
   ).toEqual(["Keep"]);
 });
 
+test("a card's own chrome a selection crosses, its kind word and time, is left out", () => {
+  // The ask body draws its first line's end beside the question, between it and the options in
+  // the page's order (`AskBody.tsx`), so a drag from the question to an option crosses it.
+  expect(
+    markdownOf(
+      '<div><p>The ledger moves first.</p><div data-quote-skip=""><span>question</span><time>just now</time></div><label><span>Ledger first</span></label></div>',
+      (root) => between(root, "The ledger", "Ledger first")
+    )
+  ).toEqual(["The ledger moves first.", "Ledger first"]);
+});
+
 test("what the page lays out as a block is a block, whatever element draws it", () => {
   // An option's row: its label, and its description on the line under it.
   expect(

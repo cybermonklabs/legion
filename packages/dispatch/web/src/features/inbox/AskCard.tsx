@@ -164,6 +164,8 @@ export function AskCard({
   // In a phone's reading view the card starts its question 8 px under its top edge, under the
   // view's strip.
   const dense = useContext(ReadingViewSlotsContext) !== null;
+  // The card's element, which says whether an Inbox row stands around it (`tabIndex` below).
+  const [article, setArticle] = useState<HTMLElement | null>(null);
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -318,6 +320,12 @@ export function AskCard({
       // `Inbox.tsx`). Neither asks for a test id.
       data-ask-card={displayedAsk.id}
       data-testid={`ask-${displayedAsk.id}`}
+      ref={setArticle}
+      // The card in hand (`AskBody`'s keys): a press on its own text, not on a control, gives the
+      // card itself the focus, so its Enter puts the cursor in the answer box
+      // (`askCardLeadKeys`). Out of the Tab order: its controls are the stops. Inside an Inbox
+      // row the press is the row's, which is the Inbox's own hand (`cardHand` in `Inbox.tsx`).
+      tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
     >
       {questionReads}
       {answerFirst ? null : threadNode}

@@ -254,9 +254,13 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     }
   };
 
+  // A host's own chrome inside a quotable text, which a reader's drag crosses and a screen reader
+  // still reads, marks itself with `data-quote-skip`: an ask body's kind word, asker and time,
+  // which stand beside its question (`AskBody.tsx`).
   const unseen = (element: Element, computed: CSSStyleDeclaration | undefined): boolean =>
     SKIPPED_TAGS[element.tagName.toUpperCase()] === true ||
     element.hasAttribute("hidden") ||
+    element.hasAttribute("data-quote-skip") ||
     element.getAttribute("aria-hidden") === "true" ||
     element.getAttribute("role") === "img" ||
     element.classList.contains("sr-only") ||

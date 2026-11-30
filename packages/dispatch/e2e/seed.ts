@@ -3,6 +3,7 @@ import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
+import { resetFakeModel } from "./fake-model-helpers";
 import { measured } from "./measure";
 import { harnessApplicationName, sql } from "./psql";
 
@@ -85,6 +86,18 @@ const tables = [
   "search_text_versions_fill",
   "user_sessions",
 ];
+
+// Rewrite's and Define's tables (INFRA-3231's R7 and R8, migrations 20261119050001,
+// 20261119050003 and 20261119050006). No foreign key ties writing_check_events or word_questions
+// to an issue, and the reader's words route adds up word_questions, so a row that reads it would
+// count every earlier row's Define. ask_rewrites and definitions carry a foreign key into asks and
+// artifacts, which the closure below follows, and are named beside the other two so this list
+// holds every table of the two features. A table the schema lacks is skipped rather than refused:
+// the harness also runs against a server of the commit before these tables, whose browser runs
+// are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
+// job's cursor (word_records_cursor) stays: its one row is the migration's own, and no server of
+// this harness runs the job.
+const tablesIfPresent = ["writing_check_events", "word_questions", "ask_rewrites", "definitions"];
 
 // The node and tuple store (migration 20261109013400), which the closure above never reaches:
 // it walks foreign keys from a named table to the tables that reference it, and the key runs the
@@ -291,9 +304,14 @@ async function resetDatabaseOnce(): Promise<void> {
         END IF;
         -- The closure a TRUNCATE ... CASCADE of these tables would empty, which is the closure
         -- the deletes below reach. packages/envoy/internal/pgmigrate/touched.go
-        -- (reachedByForeignKeys) walks the same closure for a migration's truncate.
+        -- (reachedByForeignKeys) walks the same closure for a migration's truncate. The tables
+        -- of tablesIfPresent are in it where the schema holds them (to_regclass is null for one
+        -- it lacks).
         WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[])
+          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[] || ARRAY(
+            SELECT to_regclass(present.table_name)
+              FROM unnest(ARRAY[${tablesIfPresent.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
+              WHERE to_regclass(present.table_name) IS NOT NULL))
           UNION
           SELECT c.conrelid::regclass
             FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
@@ -469,6 +487,7 @@ export async function resetDatabase(): Promise<void> {
         resetFakeBroker(),
         resetFakeGithub(),
         resetFakeEmbedder(),
+        resetFakeModel(),
       ]);
       for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
     }),

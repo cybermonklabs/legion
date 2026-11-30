@@ -931,6 +931,38 @@ export function getAsk(id: string, options: ApiOptions = {}) {
   return get("/api/v1/asks/{id}", { params: { id } }, options);
 }
 
+/** `GET /api/v1/me/definitions`: one page of the caller's own definitions, newest first
+ *  (`{items, total, limit, offset}`); no other person's. */
+export function listMyDefinitions(
+  query: Query<"/api/v1/me/definitions", "get"> = {},
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/me/definitions", { query }, options);
+}
+
+/** `GET /api/v1/words?reader=<login>`: one page of the words `login` asked about, a Define use
+ *  among them, each once with how many records name it. A person reads their own alone, so the
+ *  call is `login`'s own unless `options` names another caller. */
+export function getReaderWords(
+  login: string,
+  query: Omit<Query<"/api/v1/words", "get">, "reader"> = {},
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/words", { query: { ...query, reader: login } }, { login, ...options });
+}
+
+/** `GET /api/v1/events/log`: the whole event log by id, oldest first, the events after `after`. */
+export function getEventLog(
+  query: Query<"/api/v1/events/log", "get"> = {},
+  options: ApiOptions = {}
+): Promise<DispatchEvent[]> {
+  return getAnswering<DispatchEvent[], "/api/v1/events/log">(
+    "/api/v1/events/log",
+    { query },
+    options
+  );
+}
+
 export function listAskFollowers(id: string, options: ApiOptions = {}) {
   return get("/api/v1/asks/{id}/followers", { params: { id } }, options);
 }
