@@ -8,6 +8,8 @@ body: |-
   architect's status write of `done` on a child, or by a person's close on a root. The boot's sweep of
   merged pull requests and the move into `merging` of an issue whose pull request merged already keep
   it the same way.
+  The production check for such an issue opens only when the pull request that carried its change
+  to the default branch merges. The check reads that merge, not the issue's own stacked merge.
 
   The merger's prompt merges and enqueues no such pull request: it tells the architect, naming the
   base, and waits until the base's change is on the default branch and the pull request targets it.

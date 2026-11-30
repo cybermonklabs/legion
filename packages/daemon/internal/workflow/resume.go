@@ -255,6 +255,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // restart stopped runs again as the durable row it is, and one queued where none stands answers a
 // read the release before never made. Nothing is told again of a wait that stood in verifying
 // before the boot.
+// The sweep skips merges into known non-default bases.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -272,7 +273,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) {
+		if err != nil || issue == nil || !awaitsMerge(*issue) || mergedIntoNonDefaultBase(*issue, pr.Base) {
 			if err != nil {
 				return err
 			}

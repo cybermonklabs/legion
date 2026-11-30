@@ -24,7 +24,7 @@ import (
 // merge it makes, so this read is what tells the merge from a removal once GitHub reports the
 // merge. A read made before GitHub reports it answers the pull request open, and the merger is
 // told of a removal that was the merge: step 5 of its role prompt reads that removal's `merged`
-// reason as no removal, and the issue closes on the merge's own event (plan D12 of
+// reason as no removal, and the merge's own event applies the merge (plan D12 of
 // dispatch://INFRA-3274, which adds no second read for it).
 //
 // Each attempt first reads the issue, its tree's root and its pull request record, and finishes
@@ -35,11 +35,11 @@ import (
 // lease, so a read GitHub never answered would hold the issue's role-message lane without end; a
 // read that runs out of issueRead is a failed read. A merged answer applies the merge as the
 // webhook's merge would, at the head and base GitHub answers for (intake.PullRequestMerged).
-// An already recorded merge changes nothing, and a merge into a non-default base closes nothing.
-// The read sends nothing to the merger. A failed read is read again after the runtime's wait
-// (workflowRuntime.mergeStateWait), or after GitHub's Retry-After when that is longer
-// (readAgainAfter), as the merge-state ladder reads a state GitHub has not computed yet, up to
-// mergeStateLadderReads attempts in all. The
+// An already recorded merge changes nothing. A merge into a known non-default base closes
+// nothing and moves no phase (workflow's merged). Nothing is sent to the merger. A failed read
+// is read again after the runtime's wait (workflowRuntime.mergeStateWait), or after GitHub's
+// Retry-After when that is longer (readAgainAfter), as the merge-state ladder reads a state GitHub
+// has not computed yet, up to mergeStateLadderReads attempts in all. The
 // bound is on attempts, and each attempt makes at most one read: the row's tries
 // (record.OutboxRow.Attempts) count an attempt that a database error or a failed apply ended too,
 // so the log names the attempt and not a count of reads. Any other answer, or the failed read of

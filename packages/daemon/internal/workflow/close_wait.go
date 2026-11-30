@@ -474,9 +474,10 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 // bound never counts from a read that names an earlier merge, and a fail's next change opens the
 // check of its own merge. A merged root whose children still run opens its check at the read its
 // last child's leave queues, so its bound counts from that open. A project that runs no
-// production check opens nothing.
+// production check opens nothing, and neither does a recorded merge into a known non-default
+// base (R10 of dispatch://INFRA-5581/spec).
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if e.checkRole() == "" {
+	if e.checkRole() == "" || mergedIntoNonDefaultBase(issue, issue.Merge.Base) {
 		return nil
 	}
 	view, err := e.closeWait(ctx, tx, issue)
@@ -1121,17 +1122,18 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // request row merged: each clear of a generation deletes every row that is not open
 // (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
 // request merged before it reached merging. It is the one statement of the rule for a child's
-// architect's done (closesByChecks) and a root's close_root (closeRoot).
+// architect's done (closesByChecks) and a root's close_root (closeRoot). A merge into a known
+// non-default base does not close by checks (R10 of dispatch://INFRA-5581/spec).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
-		return true, nil
+		return !mergedIntoNonDefaultBase(issue, issue.Merge.Base), nil
 	}
 	rows, err := e.store.PullRequestsOf(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return false, err
 	}
 	row, ok := rows[issue.Key]
-	return ok && row.State == record.PullRequestMerged, nil
+	return ok && row.State == record.PullRequestMerged && !mergedIntoNonDefaultBase(issue, row.Base), nil
 }
 
 // architectsDoneSetBack tells the architect whose session wrote done on issue, a merged child, that

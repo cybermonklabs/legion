@@ -3206,6 +3206,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// started for it and the merge is taken the moment the issue reaches merging (closeMerged): the
 	// issue waits in verifying, or closes where its close waits for nothing. The move reads that
 	// fact by the one statement of merging's rule (record.MergedInMerging), at the phase it enters.
+	// A merge into a known non-default base leaves the issue in merging (closeMerged).
 	mergedAlready := record.MergedInMerging(pr, row.To)
 	// The gate's opening of a next change starts its first phase, whose task names each reason the
 	// change carries, whatever its kind (carriedByChange, D7).

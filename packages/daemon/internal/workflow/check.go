@@ -118,6 +118,10 @@ func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
 	if issue.Merge.Merged() {
 		return issue.Merge
 	}
+	return mergeOfPullRequest(&pr)
+}
+
+func mergeOfPullRequest(pr *record.PullRequest) record.Merge {
 	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo}
 }
 

@@ -451,7 +451,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err := e.waitEntered(ctx, tx, ended, after, nil); err != nil {
 		return err
 	}
-	if len(after.wait.Beneath) > 0 || e.checkRole() == "" {
+	if len(after.wait.Beneath) > 0 || e.checkRole() == "" || mergedIntoNonDefaultBase(ended, ended.Merge.Base) {
 		return nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, ended.Tree)
