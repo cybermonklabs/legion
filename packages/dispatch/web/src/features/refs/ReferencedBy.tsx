@@ -56,6 +56,8 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   blocked_by: "Blocked issue",
   child_of: "Child issue",
   followed_by: "Follower",
+  // An issue whose merge order names the node (`merge_after`): it merges after the node.
+  merge_after: "Merges after it",
   // The two kinds a typed block's `block[]` attributes make (`blocks.json`): a check or a plan
   // task that names a requirement in `serves`, and a plan task that names another in `needs`.
   // Read from the named block, the edge says what the citing block does for it.
@@ -76,6 +78,7 @@ const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
   depends_on: true,
   followed_by: true,
   mentions: true,
+  merge_after: true,
   owned_by: true,
   part_of: true,
   replies_to: true,

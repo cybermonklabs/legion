@@ -10,7 +10,13 @@ import { pageFailedText, pageInkText, pageMutedText, pageQuietText } from "../..
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { TimeValue } from "./history-entries";
-import { type LegionPlacePart, legionBlockOf, waitReadsDocuments } from "./legion-block";
+import {
+  type LegionMergeWaits,
+  type LegionPlacePart,
+  legionBlockOf,
+  mergeWaitsOf,
+  waitReadsDocuments,
+} from "./legion-block";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -94,17 +100,25 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
  * failed, with no error text. It holds no list of runs or handoffs and has no fold control.
  *
  * It draws nothing while its first answer is out, and nothing for a project that names no daemon,
- * an issue the daemon does not record, and a `done` issue. A read of its own that failed draws its
- * heading, the panel's error line and Retry, and the block it held, if any, stays above them.
- * Retry subscribes the view again, and once that read lands with the line, hands the focus it held
- * to the heading.
+ * an issue the daemon does not record, and a `done` issue, but where the issue has merge waits to
+ * show: the merge window's receipt of them is Dispatch's own and needs no daemon
+ * (`mergeWaitsOf`; `holdsOrder` is whether the issue's own `merge_after` names any issue). A read
+ * of its own that failed draws its heading, the panel's error line and Retry, and the block it
+ * held, if any, stays above them. Retry subscribes the view again, and once that read lands with
+ * the line, hands the focus it held to the heading.
  *
  * The link of a gate's wait needs the document's slug, which the issue's list of documents holds
  * by id: it reads that list under the key the Documents tab reads it under (`["artifacts", key]`),
  * and only while the wait is a gate wait that is not answered and whose ids pass their checks
  * (the plan's D8), so no other state costs a request for it.
  */
-export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
+export function LegionBlock({
+  issueKey,
+  holdsOrder,
+}: {
+  issueKey: string;
+  holdsOrder: boolean;
+}): ReactNode {
   const query = useQuery(legionIssueQuery(issueKey));
   const documents = useQuery({
     enabled: waitReadsDocuments(query.data),
@@ -115,10 +129,11 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const retry = useRetryHandOff(() => heading.current);
   const block =
     query.data === undefined ? null : legionBlockOf(query.data, issueKey, documents.data);
+  const merge = query.data === undefined ? null : mergeWaitsOf(query.data, holdsOrder);
   // A first read that failed stands failed while Retry reads again; a read that answered and then
   // failed live keeps its answer, which stays drawn above the line.
   const failed = standsFailed(query) || query.isError;
-  if (block === null && !failed) return null;
+  if (block === null && merge === null && !failed) return null;
   return (
     <section
       aria-label={LEGION.heading}
@@ -185,6 +200,7 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
           )}
         </>
       )}
+      {merge === null ? null : <MergeWaitLines merge={merge} />}
       {failed ? (
         <DetailsErrorLine
           error={query.error}
@@ -196,6 +212,50 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
         />
       ) : null}
     </section>
+  );
+}
+
+/** The issue's merge waits (`mergeWaitsOf`): why the merge window's receipt is not current, or
+ *  "Merges after" with each predecessor, linked, and why it holds the merge; and "Ranks with" with
+ *  the issues lending their rank. Each key is the author's text. */
+function MergeWaitLines({ merge }: { merge: LegionMergeWaits }): ReactNode {
+  return (
+    <>
+      {merge.unknown === null ? null : (
+        <p className={`text-sm ${pageMutedText}`} data-legion-line="merge-waits" {...pageChrome}>
+          {merge.unknown}
+        </p>
+      )}
+      {merge.waits.length === 0 ? null : (
+        <p
+          className={`min-w-0 text-sm [overflow-wrap:anywhere] ${pageInkText}`}
+          data-legion-line="merge-waits"
+        >
+          <span className={pageMutedText} {...pageChrome}>
+            {LEGION.merges_after}
+          </span>{" "}
+          {merge.waits.map((wait, index) => (
+            <Fragment key={wait.predecessor}>
+              {index === 0 ? null : BETWEEN}
+              <Link className={ROW_LINK} to={`/issues/${wait.predecessor}`} {...authorText}>
+                {wait.predecessor}
+              </Link>{" "}
+              <span className={pageMutedText} {...pageChrome}>
+                {wait.reason}
+              </span>
+            </Fragment>
+          ))}
+        </p>
+      )}
+      {merge.lentBy.length === 0 ? null : (
+        <p className={`min-w-0 text-sm ${pageInkText}`} data-legion-line="ranks-with">
+          <span className={pageMutedText} {...pageChrome}>
+            {LEGION.ranks_with}
+          </span>{" "}
+          <span {...authorText}>{merge.lentBy.join(", ")}</span>
+        </p>
+      )}
+    </>
   );
 }
 

@@ -820,6 +820,18 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "log", "projectList"],
     spares: ["steps", "collaborators", "summary", "pinned", "inbox", "projects"],
   },
+  "a merge wait change refreshes the issue's log and no step or collaborator": {
+    event: event("issue.merge_wait_changed", {
+      check_run_id: 7,
+      head_sha: "f".repeat(40),
+      inherited_rank: null,
+      issue: "CORE-1",
+      repo: "acme/widgets",
+      waits: [{ predecessor: "CORE-2", reason: "order_pending" }],
+    }),
+    refreshes: ["detail", "log", "projectList"],
+    spares: ["steps", "collaborators", "summary", "pinned", "inbox", "projects"],
+  },
   "a person's edit notice refreshes the issue's log only, since each edit's version refreshed the rest":
     {
       event: event("artifact.human_edited", {
@@ -2091,6 +2103,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     source: "route",
   }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
+  "issue.merge_wait_changed": event("issue.merge_wait_changed", {
+    check_run_id: 7,
+    head_sha: "f".repeat(40),
+    inherited_rank: null,
+    issue: "CORE-1",
+    repo: "acme/widgets",
+    waits: [],
+  }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",

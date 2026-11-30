@@ -41,6 +41,7 @@ import {
   GLYPH_TOKENS,
   ISSUE_STATUS_WORDS,
   isReader,
+  MERGE_AFTER_REFUSALS,
   NODE_FACT_LABELS,
   NODE_REFERENCES_WORDS,
   NODE_STATE_WORDS,
@@ -145,6 +146,7 @@ const UNASKED: readonly unknown[] = [
 const ANSWERS: readonly unknown[] = [
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
+  MERGE_AFTER_REFUSALS,
   HELP_LINES,
   KEY_REPORTS,
   ...WORD_FILES.flatMap<unknown>(({ module }) => module.default.answers),
@@ -375,7 +377,10 @@ test("every answer to the reader's own act is one sentence with no schema token"
     }
   }
   // A refusal is cut where the issue it is about goes, so it is read whole, with a key in place.
-  for (const { after, before } of Object.values(BLOCKED_BY_REFUSALS)) {
+  for (const { after, before } of [
+    ...Object.values(BLOCKED_BY_REFUSALS),
+    ...Object.values(MERGE_AFTER_REFUSALS),
+  ]) {
     const whole = `${before}CORE-9${after}`;
     expect(sentencesIn(whole).length, whole).toBeLessThanOrEqual(1);
     expect(whole, whole).not.toMatch(/_|#b-|dispatch:\/\//u);

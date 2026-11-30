@@ -806,8 +806,8 @@ function issueChanges(event: DispatchEvent): ReadonlySet<string> | undefined {
  * upload or title correction, which moves the title every reference to the document shows; an
  * ask's creation or edit (a settled ask block among them), a comment or message body -
  * an answer's reply body is indexed like any other - an anchor refresh, a follower change, a child
- * link, and an issue write that moved a structural edge (its parent, its blockers, its components)
- * or the title every one of them shows as its excerpt.
+ * link, and an issue write that moved a structural edge (its parent, its blockers, its merge
+ * order, its components) or the title every one of them shows as its excerpt.
  */
 function changesReferenceGraph(event: DispatchEvent): boolean {
   switch (event.type) {
@@ -836,7 +836,9 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
       const changes = issueChanges(event);
       return (
         changes === undefined ||
-        ["parent", "blocked_by", "components", "title"].some((field) => changes.has(field))
+        ["parent", "blocked_by", "merge_after", "components", "title"].some((field) =>
+          changes.has(field)
+        )
       );
     }
     default:
@@ -950,23 +952,28 @@ function issueWriteTargets(
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
   }
 
-  // A `child_of` edge into the parent and a `blocked_by` edge into each blocker are rows of their
-  // backlink panels: the new parent and blockers are the payload's, the old ones are the panels
-  // that still list an edge from this issue.
-  if (moved("parent") || moved("blocked_by")) {
+  // A `child_of` edge into the parent, and a `blocked_by` or `merge_after` edge into each issue the
+  // issue waits on or merges after, are rows of their backlink panels: the new parent and targets
+  // are the payload's, the old ones are the panels that still list an edge from this issue.
+  if (moved("parent") || moved("blocked_by") || moved("merge_after")) {
     const parent = payloadString(event, "parent");
-    const blockers = payloadStrings(event, "blocked_by") ?? [];
+    const linked = [
+      ...(payloadStrings(event, "blocked_by") ?? []),
+      ...(payloadStrings(event, "merge_after") ?? []),
+    ];
     targets.push(
       referencePanels(
         ({ edges, node }) =>
           node.kind === "issue" &&
           (node.id === parent ||
-            blockers.includes(node.id) ||
+            linked.includes(node.id) ||
             (edges ?? []).some(
               (edge) =>
                 edge.node.kind === "issue" &&
                 edge.node.id === key &&
-                (edge.kind === "child_of" || edge.kind === "blocked_by")
+                (edge.kind === "child_of" ||
+                  edge.kind === "blocked_by" ||
+                  edge.kind === "merge_after")
             ))
       )
     );
@@ -1079,6 +1086,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "issue.created": "none",
   "issue.deployed": "none",
   "issue.pull_request_attribution_changed": "none",
+  "issue.merge_wait_changed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
   "issue.updated": "none",
@@ -1488,13 +1496,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.claimed" ||
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
-    event.type === "issue.role_holders_changed"
+    event.type === "issue.role_holders_changed" ||
+    event.type === "issue.merge_wait_changed"
   ) {
     // A claim changes who holds the issue, and its holder is a collaborator from then on: the
     // detail, the log, the project lists that render the claim, and the collaborators and the
     // steps the branches above named. No rollup, ask count or component attachment moves with it.
-    // A deploy, and a change of the sessions the Legion daemon gave the issue's roles, add only a
-    // line to the issue's log. They still refresh the issue's project list, as every issue event
+    // A deploy, a change of the sessions the Legion daemon gave the issue's roles, and the merge
+    // window's new receipt of the issue's merge waits add only a line to the issue's log; the
+    // waits themselves reach the Legion block through its live view, which the event marks (the
+    // hub's applyEventLocked). They still refresh the issue's project list, as every issue event
     // does, because they move the issue's `last_seq` and `updated_at` (events.Broker.QueueAppend,
     // envoy's internal/dispatch/events/broker.go). So a role change lights the issue's unread dot
     // (`issueIsUnread`, UnreadDot.tsx), and counts as activity of the priorities the issue

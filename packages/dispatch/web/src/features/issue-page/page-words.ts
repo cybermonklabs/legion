@@ -26,9 +26,9 @@
  *
  * - from its sibling `page-structure.ts`, the property and section names and help lines
  *   `DECLARED_WORDS` is derived from as well, and `freeze`, which its tables are made with;
- * - from `@legion/contracts`, the most issues one issue may wait on, the most priorities it may
- *   advance, and the types of how a result's commit stands, of when a check runs and of how a
- *   delivery stands;
+ * - from `@legion/contracts`, the most issues one issue may wait on, the most it may merge after,
+ *   the most priorities it may advance, and the types of how a result's commit stands, of when a
+ *   check runs and of how a delivery stands;
  * - from `../../api/types`, the type of an actor;
  * - from `../project/board-model`, the issue statuses and `statusLabel` and `statusText`, the
  *   board's word for a status, which `ISSUE_STATUS_WORDS` and `issueStatusWord` say;
@@ -64,6 +64,7 @@ import {
   type DeliveryAttemptState,
   MAX_ISSUE_ADVANCES,
   MAX_ISSUE_BLOCKERS,
+  MAX_ISSUE_MERGE_AFTER,
   type ResultCommitStands,
 } from "@legion/contracts";
 
@@ -495,6 +496,7 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     blocked_by: "blocked issue",
     child_of: "child issue",
     followed_by: "follower",
+    merge_after: "merges after it",
     needs: "needed by",
     owned_by: "owned item",
     replies_to: "reply",
@@ -676,10 +678,11 @@ export const STATE_LINES = joinWords("STATE_LINES", {
 /**
  * What the page says in answer to the reader's own act, and never on load: a copy they pressed,
  * a list they opened still being read, and a write of theirs still out (dispatch://INFRA-1196
- * R22). The page's other answers are tables of their own - `BLOCKED_BY_REFUSALS` here, `HELP_LINES`
- * and `KEY_REPORTS` in `page-structure.ts`, `ADDRESS_FALLBACK_WORDS` in `page-words-l.ts` - and
- * `ANSWER_SOURCES` gathers all five, so a test can tell what the page says unasked from what it
- * says when asked. Each is at most one sentence and names no schema token.
+ * R22). The page's other answers are tables of their own - `BLOCKED_BY_REFUSALS` and
+ * `MERGE_AFTER_REFUSALS` here, `HELP_LINES` and `KEY_REPORTS` in `page-structure.ts`,
+ * `ADDRESS_FALLBACK_WORDS` in `page-words-l.ts` - and `ANSWER_SOURCES` gathers all six, so a test
+ * can tell what the page says unasked from what it says when asked. Each is at most one sentence
+ * and names no schema token.
  */
 export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   /** What a copy control says once the command is on the clipboard, and when the browser
@@ -776,7 +779,7 @@ export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
 
 /**
  * What the blocked-by editor says when Dispatch refuses the list it saved
- * (`BlockedByControl.tsx`), one sentence per refusal, in place of the server's message, which
+ * (`IssueLinksControl.tsx`), one sentence per refusal, in place of the server's message, which
  * names the field by its wire token (`blocked_by issue CORE-9 not found`, R21). Each sentence is
  * cut where the issue it is about goes: that key is the server's detail and the reader's own
  * text, drawn between `before` and `after`. `BLOCKED_BY_INPUT` is three refusals, told apart by
@@ -800,8 +803,34 @@ export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
   too_many: { after: "", before: `An issue can wait on at most ${MAX_ISSUE_BLOCKERS} issues.` },
 } as const);
 
-/** One refusal of a blocked-by list the page has a sentence for. */
-export type BlockedByRefusalWords = keyof typeof BLOCKED_BY_REFUSALS;
+/**
+ * What the merge-after editor says when Dispatch refuses the list it saved, cut as
+ * `BLOCKED_BY_REFUSALS` is: `MERGE_AFTER_INPUT` and `DEPENDENCY_CYCLE` are the same refusals of
+ * the merge order, whose ring runs through the issues an issue waits on and merges after; and
+ * `MERGE_ORDER_UNAVAILABLE` is the one the blocked-by list has no counterpart of: the issue's
+ * repository runs no merge window that enforces a merge order, so the wait belongs in Blocked by
+ * (`packages/envoy/internal/dispatch/api/merge_order.go`). It names no key: the issue it is about
+ * is this one.
+ */
+export const MERGE_AFTER_REFUSALS = joinWords("MERGE_AFTER_REFUSALS", {
+  cycle: {
+    after:
+      " would then wait on itself, through the issues it waits on or merges after, its parent or its children.",
+    before: "",
+  },
+  itself: { after: " is this issue, and an issue cannot merge after itself.", before: "" },
+  not_found: { after: ".", before: "There is no issue " },
+  too_deep: BLOCKED_BY_REFUSALS.too_deep,
+  too_many: {
+    after: "",
+    before: `An issue can merge after at most ${MAX_ISSUE_MERGE_AFTER} issues.`,
+  },
+  unavailable: {
+    after: "",
+    before:
+      "This issue's repository has no merge window that enforces merge order, so keep the wait in Blocked by.",
+  },
+} as const);
 
 /**
  * How a document of the issue stands with its reviewers, in words (R5): the head's "How it gets
@@ -954,7 +983,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  the link the Artifacts list drew on each row (R3, c-nothing-lost). */
   download_version: "Download version",
   /** Opens the editor of a property beside the value it already holds, where that value is
-   *  drawn: the issues this one waits on (`BlockedByControl.tsx`). */
+   *  drawn: the issues this one waits on or merges after (`IssueLinksControl.tsx`). */
   edit: "Edit",
   /** What the line at the foot of the outline says of the reader's own comment it is editing,
    *  before that comment's first line: `edit` in the comment's facts opens it, and `save` sends
@@ -1032,6 +1061,25 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
     not_started: "Not started",
     read_at: "Read from Legion at",
     read_failed: { before: "Legion's read at", after: "failed" },
+    /** The issue's merge waits, the merge window's last receipt of it (dispatch://INFRA-6597):
+     *  "Merges after" and each predecessor with why it holds the merge; "Ranks with" and the
+     *  issues lending their rank; or why the receipt is not current, for an issue that holds a
+     *  merge order. */
+    merges_after: "Merges after",
+    ranks_with: "Ranks with",
+    merge_wait_reasons: {
+      order_pending: "until it merges",
+      order_unknown: "unread",
+      separate_entry: "in a queue entry of its own",
+      unenforceable: "cannot be enforced at this head",
+      queued_alias: "not held while a request at its head stays queued",
+    },
+    merge_waits_unknown: {
+      no_receipt: "Merge order not judged yet",
+      no_head: "Merge order not judged: no open pull request",
+      stale_head: "Merge order not judged at the current head",
+      stale_relation: "Merge order changed since it was judged",
+    },
   },
   /** Lets a node kept open close again (R2). */
   let_close: "Let it close",
@@ -1127,6 +1175,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   save: "Save",
   /** Each editor's save, naming what it writes. */
   save_blocked_by: "Save what it waits on",
+  save_merge_after: "Save what it merges after",
   save_parent: "Save parent",
   save_route: "Save route",
   /** The names a focused row's scrollers carry while each keeps its tab stop, so a reader on the
@@ -1566,6 +1615,7 @@ export const UNASKED_SOURCES: readonly unknown[] = freeze([
 export const ANSWER_SOURCES: readonly unknown[] = freeze([
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
+  MERGE_AFTER_REFUSALS,
   HELP_LINES,
   KEY_REPORTS,
   ...PART_ANSWER_SOURCES,

@@ -1,5 +1,13 @@
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefCallback,
+  type RefObject,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
@@ -39,7 +47,6 @@ import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-ta
 import { buildDispatchReference, buildIssuePath } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { BlockedByControl } from "./BlockedByControl";
 import {
   DetailsErrorLine,
   retryRead,
@@ -48,6 +55,8 @@ import {
   useTitlesRetry,
 } from "./details-error";
 import {
+  ARROW_DOWN_TO_BAR,
+  ARROW_UP_TO_BAR,
   CIRCLED_DOT,
   FLAG,
   GRID_SQUARE,
@@ -68,11 +77,12 @@ import {
   useListPages,
 } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
-import { blockedByControlName, referencedByControlName } from "./details-names";
+import { referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
 import { IssueAddMenu } from "./IssueAddMenu";
 import { IssueClaimControl } from "./IssueClaimControl";
 import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
+import { IssueLinksControl } from "./IssueLinksControl";
 import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { statusGlyph, statusTone } from "./issue-status";
@@ -83,8 +93,8 @@ import { CONTROL_LABELS, FILE_WORDS, issueStatusWord, PROGRESS_NOUNS } from "./p
 import { ROW_LINK } from "./row-references";
 import { StatusGlyph } from "./StatusGlyph";
 import { firstUsable } from "./usable-control";
-import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
+import { ISSUE_LINK_LISTS, type IssueLinkKind, useIssueLinks } from "./useIssueLinks";
 import { useMarginSections } from "./useMarginSections";
 import { usePriorityHandOffs } from "./usePriorityHandOffs";
 
@@ -108,7 +118,7 @@ function closedStoppedNote(
 }
 
 /** What a row of Details says where a names read of the issues it lists failed, as it draws those
- *  issues by their keys alone: Blocked by's and Blocks' alike. */
+ *  issues by their keys alone: Blocked by's, Blocks', Merges after's and Merges before's alike. */
 export const TITLES_READ_FAILED = "Could not read the titles of these issues.";
 
 /** The title a names read (`referenceTargetsQuery`) answered for the issue `key`. While that read
@@ -130,6 +140,144 @@ function issueTitleIn(read: ReferenceTargetsAnswer | undefined, key: string): st
 function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
   return <T,>(before: T | undefined): T | undefined =>
     (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
+}
+
+/**
+ * The names read of the issues `keys` (`referenceTargetsQuery`), made while `reading` and only for
+ * a list that holds one, with its key. The event of an issue whose title changes (`issue.updated`
+ * naming `title` among its changes, or naming none, as an older server sends it) reads again
+ * every names read whose key holds that issue's address (`api/event-refresh.ts`'s
+ * `namesReadsNaming`), so none is read again by its age, and a window focus reads one again only
+ * while its last read failed (`EVENT_FRESH`). Each draws the answer of the set before while the
+ * read of a changed set is out (`keptUntilFailed`).
+ */
+function useIssueTitles(keys: readonly string[], reading: boolean) {
+  const queryClient = useQueryClient();
+  const read = referenceTargetsQuery(
+    keys.map((key) => buildDispatchReference({ key, kind: "issue" }))
+  );
+  const titles = useQuery({
+    ...read,
+    ...EVENT_FRESH,
+    enabled: reading && keys.length > 0,
+    placeholderData: keptUntilFailed(queryClient, read.queryKey),
+  });
+  return { queryKey: read.queryKey, titles };
+}
+
+/**
+ * One list of issues this one names, in its row of Details: the issues it waits on to start
+ * (`blocked_by`) or merges after (`merge_after`), with the control that edits the list
+ * (`IssueLinksControl`) and, under it, the line of a names read of their titles that stands
+ * failed (`standsFailed`), which draws them by their keys alone meanwhile.
+ *
+ * The editor's state is the row's, which the panel draws for the life of the page
+ * (`slots/details.tsx`), as a closed section keeps its rows: a list typed before the reader closed
+ * Development, and a refusal that lands after, are still there when it opens again.
+ *
+ * The titles' Retry hands the focus it held on in the row as every titles' Retry of the panel
+ * does (`useTitlesRetry`, `IssueMarginPanel`): to the row's control, found by its name as the add
+ * menu finds it (`details-names.ts`), and where the row draws none - on a closed issue, or while
+ * its editor is open - to the first issue the row lists, each passing over a control that takes
+ * no press (`usableControl`). The row draws that issue whenever the read has answered, since the
+ * titles are read only for a list that holds one.
+ */
+function IssueLinksRow({
+  focusFallback,
+  glyph,
+  issue,
+  kind,
+  reading,
+}: {
+  /** Where the focus goes as the editor closes on a row that holds nothing that takes it. */
+  focusFallback: RefObject<HTMLElement | null>;
+  glyph: ReactNode;
+  issue: IssueDetails;
+  kind: IssueLinkKind;
+  /** Whether the reader can see the row: Details open, and Development with it. */
+  reading: boolean;
+}): ReactNode {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const write = useIssueLinks(issue.key, kind, () => setEditing(false));
+  const linked = issue[kind] ?? [];
+  const { queryKey, titles } = useIssueTitles(linked, reading);
+  const value = useRef<HTMLDivElement>(null);
+  const controlName = ISSUE_LINK_LISTS[kind].controlName(issue.key, linked.length);
+  const titlesRetry = useTitlesRetry(titles, queryKey, () =>
+    firstUsable(
+      value.current?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(controlName)}"]`),
+      value.current?.querySelector<HTMLElement>("a[href]")
+    )
+  );
+  return (
+    <Row glyph={glyph} label={PROPERTY_LABELS[kind]} valueRef={value}>
+      <IssueLinksControl
+        draft={draft}
+        editing={editing}
+        focusFallback={focusFallback}
+        issue={issue}
+        kind={kind}
+        onDraft={setDraft}
+        onEditing={setEditing}
+        titleOf={(key) => issueTitleIn(titles.data, key)}
+        write={write}
+      />
+      {/* The issues are drawn by their keys where their titles could not be read, and the row
+          says so rather than drawing keys alone as though they had none. */}
+      {standsFailed(titles) ? (
+        <DetailsErrorLine
+          error={titles.error}
+          failure={titles.errorUpdateCount}
+          message={TITLES_READ_FAILED}
+          {...titlesRetry}
+          retrying={titles.isFetching}
+        />
+      ) : null}
+    </Row>
+  );
+}
+
+/**
+ * The issues whose merge order names this one (`merge_before`, the other direction of
+ * `merge_after`), in their row of Details, None where nothing merges after it. The issue read
+ * answers them, and the event of an issue that starts or stops merging after this one names this
+ * one among the references its write moved (`references_changed`), which reads this issue again
+ * (`api/event-refresh.ts`). Their titles are a names read as the other rows' are
+ * (`useIssueTitles`), drawn by their keys alone with the failure's line while it stands failed;
+ * that line's Retry hands the focus it held to the first issue the row draws, as Blocks' does.
+ */
+function MergesBeforeRow({ issue, reading }: { issue: IssueDetails; reading: boolean }): ReactNode {
+  const later = issue.merge_before ?? [];
+  const { queryKey, titles } = useIssueTitles(later, reading);
+  const value = useRef<HTMLDivElement>(null);
+  const titlesRetry = useTitlesRetry(titles, queryKey, () =>
+    value.current?.querySelector<HTMLElement>("a[href]")
+  );
+  return (
+    <Row glyph={ARROW_UP_TO_BAR} label={PROPERTY_LABELS.merge_before} valueRef={value}>
+      {later.length === 0 ? (
+        <span className={pageQuietText} {...pageChrome}>
+          {CONTROL_LABELS.none}
+        </span>
+      ) : (
+        <>
+          <IssueList
+            issues={later.map((key) => ({ key, title: issueTitleIn(titles.data, key) }))}
+          />
+          {standsFailed(titles) ? (
+            <DetailsErrorLine
+              error={titles.error}
+              failure={titles.errorUpdateCount}
+              message={TITLES_READ_FAILED}
+              {...titlesRetry}
+              retrying={titles.isFetching}
+            />
+          ) : null}
+        </>
+      )}
+    </Row>
+  );
 }
 
 /**
@@ -210,10 +358,10 @@ export function IssueMarginCards({
  *
  * The details slot draws it once and appends it to the shell's drawer, so nothing in it is
  * thrown away as the reader closes and opens Details. The titles of the issues this one waits
- * on, what waits on it and the titles of those, and its links on GitHub it reads only while
- * Details and its Development are open, and what references the issue only while Details and its
- * References are open with its Referenced by list, so a load that leaves Details shut costs no
- * request for any of them.
+ * on and merges after, what waits on it and the titles of those and of the issues that merge
+ * after it, and its links on GitHub it reads only while Details and its Development are open,
+ * and what references the issue only while Details and its References are open with its
+ * Referenced by list, so a load that leaves Details shut costs no request for any of them.
  */
 export function IssueMarginPanel({
   documentArtifact,
@@ -254,13 +402,6 @@ export function IssueMarginPanel({
   // The panel's own element, under which every control of Details that Add reaches is drawn.
   const panel = useRef<HTMLDivElement>(null);
   const referencesPanelId = useId();
-  // The blocked-by editor's state is the panel's, which stays drawn for the life of the page
-  // (`slots/details.tsx`), as a closed section keeps its rows: a list typed before the reader
-  // closed Development, and a refusal that lands after, are still there when it opens again
-  // (`BlockedByControl`).
-  const [blockedByEditing, setBlockedByEditing] = useState(false);
-  const [blockedByDraft, setBlockedByDraft] = useState("");
-  const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
   // The row's own control takes the focus back as the reader leaves its editor - by a save, by
   // Cancel or by Escape - since the box that held it goes with the editor; only where the focus
   // fell to the document, the one focus the page takes back for the reader (`shell/roving.ts`).
@@ -314,9 +455,10 @@ export function IssueMarginPanel({
         )
   );
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
-  // The reads Details makes beyond the issue - the titles of the issues this one waits on, what
-  // waits on it and the titles of those, its links on GitHub, and what references it - are made
-  // only while the drawer is open, so a load that leaves it shut costs no request for them.
+  // The reads Details makes beyond the issue - the titles of the issues this one waits on and
+  // merges after, what waits on it, the titles of those and of the issues that merge after it, its
+  // links on GitHub, and what references it - are made only while the drawer is open, so a load
+  // that leaves it shut costs no request for them.
   const reading = useMarginDrawer()?.open === true;
   // A closed section keeps its rows, hidden (`PropertySection`), so each of those reads is made
   // only while its own section is open too - all but the last are of rows in Development, where a
@@ -325,25 +467,6 @@ export function IssueMarginPanel({
   // section's other rows make their own reads, as they do while Details itself is closed.
   const readingDevelopment = reading && sections.isOpen("development");
   const readingReferences = reading && sections.isOpen("references");
-  const blockers = issue.blocked_by ?? [];
-  // The titles of the issues this one waits on, and below them those of the issues that wait on
-  // it, are each a names read of the issues' addresses. The event of an issue whose title changes
-  // (`issue.updated` naming `title` among its changes, or naming none, as an older server sends
-  // it) reads again every names read whose key holds that issue's address
-  // (`api/event-refresh.ts`'s `namesReadsNaming`), so neither is read again by its age, and a
-  // window focus reads one again only while its last read failed (`EVENT_FRESH`). Each draws the
-  // answer of the set before while the read of a changed set is out (`keptUntilFailed`).
-  const queryClient = useQueryClient();
-  const blockerRead = referenceTargetsQuery(
-    blockers.map((key) => buildDispatchReference({ key, kind: "issue" }))
-  );
-  const blockerTitles = useQuery({
-    ...blockerRead,
-    ...EVENT_FRESH,
-    enabled: readingDevelopment && blockers.length > 0,
-    placeholderData: keptUntilFailed(queryClient, blockerRead.queryKey),
-  });
-  const titleOf = (key: string) => issueTitleIn(blockerTitles.data, key);
   // What waits on this issue is the other direction of `blocked_by`: the references of that kind
   // that point at it. It is kept under the backlink panels' `["references", "to", <reference>]`,
   // so the event that starts or stops an issue waiting on this one reads it again
@@ -370,15 +493,12 @@ export function IssueMarginPanel({
   // leaves out (`listedEdges`).
   const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
   const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, true)?.length;
-  const waitingRead = referenceTargetsQuery(
-    waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
+  // The titles of the issues that wait on this one are a names read, as each list's row reads
+  // its own (`useIssueTitles`).
+  const { queryKey: waitingKey, titles: waitingTitles } = useIssueTitles(
+    waiting,
+    readingDevelopment
   );
-  const waitingTitles = useQuery({
-    ...waitingRead,
-    ...EVENT_FRESH,
-    enabled: readingDevelopment && waiting.length > 0,
-    placeholderData: keptUntilFailed(queryClient, waitingRead.queryKey),
-  });
   // A waiting issue whose title is not read is drawn by its key alone, as Blocked by draws one.
   const blocks = waiting.map((key) => ({ key, title: issueTitleIn(waitingTitles.data, key) }));
   // The line of a read that stands failed (`standsFailed`) goes once the read answers; a refresh
@@ -393,28 +513,16 @@ export function IssueMarginPanel({
   // is cached, even where that read failed before it answered. A line that goes with no press of
   // its Retry - a read answering on an event or a window focus - or before that answer - the set
   // changed or emptied in another session while the read is out - leaves the focus on the page's
-  // body. In Blocked by the focus goes to the row's control, found by its name as the add menu
-  // finds it (`blockedByControlName`), and where the row draws none - on a closed issue, or while
-  // its editor is open - to the first issue the row waits on, each passing over a control that
-  // takes no press (`usableControl`). The row draws that issue whenever the read has answered,
-  // since the titles are read only for a set that holds one. In Blocks, which has no control, the
-  // focus of the Retry of what waits on the issue goes to the first issue the row draws, or else
-  // to the None it says, which the row draws only once that read has answered; and that of the
-  // Retry of their titles goes to the first issue the row draws.
-  const blockedByValue = useRef<HTMLDivElement>(null);
-  const titlesRetry = useTitlesRetry(blockerTitles, blockerRead.queryKey, () =>
-    firstUsable(
-      blockedByValue.current?.querySelector<HTMLElement>(
-        `[aria-label="${CSS.escape(blockedByControlName(issue.key, blockers.length))}"]`
-      ),
-      blockedByValue.current?.querySelector<HTMLElement>("a[href]")
-    )
-  );
+  // body. Blocked by's and Merges after's say where their own goes (`IssueLinksRow`), as Merges
+  // before does (`MergesBeforeRow`). In Blocks, which has no control, the focus of the Retry of
+  // what waits on the issue goes to the first issue the row draws, or else to the None it says,
+  // which the row draws only once that read has answered; and that of the Retry of their titles
+  // goes to the first issue the row draws.
   const blocksValue = useRef<HTMLDivElement>(null);
   const blocksNone = useRef<HTMLSpanElement>(null);
   const firstWaiting = () => blocksValue.current?.querySelector<HTMLElement>("a[href]");
   const blockingRetry = useRetryHandOff(() => firstWaiting() ?? blocksNone.current);
-  const waitingRetry = useTitlesRetry(waitingTitles, waitingRead.queryKey, firstWaiting);
+  const waitingRetry = useTitlesRetry(waitingTitles, waitingKey, firstWaiting);
   const priority = usePriorityHandOffs(issue, developmentHeading);
   // The Repository row's control draws its own refused write, and hands it to the row to say
   // (`sayFailure`), as Details says its own. A failed read of the project list, which the box's
@@ -633,29 +741,13 @@ export function IssueMarginPanel({
             </p>
           ) : null}
         </Row>
-        <Row glyph={SMALL_GLYPH} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
-          <BlockedByControl
-            draft={blockedByDraft}
-            editing={blockedByEditing}
-            focusFallback={developmentHeading}
-            issue={issue}
-            onDraft={setBlockedByDraft}
-            onEditing={setBlockedByEditing}
-            titleOf={titleOf}
-            write={blockedByWrite}
-          />
-          {/* The blockers are drawn by their keys where their titles could not be read, and the
-              row says so rather than drawing keys alone as though they had none. */}
-          {standsFailed(blockerTitles) ? (
-            <DetailsErrorLine
-              error={blockerTitles.error}
-              failure={blockerTitles.errorUpdateCount}
-              message={TITLES_READ_FAILED}
-              {...titlesRetry}
-              retrying={blockerTitles.isFetching}
-            />
-          ) : null}
-        </Row>
+        <IssueLinksRow
+          focusFallback={developmentHeading}
+          glyph={SMALL_GLYPH}
+          issue={issue}
+          kind="blocked_by"
+          reading={readingDevelopment}
+        />
         {/* What this issue blocks: drawn whenever the panel is, with None where the answer holds
             nothing that waits on it, nothing while that answer is still out, and the failure
             where the read stands failed (`standsFailed`), as every other row of the panel says
@@ -697,6 +789,17 @@ export function IssueMarginPanel({
             </>
           )}
         </Row>
+        {/* The merge order, apart from the start: the issues this one merges after, with the
+            control that edits them as Blocked by's edits its own, then the issues that merge after
+            it, as Blocks lists those that wait on it. */}
+        <IssueLinksRow
+          focusFallback={developmentHeading}
+          glyph={ARROW_DOWN_TO_BAR}
+          issue={issue}
+          kind="merge_after"
+          reading={readingDevelopment}
+        />
+        <MergesBeforeRow issue={issue} reading={readingDevelopment} />
         <Row glyph={HOUSE} label={PROPERTY_LABELS.repository} valueRef={repoValue}>
           <RepoControl
             disabled={isClosed}

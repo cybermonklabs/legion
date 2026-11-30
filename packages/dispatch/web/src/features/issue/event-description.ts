@@ -233,6 +233,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.holders.length === 0
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.merge_wait_changed":
+      return event.payload.waits.length === 0
+        ? `The merge window's check ${event.payload.check_run_id} holds the merge for no other issue`
+        : `The merge window's check ${event.payload.check_run_id} holds the merge until ${event.payload.waits.map((wait) => `${wait.predecessor} (${wait.reason})`).join(", ")}`;
     case "deploy.recorded":
       return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "handoff.recorded":

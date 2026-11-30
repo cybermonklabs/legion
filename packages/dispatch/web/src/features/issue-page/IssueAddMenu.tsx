@@ -16,7 +16,7 @@ import { labelsControlName } from "../issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { addPriorityControlName } from "../priorities/IssuePriorityLine";
 import { roveFocus } from "../shell/roving";
-import { blockedByControlName } from "./details-names";
+import { blockedByControlName, mergeAfterControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -29,11 +29,12 @@ import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
  * so nothing is hidden behind this; what it lists is exactly what is not there yet, and picking
  * one opens the control that sets it.
  *
- * Six of the fields it lists are edited by a control drawn elsewhere on the page (the assignee,
- * the labels, the issues this one waits on, the repository, the components and the priorities
- * it advances), so the menu presses those rather than holding a second copy of them. It finds
- * each by the name exported for that control - `assigneeControlName`, `labelsControlName`,
- * `blockedByControlName`, `repoControlName` and `repoTextControlName`, `componentsControlName`,
+ * Seven of the fields it lists are edited by a control drawn elsewhere on the page (the assignee,
+ * the labels, the issues this one waits on and those it merges after, the repository, the
+ * components and the priorities it advances), so the menu presses those rather than holding a
+ * second copy of them. It finds each by the name exported for that control -
+ * `assigneeControlName`, `labelsControlName`, `blockedByControlName`, `mergeAfterControlName`,
+ * `repoControlName` and `repoTextControlName`, `componentsControlName`,
  * `addPriorityControlName` - so the two sides cannot drift apart, and lists one only while that
  * control takes a press (`usableControl`). A press on an entry opens that property's control, and
  * a control that takes no press opens nothing: Advances presses "Add a priority to CORE-1", the
@@ -347,6 +348,12 @@ export function IssueAddMenu({
       fields.push({
         label: PROPERTY_LABELS.blocked_by,
         ...atControl(blockedByControlName(details.key, 0)),
+      });
+    }
+    if ((details.merge_after ?? []).length === 0) {
+      fields.push({
+        label: PROPERTY_LABELS.merge_after,
+        ...atControl(mergeAfterControlName(details.key, 0)),
       });
     }
     if (details.repo === null) {

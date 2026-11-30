@@ -13,13 +13,13 @@ import type { IssueDetails, UserIssueState } from "../../api/types";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
-import { BlockedByControl } from "./BlockedByControl";
 import { blockedByControlName } from "./details-names";
 import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
+import { IssueLinksControl } from "./IssueLinksControl";
 import { PROPERTY_LABELS } from "./page-structure";
 import { draw, undraw } from "./shared-controls-fixture";
-import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
+import { useIssueLinks } from "./useIssueLinks";
 
 /** The issue whose fields the forms edit: the margin fixture's issue, waiting on none, with no
  *  documents, as `shared-controls.options.test.tsx` builds its own. */
@@ -34,17 +34,19 @@ const issue: IssueDetails = {
 
 const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-/** The blocked-by row's control as Details draws it (`IssueMargin.tsx`): the list typed into it
- *  and whether its editor is open are the panel's, and its write is the page's own. */
+/** The blocked-by row's control as Details draws it (`IssueMargin.tsx`'s `IssueLinksRow`): the
+ *  list typed into it and whether its editor is open are the row's, and its write is the page's
+ *  own. */
 function BlockedByRow(): ReactNode {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
-  const write = useIssueBlockedBy(issue.key, () => setEditing(false));
+  const write = useIssueLinks(issue.key, "blocked_by", () => setEditing(false));
   return (
-    <BlockedByControl
+    <IssueLinksControl
       draft={draft}
       editing={editing}
       issue={issue}
+      kind="blocked_by"
       onDraft={setDraft}
       onEditing={setEditing}
       titleOf={() => undefined}

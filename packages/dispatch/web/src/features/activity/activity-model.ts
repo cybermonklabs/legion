@@ -121,6 +121,10 @@ function describe(
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.merge_wait_changed":
+      return event.payload.waits.length === 0
+        ? `merges with no wait on another issue, by check run ${event.payload.check_run_id}`
+        : `waits to merge after ${event.payload.waits.map((wait) => `${wait.predecessor} (${wait.reason})`).join(", ")}, by check run ${event.payload.check_run_id}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "handoff.recorded":

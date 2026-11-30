@@ -6,6 +6,7 @@ import {
   type LegionDocuments,
   type LegionPlacePart,
   legionBlockOf,
+  mergeWaitsOf,
   waitReadsDocuments,
 } from "./legion-block";
 
@@ -348,5 +349,67 @@ describe("the block reads each state", () => {
       phase: "Waiting on children",
       place: [],
     });
+  });
+});
+
+// The issue's merge waits (dispatch://INFRA-6597): the merge window's last receipt of the issue,
+// which the Legion read carries whatever the daemon records, so the block draws them for a project
+// that names no daemon too. A receipt that is current draws each predecessor and why, and the
+// issues lending their rank; one that is not current draws why it is unknown, but only for an
+// issue that holds a merge order, since every other issue has no receipt to read.
+describe("the merge waits the block draws", () => {
+  const RECEIPT = {
+    check_run_id: 9,
+    head_sha: "a".repeat(40),
+    issue: KEY,
+    receipt_seq: 4,
+    repo: "acme/widgets",
+    state: "current",
+  } as const;
+
+  test("a current receipt draws each predecessor with why, and who lends the rank", () => {
+    const answer = answerOf(null, {
+      configured: false,
+      merge_waits: {
+        ...RECEIPT,
+        inherited_rank: { lent_by: ["ACME-9"], ranks: ["P0"] },
+        waits: [
+          { predecessor: "ACME-2", reason: "order_pending" },
+          { predecessor: "ACME-3", reason: "queued_alias" },
+        ],
+      },
+    });
+    expect(mergeWaitsOf(answer, true)).toEqual({
+      lentBy: ["ACME-9"],
+      unknown: null,
+      waits: [
+        { predecessor: "ACME-2", reason: "until it merges" },
+        { predecessor: "ACME-3", reason: "not held while a request at its head stays queued" },
+      ],
+    });
+  });
+
+  test("a current receipt with no wait and no lent rank draws nothing", () => {
+    const answer = answerOf(null, { merge_waits: { ...RECEIPT, inherited_rank: null, waits: [] } });
+    expect(mergeWaitsOf(answer, true)).toBeNull();
+  });
+
+  test("a receipt that is not current draws why for an issue that holds an order, and nothing otherwise", () => {
+    for (const [unknown, words] of [
+      ["no_receipt", "Merge order not judged yet"],
+      ["no_head", "Merge order not judged: no open pull request"],
+      ["stale_head", "Merge order not judged at the current head"],
+      ["stale_relation", "Merge order changed since it was judged"],
+    ] as const) {
+      const answer = answerOf(null, {
+        merge_waits: { inherited_rank: null, issue: KEY, state: "unknown", unknown, waits: [] },
+      });
+      expect(mergeWaitsOf(answer, true)).toEqual({ lentBy: [], unknown: words, waits: [] });
+      expect(mergeWaitsOf(answer, false)).toBeNull();
+    }
+  });
+
+  test("a Dispatch older than merge order sends none, and the block draws none", () => {
+    expect(mergeWaitsOf(answerOf(null), true)).toBeNull();
   });
 });

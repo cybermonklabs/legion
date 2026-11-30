@@ -13,8 +13,8 @@ import { issueStatusWord } from "./page-words";
  * architect's ruling 5, the prototype's `.kr`): the children are one group of rows of the outline,
  * each child a row the reader focuses and moves through as any other, and no section above the
  * outline. The row's words are the child's title (`tree-drafts.ts`'s `addChildren`); after them,
- * in the margin's small grey, how it stands, what blocks it and who holds it
- * (`ChildIssueFacts`); and its key is the row's tag, a link to its own page (`ChildIssueTag`).
+ * in the margin's small grey, how it stands, what blocks it, what it merges after and who holds
+ * it (`ChildIssueFacts`); and its key is the row's tag, a link to its own page (`ChildIssueTag`).
  * The header keeps the children's bar and both counts (R13).
  *
  * Every colour is the page's own palette: the key in the child kind's colour, the keys that
@@ -47,10 +47,12 @@ export function ChildIssueTag({
 }
 
 /**
- * How a child stands, what blocks it and who holds it, after its title on its row, each in the
- * page's own words and the child's own values. A part a child has no value for is not drawn:
- * the issue read leaves `needs` out for a child that waits on nothing and `claim` out for one
- * nobody holds. The holder is named as the page names an author (`AgentName`'s `author`): by a
+ * How a child stands, what blocks it, what it merges after and who holds it, after its title on
+ * its row, each in the page's own words and the child's own values. A part a child has no value
+ * for is not drawn: the issue read leaves `needs` out for a child that waits on nothing,
+ * `merge_after` out for one that merges after nothing, and `claim` out for one nobody holds. The
+ * issues it waits on and those it merges after are two parts, so a merge order never reads as a
+ * wait to start. The holder is named as the page names an author (`AgentName`'s `author`): by a
  * session's title or a person's login, never by a session's id, and in no link, since the row's
  * one link to the child is its key. The keys and the holder can hold a run no space breaks, so a
  * part breaks inside a word only where no space will do (`overflow-wrap: anywhere`), and the page
@@ -63,7 +65,6 @@ export function ChildIssueFacts({
   child: IssueChild;
   tabStops?: boolean;
 }): ReactNode {
-  const blockers = child.needs ?? [];
   return (
     <span
       className={`ml-1.5 text-xs leading-6 [overflow-wrap:anywhere] ${pageQuietText}`}
@@ -71,27 +72,18 @@ export function ChildIssueFacts({
       data-child-status={child.status}
     >
       <span {...pageChrome}>{issueStatusWord(child.status)}</span>
-      {blockers.length === 0 ? null : (
-        // Two keys run together read as one key ("CORE-2CORE-3"), so each follows the last
-        // after a comma and a space, as a reader reads a list of keys in a line of text.
-        <span data-testid="issue-child-blocked-by">
-          <span {...pageChrome}> · </span>
-          <span {...pageChrome}>{PROPERTY_LABELS.blocked_by}</span>{" "}
-          {blockers.map((key, index) => (
-            <Fragment key={key}>
-              {index === 0 ? null : ", "}
-              <Link
-                className={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
-                tabIndex={tabStops ? undefined : -1}
-                to={buildIssuePath({ key, kind: "issue" })}
-                {...authorText}
-              >
-                {key}
-              </Link>
-            </Fragment>
-          ))}
-        </span>
-      )}
+      <ChildIssueKeys
+        keys={child.needs ?? []}
+        label={PROPERTY_LABELS.blocked_by}
+        tabStops={tabStops}
+        testId="issue-child-blocked-by"
+      />
+      <ChildIssueKeys
+        keys={child.merge_after ?? []}
+        label={PROPERTY_LABELS.merge_after}
+        tabStops={tabStops}
+        testId="issue-child-merge-after"
+      />
       {/* `== null`: a Dispatch older than this contract answers a child nobody holds with
           `claim: null`, and during a rollout two builds answer one load balancer
           (`e2e/two-builds.multiprocess.e2e.ts`). */}
@@ -104,6 +96,43 @@ export function ChildIssueFacts({
           </span>
         </span>
       )}
+    </span>
+  );
+}
+
+/** One part of a child's facts that lists issues, `label` and then each key as a link to its
+ *  page; nothing where `keys` is empty. */
+function ChildIssueKeys({
+  keys,
+  label,
+  tabStops,
+  testId,
+}: {
+  keys: readonly string[];
+  label: string;
+  tabStops: boolean;
+  testId: string;
+}): ReactNode {
+  if (keys.length === 0) return null;
+  return (
+    // Two keys run together read as one key ("CORE-2CORE-3"), so each follows the last after a
+    // comma and a space, as a reader reads a list of keys in a line of text.
+    <span data-testid={testId}>
+      <span {...pageChrome}> · </span>
+      <span {...pageChrome}>{label}</span>{" "}
+      {keys.map((key, index) => (
+        <Fragment key={key}>
+          {index === 0 ? null : ", "}
+          <Link
+            className={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
+            tabIndex={tabStops ? undefined : -1}
+            to={buildIssuePath({ key, kind: "issue" })}
+            {...authorText}
+          >
+            {key}
+          </Link>
+        </Fragment>
+      ))}
     </span>
   );
 }

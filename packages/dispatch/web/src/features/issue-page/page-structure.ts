@@ -63,7 +63,7 @@ export const PROPERTY_LABELS = freeze({
    *  reviewer sent it back (R13, R31): Details' row of the approval steps and their reasons. */
   approval: "Approval",
   assignee: "Assignee",
-  /** The issues this one waits on (`blocked_by`). */
+  /** The issues this one waits on to start (`blocked_by`). */
   blocked_by: "Blocked by",
   /** The issues that wait on this one: the other direction of `blocked_by`, which Dispatch
    *  reads as the references of kind `blocked_by` that point at the issue. */
@@ -81,6 +81,12 @@ export const PROPERTY_LABELS = freeze({
    *  row to the reader, the word the tree's own keys use (`useTreeKeymap.ts`). */
   focused_node: "The row you are on",
   labels: "Labels",
+  /** The issues whose merge must complete before this one's merge enters the merge queue
+   *  (`merge_after`, dispatch://INFRA-6597): its merge order, which holds no start. */
+  merge_after: "Merges after",
+  /** The issues whose merge order names this one: the other direction of `merge_after`, which
+   *  the issue read answers as `merge_before`. */
+  merge_before: "Merges before",
   opened_by: "Opened by",
   parent: "Parent",
   priority: "Priority",
@@ -125,10 +131,14 @@ export const MARGIN_SECTION_NAMES = freeze({
  * page's answers to the reader's own act (`ANSWER_SOURCES`, `page-words.ts`).
  */
 export const HELP_LINES = freeze({
-  /** What the blocked-by editor takes, as the box's description (`BlockedByControl.tsx`):
+  /** What the blocked-by editor takes, as the box's description (`IssueLinksControl.tsx`):
    *  issues with a space or a comma between them, which is what `issueKeysIn` splits on. */
   blocked_by:
     "Type the issues this one waits on, with a space or a comma between them, or save an empty box to remove them all.",
+  /** What the merge-after editor takes, as the box's description, in the blocked-by editor's
+   *  words (`IssueLinksControl.tsx`). */
+  merge_after:
+    "Type the issues this one merges after, with a space or a comma between them, or save an empty box to remove them all.",
   /** What the route box takes, beside it (`IssueFieldForms.tsx`): drawn as a refusal while the
    *  box holds a route Dispatch would not take, and read as the box's description otherwise.
    *  It says in words what `useIssueDrafts.ts`'s `routePattern` accepts - `role:` and a name of
