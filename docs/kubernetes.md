@@ -312,7 +312,7 @@ Mount writable volumes below the profile directory, never at `/home/legion` itse
 everything the image-time probe proved lives under `HOME` — the CodeGraph plugin's link and the lock at `~/.omp/profiles/legion/plugins`, the natives at `~/.omp/natives`, the warm Go module cache at `~/go/pkg/mod/cache/download` — and a volume at `HOME` (an `emptyDir`, or a `HOME` volume under `readOnlyRootFilesystem`) shadows all of it silently.
 It is `linux/amd64` only: the OMP fork release has no linux/arm64 build.
 One commit ⇒ one image, with one exception:
-a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from the commit, never from an npm release, but a role relaunched onto a newer plugin contract in a kept pod, or relaunched into a kept pod built on another image than the configured one, loads the release's published pair, installed from npm under the generation directory ("Contract discipline" below)
+a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from the commit, never from an npm release, but a role relaunched onto a newer plugin contract in a kept pod, or relaunched into a kept pod whose template records a contract other than the daemon's, or records none and was built on another image than the configured one, loads the release's published pair, installed from npm under the generation directory ("Contract discipline" below)
 — what the image does take from npm is pinned:
 the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers all by the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`).
 
