@@ -19,6 +19,7 @@ import {
 } from "../../../theme/classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
+import { focusIsLoose } from "../../shell/roving";
 import {
   type AddressFallback,
   landingPath,
@@ -40,7 +41,6 @@ import { presetView } from "../presets";
 import { abortOnReaderAct } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
-import { focusIsLoose } from "../tree-focus";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 

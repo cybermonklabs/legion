@@ -29,7 +29,7 @@ import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { referenceTriggerProps } from "../refs/RefPreview";
 import { buildIssuePath } from "../refs/routes";
-import { focusOnDocument } from "../shell/roving";
+import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
 
 export type AttachmentView = "unassigned" | "none" | "retired";
@@ -145,11 +145,13 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   // it); it stays rendered here at its original index, marked saving, until the PATCH resolves.
   const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Row>>>({});
   // The write draws the row's saving note in place of its controls, so the reader's own press
-  // drops the focus to the body: once the write settles, the focus lands on the row's link (a
-  // failure keeps the row) or on the row now at its index (success), but only while the reader
-  // has not moved the focus since the write's start (`useListWrite`'s `useLeavingWatch`). The
-  // row draws no control while its write is out, so a focus that comes into anything outside
-  // the row, or a press there, means the reader moved on, and the write lands the focus nowhere.
+  // drops the focus to the body, or leaves it on an element that holds the list, where Safari's
+  // pointer press of a control puts it (`focusIsLoose`): once the write settles, the focus lands
+  // on the row's link (a failure keeps the row) or on the row now at its index (success), but
+  // only while the reader has not moved the focus since the write's start (`useListWrite`'s
+  // `useLeavingWatch`). The row draws no control while its write is out, so a focus that comes
+  // into anything outside the row, or a press there, means the reader moved on, and the write
+  // lands the focus nowhere.
   const pendingFocus = useRef<number | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const registry: InFlightRegistry<Row> = {
@@ -185,7 +187,7 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
       return;
     }
     pendingFocus.current = null;
-    if (!focusOnDocument()) {
+    if (!focusIsLoose(listRef.current)) {
       return;
     }
     const items = listRef.current?.children;

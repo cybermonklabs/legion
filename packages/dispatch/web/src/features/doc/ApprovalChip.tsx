@@ -47,7 +47,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { focusOnDocument } from "../shell/roving";
+import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -535,8 +535,9 @@ export function ApprovalChip({
   // drawn, or at once when the reader closes it with Escape, the backdrop or its Close while the
   // write is out, which goes on (`onClose`). Once the write stops pending with the dialog closed
   // and the read has taken the sent review's own button off the page, Approve for an approval and
-  // Request changes for a change request, a focus that fell with it to the document
-  // (`focusOnDocument`) goes to the chip, while the reader has not moved the focus out of the chip
+  // Request changes for a change request, a focus that fell with it to the document, or that
+  // stands on an element holding the chip, where Safari's pointer press of the button put it
+  // (`focusIsLoose`), goes to the chip, while the reader has not moved the focus out of the chip
   // since the send (`sentWatch`, `useLeavingWatch`); a focus anywhere else is left where it is.
   // The Request changes dialog is drawn inside the chip, so its round trip keeps the watch, and so
   // does its give-back of the focus to the body (`useDialog`) once the read took away Request
@@ -569,7 +570,7 @@ export function ApprovalChip({
     const owed = sentWatch.take() !== undefined;
     if (requestChangesOpen || !owed) return;
     const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
-    if (sentButton.current === null && focusOnDocument()) chipButton.current?.focus();
+    if (sentButton.current === null && focusIsLoose(chipRef.current)) chipButton.current?.focus();
   }, [sentReview, review.isPending, requestChangesOpen, sentWatch]);
 
   // The press a refusal answers keeps the focus on Approve while it is out (`aria-disabled`

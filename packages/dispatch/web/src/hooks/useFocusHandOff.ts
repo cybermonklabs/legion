@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 
-import { focusOnDocument, watchFocusLeaving } from "../features/shell/roving";
+import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
 
 /**
  * The ref of an element that may leave the page with the focus inside it, which hands that focus
@@ -59,12 +59,14 @@ export function useFocusHandOff(
 /**
  * `useFocusHandOff` for a form that only the reader's own act closes - Cancel, Escape, or a save
  * of theirs that lands - and whose buttons a pointer may press. Safari focuses no button that a
- * pointer or a touch presses, and the press takes the focus out of the field it was in to no
- * control at all, so such a form leaves with the focus on the page's body although the loss is
- * the reader's own. So a press in the element - a pointer's, a touch's, or the click a screen
- * reader sends - is held, and as the element leaves, a focus on the body is handed on as one
- * inside it would be while that press holds. The press holds until the reader moves the focus out
- * of the element or presses outside it (`useLeavingWatch`).
+ * pointer or a touch presses: the press takes the focus out of the field it was in to the first
+ * element above the button that takes a mouse focus, the page's main element or a closer one
+ * with a `tabindex`, or to the page's body where there is none, so such a form leaves with the
+ * focus outside it although the loss is the reader's own. So a press in the element - a
+ * pointer's, a touch's, or the click a screen reader sends - is held, and as the element leaves,
+ * a focus on the body or on an element that holds it (`focusIsLoose`) is handed on as one inside
+ * it would be while that press holds. The press holds until the reader moves the focus out of
+ * the element or presses outside it (`useLeavingWatch`).
  */
 export function useFormFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined
@@ -84,7 +86,7 @@ export function useFormFocusHandOff(
       return () => {
         listening.abort();
         const held = pressHeld.take() !== undefined;
-        if (element.contains(document.activeElement) || (held && focusOnDocument())) {
+        if (element.contains(document.activeElement) || (held && focusIsLoose(element))) {
           handOn(element);
         }
       };

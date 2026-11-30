@@ -112,9 +112,9 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   );
 }
 
-/** Renders that page at `path`, with a document list of one that the writes below move, and
- *  hands back its query client, which a case that stops a late write reaches as the shell's
- *  indicator does. */
+/** Renders that page at `path` inside the app's main element, which takes a focus (`app.tsx`),
+ *  with a document list of one that the writes below move, and hands back its query client,
+ *  which a case that stops a late write reaches as the shell's indicator does. */
 function renderPage(path: string, isClosed = false) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -122,7 +122,9 @@ function renderPage(path: string, isClosed = false) {
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
-        <Page isClosed={isClosed} />
+        <main id="main-content" tabIndex={-1}>
+          <Page isClosed={isClosed} />
+        </main>
         <Location />
       </QueryClientProvider>
     </MemoryRouter>
@@ -362,6 +364,46 @@ test("Correct title puts the focus in Title, and closing the form gives it back 
     await user.keyboard("{Enter}");
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
     await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+  }
+});
+
+// Safari focuses no button a pointer press lands on: its press focuses the first element above the
+// button that takes a focus, the page's main element here, as on every page of Dispatch. A press
+// of Cancel so takes the focus out of the form before the form closes, and the form still gives
+// it back to Correct title as it closes: the press put it there. The press here is a click whose
+// `mousedown` default, the move of the focus to Cancel, is prevented, and whose `mousedown`
+// focuses the main element, as WebKit's walk does.
+test("a pointer press of Cancel that puts the focus on the page's main element, as Safari's does, gives it back to Correct title", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    const main = screen.getByRole("main");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const focusAtClick: (Element | null)[] = [];
+    cancel.addEventListener(
+      "mousedown",
+      (event) => {
+        event.preventDefault();
+        main.focus();
+      },
+      { once: true }
+    );
+    cancel.addEventListener("click", () => focusAtClick.push(window.document.activeElement), {
+      capture: true,
+      once: true,
+    });
+    await user.click(cancel);
+    expect(focusAtClick).toEqual([main]);
+    expect(screen.queryByRole("form", { name: "Correct title" })).toBeNull();
     expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
   } finally {
     view.unmount();

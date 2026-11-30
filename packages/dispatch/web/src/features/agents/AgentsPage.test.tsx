@@ -5124,10 +5124,10 @@ test("a send that lands after a live update took away the control the reader mov
 });
 
 // The send's own loss is still the composer's to give back. The field holds the focus through a
-// send (its fieldset is held, never disabled), so the send takes it only by its press: a press of
-// Send in an engine that does not focus a pressed button takes the focus off the field and leaves
-// it on the page's body before the form submits. Nothing moves it after that, and the landing
-// hands it back to the field, where the reader goes on writing to the same agent.
+// send (its fieldset is held, never disabled), so the send takes it only by its press: here a
+// press that takes the focus off the field and leaves it on the page's body before the form
+// submits. Nothing moves it after that, and the landing hands it back to the field, where the
+// reader goes on writing to the same agent.
 test("a send pressed with the focus off its field gives the focus back to the field as it lands", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Message>();
@@ -5140,13 +5140,62 @@ test("a send pressed with the focus off its field gives the focus back to the fi
     await expand(user, planner, "Planner");
     const field = () => within(planner).getByRole("textbox", { name: "Comment" });
     await type(user, field(), "Status please");
-    // WebKit's press of Send: the focus leaves the field for the body, and the button takes none.
+    // A press of Send that takes the focus off the field to the body, and gives the button none.
     act(() => field().blur());
     expect(document.activeElement).toBe(document.body);
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
     expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      sent.resolve(message("Status please"));
+      await sent.promise;
+    });
+    await waitFor(() => expect(field()).toHaveValue(""));
+    expect(field()).toHaveFocus();
+  } finally {
+    sent.resolve(message("Status please"));
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// Safari focuses no button a pointer press lands on: its press of Send focuses the first element
+// above Send that takes a focus, the agent's row (`article`, `tabIndex={-1}`), which holds the
+// composer's form. That focus is the send's own, and the landing gives it back to the field. The
+// press here is a click whose `mousedown` default, the move of the focus to Send, is prevented,
+// and whose `mousedown` focuses the row, as WebKit's walk does.
+test("a press of Send that puts the focus on the agent's row, as Safari's does, gives the focus back to the field as the send lands", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<Message>();
+  const page = renderAgents();
+  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
+    await type(user, field(), "Status please");
+    const send = within(planner).getByRole("button", { name: "Send" });
+    const focusAtClick: (Element | null)[] = [];
+    send.addEventListener(
+      "mousedown",
+      (event) => {
+        event.preventDefault();
+        planner.focus();
+      },
+      { once: true }
+    );
+    send.addEventListener("click", () => focusAtClick.push(document.activeElement), {
+      capture: true,
+      once: true,
+    });
+    await user.click(send);
+    expect(focusAtClick).toEqual([planner]);
+    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    expect(document.activeElement).toBe(planner);
 
     await act(async () => {
       sent.resolve(message("Status please"));

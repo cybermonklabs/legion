@@ -50,19 +50,12 @@ export function CopyButton({
   // press follows the focus meanwhile (`followFocus`). `copyText`'s fallback, which runs where
   // the clipboard is missing or refuses, puts the focus in a temporary text box
   // (`COPY_FALLBACK_ATTRIBUTE`) and removes it, which leaves the focus on the document
-  // (`focusOnDocument`). That loss is the copy's own, so the focus goes back where the reader had
-  // it: right after `copy` returns, where the fallback ran at once, and once `status` leaves
-  // `idle`, where it ran after the clipboard refused. Where the reader has not moved since the
-  // press, neither to another element nor by a press elsewhere, that is the button, even where
-  // the box took the focus from the body: Safari focuses no button a pointer press lands on, so
-  // after such a press the focus is on the body until the box takes it. Where the reader moved
-  // the focus to another control while the copy was out, it is that control, where it was on the
-  // page as the box took the focus and still is. A box that took the focus from the body once the
-  // reader had moved gives none back: a live update that took away the control the reader moved
-  // to, or a click on plain text, left it there, and it stays there. A press clears `status`
-  // first, so a copy that lands "Copied" while the last one still shows it changes `status` too.
-  // The copy is no longer out then and the press is forgotten, so the next press copies again. A
-  // focus anywhere else is left where it is.
+  // (`focusOnDocument`). That loss is the copy's own, so the focus goes back where `followFocus`
+  // says: right after `copy` returns, where the fallback ran at once, and once `status` leaves
+  // `idle`, where it ran after the clipboard refused. A press clears `status` first, so a copy
+  // that lands "Copied" while the last one still shows it changes `status` too. The copy is no
+  // longer out then and the press is forgotten, so the next press copies again. A focus anywhere
+  // else is left where it is.
   const trail = useRef<FocusTrail | null>(null);
   const [copyOut, setCopyOut] = useState(false);
   useEffect(() => {
@@ -160,10 +153,7 @@ export function CopyButton({
 
 /** Where the focus has gone since a copy was pressed, and what stops the record. */
 interface FocusTrail {
-  /** Where the focus goes back to from `copyText`'s fallback box: the element the box took it
-   *  from, where that was on the page as the box took it; the button, where the box took it from
-   *  the body and the reader had not moved since the press; null where the box took it from the
-   *  body once the reader had moved, or has taken none. */
+  /** Where the focus goes back to from `copyText`'s fallback box, as `followFocus` says. */
   readonly from: HTMLElement | null;
   /** The element the focus last landed on, or null where it has landed on none since the press. */
   readonly last: HTMLElement | null;
@@ -174,12 +164,18 @@ interface FocusTrail {
  *  `copyText`'s fallback box takes the focus, where it goes back to (`from`), until `stop`. The
  *  box's `focusin` names the element it took the focus from (`relatedTarget`), and names none
  *  where the focus was on the body; a named element that has left the page, which a live update
- *  can take away with no event, counts as the body too. A body says only that no control held the
- *  focus, not why, so the press watches the reader from here on (`watchFocusLeaving`): a focus
- *  that lands outside the button and the box, or a pointer press there, is the reader moving on.
- *  Before that, the body is the press's own, as after a pointer press in Safari, which focuses no
- *  button it presses, and the focus goes back to the button. After it, a live update or a click
- *  on plain text left the focus on the body, and it stays there. */
+ *  can take away with no event, counts as the body too. Neither says who put the focus there, so
+ *  the press watches the reader from here on (`watchFocusLeaving`): a focus that lands outside
+ *  the button and the box, or a pointer press there, is the reader moving on. Until then a box
+ *  that took the focus from the body, or from an element that holds the button, gives it back to
+ *  the button, since the press put it there: Safari focuses no button a pointer presses, and its
+ *  press focuses the first element above the button that takes a mouse focus, the page's main
+ *  element or a closer one with a `tabindex`, and leaves the focus on the body only where there
+ *  is none (`focusIsLoose`). A box that took it from any other element, or from any element once
+ *  the reader has moved, gives it back to that element. Once the reader has moved, a box that
+ *  took it from the body gives none back: a live update that took away the control the reader
+ *  moved to, or their click on plain text that nothing above takes a focus for, left it there,
+ *  and it stays there. */
 function followFocus(button: HTMLElement): FocusTrail {
   let from: HTMLElement | null = null;
   let last: HTMLElement | null = null;
@@ -190,8 +186,8 @@ function followFocus(button: HTMLElement): FocusTrail {
     last = target;
     if (!target.hasAttribute(COPY_FALLBACK_ATTRIBUTE)) return;
     const taken = event.relatedTarget;
-    if (taken instanceof HTMLElement && taken.isConnected) from = taken;
-    else from = moved ? null : button;
+    const held = taken instanceof HTMLElement && taken.isConnected ? taken : null;
+    from = !moved && (held === null || held.contains(button)) ? button : held;
   };
   document.addEventListener("focusin", record);
   const endWatch = watchFocusLeaving(
@@ -217,11 +213,7 @@ function followFocus(button: HTMLElement): FocusTrail {
 }
 
 /** Gives a focus on the document back to `from` (`FocusTrail`) once `copyText`'s fallback box has
- *  taken it and left the page: the last element the focus landed on is that box, it is off the
- *  page, and `from` is still on it, so the loss is the copy's own. A box that took the focus from
- *  the body once the reader had moved has no `from` and gives none back. A focus on the document
- *  after any other element, which no act of the copy's put there, and a focus anywhere else stay
- *  where they are. */
+ *  taken it and left the page. */
 function returnFocus(trail: FocusTrail): void {
   const { from, last } = trail;
   if (last === null || last.isConnected || !last.hasAttribute(COPY_FALLBACK_ATTRIBUTE)) return;

@@ -85,12 +85,12 @@ export function useAnswerFormFocus({
   // the press owes onto Answer, the press the refusal's next step names; a pressed control no
   // longer in the page stands for the same kind of control in the form: Answer, or the answer
   // field. Either way the focus moves only while it is free for the form: inside it, or, while the
-  // reader has not moved it out of the form since the press, on the body or where the hand-off
-  // above put it (`takeFormRefusalFocus`). A reader who moved it elsewhere keeps it there, and so
-  // does a focus on the body once they had moved, which a live update that took away the control
-  // they moved to left there. Another card of the same ask on the page shows the refusal and takes
-  // no focus. An answer that lands leaves the focus where the hand-off put it, as every answered
-  // form does.
+  // reader has not moved it out of the form since the press, on the body, on an element that holds
+  // the form, or where the hand-off above put it (`takeFormRefusalFocus`). A reader who moved it
+  // elsewhere keeps it there, and so does a focus on the body once they had moved, which a live
+  // update that took away the control they moved to left there. Another card of the same ask on
+  // the page shows the refusal and takes no focus. An answer that lands leaves the focus where the
+  // hand-off put it, as every answered form does.
   useEffect(() => {
     if (pending) return;
     const pressed = handedOffFrom.current;

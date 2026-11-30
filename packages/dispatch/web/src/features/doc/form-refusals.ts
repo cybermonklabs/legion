@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
 import type { ArtifactApproval } from "../../api/types";
-import { watchFocusLeaving } from "../shell/roving";
+import { focusIsLoose, focusOnDocument, watchFocusLeaving } from "../shell/roving";
 
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
@@ -227,17 +227,17 @@ export function takeFormRefusalReason(key: string): boolean {
 /**
  * Whether a surface may give the focus that `press` owes without taking it from where the reader
  * moved it: the focus is on a control inside `root`, or, while the reader has not moved the focus
- * out of the surface pressed since the press (`pressOn`), on no control or on a node of that
+ * out of the surface pressed since the press (`pressOn`), on no control, on an element that holds
+ * `root`, where Safari's pointer press of Approve puts it (`focusIsLoose`), or on a node of that
  * surface, the place its hand-off put the focus included. Once the reader has moved it out, a
  * focus on the body may be there because a live update took away the control they moved to, and
  * it stays there. A press whose watch a later press ended is one the reader moved on from.
  */
 function focusIsFreeFor(root: Element | null, press: FormRefusalPress): boolean {
   const active = document.activeElement;
-  const onBody = active === null || active === document.body;
-  if (!onBody && root?.contains(active) === true) return true;
+  if (!focusOnDocument() && root?.contains(active) === true) return true;
   if (watched?.at !== press.at || watched.moved) return false;
-  return onBody || watched.inSurface(active);
+  return focusIsLoose(root) || (active !== null && watched.inSurface(active));
 }
 
 /** Forgets every refusal and ends the press's watch, for the unit-test preload, since the store

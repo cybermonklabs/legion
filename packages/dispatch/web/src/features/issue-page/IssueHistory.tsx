@@ -18,7 +18,7 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { focusOnDocument } from "../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
@@ -555,15 +555,18 @@ export function IssueHistory({
   // disabled while it reads, since Chromium drops the focus of a focused button that turns
   // disabled to the page, so the focus stays on the control pressed while its read is out, and a
   // press of it then joins that read rather than ending it and sending another (`readOlderPage`
-  // for a page, `retryRead` for the log). Each press, made with the focus on its control, is held
-  // until what it asked for is drawn, and a press of the control already held keeps the first
-  // press's hold, the controls drawn before it with it, so the press that joins changes nothing of
-  // the hand-on; then a focus left on the page moves, and so does one still on that control once
-  // what it asked for is drawn, while a read that failed leaves it there, beside the line that
-  // says so. A reader who has put the focus elsewhere by then keeps it there, and so does one
-  // whose focus a change they did not make took to the page: the press is held only while the
-  // reader has not moved the focus off the pressed control, or pressed anything else, since the
-  // press (`pressed`, `useLeavingWatch`), and what it asked for is then drawn with no hand-on.
+  // for a page, `retryRead` for the log). Each press made with the focus on its control is held
+  // until what it asked for is drawn; Safari's pointer press, which focuses no button, puts the
+  // focus on the history's own box instead (`historyBox`), so it holds nothing. A press of the
+  // control already held keeps the first press's hold, the controls drawn before it with it, so
+  // the press that joins changes nothing of the hand-on; then a focus left on the page, or on the
+  // history's box or an element that holds it, where Safari's pointer press of the held control
+  // puts it (`focusIsLoose`), moves, and so does one still on that control once what it asked for
+  // is drawn, while a read that failed leaves it there, beside the line that says so. A reader
+  // who has put the focus elsewhere by then keeps it there, and so does one whose focus a change
+  // they did not make took to the page: the press is held only while the reader has not moved the
+  // focus off the pressed control, or pressed anything else, since the press (`pressed`,
+  // `useLeavingWatch`), and what it asked for is then drawn with no hand-on.
   // From the press until its reads settle, Details keeps the place of the entry next to the
   // pressed control (`keepEntryBeside`), so the entries drawn under it leave that entry where the
   // reader saw it.
@@ -586,6 +589,7 @@ export function IssueHistory({
   >();
   const more = useRef<HTMLButtonElement>(null);
   const failure = useRef<HTMLDivElement>(null);
+  const historyBox = useRef<HTMLElement>(null);
   const controlsOfList = () => [
     ...(anchorRoot.current?.querySelectorAll<HTMLElement>(ENTRY_CONTROLS) ?? []),
   ];
@@ -659,9 +663,9 @@ export function IssueHistory({
     if (press === undefined || (reads && (log.isFetching || pressWaits))) return;
     pressed.take();
     const active = document.activeElement;
-    const onPage = active === null || active === document.body;
+    const loose = focusIsLoose(historyBox.current);
     const onPressedAfterRead = active === press.control && !(reads && readFailed);
-    if (!onPage && !onPressedAfterRead) return;
+    if (!loose && !onPressedAfterRead) return;
     if (press.kind === "retry") {
       const retried = failure.current?.querySelector("button") ?? heading.current;
       if (retried !== null) handTo(retried);
@@ -781,6 +785,7 @@ export function IssueHistory({
       aria-label={CONTROL_LABELS.history}
       className="flex min-w-0 flex-col gap-1 outline-none"
       data-testid="issue-history"
+      ref={historyBox}
       tabIndex={-1}
     >
       <h2

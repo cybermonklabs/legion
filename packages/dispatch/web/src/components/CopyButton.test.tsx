@@ -211,12 +211,13 @@ test("inside NoTooltips a copy whose clipboard refuses after a live update took 
 });
 
 // The reader's own copy gives its focus back even where the fallback box takes it from the body.
-// Safari focuses no button a pointer press lands on, so its press of the copy button leaves the
-// focus on the body from the press on, and where the clipboard then refuses, the box takes the
-// focus from the body and leaves the page. No element took the focus between the press and the
-// box, so the loss is the copy's own, and the focus goes back to the copy button. The press here
-// is a click whose `mousedown` default, the move of the focus to the button, is prevented, and the
-// row checks that the focus was on the body as the click landed.
+// Safari focuses no button a pointer press lands on: its press focuses the first element above the
+// button that takes a focus, and leaves the focus on the body where there is none, as here. Where
+// the clipboard then refuses, the box takes the focus from the body and leaves the page. No
+// element took the focus between the press and the box, so the loss is the copy's own, and the
+// focus goes back to the copy button. The press here is a click whose `mousedown` default, the
+// move of the focus to the button, is prevented, and the row checks that the focus was on the
+// body as the click landed.
 test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipboard refuses gives the focus back to the copy button", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();
@@ -238,6 +239,59 @@ test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipb
         await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
         expect(button).toHaveAttribute("aria-disabled", "true");
         expect(document.activeElement).toBe(document.body);
+
+        await act(async () => refused.reject(new Error("denied")));
+        expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
+        expect(commands).toEqual([{ boxFocused: true, command: "copy" }]);
+        expect(document.activeElement).toBe(button);
+      } finally {
+        view.unmount();
+      }
+    });
+  });
+});
+
+// Where an element above the copy button takes a focus, as the page's main element does on every
+// page, Safari's pointer press of the button focuses that element. Where the clipboard then
+// refuses, the box takes the focus from that element, which holds the button, and leaves the
+// page. The press put the focus there, so the loss is the copy's own, and the focus goes back to
+// the copy button, not to the element. The press here is a click whose `mousedown` default, the
+// move of the focus to the button, is prevented, and whose `mousedown` focuses the element above
+// it, as WebKit's walk does.
+test("inside NoTooltips a pointer press of copy, as Safari makes it where an element above takes the focus, whose clipboard refuses gives the focus back to the copy button", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<void>();
+  const writeText = spyOn({ writeText: () => refused.promise }, "writeText");
+  await withCopyFallback(async (commands) => {
+    await withClipboard({ writeText }, async () => {
+      const view = render(
+        <NoTooltips>
+          <div data-testid="above" tabIndex={-1}>
+            <CopyButton value="LEGION-2" what="issue key" />
+          </div>
+        </NoTooltips>
+      );
+      try {
+        const above = view.getByTestId("above");
+        const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
+        const focusAtClick: (Element | null)[] = [];
+        button.addEventListener(
+          "mousedown",
+          (event) => {
+            event.preventDefault();
+            above.focus();
+          },
+          { once: true }
+        );
+        button.addEventListener("click", () => focusAtClick.push(document.activeElement), {
+          capture: true,
+          once: true,
+        });
+        await user.click(button);
+        expect(focusAtClick).toEqual([above]);
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(document.activeElement).toBe(above);
 
         await act(async () => refused.reject(new Error("denied")));
         expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
@@ -289,7 +343,6 @@ test("inside NoTooltips a copy whose clipboard refuses after the reader clicked 
         expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
         expect(commands).toEqual([{ boxFocused: true, command: "copy" }]);
         expect(document.activeElement).toBe(document.body);
-        expect(button).not.toHaveFocus();
       } finally {
         view.unmount();
       }

@@ -17,14 +17,16 @@ import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/c
  *
  * Opening the form puts the focus in the Title box, so a keyboard reader types at once; a form
  * drawn open takes no focus. Closing it gives the focus back to `idle`, the control that opened
- * the form - the strip's first button - where the focus was inside the form as it left, or on the
- * page's body after a press of the reader's in the form, as Safari leaves a pointer's press of
- * Cancel or Save (`useFormFocusHandOff`). The reader's own act closes it: Cancel, a submit the
- * host writes nothing for, or a write of theirs that lands. While that write is out the submit is
- * held (`aria-disabled`) and the Title box stays enabled, so the focus stays where the press left
- * it until it lands unless the reader moves it. A focus that the reader has moved out of the form
- * by then stays where it is: one on another control, and one on the page's body that a live
- * update left there after taking away the control they moved to, which no act of theirs caused.
+ * the form - the strip's first button - where the focus was inside the form as it left, or after
+ * a press of the reader's in the form, where Safari's pointer press of Cancel or Save leaves it:
+ * on the page's main element or the nearest element above the form with a `tabindex`, or on the
+ * page's body where there is none (`useFormFocusHandOff`). The reader's own act closes it: Cancel,
+ * a submit the host writes nothing for, or a write of theirs that lands. While that write is out
+ * the submit is held (`aria-disabled`) and the Title box stays enabled, so the focus stays where
+ * the press left it until it lands unless the reader moves it. A focus that the reader has moved
+ * out of the form by then stays where it is: one on another control, and one on the page's body
+ * that a live update left there after taking away the control they moved to, which no act of
+ * theirs caused.
  */
 export function TitleForm({
   busyLabel,

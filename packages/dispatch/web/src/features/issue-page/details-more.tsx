@@ -18,6 +18,7 @@ import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
+import { focusIsLoose } from "../shell/roving";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
@@ -127,11 +128,13 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   const writeRetry = useRetryHandOff(afterRetry);
   // The control of the row the focus is on (`onFocus` below), held while the focus stays in the
   // row (`useLeavingWatch`): an Unsubscribe that leaves once the reader has moved the focus out of
-  // the row, or pressed outside it, did not hold the focus, and the body keeps it. The Confirm
-  // dialog is drawn inside the row, so its round trip keeps the watch, and its give-back names
-  // the Unsubscribe again. Then each agent's Unsubscribe as the last drawing left it, with the
-  // session it is of; and the session whose Unsubscribe the reader pressed and confirmed, until
-  // that Unsubscribe leaves the page or its write fails, which took nothing away.
+  // the row, or pressed outside it, did not hold the focus, and the body keeps it. One that leaves
+  // while it is held hands on a focus on the body, or on an element that holds the row, where
+  // Safari's pointer press in the row puts it (`focusIsLoose`). The Confirm dialog is drawn inside
+  // the row, so its round trip keeps the watch, and its give-back names the Unsubscribe again.
+  // Then each agent's Unsubscribe as the last drawing left it, with the session it is of; and the
+  // session whose Unsubscribe the reader pressed and confirmed, until that Unsubscribe leaves the
+  // page or its write fails, which took nothing away.
   const focusInRow = useLeavingWatch<Element>();
   const unsubscribes = useRef<
     readonly { readonly control: HTMLButtonElement; readonly session: string | undefined }[]
@@ -158,7 +161,7 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
     unsubscribing.current = null;
     if (focusInRow.held() !== gone) return;
     focusInRow.take();
-    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    if (!focusIsLoose(subscribersRow.current)) return;
     const next =
       now.slice(at).find((control) => !control.disabled) ??
       now

@@ -18,7 +18,7 @@ import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildIssuePath } from "../refs/routes";
-import { focusOnDocument } from "../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
@@ -56,7 +56,6 @@ import {
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,
-  focusIsLoose,
   nearestRowIn,
   nodeRowSelectorOf,
   rowSelectorOf,

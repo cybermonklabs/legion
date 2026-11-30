@@ -12,28 +12,70 @@ export function focusOnDocument(): boolean {
   return focused === null || focused === document.body;
 }
 
+/** Whether nothing holds the focus that `place` is to keep from it: it is on nothing, on the page
+ *  itself, or on an element that holds `place`, which no reader put there. The app focuses its
+ *  main element at each page change but the first (`app.tsx`), so a page opened by a link starts
+ *  with the focus there. And Safari's pointer press of a button, which takes no focus there,
+ *  focuses the first element above it that takes a mouse focus: the main element, or a closer one
+ *  with a `tabindex`, and the page itself only where there is none (`watchFocusLeaving`). */
+export function focusIsLoose(place: Element | null): boolean {
+  return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
+}
+
 /**
  * Watches whether the reader moves the focus out of a place: from the call on, the first focus
  * that lands on a node `stays` does not accept, or the first pointer press on one, calls `moved`
  * once and ends the watch. `stays` is told which of the two it reads: `"focus"` for a focus that
- * lands (`focusin`), `"press"` for a pointer press (`pointerdown`). Answers what ends the watch
- * without calling `moved`. A removal or a disable that drops the focus to the body sends neither
- * event, so it ends no watch; `useLeavingWatch` (`hooks/useFocusHandOff.ts`) says why a hand-on
- * that answers an act of the reader's watches the focus from the act on.
+ * lands (`focusin`), `"press"` for a pointer press (`pointerdown`). A focus that lands on an
+ * element holding the node the latest press that `stays` accepted landed on, or on the page
+ * itself, is that press's own while the press lasts, from its `pointerdown` to its `mouseup`, its
+ * `pointercancel` or the next `pointerdown`, and ends nothing: Safari focuses no button a pointer
+ * presses, and its press walks up from the node pressed to the first element that takes a mouse
+ * focus and focuses that (`focusIsLoose`). The walk runs at the press's `mousedown`, and on iOS a
+ * tap sends its mouse events only after its `pointerup`, so the press lasts to its `mouseup`. A
+ * focus that comes to such an element with no such press, as a skip link moves it to the main
+ * element, ends the watch. Answers what ends the watch without calling `moved`. A removal or a
+ * disable that drops the focus to the body sends neither event, so it ends no watch;
+ * `useLeavingWatch` (`hooks/useFocusHandOff.ts`) says why a hand-on that answers an act of the
+ * reader's watches the focus from the act on.
  */
 export function watchFocusLeaving(
   stays: (into: Node, by: "focus" | "press") => boolean,
   moved: () => void
 ): () => void {
   const watch = new AbortController();
-  const leaving = (by: "focus" | "press") => (event: Event) => {
-    if (!(event.target instanceof Node) || stays(event.target, by)) return;
+  // The node the latest press `stays` accepted landed on, while that press lasts.
+  let pressed: Node | null = null;
+  const leave = () => {
     watch.abort();
     moved();
   };
   const options = { capture: true, signal: watch.signal };
-  document.addEventListener("focusin", leaving("focus"), options);
-  document.addEventListener("pointerdown", leaving("press"), options);
+  document.addEventListener(
+    "focusin",
+    (event) => {
+      const into = event.target;
+      if (!(into instanceof Node) || stays(into, "focus")) return;
+      if (pressed === null || !into.contains(pressed)) leave();
+    },
+    options
+  );
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      const into = event.target;
+      pressed = null;
+      if (!(into instanceof Node)) return;
+      if (stays(into, "press")) pressed = into;
+      else leave();
+    },
+    options
+  );
+  const pressEnds = () => {
+    pressed = null;
+  };
+  document.addEventListener("mouseup", pressEnds, options);
+  document.addEventListener("pointercancel", pressEnds, options);
   return () => watch.abort();
 }
 
