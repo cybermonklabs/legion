@@ -373,8 +373,8 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
     }
   };
 
-  /** Resets the pass to the first rung and drops its pending request and saved end. It sends no
-   * outside input to release the host's hold (`session/agent-session.ts:12972` at the pinned tag). */
+  /** Sends no outside input that ends the host's hold (`session/agent-session.ts:12972` at the
+   * pinned tag). */
   const closePass = (): void => {
     next = 0;
     compactDue = false;
