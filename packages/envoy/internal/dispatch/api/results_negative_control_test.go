@@ -379,6 +379,8 @@ func requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t *testing.T, han
 		{what: "dry-run a pass of the default_branch check", check: "nc-trunk", verdict: "pass"},
 		{what: "dry-run a fail of the check that runs before the merge by default", check: "nc-default", verdict: "fail", fields: map[string]any{"failed": 1}},
 		{what: "dry-run a fail of the check that names before_merge", check: "nc-before", verdict: "fail", fields: map[string]any{"failed": 1}},
+		{what: "dry-run a fail of the after_merge check", check: "nc-after", verdict: "fail", fields: map[string]any{"failed": 1}},
+		{what: "dry-run a fail of the default_branch check", check: "nc-trunk", verdict: "fail", fields: map[string]any{"failed": 1}},
 	} {
 		want := row.verdict + " at " + headCommit
 		for _, control := range emptyNegativeControls {

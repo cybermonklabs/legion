@@ -290,3 +290,113 @@ test("escapes a stored repo, deploy commit and learned time so none prints a lin
     "That commit, of acme/x\\n- c-r (after_merge). A pass stands: yes, is none of the compared commits."
   );
 });
+
+test("prints each result in two to four lines: its own line, retraction, counts-for-nothing, and reading", () => {
+  const retraction = {
+    actor: { kind: "user" as const, id: "alice" },
+    reason: "stale run",
+    created_at: "2026-11-20T00:05:00Z",
+  };
+  const notCounted = "it was recorded before the current deploy of the program this check reads";
+  const rows: readonly {
+    label: string;
+    result: CheckResult;
+    wantLines: number;
+    wantStands: string;
+  }[] = [
+    {
+      label: "plain pass",
+      result: { ...pass, id: "res-plain" },
+      wantLines: 2,
+      wantStands: "That commit is one of the compared commits.",
+    },
+    {
+      label: "retracted fail",
+      result: {
+        ...fail,
+        id: "res-retracted",
+        commit_stands: { answer: "other_commit" },
+        retracted: retraction,
+      },
+      wantLines: 3,
+      wantStands: "That commit is none of the compared commits.",
+    },
+    {
+      label: "not_counted pass",
+      result: {
+        ...pass,
+        id: "res-not-counted",
+        not_counted: notCounted,
+      },
+      wantLines: 3,
+      wantStands: "That commit is one of the compared commits.",
+    },
+    {
+      label: "retracted and not_counted fail",
+      result: {
+        ...fail,
+        id: "res-both",
+        commit_stands: { answer: "other_commit" },
+        retracted: retraction,
+        not_counted: notCounted,
+      },
+      wantLines: 4,
+      wantStands: "That commit is none of the compared commits.",
+    },
+  ];
+
+  const linesAfterWords = (results: CheckResult[], who: string): string[] => {
+    const lines = render({ results }).split("\n");
+    const wordsIndex = lines.findIndex((line) => line.startsWith("  The check's words: "));
+    expect(
+      wordsIndex,
+      `${who}: rendered output had no check words line:\n${lines.join("\n")}`
+    ).toBeGreaterThan(-1);
+    return lines.slice(wordsIndex + 1);
+  };
+
+  for (const row of rows) {
+    const { result } = row;
+    const who = `result ${row.label} (${result.id})`;
+    const resultLines = linesAfterWords([result], who);
+    expect(resultLines, `${who}: line count`).toHaveLength(row.wantLines);
+
+    const own = resultLines[0] ?? "";
+    const wantHead = `  - ${result.verdict} by ${result.role} at ${result.commit_sha}.`;
+    expect(own, `${who}: own line prefix`).toStartWith("  - ");
+    expect(own, `${who}: own line verdict, role and whole commit`).toStartWith(wantHead);
+    expect(own, `${who}: own line commit standing`).toContain(row.wantStands);
+
+    let nextIndex = 1;
+    if (result.retracted !== undefined) {
+      expect(own, `${who}: retraction joined own line`).not.toContain("Retracted by ");
+      const retractionLine = resultLines[nextIndex] ?? "";
+      const wantRetraction = `    Retracted by user ${result.retracted.actor.id} at ${result.retracted.created_at}. The reason: ${result.retracted.reason}`;
+      expect(retractionLine, `${who}: retraction line`).toBe(wantRetraction);
+      nextIndex++;
+    }
+    if (result.not_counted !== undefined && result.not_counted !== "") {
+      expect(own, `${who}: counts-for-nothing joined own line`).not.toContain(
+        "It counts for nothing:"
+      );
+      const notCountedLine = resultLines[nextIndex] ?? "";
+      const wantNotCounted = `    It counts for nothing: ${result.not_counted}.`;
+      expect(notCountedLine, `${who}: counts-for-nothing line`).toBe(wantNotCounted);
+      nextIndex++;
+    }
+
+    const readingLine = resultLines[nextIndex] ?? "";
+    const wantReading = `    Reading: ${result.observed}`;
+    expect(readingLine, `${who}: reading line`).toBe(wantReading);
+  }
+
+  const allLines = linesAfterWords(
+    rows.map((row) => row.result),
+    "all four results together"
+  );
+  expect(allLines, "all four results together: total line count").toHaveLength(12);
+  const ownIndices = allLines
+    .map((line, index) => (line.startsWith("  - ") ? index : -1))
+    .filter((index) => index >= 0);
+  expect(ownIndices, "all four results together: own line indices").toEqual([0, 2, 5, 8]);
+});
