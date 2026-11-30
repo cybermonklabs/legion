@@ -121,7 +121,7 @@ func WithDispatch(dispatch Dispatch) Option {
 	return func(o *options) { o.dispatch = &copied }
 }
 
-// heldDaemonPerson is the person HeldDaemon's exchange entry acts for.
+// heldDaemonPerson is the person the exchange entry of HeldDaemon and HeldDaemonDeps acts for.
 const heldDaemonPerson = "legion-daemon@example.com"
 
 // HeldDaemon is the options that have the service admit the daemon entry written with "-" for
@@ -133,10 +133,30 @@ const heldDaemonPerson = "legion-daemon@example.com"
 // its other options. Each replaces the exchange list or the Dispatch an earlier option gave, so a
 // test that holds more than one daemon writes WithExchange and WithDispatch itself.
 func HeldDaemon(account, project string) []Option {
-	return []Option{
-		WithExchange(map[string]ExchangeEntry{account: {Person: heldDaemonPerson, Projects: []string{project}}}),
-		WithDispatch(Dispatch{Seen: map[string][]string{project: {heldDaemonPerson}}, MemberKinds: map[string]string{heldDaemonPerson: projectaccess.MemberFull}}),
-	}
+	exchange, dispatch := heldDaemonAnswers(account, project)
+	return []Option{WithExchange(exchange), WithDispatch(dispatch)}
+}
+
+// HeldDaemonDeps is deps with HeldDaemon's exchange list and Dispatch wired in
+// (natscallout.Deps.Exchange, Access and MemberKind), as the broker wires them from
+// BROKER_EXCHANGE_ACCOUNTS and Dispatch's project-access routes, for a test that starts the auth
+// service itself (natscallout.Start) rather than through Start: the service admits the daemon entry
+// daemon/-/-=<account> held to project alone. The test waits for the service to hold Dispatch's
+// first answers (natscallout.Service.HeldAnswersRead) before it connects the daemon, as Start
+// waits.
+func HeldDaemonDeps(deps natscallout.Deps, account, project string) natscallout.Deps {
+	exchange, dispatch := heldDaemonAnswers(account, project)
+	deps.Exchange = exchange.mapped
+	deps.Access, deps.MemberKind = dispatch.access, dispatch.memberKind
+	return deps
+}
+
+// heldDaemonAnswers are the exchange list and the Dispatch of HeldDaemon and HeldDaemonDeps:
+// account's entry, which lists project for heldDaemonPerson, and that person seeing project as a
+// full member.
+func heldDaemonAnswers(account, project string) (exchangeList, Dispatch) {
+	return exchangeList{account: {Person: heldDaemonPerson, Projects: []string{project}}},
+		Dispatch{Seen: map[string][]string{project: {heldDaemonPerson}}, MemberKinds: map[string]string{heldDaemonPerson: projectaccess.MemberFull}}
 }
 
 // WithStaticUser lists the nkey user publicKey in the server's own configuration, as a hub renders

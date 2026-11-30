@@ -255,10 +255,10 @@ A `listener` opens a second door, port 9020, with or without a session user, and
 more ([The hub's listener](#the-hubs-listener)).
 
 A user is refused when it names more than one of `machineId`, `listenerMachineId`,
-`dispatchMachineId`, `daemon: true` and `permissions`, or none, or when its `nkey` is empty, named
-by its index alone, as `users[1]: nkey is required`, since these come before the authorization has
-checked the names. `githubWebhook: true` beside any kind but `listenerMachineId` is refused,
-naming it, as
+`dispatchMachineId`, `daemon: true` (with its `daemonProject`) and `permissions`, or none, or when
+its `nkey` is empty, named by its index alone, as `users[1]: nkey is required`, since these come
+before the authorization has checked the names. `githubWebhook: true` beside any kind but
+`listenerMachineId` is refused, naming it, as
 `users[0].githubWebhook is set beside machineId; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it`.
 A `daemonProject` beside any kind but `daemon: true`, or with no `daemon: true`, is refused before the kinds are counted, as
 `users[0].daemonProject is set beside machineId; it names the project whose grant a daemon: true user takes, so it goes beside daemon: true alone`.

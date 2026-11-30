@@ -317,7 +317,7 @@ func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) 
 	}
 	t.Run("control: the check finds each fault it is for", func(t *testing.T) {
 		session := must(natsgrant.Session("ses_a"))
-		held := must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount))
+		held := exampleDaemonGrant()
 		with := func(grant natsgrant.Permissions, publish, subscribe string) natsgrant.Permissions {
 			grant.Publish, grant.Subscribe = slices.Clone(grant.Publish), slices.Clone(grant.Subscribe)
 			if publish != "" {

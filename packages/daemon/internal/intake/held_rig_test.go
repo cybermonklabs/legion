@@ -21,18 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldPerson is the person the held daemon's exchange entry acts for (heldRig), whom the stand-in
-// Dispatch answers sees CAPTURE as a full member.
-const heldPerson = "ada@example.com"
-
 // heldRig is a hub whose real auth service holds the daemon's token connection to project CAPTURE:
-// a daemon/-/- entry lists daemonGrantAccount, whose exchange entry lists CAPTURE for heldPerson,
-// whom Dispatch answers sees CAPTURE as a full member, so the service answers the connection with
-// natsgrant.WithinProjects(natsgrant.Daemon(), [CAPTURE], daemonGrantAccount): its table's
-// consumers alone, no stream call and its replies under its account's prefix. The admin made the
-// notification stream on notifications.> alone, as the earlier release's stream carries no private
-// family. logs is the daemon's log, the connection's refusals among them (natsauth.LogEvents), and
-// spec the consumers' spec, logging there.
+// a daemon/-/- entry lists daemonGrantAccount, whose exchange entry lists CAPTURE for a person
+// whom Dispatch answers sees CAPTURE as a full member (heldOptions), so the service answers the
+// connection with natsgrant.WithinProjects(natsgrant.Daemon(), [CAPTURE], daemonGrantAccount): its
+// table's consumers alone, no stream call and its replies under its account's prefix. The admin
+// made the notification stream on notifications.> alone, as the earlier release's stream carries no
+// private family. logs is the daemon's log, the connection's refusals among them
+// (natsauth.LogEvents), and spec the consumers' spec, logging there.
 type heldRig struct {
 	hub    *testnatscallout.Hub
 	admin  jetstream.JetStream
@@ -65,12 +61,10 @@ func newHeldRig(t *testing.T, options ...testnatscallout.Option) *heldRig {
 	return &heldRig{hub: hub, admin: admin, conn: conn, stream: stream, pool: pool, logs: logs, spec: consumerSpec(logs), token: daemonGrantTokenFile(t)}
 }
 
-// heldOptions sets up the exchange entry and its full member's access to CAPTURE.
+// heldOptions sets up the exchange entry and its full member's access to CAPTURE
+// (testnatscallout.HeldDaemon).
 func heldOptions() []testnatscallout.Option {
-	return []testnatscallout.Option{
-		testnatscallout.WithExchange(map[string]testnatscallout.ExchangeEntry{daemonGrantAccount: {Person: heldPerson, Projects: []string{"CAPTURE"}}}),
-		testnatscallout.WithDispatch(testnatscallout.Dispatch{Seen: map[string][]string{"CAPTURE": {heldPerson}}, MemberKinds: map[string]string{heldPerson: "full"}}),
-	}
+	return testnatscallout.HeldDaemon(daemonGrantAccount, "CAPTURE")
 }
 
 // connect is the daemon's connection by its service token (natsauth.ConnectService, as the

@@ -11,8 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
-
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // A boot whose consumer open fails names that failure, not the delete of the obsolete consumer.
@@ -26,35 +24,24 @@ import (
 // The boot reports the create failure, and the obsolete durable stays on the stream.
 func TestABootWhoseConsumerOpenFailsDoesNotNameTheRefusedEarlierDelete(t *testing.T) {
 	t.Parallel()
-	seed, key := testnkeys.User(t)
-	hub := testnatscallout.Start(t, "", refuseServiceTokens, testnatscallout.WithStaticUser(key, natsgrant.Daemon()))
-	cfg := daemonGrantConfig(hub.URL())
+	server := startDaemonGrantHub(t, natsgrant.Daemon())
+	cfg := daemonGrantConfig(server.url)
 	earlier := natsgrant.DaemonEarlierConsumers(cfg.Project)
 	if len(earlier) != 1 || earlier[0] != "legion-go-"+cfg.Project+"-dispatch-server" {
 		t.Fatalf("earlier consumers = %q, want only the Dispatch server durable", earlier)
 	}
-	admin, err := jetstream.New(hub.Admin(t))
-	if err != nil {
-		t.Fatalf("open JetStream as the hub's admin: %v", err)
-	}
-	stream, err := admin.CreateStream(t.Context(), jetstream.StreamConfig{
+	stream, err := server.js.CreateStream(t.Context(), jetstream.StreamConfig{
 		Name: "ENVOY_NOTIFICATIONS", Subjects: testnatscallout.NotificationStreamSubjects(), MaxConsumers: len(earlier),
 	})
 	if err != nil {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
-	for _, name := range earlier {
-		if _, err := stream.CreateConsumer(t.Context(), jetstream.ConsumerConfig{
-			Durable: name, FilterSubject: "notifications.dispatch.server.started", AckPolicy: jetstream.AckExplicitPolicy,
-		}); err != nil {
-			t.Fatalf("create %s as the hub's admin: %v", name, err)
-		}
-	}
+	createEarlierConsumers(t, stream, earlier)
 	w := grantWorkflow(t, &syncBuffer{})
 
 	boot, cancel := context.WithTimeout(t.Context(), bootTimeout)
 	defer cancel()
-	err = w.connect(boot, cfg, natsConnection{seed: seed})
+	err = w.connect(boot, cfg, natsConnection{seed: server.seed})
 	if err == nil {
 		w.closeNATS()
 		t.Fatal("the boot opened its consumers on a stream that allows no more")
@@ -66,7 +53,7 @@ func TestABootWhoseConsumerOpenFailsDoesNotNameTheRefusedEarlierDelete(t *testin
 		t.Fatalf("the boot error = %v, want no permission violation", err)
 	}
 	for _, name := range earlier {
-		if strings.Contains(err.Error(), earlierDeleteSubjectPrefix+name) {
+		if strings.Contains(err.Error(), consumerAPI("DELETE", name)) {
 			t.Errorf("the boot error = %v, which names the delete of %s as its cause", err, name)
 		}
 		if _, err := stream.Consumer(t.Context(), name); err != nil {

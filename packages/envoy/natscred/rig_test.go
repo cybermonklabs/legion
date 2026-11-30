@@ -28,24 +28,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 // daemonAccount is the service account the rig's service tokens name, listed as a daemon held to
 // its exchange projects, daemon/-/-.
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
-
-// daemonProject and daemonPerson are the daemon's exchange entry: the one project it lists for the
-// person its tokens act for, whom heldDaemon's Dispatch answers a full member who sees it.
-const (
-	daemonProject = "EXAMPLE"
-	daemonPerson  = "ada@example.com"
-)
 
 // operatorAccount is the service account the operator rig's service tokens name, listed as the
 // operator.
@@ -69,34 +62,11 @@ type rig struct {
 
 // newRig starts a callout hub and the auth service in front of it, deciding sessions with
 // introspect and services with serviceToken, the one service listed being a daemon on
-// daemonAccount, held to daemonProject (heldDaemon).
+// daemonAccount, held to the project EXAMPLE (testnatscallout.HeldDaemonDeps).
 func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.Introspection, error),
 	serviceToken func(context.Context, string) (string, bool, time.Time, time.Time, error)) *rig {
 	t.Helper()
-	return startRig(t, "daemon/-/-="+daemonAccount, heldDaemon(natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken}))
-}
-
-// heldDaemon is deps with the exchange list and the Dispatch that admit the daemon entry
-// daemon/-/-=<daemonAccount> held to daemonProject (natscallout.Deps.Exchange, Access and
-// MemberKind), as the broker wires them from BROKER_EXCHANGE_ACCOUNTS and Dispatch's
-// project-access routes.
-func heldDaemon(deps natscallout.Deps) natscallout.Deps {
-	deps.Exchange = func(account string) (string, []string, bool) {
-		if account != daemonAccount {
-			return "", nil, false
-		}
-		return daemonPerson, []string{daemonProject}, true
-	}
-	deps.Access = func(_ context.Context, project, person string) (projectaccess.Answer, error) {
-		if project != daemonProject {
-			return projectaccess.Answer{}, &projectaccess.ProjectNotFoundError{Project: project, AskedAt: time.Now()}
-		}
-		return projectaccess.Answer{Project: project, Visibility: projectaccess.VisibilityPrivate, Person: person, Visible: person == daemonPerson, AskedAt: time.Now()}, nil
-	}
-	deps.MemberKind = func(context.Context, string) (string, time.Time, error) {
-		return projectaccess.MemberFull, time.Now(), nil
-	}
-	return deps
+	return startRig(t, "daemon/-/-="+daemonAccount, testnatscallout.HeldDaemonDeps(natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken}, daemonAccount, "EXAMPLE"))
 }
 
 // newOperatorRig starts a callout hub and the auth service in front of it, deciding services with

@@ -16,6 +16,8 @@ body: |-
 
   The broker refuses a `daemon/-/*` entry of `BROKER_NATS_SERVICES` and does not start: its error names the form to write, `daemon/-/-=<account>`, and the setting whose entry must list the account's projects, `BROKER_EXCHANGE_ACCOUNTS` for a Kubernetes account or `BROKER_VM_EXCHANGE_ACCOUNTS` for a Google one.
   A broker that carries cybermonklabs/legion#6234 takes both forms, so move each daemon entry to `daemon/-/-=<account>`, with its exchange entry, before deploying the Envoy image that carries this change.
+  The broker also needs `BROKER_PROJECT_ACCESS_URL` and `BROKER_PROJECT_ACCESS_TOKEN_FILE`: without them the auth service refuses every `daemon/-/-` connection, under `held_to_projects`.
+  The person of the daemon's exchange entry must be a full member of Dispatch who can see each project the entry lists.
   The auth service refuses a daemon entry built in code with every project, under `daemon_all_projects`.
   `natsgrant.DaemonAnswer`, the answer to `daemon/-/*`, is removed, and `daemon/-/-` keeps its held answer (`natsgrant.WithinProjects`), under which a daemon also deletes its earlier consumer of each of its exchange projects at its start.
 time: 2026-11-30T21:33:23Z

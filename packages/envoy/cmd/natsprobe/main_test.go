@@ -25,45 +25,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
-
-// daemonProject and daemonPerson are the daemon's exchange entry: the one project it lists for the
-// person its tokens act for, whom heldDaemon's Dispatch answers a full member who sees it.
-const (
-	daemonProject = "EXAMPLE"
-	daemonPerson  = "ada@example.com"
-)
-
-// heldDaemon is deps with the exchange list and the Dispatch that admit the daemon entry
-// daemon/-/-=<daemonAccount> held to daemonProject (natscallout.Deps.Exchange, Access and
-// MemberKind), as the broker wires them from BROKER_EXCHANGE_ACCOUNTS and Dispatch's
-// project-access routes.
-func heldDaemon(deps natscallout.Deps) natscallout.Deps {
-	deps.Exchange = func(account string) (string, []string, bool) {
-		if account != daemonAccount {
-			return "", nil, false
-		}
-		return daemonPerson, []string{daemonProject}, true
-	}
-	deps.Access = func(_ context.Context, project, person string) (projectaccess.Answer, error) {
-		if project != daemonProject {
-			return projectaccess.Answer{}, &projectaccess.ProjectNotFoundError{Project: project, AskedAt: time.Now()}
-		}
-		return projectaccess.Answer{Project: project, Visibility: projectaccess.VisibilityPrivate, Person: person, Visible: person == daemonPerson, AskedAt: time.Now()}, nil
-	}
-	deps.MemberKind = func(context.Context, string) (string, time.Time, error) {
-		return projectaccess.MemberFull, time.Now(), nil
-	}
-	return deps
-}
 
 // broker is a stub token endpoint that mints tok-N for each trade, bound to the key the trade's
 // DPoP proof embeds, for the session the trade names: the binding the auth service's Introspect
@@ -165,7 +135,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
-	}, heldDaemon(natscallout.Deps{Introspect: stub.introspect, ServiceToken: serviceToken, Log: slog.New(slog.DiscardHandler)}))
+	}, testnatscallout.HeldDaemonDeps(natscallout.Deps{Introspect: stub.introspect, ServiceToken: serviceToken, Log: slog.New(slog.DiscardHandler)}, daemonAccount, "EXAMPLE"))
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

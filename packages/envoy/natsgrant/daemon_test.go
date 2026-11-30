@@ -437,7 +437,9 @@ func daemonOfProject(t *testing.T, project string) natsgrant.Permissions {
 
 // consumerReachFaults is each entry of grant, in either direction, that can reach every consumer
 // of a stream or reads a stream: a $JS.API.CONSUMER. or $JS.ACK. subject with a wildcard in the
-// consumer's place or before it, and a STREAM.INFO or STREAM.MSG.GET.
+// consumer's place or before it, a subject that can reach a $JS.API.STREAM. call (nats-server's
+// SubjectsCollide), which reads a stream, and one that can reach a $JS.API.DIRECT.GET., which reads
+// a stored message.
 func consumerReachFaults(grant natsgrant.Permissions) []string {
 	wildcard := func(token string) bool { return token == "*" || token == ">" }
 	var faults []string
@@ -460,8 +462,11 @@ func consumerReachFaults(grant natsgrant.Permissions) []string {
 		if place >= 0 && slices.ContainsFunc(tokens[:min(place+1, len(tokens))], wildcard) {
 			faults = append(faults, fmt.Sprintf("%q holds a wildcard in a consumer's place", entry))
 		}
-		if strings.Contains(subject, "STREAM.INFO") || strings.Contains(subject, "STREAM.MSG.GET") {
+		if natsserver.SubjectsCollide(subject, "$JS.API.STREAM.>") {
 			faults = append(faults, fmt.Sprintf("%q reads a stream", entry))
+		}
+		if natsserver.SubjectsCollide(subject, "$JS.API.DIRECT.GET.>") {
+			faults = append(faults, fmt.Sprintf("%q reads a stored message", entry))
 		}
 	}
 	return faults
@@ -479,13 +484,13 @@ func consumerReachFaults(grant natsgrant.Permissions) []string {
 //     consumer's name from the body (nats-server 2.15.1 jetstream_api.go:5106-5109), and no
 //     CONSUMER.DURABLE.CREATE;
 //   - (c) no entry of either direction has a wildcard in a consumer's place of a $JS.API.CONSUMER.
-//     or $JS.ACK. subject, and none is a STREAM.INFO or STREAM.MSG.GET;
+//     or $JS.ACK. subject, none can reach a $JS.API.STREAM. call, which reads a stream, and none a
+//     $JS.API.DIRECT.GET., which reads a stored message;
 //   - (d) a value that is no project key is refused, with no grant.
 //
 // The control of (c) is Daemon(), every publish entry of which (c) names.
 func TestTheDaemonGrantNamesItsProjectsConsumersAlone(t *testing.T) {
-	grant, err := natsgrant.DaemonOfProject("ACME")
-	require.NoError(t, err)
+	grant := daemonOfProject(t, "ACME")
 
 	t.Run("(a) it names ACME's table, its probes and its earlier name, the public exception lane and _INBOX.>", func(t *testing.T) {
 		require.Equal(t, natsgrant.Permissions{
@@ -519,8 +524,6 @@ func TestTheDaemonGrantNamesItsProjectsConsumersAlone(t *testing.T) {
 				"_INBOX.>",
 			},
 		}, grant)
-		require.Empty(t, grant.PublishDeny)
-		require.Empty(t, grant.SubscribeDeny)
 	})
 
 	t.Run("(b) its publish list is the held grant's for ACME, whatever the account", func(t *testing.T) {

@@ -725,13 +725,10 @@ func TestAServiceTokenConnectionTakesItsRepliesUnderItsAccountsPrefix(t *testing
 		t.Errorf("%s was answered on %s, want a subject under %s>, the replies the held answer lets the daemon subscribe", consumerInfo, reply.Subject, prefix)
 	}
 	var answer struct {
-		Error *struct {
-			ErrCode int `json:"err_code"`
-		} `json:"error"`
+		Error *jetstream.APIError `json:"error"`
 	}
-	const consumerNotFound = 10014
-	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error == nil || answer.Error.ErrCode != consumerNotFound {
-		t.Fatalf("%s answered %s (decode error %v), want JetStream's consumer not found (%d)", consumerInfo, reply.Data, err, consumerNotFound)
+	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error == nil || answer.Error.ErrorCode != jetstream.JSErrCodeConsumerNotFound {
+		t.Fatalf("%s answered %s (decode error %v), want JetStream's consumer not found (%d)", consumerInfo, reply.Data, err, jetstream.JSErrCodeConsumerNotFound)
 	}
 	if refusals := permissionRefusals(logs, hub); refusals != "" {
 		t.Fatalf("the daemon's connection was refused a permission:\n%s", refusals)

@@ -18,12 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldAccount, heldPerson and heldProject are the held daemon of these tests: the account a
-// daemon/-/- entry lists, the person its exchange entry acts for, and its one project, which
-// Dispatch answers that person sees as a full member.
+// heldAccount and heldProject are the held daemon of these tests: the account a daemon/-/- entry
+// lists and its one project, which its exchange entry lists for a person Dispatch answers sees it
+// as a full member (testnatscallout.HeldDaemon).
 const (
 	heldAccount = "system:serviceaccount:legion-priv:legion-daemon"
-	heldPerson  = "ada@example.com"
 	heldProject = "PRIV"
 )
 
@@ -82,9 +81,7 @@ func connectStaticDaemon(t *testing.T, hub *testnatscallout.Hub, seed string, lo
 // lane, then PRIV's private one, and neither the daemon's log nor the server's names a refusal.
 func TestATokenConnectionHearsTheRoleExceptionsInBothForms(t *testing.T) {
 	t.Parallel()
-	hub := testnatscallout.Start(t, "daemon/-/-="+heldAccount, readServiceToken,
-		testnatscallout.WithExchange(map[string]testnatscallout.ExchangeEntry{heldAccount: {Person: heldPerson, Projects: []string{heldProject}}}),
-		testnatscallout.WithDispatch(testnatscallout.Dispatch{Seen: map[string][]string{heldProject: {heldPerson}}, MemberKinds: map[string]string{heldPerson: "full"}}))
+	hub := testnatscallout.Start(t, "daemon/-/-="+heldAccount, readServiceToken, testnatscallout.HeldDaemon(heldAccount, heldProject)...)
 	admin := hub.Admin(t)
 	logs := &lockedBuffer{}
 	conn := connectService(t, hub, tokenFile(t, testnkeys.ServiceToken(heldAccount, time.Now().Add(time.Hour))), logs)
@@ -145,15 +142,14 @@ func TestATokenConnectionHearsTheRoleExceptionsInBothForms(t *testing.T) {
 // the connection natsauth.SubscribeRoleExceptions subscribes with serviceToken false holds the
 // public lane alone: the server's subscription list for it (/connz?subs=1) is that lane, with no
 // private. entry, and the server refused nothing: once a flush has passed the subscribe, the
-// connection has no last error, and neither the daemon's log nor the server's names a refusal. The
-// hub's daemon/-/- entry (daemonServices) decides no client here.
+// connection has no last error, and neither the daemon's log nor the server's names a refusal.
 //
 // Negative control, run when this was written: SubscribeRoleExceptions subscribing the private lane
 // on a seed's connection too; the server refuses that subscribe, and the test fails at the refusal.
 func TestASeedConnectionSubscribesNoPrivateExceptionLane(t *testing.T) {
 	t.Parallel()
 	seed, public := testnkeys.User(t)
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken, testnatscallout.WithStaticUser(public, natsgrant.Daemon()))
+	hub := testnatscallout.Start(t, "", readServiceToken, testnatscallout.WithStaticUser(public, natsgrant.Daemon()))
 	logs := &lockedBuffer{}
 	conn := connectStaticDaemon(t, hub, seed, logs)
 
@@ -190,18 +186,17 @@ func TestASeedConnectionSubscribesNoPrivateExceptionLane(t *testing.T) {
 // it logs every other refusal at error. The connection is that earlier answer as the held intake's
 // test connects it in its "earlier token grant" row: a static user holding natsgrant.Daemon(), with
 // the token path's inbox prefix (natsgrant.InboxPrefix), subscribing the role exceptions as a token
-// connection does; the hub's daemon/-/- entry (daemonServices) decides no client here. At the
-// connect one warn line names the lane, the server's log names its refusal once, and no line of the
-// daemon's log is an error. After the server stops and starts again the connection reconnects and
-// sends the subscribe again, which the server refuses again, and one more warn line names the lane,
-// still with no error.
+// connection does. At the connect one warn line names the lane, the server's log names its refusal
+// once, and no line of the daemon's log is an error. After the server stops and starts again the
+// connection reconnects and sends the subscribe again, which the server refuses again, and one more
+// warn line names the lane, still with no error.
 //
 // Negative control, run when this was written: LogEvents logging that refusal at error, as it logs
 // every other; the test fails at the first connect, naming the error line.
 func TestARefusedPrivateExceptionLaneIsLoggedAtWarnOnceForEachConnect(t *testing.T) {
 	t.Parallel()
 	seed, public := testnkeys.User(t)
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken, testnatscallout.WithStaticUser(public, natsgrant.Daemon()))
+	hub := testnatscallout.Start(t, "", readServiceToken, testnatscallout.WithStaticUser(public, natsgrant.Daemon()))
 	logs := &lockedBuffer{}
 	conn := connectStaticDaemon(t, hub, seed, logs,
 		nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonAccount)), nats.ReconnectWait(100*time.Millisecond))

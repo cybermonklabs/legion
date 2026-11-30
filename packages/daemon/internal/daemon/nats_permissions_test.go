@@ -42,8 +42,6 @@ func unsubscribeAll(subscriptions []*nats.Subscription) {
 	}
 }
 
-const earlierDeleteSubjectPrefix = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."
-
 // TestDaemonPermissionsOnRealServers runs the daemon against a real NATS server as the static user
 // a hub renders for one project's daemon, holding the hub's grant of that project
 // (natsgrant.DaemonOfProject of CAPTURE, the project daemonGrantConfig names), and proves R3 of
@@ -203,7 +201,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 						t.Fatalf("the %s daemon logged a permission refusal:\n%s", daemon.start, strings.Join(lines, "\n"))
 					}
 				}
-				serverLog := server.log()
+				serverLog := server.log(t)
 				if lines := slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation")); len(lines) > 0 {
 					t.Fatalf("the server refused the daemon a permission:\n%s", strings.Join(lines, "\n"))
 				}
@@ -242,7 +240,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					return daemonLine != ""
 				})
 				testwait.Eventually(t, "the server log naming the refused create", func() bool {
-					serverLine = matchingLogLine(server.log(), "Publish Violation", fmt.Sprintf("Subject %q", removed))
+					serverLine = matchingLogLine(server.log(t), "Publish Violation", fmt.Sprintf("Subject %q", removed))
 					return serverLine != ""
 				})
 				t.Logf("observed daemon refusal: %s", daemonLine)
@@ -452,12 +450,13 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 // daemon's user; the admin's connection, a user that may publish and subscribe to every subject,
 // with which the subtest makes the stream and the consumers and reads them, closed when the subtest
 // ends, and the admin's JetStream; and log, which reads everything the server has logged so far,
-// where nats-server logs each publish a grant refuses as a Publish Violation naming its subject.
+// where nats-server logs each publish a grant refuses as a Publish Violation naming its subject,
+// and fails the t it is given, the caller's, when it cannot read it.
 type daemonGrantServer struct {
 	url, seed string
 	admin     *nats.Conn
 	js        jetstream.JetStream
-	log       func() string
+	log       func(*testing.T) string
 }
 
 // daemonGrantServerKind is one kind of server each subtest of TestDaemonPermissionsOnRealServers
@@ -509,7 +508,7 @@ func startDaemonGrantContainer(t *testing.T, image string, grant natsgrant.Permi
 	if err != nil {
 		t.Fatalf("open JetStream as the admin user: %v", err)
 	}
-	return daemonGrantServer{url: uri, seed: daemonSeed, admin: admin, js: js, log: func() string { return daemonGrantServerLogs(t, server) }}
+	return daemonGrantServer{url: uri, seed: daemonSeed, admin: admin, js: js, log: func(t *testing.T) string { return daemonGrantServerLogs(t, server) }}
 }
 
 // startDaemonGrantHub starts testnatscallout's hub in the test's process with the daemon as a
@@ -527,7 +526,7 @@ func startDaemonGrantHub(t *testing.T, grant natsgrant.Permissions) daemonGrantS
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
 	}
-	return daemonGrantServer{url: hub.URL(), seed: seed, admin: admin, js: js, log: hub.ServerLog}
+	return daemonGrantServer{url: hub.URL(), seed: seed, admin: admin, js: js, log: func(*testing.T) string { return hub.ServerLog() }}
 }
 
 // refuseServiceTokens is the verifier of a hub whose clients are its static users alone: it
@@ -693,7 +692,7 @@ func requireTheGrantRefusesEveryOtherConsumer(t *testing.T, server daemonGrantSe
 		if info, _ := adminConsumerInfo(t, server.admin, own.Name); info.Config.FilterSubject != own.Filter {
 			t.Fatalf("after the create the admin reads %s filtering %q, want %s", own.Name, info.Config.FilterSubject, own.Filter)
 		}
-		if line := matchingLogLine(server.log(), "Publish Violation", fmt.Sprintf("Subject %q", request.subject)); line != "" {
+		if line := matchingLogLine(server.log(t), "Publish Violation", fmt.Sprintf("Subject %q", request.subject)); line != "" {
 			t.Fatalf("the server logged a Publish Violation for %s, which the grant allows: %s", request.subject, line)
 		}
 		if line := matchingLogLine(logs.String(), "NATS refused the daemon a permission", "subject="+request.subject+" "); line != "" {
@@ -828,7 +827,7 @@ func (r *refusalRig) send(t *testing.T, subject string, body []byte) (answer *na
 			return true
 		default:
 		}
-		serverLine = matchingLogLine(r.server.log(), "Publish Violation", fmt.Sprintf("Subject %q", subject))
+		serverLine = matchingLogLine(r.server.log(t), "Publish Violation", fmt.Sprintf("Subject %q", subject))
 		daemonLine = matchingLogLine(r.logs.String(), "NATS refused the daemon a permission", "subject="+subject+" ")
 		return serverLine != "" && daemonLine != ""
 	})
