@@ -31,7 +31,7 @@ import (
 // event and reads the issue with no open check. The read writes nothing, reads the project, then
 // its finished issues in one statement, which keeps those with a plan or a rating and bounds their
 // number itself when the query asks, and is a read of the read class (routeDecl.Read at /api/v1,
-// v2ReadClasses at /api/v2), which a read-only credential may call.
+// routeRow.Read at /api/v2), which a read-only credential may call.
 //
 // The refusals of a plan write, beside the step write's STEP_WRITER, the package's own decode
 // error and 404 ISSUE_NOT_FOUND, are each the code contracts gives it, which the Legion daemon
