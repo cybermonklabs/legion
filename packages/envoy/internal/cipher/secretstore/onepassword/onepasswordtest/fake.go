@@ -130,7 +130,9 @@ func (f *Fake) List(ctx context.Context) ([]onepassword.Overview, error) {
 }
 
 // Get answers the items of ids, in their order, and an error wrapping secretstore.ErrNotFound for
-// an id the vault does not hold.
+// an id the vault does not hold, or holds in its Archive: 1Password's SDK refuses a read of an
+// archived item, failing the whole call ("item is not in an active state", measured against the
+// test vault), which the SDK client answers as not found.
 func (f *Fake) Get(ctx context.Context, ids ...string) ([]onepassword.Item, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -142,6 +144,9 @@ func (f *Fake) Get(ctx context.Context, ids ...string) ([]onepassword.Item, erro
 		item, ok := f.items[id]
 		if !ok {
 			return nil, fmt.Errorf("the fake vault holds no item %s: %w", id, secretstore.ErrNotFound)
+		}
+		if item.State == onepassword.StateArchived {
+			return nil, fmt.Errorf("the fake vault holds item %s in its Archive, which a read refuses: %w", id, secretstore.ErrNotFound)
 		}
 		item = clone(item)
 		if f.dropSection {

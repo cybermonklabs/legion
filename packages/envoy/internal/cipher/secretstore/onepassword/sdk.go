@@ -52,13 +52,21 @@ func NewSDKClient(ctx context.Context, token, vault string) (Client, error) {
 // records the SDK's own message for a read-only token's write.
 var sdkDeniedWords = []string{"forbidden", "permission", "unauthorized", "not authorized"}
 
+// sdkNotActive is the SDK's whole answer to a read of an archived item, a plain-text error that
+// fails the whole call, as ItemsGetAll and ItemsGet answered it against the test vault.
+const sdkNotActive = "item is not in an active state"
+
 // sdkError marks err, an SDK call's error, with the class this package reads (failure.go):
-// ErrRateLimited for the SDK's RateLimitExceededError, and ErrDenied for a message that holds one
-// of sdkDeniedWords. Its text stays the SDK's, which failure never prints.
+// ErrRateLimited for the SDK's RateLimitExceededError, secretstore.ErrNotFound for its refusal of
+// an archived item (sdkNotActive), which holds no active item of that id, and ErrDenied for a
+// message that holds one of sdkDeniedWords. Its text stays the SDK's, which failure never prints.
 func sdkError(err error) error {
 	var limited *sdk.RateLimitExceededError
 	if errors.As(err, &limited) {
 		return fmt.Errorf("%w: %w", ErrRateLimited, err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), sdkNotActive) {
+		return fmt.Errorf("%w: %w", secretstore.ErrNotFound, err)
 	}
 	if containsAny(strings.ToLower(err.Error()), sdkDeniedWords) {
 		return fmt.Errorf("%w: %w", ErrDenied, err)

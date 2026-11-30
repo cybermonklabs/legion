@@ -150,9 +150,17 @@ func hasField(put sdk.Item, id string, read sdk.Item) bool {
 type fakeItems struct {
 	sdk.ItemsAPI
 	items map[string]sdk.Item
+	// archived are ids the vault holds in its Archive, whose read fails the whole call as the SDK
+	// fails it.
+	archived map[string]bool
 }
 
 func (f fakeItems) GetAll(_ context.Context, _ string, ids []string) (sdk.ItemsGetAllResponse, error) {
+	for _, id := range ids {
+		if f.archived[id] {
+			return sdk.ItemsGetAllResponse{}, errors.New("item is not in an active state")
+		}
+	}
 	var answer sdk.ItemsGetAllResponse
 	for _, id := range ids {
 		if item, ok := f.items[id]; ok {
@@ -180,5 +188,21 @@ func TestSDKGetOfAMissingItemIsNotFound(t *testing.T) {
 	}
 	if want := "1Password has no item " + missing + " in vault " + testVault + ": " + secretstore.ErrNotFound.Error(); err.Error() != want {
 		t.Errorf("Get's error is %q, want %q", err, want)
+	}
+}
+
+// TestAReadOfAnArchivedItemIsNotFound: the SDK refuses a read of an archived item with a plain
+// error, "item is not in an active state", that fails the whole ItemsGetAll call (measured against
+// the test vault); the client answers it as secretstore.ErrNotFound, which the store and writer
+// read as no active item of that id, and never prints its text.
+func TestAReadOfAnArchivedItemIsNotFound(t *testing.T) {
+	held := sdk.Item{ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Category: sdk.ItemCategoryAPICredentials, VaultID: testVault}
+	client := sdkClient{items: fakeItems{items: map[string]sdk.Item{held.ID: held}, archived: map[string]bool{"item000000000000000000000b": true}}, vault: testVault}
+	_, err := client.Get(context.Background(), held.ID, "item000000000000000000000b")
+	if !errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatalf("Get of an archived item = %v; want secretstore.ErrNotFound", err)
+	}
+	if words := failureWords(err, 0); strings.Contains(words, "active state") {
+		t.Errorf("the archived read is worded %q, which prints the SDK's text", words)
 	}
 }

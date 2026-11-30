@@ -133,11 +133,14 @@ func (s *Store) spend(ctx context.Context, call Spending, n int) (held bool, err
 	return true, nil
 }
 
-// list lists the vault and reads in full, in one Get, each item want picks from that List,
+// list lists the vault and reads in full, in one Get, each active item want picks from that List,
 // with the item the store keeps of it when it keeps one; then the List's answer is the store's
-// last, each item read is kept, and an item the List no longer answers is dropped. It spends each
-// of the two calls as call before it makes it, and answers held, changing nothing, where the
-// budget holds either. The caller holds s.refreshing.
+// last, each item read is kept, and an item the List no longer answers is dropped. It reads no
+// archived item: 1Password's SDK refuses a read of one, failing the whole call ("item is not in an
+// active state", measured against the test vault), so an archived item is known by its List
+// overview alone (deletedListing). It spends each of the two calls as call before it makes it,
+// and answers held, changing nothing, where the budget holds either. The caller holds
+// s.refreshing.
 func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, kept Item, held bool) bool) (held bool, err error) {
 	if held, err := s.spend(ctx, call, ListRequests); held || err != nil {
 		return held, err
@@ -150,7 +153,7 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 	var ids []string
 	s.mu.Lock()
 	for _, o := range overviews {
-		if kept, held := s.kept[o.ID]; want(o, kept, held) {
+		if kept, held := s.kept[o.ID]; o.State == StateActive && want(o, kept, held) {
 			ids = append(ids, o.ID)
 		}
 	}
@@ -215,7 +218,7 @@ func onKey(context.Context) (bool, error) { return true, nil }
 // listings answers one Listing for each title match accepts among the items the store knows: the
 // active item of that title, the first by id where two or more are, with Duplicates naming each
 // active one; or, with opts.IncludeDeleted and no active one, the archived item of that title that
-// changed last, with Deleted set. The caller holds s.mu.
+// changed last, from its List overview alone (deletedListing). The caller holds s.mu.
 func (s *Store) listings(match func(title string) bool, opts secretstore.ReadOptions) []secretstore.Listing {
 	byTitle := map[string][]Overview{}
 	for _, o := range s.listed {
@@ -244,11 +247,15 @@ func (s *Store) listings(match func(title string) bool, opts secretstore.ReadOpt
 		default:
 			continue
 		}
+		if chosen.State == StateArchived {
+			listings = append(listings, s.deletedListing(title, chosen, opts))
+			continue
+		}
 		item, held := s.kept[chosen.ID]
 		if !held {
 			continue
 		}
-		ls := s.listing(title, item, chosen.State == StateArchived, opts)
+		ls := s.listing(title, item, opts)
 		if len(active) > 1 {
 			for _, o := range active {
 				ls.Duplicates = append(ls.Duplicates, Source(s.vault, o.ID))
@@ -259,9 +266,9 @@ func (s *Store) listings(match func(title string) bool, opts secretstore.ReadOpt
 	return listings
 }
 
-// listing is the Listing of item under title: its tags are its cipher fields but the create
-// token, its value its credential, and its Version 1Password's count of its changes.
-func (s *Store) listing(title string, item Item, archived bool, opts secretstore.ReadOptions) secretstore.Listing {
+// listing is the Listing of item, an active item, under title: its tags are its cipher fields but
+// the create token, its value its credential, and its Version 1Password's count of its changes.
+func (s *Store) listing(title string, item Item, opts secretstore.ReadOptions) secretstore.Listing {
 	tags := make(map[string]string, len(item.Cipher))
 	for label, value := range item.Cipher {
 		if label != CreateField {
@@ -275,9 +282,6 @@ func (s *Store) listing(title string, item Item, archived bool, opts secretstore
 	if ls.HasCurrentValue {
 		ls.Version = strconv.FormatUint(uint64(item.Version), 10)
 	}
-	if archived {
-		ls.Deleted = item.UpdatedAt
-	}
 	if opts.Versions {
 		ls.Versions = map[string][]string{}
 		if ls.Version != "" {
@@ -287,14 +291,28 @@ func (s *Store) listing(title string, item Item, archived bool, opts secretstore
 	return ls
 }
 
-// List lists the vault, reads in full each item under prefix whose UpdatedAt moved since the store
-// last read it (an archived one only with opts.IncludeDeleted), and answers one listing a title
-// (listings). Where the budget holds it, it answers the store's last result, as kept.
+// deletedListing is the Listing of o, an archived item, under title, from its List overview alone,
+// since no read of an archived item is answered: it carries no tags and no current value, and its
+// Deleted and LastChanged are o's UpdatedAt, the time it was archived, as far as the List says.
+func (s *Store) deletedListing(title string, o Overview, opts secretstore.ReadOptions) secretstore.Listing {
+	ls := secretstore.Listing{
+		ID: title, Source: Source(s.vault, o.ID), Tags: map[string]string{}, OnKey: onKey,
+		LastChanged: o.UpdatedAt, Deleted: o.UpdatedAt,
+	}
+	if opts.Versions {
+		ls.Versions = map[string][]string{}
+	}
+	return ls
+}
+
+// List lists the vault, reads in full each active item under prefix whose UpdatedAt moved since the store
+// last read it, and answers one listing a title (listings), an archived one only with
+// opts.IncludeDeleted. Where the budget holds it, it answers the store's last result, as kept.
 func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
 	_, err := s.list(ctx, SpendList, func(o Overview, kept Item, held bool) bool {
-		return strings.HasPrefix(o.Title, prefix) && (o.State == StateActive || opts.IncludeDeleted) && (!held || !kept.UpdatedAt.Equal(o.UpdatedAt))
+		return strings.HasPrefix(o.Title, prefix) && (!held || !kept.UpdatedAt.Equal(o.UpdatedAt))
 	})
 	if err != nil {
 		return nil, err
@@ -304,10 +322,11 @@ func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOp
 	return s.listings(func(title string) bool { return strings.HasPrefix(title, prefix) }, opts), nil
 }
 
-// Describe reads in full, in one Get, every item the store knows to hold the title id (archived
-// ones only with opts.IncludeDeleted), and merges what it reads into what the next List answers;
-// where it knows none, or one of them is gone for good, it lists the vault first and reads the
-// items of that title it answers. It answers ErrNotFound for a title no item holds, or, without
+// Describe reads in full, in one Get, every active item the store knows to hold the title id, and
+// merges what it reads into what the next List answers; where it knows none, or one of them is
+// gone or archived since, it lists the vault first and reads the active items of that title it
+// answers. An archived item of the title is answered from its List overview alone, and only with
+// opts.IncludeDeleted. It answers ErrNotFound for a title no item holds, or, without
 // opts.IncludeDeleted, only archived ones; a title two active items hold it answers with
 // Duplicates set, as List does, so the policy refuses it by that mark rather than as absent. An
 // item of the title that another writer makes after the store's last List is seen at the next
@@ -315,7 +334,7 @@ func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOp
 func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
-	wanted := func(o Overview) bool { return o.Title == id && (o.State == StateActive || opts.IncludeDeleted) }
+	wanted := func(o Overview) bool { return o.Title == id && o.State == StateActive }
 	var ids []string
 	s.mu.Lock()
 	for _, o := range s.listed {
@@ -413,6 +432,9 @@ func (s *Store) held(id string, fresh bool) (string, bool, error) {
 	if !listed {
 		return "", true, fmt.Errorf("1Password vault %s holds no item %s: %w", s.vault, id, secretstore.ErrNotFound)
 	}
+	if s.overview(o).State != StateActive {
+		return "", true, fmt.Errorf("item %s of 1Password vault %s is in its Archive: %w", id, s.vault, secretstore.ErrNotFound)
+	}
 	item, kept := s.kept[id]
 	if !kept || fresh && !item.UpdatedAt.Equal(o.UpdatedAt) {
 		if fresh {
@@ -420,18 +442,17 @@ func (s *Store) held(id string, fresh bool) (string, bool, error) {
 		}
 		return "", true, fmt.Errorf("1Password vault %s answered item %s in its List but not in its read: %w", s.vault, id, secretstore.ErrNotFound)
 	}
-	if s.overview(o).State != StateActive {
-		return "", true, fmt.Errorf("item %s of 1Password vault %s is in its Archive: %w", id, s.vault, secretstore.ErrNotFound)
-	}
 	if item.Credential == "" {
 		return "", true, fmt.Errorf("item %s of 1Password vault %s has no credential: %w", id, s.vault, secretstore.ErrNotFound)
 	}
 	return item.Credential, true, nil
 }
 
-// titled lists the vault and reads in full, in one Get, every item titled title, active and
-// archived, and answers each with its state and a cipher map of its own, in the order of their
-// ids. It is the writer's read of one name, which it makes fresh for each write.
+// titled lists the vault and reads in full, in one Get, every active item titled title, and
+// answers each item of that title with its state, in the order of their ids: an active one read in
+// full with a cipher map of its own, an archived one as its List overview alone (list), with no
+// credential and no cipher fields. It is the writer's read of one name, which it makes fresh for
+// each write.
 func (s *Store) titled(ctx context.Context, title string) ([]Item, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
@@ -443,8 +464,15 @@ func (s *Store) titled(ctx context.Context, title string) ([]Item, error) {
 	var items []Item
 	for _, id := range slices.Sorted(maps.Keys(s.listed)) {
 		o := s.overview(s.listed[id])
+		if o.Title != title {
+			continue
+		}
+		if o.State == StateArchived {
+			items = append(items, Item{ID: o.ID, Title: o.Title, State: o.State, UpdatedAt: o.UpdatedAt})
+			continue
+		}
 		item, kept := s.kept[id]
-		if o.Title != title || !kept {
+		if !kept {
 			continue
 		}
 		item.State, item.Cipher = o.State, maps.Clone(item.Cipher)
