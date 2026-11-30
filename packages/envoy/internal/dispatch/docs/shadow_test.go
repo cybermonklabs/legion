@@ -190,9 +190,11 @@ func TestAColdWritesShadowMeasuresTheRoomThatLoadedUnderIt(t *testing.T) {
 // advisory lock, as afterForkRead does: it makes edit as actor's browser, connected on connection,
 // in the room instance its warm loaded and in no other. Should that room retire before the edit
 // reaches it, ygo would store the edit at once, on context.Background() (persistStranded), and that
-// store waits forever on the lock the hook's own write holds. So once the edit is built it checks
-// that the room is still the instance it warmed; when it is not, it applies nothing and returns an
-// error that says so, for the test to fail on after the write returns, rather than hang.
+// store waits forever on the lock the hook's own write holds. What keeps the room from retiring is
+// the test's hold on its rooms (holdRoomsResident). This helper checks it once the edit is built:
+// when the room is no longer the instance it warmed, it applies nothing and returns an error that
+// says so, for the test to fail on after the write returns. A retire between that check and the
+// apply would still hang.
 func editInWarmedRoom(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) error {
 	t.Helper()
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {

@@ -19,9 +19,9 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 	// the marker below to bob (roomSyncSendTimeout) never ends it. Their rooms forget an awareness
 	// client they hear nothing from after stagedAhead, not awarenessExpiry's thirty seconds: that
 	// expiry runs on ygo's wall clock, which the fake does not reach, and its end drops the marker
-	// the test waits for. ygo reads it as it creates each room, and the settlement of the pair's
-	// seed loads task A's room before the pair is returned, so the pair sets it before the seed
-	// (newProcessPairExpiringOnClock).
+	// the test waits for. ygo reads it as it creates each room, and the pair's settlement of its
+	// seed loads task A's room before the pair is returned, so the pair sets it before that
+	// settlement (newProcessPairExpiringOnClock).
 	pair := newProcessPairExpiringOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), stagedAhead)
 	// Each write to the readers' sockets, and ygo's wait for each socket's first frame (its
 	// handshake deadline), ends at the test's give-up, not at ygo's ten and thirty seconds

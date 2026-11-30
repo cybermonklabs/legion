@@ -60,10 +60,13 @@ func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 
 // newProcessPairExpiringOnClock is newProcessPairOnClock with each process's rooms forgetting an
 // awareness client they hear nothing from after expiry (Server.AwarenessExpiry), not after the
-// awarenessExpiry New gives them (newSeededProcessPairExpiringOnClock).
+// awarenessExpiry New gives them. ygo reads that field as it creates each room, and starts the
+// room's expiry sweep then: the seeded pair holds no room, and the settlement below loads task
+// A's, so the field is set between the two.
 func newProcessPairExpiringOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock, expiry time.Duration) processPair {
 	t.Helper()
-	pair := newSeededProcessPairExpiringOnClock(t, "First.\n\nSecond.\n", logger, serviceClock, expiry)
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", logger, serviceClock)
+	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = expiry, expiry
 	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 	return pair
 }
@@ -93,22 +96,11 @@ func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) 
 // (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
 func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
-	return newSeededProcessPairExpiringOnClock(t, markdown, logger, serviceClock, awarenessExpiry)
-}
-
-// newSeededProcessPairExpiringOnClock is newSeededProcessPairOnClock with each process's rooms
-// forgetting an awareness client they hear nothing from after expiry (Server.AwarenessExpiry).
-// ygo reads that field as it creates each room, and starts the room's expiry sweep then, so it is
-// set on both processes before the seed: newProcessPair's settlement of the seed loads task A's
-// room.
-func newSeededProcessPairExpiringOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock, expiry time.Duration) processPair {
-	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
 	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
-	taskA.srv.AwarenessExpiry, taskB.srv.AwarenessExpiry = expiry, expiry
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)
 	return processPair{
