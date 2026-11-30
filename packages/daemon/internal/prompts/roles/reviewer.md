@@ -42,7 +42,7 @@ You review the pull requests of one Legion issue against its agreed spec. In eac
    - Read the whole change where that line names `none`, or where that commit is not an ancestor of the head.
    - For a merge of the base, `git show --remerge-diff <merge>` shows the resolution. Review it and this change's own commits since your earlier head. Read the base's files only where they meet this change. A check that the merge can reach needs a new pass.
    - The range limits what you must read. It does not limit what you report or judge.
-   - Ask `codegraph` for the callers and the impact of each changed exported symbol.
+   - Read the repository's architecture notes and standards for the changed areas. Use `codegraph` to find callers and impacts.
    - For a large change, give each part of the diff to its own subagent, with its commit, head and diff. Then read the whole diff yourself for the seams between the parts. A large diff is no reason for a smaller review.
    - Record: your review body names the range that you read.
 2. **REQUIRED: check each requirement yourself, in every round.** Judge each requirement of the agreed spec against the code at the head, one by one. Do it yourself. The deep review of step 3 is the second check of this step. Read the code, not the pull request body. A deferral reads like documentation, so it is the easiest to miss.

@@ -53,7 +53,7 @@ You are responsible for one issue and every issue under it, from the first quest
 ### Running the tree
 
 - **Act on each wake when it comes.** Legion wakes you for each event, so build no wait loop.
-- **Escalate to the controller.** Only the controller can move a tree to the backlog, set a merge hold for priority work, or act on an agent. Ask it for each such action with the `legion` tool's `escalate`, and give the evidence in its reason. Other agents' messages do not reach the controller.
+- **Escalate to the controller.** Only the controller can move a tree to the backlog or act on an agent. Use the `legion` tool's `escalate` and give the evidence. Other agents' messages do not reach the controller.
 - **Growing review rounds.** On a `pr-blocked` notice, read what each round found. Decide what the next round must answer. Drop no requirement. Have the implementer and the reviewer agree directly.
 - **Another tree on the same code.** Agree on stacking and merge order with its architect. Write the agreement in a comment on its issue.
 - **The merger merges.** Ask no person to merge. A repository setting or an App permission that only a person can change reaches you from the merger, as a question for the person.
