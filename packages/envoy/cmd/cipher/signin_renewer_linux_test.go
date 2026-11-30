@@ -40,8 +40,8 @@ import (
 // renewalLease is the lease the rig's broker grants, so each test sees several leases pass. 2 s is
 // its floor: a command that waits looks for a dead renewer once each renewerWatch (1 s,
 // signin_renewer.go), and the renewer has a third of the lease for each renewal call. Under -race on
-// a loaded dev box, 3 s once failed the grant test in about one run in ten, which is why the lease
-// was 5 s before; CI runs these tests without -race (envoy-go leg 2 alone lists cmd/cipher).
+// a loaded dev box, 3 s once failed the grant test in about one run in ten. CI runs these tests
+// without -race (envoy-go leg 2 alone lists cmd/cipher).
 //
 // The margin: the first lease starts at the update in newRenewalRig, so the first command, the
 // start of the two-process renewer and its first renewal fit in one lease while the other rows run
@@ -49,19 +49,17 @@ import (
 // (internal/cipher/leasetime/leasetime.go), so one failed renewal lapses a 2 s lease. A command of
 // TestCommandsAtOnceKeepOneRenewer comes each half lease plus a round of eight commands, and the
 // renewer stops once nothing has used the sign-in for a lease. The waits (testwait.Until) ask
-// every 10 ms, where they asked every 100 ms at 5 s, and several rows scan /proc and ask Postgres
-// at that pace at once.
+// every 10 ms, and several rows scan /proc and ask Postgres at that pace at once.
 //
-// The stress Job of INFRA-6796 (dispatch://INFRA-6796/artifact/stress-job-sh) runs each of these
-// tests 20 times in one go test on 4 CPUs, then envoy-go leg 2's packages as CI does. At 2 s, one
-// run in 20 of the request_cancelled row lapsed its first lease before the renewer's first renewal,
-// and in one run in 20 of TestCommandsAtOnceKeepOneRenewer a round of eight commands outlasted the
-// half lease left, so the renewer stopped as unused. So it is 3 s; the pull request's body gives
-// the Job's run at 3 s.
+// The stress Job runs each of these tests 20 times in one go test on 4 CPUs, then envoy-go leg
+// 2's packages as CI does. At 2 s, one run in 20 of the request_cancelled row lapsed its first
+// lease before the renewer's first renewal, and in one run in 20 of TestCommandsAtOnceKeepOneRenewer
+// a round of eight commands outlasted the half lease left, so the renewer stopped as unused.
+// So the lease is 3 s.
 const renewalLease = 3 * time.Second
 
 // idleLease is the lease of the idle row of TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment,
-// whose time bound is in leases: its 5 s keeps that bound as it was.
+// whose time bound is in leases.
 const idleLease = 5 * time.Second
 
 // renewalSecretValue is the value the rig's human-tier TEST_SECRET holds; the use command's child
@@ -460,16 +458,15 @@ func (r *renewalRig) useAutoSecret(ttl string) time.Time {
 	return done
 }
 
-// requireRenewalEnds waits for the renewer to stop and the lease to lapse, then sweeps and
-// checks that the renewer's log gives the reason in want.
+// requireRenewalEnds waits for the renewer to stop and the lease to lapse, and checks that the
+// renewer's log gives the reason in want.
 func (r *renewalRig) requireRenewalEnds(want string) {
 	r.t.Helper()
 	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
 	// enrollmentLive reads `revoked_at is null and enrollment_lease_live(lease_expires_at)`, the
 	// rule the broker's sweep (EndLapsed) applies, so a sweep at each read would make the lease
-	// read lapsed no sooner: the sweep runs once, after.
+	// read lapsed no sooner.
 	r.waitFor("the enrollment's lease to lapse", func() bool { return !r.enrollmentLive() })
-	r.sweep()
 	if log := r.renewerLog(); !strings.Contains(log, want) {
 		r.t.Fatalf("the renewer log %q; want the line that says %q", log, want)
 	}
@@ -477,7 +474,7 @@ func (r *renewalRig) requireRenewalEnds(want string) {
 
 // TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment checks that the renewer keeps the
 // enrollment while command use is recent, then stops once no command, pending request or live
-// grant needs it. INFRA-985 owns the assertion that bounds the time until the enrollment ends.
+// grant needs it.
 func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 	t.Parallel()
 	t.Run("idle", func(t *testing.T) {
@@ -590,7 +587,12 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = next })
 	rig.enrollmentID = next
 	made := rig.leaseExpiry()
-	rig.waitFor("the renewer to renew the enrollment the record names", func() bool { return rig.leaseExpiry().After(made) })
+	rig.waitFor("the renewer to renew the enrollment the record names", func() bool {
+		if !rig.enrollmentLive() {
+			t.Fatalf("enrollment %s named in the record lapsed before the renewer renewed it (renewer log %q)", next, rig.renewerLog())
+		}
+		return rig.leaseExpiry().After(made)
+	})
 	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, ended); err != nil {
 		t.Fatal(err)
 	}

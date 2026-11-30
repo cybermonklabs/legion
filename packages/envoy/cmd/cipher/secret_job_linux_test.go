@@ -271,8 +271,7 @@ func TestPromptControlByteInsideBracketedPasteDrainsThroughEnd(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set by stopReaderFirst).
 	for _, control := range []string{"\x00", "\t", "\x01", "\x7f"} {
 		t.Run(fmt.Sprintf("%x", control), func(t *testing.T) {
-			controller, terminal, got, reads := typeAtPromptInWrites(t,
-				promptWrite{text: "\x1b[200~prefix" + control}, promptWrite{text: "private-tail\n\x1b[201~"})
+			controller, terminal, got, reads := typeAtPromptInWrites(t, "\x1b[200~prefix"+control, "private-tail\n\x1b[201~")
 			if got.err == nil || !strings.Contains(got.err.Error(), "control byte") || got.line != nil {
 				t.Fatalf("control %q: got %q, %v", control, got.line, got.err)
 			}

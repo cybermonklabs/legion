@@ -350,12 +350,15 @@ func requireModules(t *testing.T, what, dir string, want []string, env ...string
 // listModules is the modules the command in dir links when built with env, read with go list
 // -deps under env rather than from a built binary: a binary's debug/buildinfo records the module
 // of every non-standard package its build compiles, and go list -deps lists those packages for the
-// same GOOS, GOARCH and CGO_ENABLED without compiling one, where a build of each GOOS compiled
-// every dependency again on each run (the build cache holds none of them). linkedModules reads the
-// listing.
+// same GOOS, GOARCH and CGO_ENABLED without compiling one. When ENVOY_TEST_GO_OVERLAY is set,
+// go list uses it so the listing and cmdtest.BuildCommand read the same sources.
 func listModules(t *testing.T, what, dir string, env ...string) []string {
 	t.Helper()
-	list := exec.Command("go", "list", "-deps", "-f", "{{.Name}} {{with .Module}}{{.Path}}{{else}}std{{end}}", ".")
+	args := []string{"list", "-deps", "-f", "{{.Name}} {{with .Module}}{{.Path}}{{else}}std{{end}}"}
+	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	list := exec.Command("go", append(args, ".")...)
 	list.Dir = dir
 	list.Env = append(os.Environ(), env...)
 	out, err := list.Output()

@@ -93,14 +93,9 @@ type promptRead struct {
 // pseudo-terminal and the reader's answer after checking that its reads returned all the input.
 func typeAtPrompt(t *testing.T, typed string) (*os.File, int, promptRead) {
 	t.Helper()
-	controller, terminal, got, reads := typeAtPromptInWrites(t, promptWrite{text: typed})
+	controller, terminal, got, reads := typeAtPromptInWrites(t, typed)
 	reads.requireAllReturned(t)
 	return controller, terminal, got
-}
-
-// promptWrite is one input write.
-type promptWrite struct {
-	text string
 }
 
 // promptWriteReads reports how many bytes the prompt read and which waits took the input.
@@ -109,7 +104,7 @@ type promptWriteReads struct {
 	returned, written int
 }
 
-// requireAllReturned checks that a marker sent to the controller will follow any echo of the input.
+// requireAllReturned checks that the prompt read every byte written to the controller.
 func (r promptWriteReads) requireAllReturned(t *testing.T) {
 	t.Helper()
 	if r.returned != r.written {
@@ -131,7 +126,7 @@ func (r promptWriteReads) requireOpenPasteWait(t *testing.T) {
 // so the caller can check that answer and what was left for the shell. reads.waits holds the
 // timeout argument in milliseconds of the read that first returned bytes from each part after
 // the first, in order; it omits parts from which no byte was returned.
-func typeAtPromptInWrites(t *testing.T, writes ...promptWrite) (controller *os.File, terminal int, got promptRead, reads promptWriteReads) {
+func typeAtPromptInWrites(t *testing.T, writes ...string) (controller *os.File, terminal int, got promptRead, reads promptWriteReads) {
 	t.Helper()
 	controller, terminal = openPTY(t)
 	read, ended := stopReaderFirst(t)
@@ -139,71 +134,45 @@ func typeAtPromptInWrites(t *testing.T, writes ...promptWrite) (controller *os.F
 		timeout  int
 		returned int
 	}
-	var mu sync.Mutex
-	var calls []readCall
-	var changed chan struct{}
-	var returned int
-	var reading, answered bool
-	// notify runs under mu and never waits for the writer.
-	notify := func() {
-		if changed != nil {
-			close(changed)
-			changed = nil
-		}
+	type readStart struct {
+		returned int
+		answered bool
 	}
+	var starts testwait.Stream[readStart]
+	var calls []readCall
+	var returned int
 	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
-		mu.Lock()
-		reading = true
-		notify()
-		mu.Unlock()
+		starts.Add(readStart{returned: returned})
 		n, err := read(fd, wake, buf, timeout)
-		mu.Lock()
 		calls = append(calls, readCall{timeout, max(n, 0)})
 		returned += max(n, 0)
-		reading = false
-		mu.Unlock()
 		return n, err
 	}
 	go func() {
 		defer close(ended)
 		got.line, got.err = readHidden(terminal, time.Time{}, nil, nil)
-		mu.Lock()
-		answered = true
-		notify()
-		mu.Unlock()
+		starts.Add(readStart{answered: true})
 	}()
 	awaitEchoOff(t, terminal)
-	expected := 0
 	early := false
 	for i, part := range writes {
-		if i > 0 && !early {
-			type progress struct {
-				Returned int
-				Answered bool
-			}
-			state := testwait.UntilChanged(t, fmt.Sprintf("the prompt's next read after %d input bytes, or its answer", expected),
-				func() (progress, bool, <-chan struct{}) {
-					mu.Lock()
-					defer mu.Unlock()
-					if changed == nil {
-						changed = make(chan struct{})
-					}
-					return progress{returned, answered}, answered || reading && returned >= expected, changed
-				})
-			early = state.Answered
+		// An empty part after a wait adds no bytes for another read to account for.
+		if i > 0 && !early && (i == 1 || len(writes[i-1]) > 0) {
+			start := testwait.Next(t, fmt.Sprintf("the prompt's next read after %d input bytes, or its answer", reads.written),
+				&starts, func(s readStart) bool { return s.answered || s.returned >= reads.written })
+			early = start.answered
 		}
-		n, err := controller.Write([]byte(part.text))
+		n, err := controller.Write([]byte(part))
 		if err != nil {
 			t.Fatalf("write prompt input part %d: %v", i+1, err)
 		}
 		reads.written += n
-		expected += len(part.text)
 	}
 	testwait.Receive(t, "the prompt's answer after the last input write", ended)
 	reads.returned = returned
 	before, readThrough, call := 0, 0, 0
 	for i, part := range writes {
-		count := len(part.text)
+		count := len(part)
 		if i > 0 && count > 0 {
 			for call < len(calls) && readThrough <= before {
 				readThrough += calls[call].returned
@@ -779,8 +748,7 @@ func TestPromptRefusesAPasteOfMoreThanOneLineAndLeavesNothingForTheShell(t *test
 // echoing it.
 func TestPromptReadsABracketedPasteThroughItsEnd(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set by stopReaderFirst).
-	controller, terminal, got, reads := typeAtPromptInWrites(t,
-		promptWrite{text: "\x1b[200~line1\n"}, promptWrite{text: "line2\x1b[201~"})
+	controller, terminal, got, reads := typeAtPromptInWrites(t, "\x1b[200~line1\n", "line2\x1b[201~")
 	if !errors.Is(got.err, errMoreThanOneLine) {
 		t.Fatalf("readHidden = %q, %v; want errMoreThanOneLine", got.line, got.err)
 	}
@@ -795,23 +763,24 @@ func TestPromptReadsABracketedPasteThroughItsEnd(t *testing.T) {
 }
 
 // TestPromptAcceptsABracketedPasteOfOneLine: a bracketed paste of one line is the value, never its
-// marks: ending in a line ending, which is dropped, or followed by Enter, with its marks whole or
-// split across reads.
+// marks. The prompt reads all input, including the line ending it drops or the Enter after the
+// paste, with the marks whole or split across reads.
 func TestPromptAcceptsABracketedPasteOfOneLine(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set by stopReaderFirst).
-	for i, writes := range [][]promptWrite{
-		{{text: "\x1b[200~value\n\x1b[201~"}},
-		{{text: "\x1b[200~value\r\n\x1b[201~"}},
-		{{text: "\x1b[200~value\x1b[201~"}, {text: "\r"}},
-		{{text: "\x1b[20"}, {text: "0~value\n\x1b[2"}, {text: "01~"}},
+	for _, writes := range [][]string{
+		{"\x1b[200~value\n\x1b[201~"},
+		{"\x1b[200~value\r\n\x1b[201~"},
+		{"\x1b[200~value\x1b[201~", "\r"},
+		{"\x1b[20", "0~value\n\x1b[2", "01~"},
 	} {
-		_, terminal, got, _ := typeAtPromptInWrites(t, writes...)
+		_, terminal, got, reads := typeAtPromptInWrites(t, writes...)
 		if got.err != nil || string(got.line) != "value" {
-			t.Fatalf("paste row %d: readHidden = %q, %v; want %q", i+1, got.line, got.err, "value")
+			t.Fatalf("paste %q: readHidden = %q, %v; want %q", writes, got.line, got.err, "value")
 		}
 		if n := unread(t, terminal); n != 0 {
-			t.Fatalf("paste row %d: the terminal holds %d bytes unread, want none", i+1, n)
+			t.Fatalf("paste %q: the terminal holds %d bytes unread, want none", writes, n)
 		}
+		reads.requireAllReturned(t)
 	}
 }
 
@@ -838,8 +807,7 @@ func TestPromptWordEraseAndControlBytes(t *testing.T) {
 // there; the terminal is left with nothing unread.
 func TestPromptNamesATabAPasteEndsWith(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set by stopReaderFirst).
-	_, terminal, got, _ := typeAtPromptInWrites(t,
-		promptWrite{text: "\x1b[200~sk-live-key\t\x1b[201~"}, promptWrite{text: "\r"})
+	_, terminal, got, reads := typeAtPromptInWrites(t, "\x1b[200~sk-live-key\t\x1b[201~", "\r")
 	var refused promptControlByteError
 	if got.line != nil || !errors.As(got.err, &refused) || refused.c != '\t' || !refused.textBefore || refused.textAfter {
 		t.Fatalf("readHidden = %q, %v; want no line and a refusal of the Tab at the value's end", got.line, got.err)
@@ -850,6 +818,7 @@ func TestPromptNamesATabAPasteEndsWith(t *testing.T) {
 	if n := unread(t, terminal); n != 0 {
 		t.Fatalf("the terminal holds %d bytes unread, want none", n)
 	}
+	reads.requireAllReturned(t)
 }
 
 // TestPromptRefusesFlowControlBytes: Ctrl-S and Ctrl-Q reach the reader as control bytes rather

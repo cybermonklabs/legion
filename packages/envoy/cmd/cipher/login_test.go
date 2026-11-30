@@ -492,8 +492,6 @@ func loginIssuer(t *testing.T, person string) *oidctest.Issuer {
 }
 
 // signInForTest sets up a sign-in without waiting the device-code poll's minimum interval.
-// It uses cipherclient.SignInFlow and DeviceFlow.Start, redeems the test issuer's approved code
-// once, then uses cipherclient.PersonOf and registerSignInSession to keep the sign-in.
 // Tests of the login itself must call login instead.
 func signInForTest(t *testing.T, issuer *oidctest.Issuer) {
 	t.Helper()
