@@ -8911,7 +8911,7 @@ The file sets `stall_reminder_needle`, a sentence of `owedReminder` in `packages
 | `report_stall_entries` | a `timeout_hook`: notes the first 200 characters of each entry since `stall_offset` |
 | `legion_handoff_in` | the whole transcript holds a `tool_use` of a tool named `…__legion` whose input names `handoff_complete`, and a `tool_result` for it that is not an error |
 | `resumed_reply_names OFFSET MARKER` | an assistant text block past OFFSET holds MARKER, as a fixed string |
-| `handoff_recorded` | the daemon recorded a handoff of `issue`'s implementer's `implementing` phase (`role_handoff`) |
+| `handoff_recorded` | the daemon recorded a handoff of `issue`'s implementer, with the issue in `implementing` or `testing` (`role_handoff`) |
 
 ## lib/bridge-tunnel.sh
 
