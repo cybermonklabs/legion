@@ -200,8 +200,8 @@ test("an issue that merges after none draws no Merges after row, and Add offers 
   const { unmount } = renderDetails();
 
   try {
-    // Merges before is drawn for every issue, so its row says Details has drawn.
-    await waitFor(() => detailsRow(PROPERTY_LABELS.merge_before));
+    // Blocks is drawn for every issue, so its row says Details has drawn.
+    await waitFor(() => detailsRow(PROPERTY_LABELS.blocks));
     expect(
       screen.queryByText(PROPERTY_LABELS.merge_after, {
         exact: true,
@@ -444,15 +444,20 @@ test("Details lists the issues that merge after this one in Merges before, apart
   }
 });
 
-test("an issue nothing merges after says None in Merges before", async () => {
+test("an issue nothing merges after draws no Merges before row", async () => {
   const { restore } = stubIssueApi();
   const { unmount } = renderDetails();
 
   try {
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.merge_before)).toHaveTextContent(CONTROL_LABELS.none)
-    );
-    expect(linkedKeys(detailsRow(PROPERTY_LABELS.merge_before))).toEqual([]);
+    // Blocks is drawn for every issue, so its row says Details has drawn.
+    await waitFor(() => detailsRow(PROPERTY_LABELS.blocks));
+    expect(
+      screen.queryByText(PROPERTY_LABELS.merge_before, {
+        exact: true,
+        selector: "[data-page-chrome]",
+      }),
+      "Details drew a Merges before row for an issue nothing merges after"
+    ).toBeNull();
   } finally {
     unmount();
     restore();

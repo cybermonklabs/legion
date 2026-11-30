@@ -251,12 +251,14 @@ func (r *seedRun) planStatusMoves(events []eventRow) map[int]string {
 }
 
 // movedIssueQuery reads each issue as the payload of a status move carries it: the columns of
-// its row that api's issueRowStatement reads, its blockers, its primary document, and the
-// repository it resolves to by the server's own rule (refs.IssueRepoTerms).
+// its row that api's issueRowStatement reads, its blockers and its merge order, its primary
+// document, and the repository it resolves to by the server's own rule (refs.IssueRepoTerms).
 var movedIssueQuery = `with recursive subjects as (select key from issues), ` + refs.IssueRepoTerms + `
 	select i.key, i.project_key, i.number, i.title, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l
 	                 where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
+	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l
+	                 where l.issue_key = i.key and l.kind = 'merge_after'), '{}'),
 	       i.assignee, i.route, i.created_by, i.created_at, i.closed_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       ` + refs.IssueRepoColumns + `
@@ -291,7 +293,7 @@ func (r *seedRun) statusMovePayloads(ctx context.Context) (map[string]model.Issu
 		var createdBy []byte
 		var tooDeep bool
 		if err := rows.Scan(&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Priority,
-			&issue.Rank, &issue.Labels, &issue.Parent, &issue.BlockedBy, &issue.Assignee, &issue.Route,
+			&issue.Rank, &issue.Labels, &issue.Parent, &issue.BlockedBy, &issue.MergeAfter, &issue.Assignee, &issue.Route,
 			&createdBy, &issue.CreatedAt, &issue.ClosedAt, &issue.PrimaryArtifactID,
 			&issue.Repo, &issue.ResolvedRepo, &tooDeep); err != nil {
 			return nil, fmt.Errorf("read the issues the status moves carry: %w", err)

@@ -159,23 +159,69 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 	})
 }
 
-// writeIssueLinks writes the blocked_by links. The heavily linked issue takes HubLinks of them,
-// so it is blocked by that many issues; the rest are spread so that the total is exactly the
-// figure the spec gives and a known share of the issues carry three or more.
+// writeIssueLinks writes the blocked_by links and the merge_after links. The heavily linked issue
+// takes HubLinks of the blocked_by links, so it is blocked by that many issues; the rest are
+// spread so that the total is exactly the figure the spec gives and a known share of the issues
+// carry three or more. The merge_after links (mergeAfterLinks) are few, kept apart from that
+// figure: they are there so the view's merge_after arm reads rows.
 func (r *seedRun) writeIssueLinks(ctx context.Context) error {
-	links := r.plan.blockedByLinks()
+	blockedBy := r.plan.blockedByLinks()
+	type link struct {
+		pair [2]int
+		kind string
+	}
+	links := make([]link, 0, len(blockedBy))
+	for _, pair := range blockedBy {
+		links = append(links, link{pair, "blocked_by"})
+	}
+	for _, pair := range r.plan.mergeAfterLinks(blockedBy) {
+		links = append(links, link{pair, "merge_after"})
+	}
 	return r.inBatches(ctx, "issue links", len(links), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
 		for _, link := range links[from:to] {
 			rows = append(rows, []any{
-				r.plan.issues[link[0]].Key, "blocked_by", r.plan.issues[link[1]].Key,
-				r.plan.issues[link[0]].CreatedAt,
+				r.plan.issues[link.pair[0]].Key, link.kind, r.plan.issues[link.pair[1]].Key,
+				r.plan.issues[link.pair[0]].CreatedAt,
 			})
 		}
 		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_links"},
 			[]string{"issue_key", "kind", "target_key", "created_at"}, pgx.CopyFromRows(rows))
 		return err
 	})
+}
+
+// mergeAfterLinks is every (issue, predecessor) merge order the seed writes: every twentieth issue
+// merges after the issue its project numbered just before it, and at the least one issue does, so
+// a scale small enough to round the twentieths away still fills the arm. A pair whose predecessor
+// is blocked_by the issue (blockedBy) is left out, since the two links would make a ring of the
+// start, the merge and the completion that Dispatch refuses (api's assertNoWaitPath).
+func (p *seedPlan) mergeAfterLinks(blockedBy [][2]int) [][2]int {
+	reverse := make(map[[2]int]struct{}, len(blockedBy))
+	for _, pair := range blockedBy {
+		reverse[[2]int{pair[1], pair[0]}] = struct{}{}
+	}
+	var links [][2]int
+	first := [2]int{-1, -1}
+	for index, issue := range p.issues {
+		if issue.Number < 2 {
+			continue
+		}
+		pair := [2]int{index, p.projects[issue.Project].FirstIssue + issue.Number - 2}
+		if _, ring := reverse[pair]; ring || pair[0] == pair[1] {
+			continue
+		}
+		if first[0] < 0 {
+			first = pair
+		}
+		if index%20 == 10 {
+			links = append(links, pair)
+		}
+	}
+	if len(links) == 0 && first[0] >= 0 {
+		links = append(links, first)
+	}
+	return links
 }
 
 // blockedByLinks is every (issue, blocker) pair the seed writes, in issue order. The hub's are

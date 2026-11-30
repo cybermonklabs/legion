@@ -2397,7 +2397,11 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // closed step (the outbox's designGateStandsInDispatch and seedGate), where a document nobody was
 // asked to approve holds the start, and a version below the gate's resets it: a board whose test
 // seeds a gate row it runs a member or a merger on shows that document's approval ahead of this
-// helper (shownApprovals).
+// helper (shownApprovals). It also answers the whole state's read of the merge window's issue
+// waits (`GET /api/v1/projects/<project>/merge-window/issue-waits`, api's mergeWaitsOf), which
+// every state read by a caller at or above that read's contract entry makes: a project of no
+// waiting issue, `issues: []`, so the state reads as it did before the read existed. The state's
+// own tests of that read are internal/api's merge_waits_test.go.
 // role_holder_publish_test.go and TestRoleHoldersLandInScratchDispatch are the tests of the
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
@@ -2434,6 +2438,9 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		// slug or the role — register_gate's document check — meets the zero value and fails,
 		// which is the board telling it to model the document rather than guess at one.
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
+	case strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/merge-window/issue-waits"):
+		waitsOf := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/merge-window/issue-waits")
+		body = map[string]any{"project": waitsOf, "issues": []any{}}
 	default:
 		return false
 	}
