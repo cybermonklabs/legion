@@ -2581,6 +2581,18 @@ check "fails" "$(is "$status" 1)"
 check "names the job and both outputs" \
   "$(contains "$out" "job app's if: tests 2 outputs of changes (app, site), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
 
+echo "case: a job whose if: tests one output for 'true' and another for not 'true'"
+# The second output skips the job on a run that selects both, where ci-ok, which reads the job as
+# selected by the first, fails its skip: the job must be outside CI_OK_EXEMPT's accounting for such
+# a term, as dispatch-references is.
+root=$(fixture ci-ok-not-true-beside)
+replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
+  "    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.image != 'true' && "
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job and both outputs" \
+  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, image), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
+
 echo "case: ci-ok-classes.jq reads a job otherwise than its if: says"
 # The control that the cross-check can fail: a program that also reads every job one output
 # selects as running on every change, so ci-ok would hold app to success on a run that rightly

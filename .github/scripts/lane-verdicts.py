@@ -150,15 +150,16 @@ def main():
     if unknown:
         print(f"::error::lane-verdicts.py: {unknown}")
     document = yaml.safe_load(WORKFLOW.read_text())
-    jobs_of = {}
+    # One reading of ci-ok's classes, for both the suites held back (a pull-request-only job's
+    # output holds nothing back) and the job each line names. Without it neither is known.
     try:
-        selected_by = classes(document)["selected_by"]
+        read = classes(document)
     except Unreadable as refusal:
-        print(f"::error::lane-verdicts.py cannot read which job each output selects off {WORKFLOW}, so each line "
-              f"names the output alone: {refusal}")
-        selected_by = {}
-        unknown = unknown or "the jobs of each output are unknown"
-    for job, output in selected_by.items():
+        print(f"::error::lane-verdicts.py cannot read ci-ok's classes off {WORKFLOW}, so it cannot say which "
+              f"outputs hold a suite back or which job each selects: {refusal}")
+        return 1
+    jobs_of = {}
+    for job, output in read["selected_by"].items():
         jobs_of.setdefault(output, []).append(job)
     outputs = document["jobs"]["changes"]["outputs"]
     context = {
@@ -168,7 +169,7 @@ def main():
                   "filter": {"outputs": filter_outputs}},
     }
     decided = {}
-    for name in held_back(document):
+    for name in held_back(document, read):
         try:
             decided[name] = text_of(Evaluator(context).evaluate(expression_of(outputs[name]))) == "true"
         except Refused as refusal:

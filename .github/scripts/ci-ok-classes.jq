@@ -14,8 +14,10 @@
 #   unclassified       each job, but the exempt ones, whose `if:` tests more than one output, with
 #                      those outputs: ci-ok cannot say which one selects it, so ci-ok.sh fails its
 #                      result and check-ci-filters.sh refuses the file.
-# A test that an output is NOT 'true' selects nothing (it holds the job back beside another one),
-# and the list of matched filters, which gates steps, selects no job; neither counts.
+# Every test of an output counts, a test that it is NOT 'true' among them: such a term skips the job
+# on a run that selects both outputs, where ci-ok, reading the job as selected by the other, would
+# fail the skip (a job with such a term is CI_OK_EXEMPT's, as dispatch-references is). The list of
+# matched filters, which gates steps, selects no job and does not count.
 # check-ci-filters.sh holds this reading to its own reading of every job's `if:` in the workflow, so a
 # defect here fails that check on this tree (rule 7).
 #
@@ -27,7 +29,6 @@ def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
 def tested_outputs:
   ((.if // "") | tostring)
-  | gsub("needs\\.changes\\.outputs\\.[A-Za-z0-9_-]+\\s*!=\\s*'(?i:true)'"; "")
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
   | map(select(. != "matched_filters"))
   | unique;

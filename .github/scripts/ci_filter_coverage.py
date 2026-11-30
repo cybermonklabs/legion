@@ -1403,9 +1403,9 @@ def gated_filters(condition: str) -> list:
     gate checks of check_table read a step's or a job's gate through this, so the two shapes a gate
     takes are read the same there. check_ci_ok does not: it reads GATE_REF on its own, so a job
     whose if: also tests a second output for not being 'true' counts two outputs there and is
-    refused, since ci-ok.sh judges a job by the one output its if: tests (ci-ok-classes.jq) and fails
-    a selected job that the second output skipped. A job CI_OK_EXEMPT names, as dispatch-references
-    is, is outside that reading."""
+    refused, since ci-ok-classes.jq counts that output too, leaving the job in none of ci-ok's
+    classes, and ci-ok.sh fails its result. A job CI_OK_EXEMPT names, as dispatch-references is,
+    is outside that reading."""
     tested = NOT_TRUE_REF.sub("", condition)
     return [name for name in GATE_REF.findall(tested) if name != LIST_OUTPUT] + LIST_GATE.findall(condition)
 
@@ -2741,9 +2741,10 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
         if job_id in exempt:
             continue
         condition = str((job or {}).get("if", ""))
-        # LIST_OUTPUT selects no job, and rule 23 refuses a job-level read of it by name; a test for
-        # not 'true' holds a job back beside another and selects nothing.
-        outputs = sorted(set(GATE_REF.findall(NOT_TRUE_REF.sub("", condition))) - {LIST_OUTPUT})
+        # LIST_OUTPUT selects no job, and rule 23 refuses a job-level read of it by name. A test for
+        # not 'true' counts: it skips the job on a run that selects both outputs, where ci-ok, which
+        # reads the job as selected by the other, would fail the skip.
+        outputs = sorted(set(GATE_REF.findall(condition)) - {LIST_OUTPUT})
         if len(outputs) > 1:
             problems.append(error(WORKFLOW, f"job {job_id}'s if: tests {len(outputs)} outputs of changes "
                                             f"({', '.join(outputs)}), so ci-ok cannot say which one selects it and ci-ok.sh "

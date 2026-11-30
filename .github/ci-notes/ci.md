@@ -1278,7 +1278,7 @@ bodies and its prose go instead, is the rule .github/ci-notes/README.md writes d
 `changes` output that hands on a filter's verdict reads `steps.filter.outputs.<name>`, and
 rule 19 of `check-ci-filters.sh` holds `<name>` to a filter a file of `.github/ci-gates` declares.
 
-A new job joins the router in six places: a gate in `.github/ci-gates/<job id>.py` that names
+A new job joins the router in these places: a gate in `.github/ci-gates/<job id>.py` that names
 the go commands the job runs and every other file it reads, from which its filter is computed,
 with every name only that gate uses (a step's name, a script, a list of tests, a `TAG_RUNS` entry
 for a step of the job that runs a tag with -run) written in that file rather than in
@@ -1680,8 +1680,10 @@ ci-ok judges each job by one of three classes, and no list beside the jobs names
 job's own `if:` says which (.github/scripts/ci-ok-classes.jq). A job CI_OK_EXEMPT does not
 name is selected by the one output of `changes` its `if:` tests for 'true', on a pull request
 only when its `if:` also holds `github.event_name == 'pull_request'`; a job whose `if:` tests no
-output runs on every change. A test that an output is not 'true' holds a job back beside another
-and selects nothing, and the list of matched filters gates steps, never a job. ci-ok.sh and
+output runs on every change. A test that an output is not 'true' counts as a test of that output:
+it skips the job on a run that selects both, where ci-ok would fail the skip, so a job carrying one
+is in no class and belongs in CI_OK_EXEMPT, as dispatch-references does. The list of matched
+filters gates steps, never a job. ci-ok.sh and
 ci-ok.jq say how a class decides a job's verdict.
 The ci-ok job's "Read ci-ok's classes off each job's condition" step reads them out of this file
 (.github/scripts/ci-ok-classes.sh) and hands them to its verdict; ci-ok-report.sh, which runs from
