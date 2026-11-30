@@ -57,14 +57,10 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 	if _, err := os.Stat(config); err != nil {
 		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("sqruff's configuration %s: %v", sqruffConfig, err)}
 	}
-	root, err := filepath.Abs(side.Root)
-	if err != nil {
-		return run.Result{}, err
-	}
 	docker := onPath("docker")
 
 	name, args := sqruffVersionCommand(docker, s.image)
-	out, err := command(ctx, root, nil, name, args...)
+	out, err := command(ctx, side.Root, nil, name, args...)
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -73,8 +69,8 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 		return run.Result{}, err
 	}
 
-	name, args = sqruffCommand(docker, s.image, root, config, side.Files)
-	out, err = command(ctx, root, nil, name, args...)
+	name, args = sqruffCommand(docker, s.image, side.Root, config, side.Files)
+	out, err = command(ctx, side.Root, nil, name, args...)
 	if err != nil {
 		return run.Result{}, err
 	}

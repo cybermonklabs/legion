@@ -125,6 +125,11 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err != nil {
 		return false, err
 	}
+	// The head and base worktrees are made in temp, and each tool reads a side from its absolute
+	// root (run.Side); under a relative TMPDIR, os.MkdirTemp returns a relative path.
+	if temp, err = filepath.Abs(temp); err != nil {
+		return false, err
+	}
 	cleanup.add("report directory "+temp, func() error { return os.RemoveAll(temp) })
 	headRoot, err := headTree(ctx, repo, head, temp, cleanup)
 	if err != nil {

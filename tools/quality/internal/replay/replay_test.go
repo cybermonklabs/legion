@@ -55,8 +55,8 @@ func replayIn(t *testing.T, repo string, stops []string, sc ShellCheck) (Result,
 
 // TestSmallFilesRunInBatchesAndALargeFileAlone: the stop runs ShellCheck as the lint job's gate
 // does: up to 32 files to a call, each call one container that runs one process per file
-// (tools.ShellCheck), and a file of 400 KiB or more in a call of its own with no other call beside
-// it. No call's findings or error is lost.
+// (tools.ShellCheck), and a file of 400 KiB or more in a call of its own that starts only once
+// every other call has returned. No call's findings or error is lost.
 func TestSmallFilesRunInBatchesAndALargeFileAlone(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{"big.sh": strings.Repeat("#", 409600)}
@@ -70,14 +70,13 @@ func TestSmallFilesRunInBatchesAndALargeFileAlone(t *testing.T) {
 	}
 	slices.Sort(names)
 	var mu sync.Mutex
-	active := 0
-	var sizes, bigBeside []int
+	returned := 0
+	var sizes, returnedBeforeBig []int
 	check := func(_ context.Context, _ string, batch []string) ([]diag.Finding, error) {
 		mu.Lock()
-		active++
 		sizes = append(sizes, len(batch))
 		if slices.Contains(batch, "big.sh") {
-			bigBeside = append(bigBeside, active-1)
+			returnedBeforeBig = append(returnedBeforeBig, returned)
 			if len(batch) != 1 {
 				t.Errorf("big.sh ran in the call %v, want a call of its own", batch)
 			}
@@ -85,7 +84,7 @@ func TestSmallFilesRunInBatchesAndALargeFileAlone(t *testing.T) {
 		mu.Unlock()
 		time.Sleep(20 * time.Millisecond)
 		mu.Lock()
-		active--
+		returned++
 		mu.Unlock()
 		if slices.Contains(batch, "39.sh") {
 			return nil, errors.New("planted: shellcheck exited 137")
@@ -97,8 +96,8 @@ func TestSmallFilesRunInBatchesAndALargeFileAlone(t *testing.T) {
 	if !slices.Equal(sizes, []int{1, 8, 32}) {
 		t.Fatalf("call sizes %v, want 32 and 8 small files and big.sh alone", sizes)
 	}
-	if !slices.Equal(bigBeside, []int{0}) {
-		t.Fatalf("big.sh ran beside %v other calls, want 0", bigBeside)
+	if !slices.Equal(returnedBeforeBig, []int{2}) {
+		t.Fatalf("big.sh's call started when %v other calls had returned, want both small calls (2)", returnedBeforeBig)
 	}
 	if len(found) != 2 || err == nil || !strings.Contains(err.Error(), "planted: shellcheck exited 137") {
 		t.Fatalf("found %d findings, err %v; want the two clean calls' findings and the planted error", len(found), err)

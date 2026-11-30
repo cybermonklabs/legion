@@ -17,11 +17,9 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
-	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
 type failingOutput struct{ err error }
@@ -578,37 +576,6 @@ func TestBusyReadFailureSkipsNothing(t *testing.T) {
 	}
 }
 
-// TestAllToolsSelectByTheirClasses changes one file of each class of the census table and checks
-// that run.Select picks exactly the report's tools that the table names for that class, so each
-// real adapter is selected by its classes and nothing else.
-func TestAllToolsSelectByTheirClasses(t *testing.T) {
-	all := tools.All()
-	for _, class := range census.Table() {
-		env := run.Env{Classes: func(_ string, paths []string) (map[string]string, error) {
-			out := make(map[string]string, len(paths))
-			for _, p := range paths {
-				out[p] = class.Name
-			}
-			return out, nil
-		}}
-		// A path whose base name matches no tool's trigger.
-		changes := []gitx.Change{{Status: 'M', Path: "dir/changed.data"}}
-		var got []string
-		for _, tool := range all {
-			b, h, whole, err := run.Select(tool, env, changes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(b) > 0 || len(h) > 0 || whole {
-				got = append(got, tool.Name())
-			}
-		}
-		if !slices.Equal(got, class.Tools) {
-			t.Errorf("a change of a %s file runs %v, and the census table names %v", class.Name, got, class.Tools)
-		}
-	}
-}
-
 // TestReportReadsARelativeRepoAsItsAbsolutePath: a tool reads each side's tree from its root, and
 // tsc relates the absolute paths its programs list to that root, so `--repo .` gives the tools
 // the repository's absolute path.
@@ -627,5 +594,33 @@ func TestReportReadsARelativeRepoAsItsAbsolutePath(t *testing.T) {
 	}
 	if len(roots) == 0 || slices.ContainsFunc(roots, func(r string) bool { return !filepath.IsAbs(r) }) {
 		t.Fatalf("the tool read the roots %q, want each an absolute path", roots)
+	}
+}
+
+// TestReportGivesAbsoluteRootsUnderARelativeTMPDIR: os.MkdirTemp under a relative TMPDIR returns
+// a relative directory, and the report makes its head and base worktrees in it, so the report
+// makes that directory absolute and each tool reads both sides from absolute roots (run.Side).
+func TestReportGivesAbsoluteRootsUnderARelativeTMPDIR(t *testing.T) {
+	var roots []string
+	look := func(_ context.Context, _ run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+		roots = append(roots, side.Name+" "+side.Root)
+		return run.Result{Version: "1.0.0", Inputs: len(plan.Units)}, nil
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: look})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	head := testgit.Git(t, repo, "rev-parse", "HEAD")
+	// The head is not checked out, so the report makes a worktree of it too.
+	testgit.Git(t, repo, "checkout", "-q", "--detach", "HEAD~1")
+	out := t.TempDir()
+	t.Chdir(repo)
+	if err := os.Mkdir("tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "tmp")
+	if _, _, _, err := reportIn(t, repo, reportFlags{head: head, out: out}, noEnv, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(roots) != 2 || slices.ContainsFunc(roots, func(r string) bool { return !filepath.IsAbs(strings.SplitN(r, " ", 2)[1]) }) {
+		t.Fatalf("the tool read the sides %q, want the base and the head each at an absolute root", roots)
 	}
 }

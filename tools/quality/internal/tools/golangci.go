@@ -218,10 +218,6 @@ type golangciCall struct {
 // in its go.work's workspace when the nearest go.work above it uses it, and with GOWORK=off
 // otherwise, so no workspace that leaves it out decides its packages.
 func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []string) ([]golangciCall, error) {
-	root, err := filepath.Abs(side.Root)
-	if err != nil {
-		return nil, err
-	}
 	rev := env.Head
 	if side.Name == "base" {
 		rev = env.Base
@@ -245,7 +241,7 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 			}
 			continue
 		}
-		hasGo, err := golangciHoldsGo(filepath.Join(root, filepath.FromSlash(unit)))
+		hasGo, err := golangciHoldsGo(filepath.Join(side.Root, filepath.FromSlash(unit)))
 		if err != nil {
 			return nil, err
 		}
@@ -264,7 +260,7 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 		if patterns[module]["./..."] {
 			list = []string{"./..."}
 		}
-		gowork, err := golangciGoWork(ctx, root, module)
+		gowork, err := golangciGoWork(ctx, side.Root, module)
 		if err != nil {
 			return nil, err
 		}
@@ -359,13 +355,9 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	if err != nil {
 		return run.Result{}, err
 	}
-	root, err := filepath.Abs(side.Root)
-	if err != nil {
-		return run.Result{}, err
-	}
 	result := run.Result{Version: version, Unread: unread}
 	for _, call := range calls {
-		findings, err := golangciRunCall(ctx, env, bin, config, root, call)
+		findings, err := golangciRunCall(ctx, env, bin, config, side.Root, call)
 		if err != nil {
 			return run.Result{}, err
 		}

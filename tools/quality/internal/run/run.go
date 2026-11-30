@@ -21,10 +21,10 @@ import (
 // Env is what every tool of one report reads.
 type Env struct {
 	Repo       string        // the repository the report reads its commits from
-	HeadRoot   string        // the head's tree: Repo when the head is checked out there, else the report's own worktree of the head
-	BaseRoot   string        // the base worktree; "" when the report made none
+	HeadRoot   string        // the head's tree, an absolute path: Repo when the head is checked out there, else the report's own worktree of the head
+	BaseRoot   string        // the base worktree, an absolute path; "" when the report made none
 	Base, Head string        // commit SHAs
-	Temp       string        // a per-run directory
+	Temp       string        // a per-run directory, an absolute path
 	Cache      string        // the directory tools install into (DefaultCache)
 	Deadline   time.Duration // per tool and side; 0 is DefaultDeadline
 
@@ -45,10 +45,11 @@ func (e Env) Config(name string) (string, error) {
 	return p, err
 }
 
-// Side is one side of the change as a tool reads it.
+// Side is one side of the change as a tool reads it. A tool uses Root as it is: as a docker
+// mount, or as the root that its tool's absolute paths are read against.
 type Side struct {
 	Name  string   // "base" or "head"
-	Root  string   // a tree holding at least Files at their repository paths
+	Root  string   // an absolute path of a tree holding at least Files at their repository paths
 	Files []string // this side's changed files of the tool's classes, repository-relative
 }
 

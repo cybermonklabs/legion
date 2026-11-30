@@ -86,32 +86,39 @@ func TestShellCheckVersionIsItsVersionLine(t *testing.T) {
 	}
 }
 
-func TestShellCheckPathWithGlobCharactersIsLiteral(t *testing.T) {
-	const file = "scripts/a[1] b.sh"
-	name, args := shellcheckCommand("/work/repo", false, shellcheckArgs("error", []string{file}))
-	if n := len(args); n < 2 || args[n-2] != "--" || args[n-1] != file {
-		t.Errorf("%s %q does not end in -- and the path as one argument", name, args)
+// TestShellCheckLoopRunsOneProcessPerFile runs ShellCheck without docker against a stub shellcheck
+// on PATH (with /bin kept for sh), so the loop and the parser that reads its output run together.
+// The stub finds one finding on its last argument and carries all its arguments in the message:
+// a path with glob characters and a space comes back whole, each file has its own process with
+// the severity, and a file whose process exits 137 is named alone.
+func TestShellCheckLoopRunsOneProcessPerFile(t *testing.T) {
+	bin := t.TempDir()
+	stub := `#!/bin/sh
+for f; do :; done
+case $f in *killed*) exit 137;; esac
+printf '{"comments":[{"file":"%s","line":1,"code":2086,"message":"%s"}]}' "$f" "$*"
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "shellcheck"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	name, args = shellcheckEachCommand("/work/repo", "error", []string{file})
-	if args[len(args)-1] != file || !strings.Contains(shellcheckLoop, `-- "$f"`) {
-		t.Errorf("%s %q, loop %q: the path is not one argument that the loop quotes after --", name, args, shellcheckLoop)
+	t.Setenv("PATH", bin+":/bin")
+	files := []string{"scripts/a[1] b.sh", "c.sh"}
+	got, err := shellcheckRun(context.Background(), t.TempDir(), false, files, "error")
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// TestShellCheckRunsOneProcessPerFileInItsContainer: one ShellCheck process holds the memory of
-// every file it read, so the container runs one process for each file, as the lint job's error
-// gate does.
-func TestShellCheckRunsOneProcessPerFileInItsContainer(t *testing.T) {
-	name, args := shellcheckEachCommand("/work/repo", "error", []string{"a.sh", "b.sh"})
-	want := []string{
-		"run", "--rm", "--cpus", "1", "--memory", "8g", "--mount", "type=bind,src=/work/repo,dst=/repo", "-w", "/repo",
-		"--entrypoint", "sh", ShellCheckImage, "-c", shellcheckLoop, "sh", "error", "a.sh", "b.sh",
+	var want []diag.Finding
+	for _, f := range files {
+		want = append(want, diag.Finding{Tool: census.ShellCheck, Rule: "SC2086", Path: f, Line: 1, Message: "--norc --severity=error --format=json1 -- " + f})
 	}
-	if name != "docker" || !reflect.DeepEqual(args, want) {
-		t.Errorf("command = %s %q, want docker %q", name, args, want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("findings = %#v\nwant %#v", got, want)
 	}
-	if !strings.Contains(shellcheckLoop, "for f; do shellcheck --norc") {
-		t.Errorf("the loop %q does not run one shellcheck process per file", shellcheckLoop)
+	_, err = shellcheckRun(context.Background(), t.TempDir(), false, []string{"a.sh", "killed.sh"}, "error")
+	var unreadable *run.Unreadable
+	if !errors.As(err, &unreadable) || !strings.HasPrefix(unreadable.Reason, "killed.sh: shellcheck exited 137") || strings.Contains(unreadable.Reason, "a.sh") {
+		t.Fatalf("err = %v, want *run.Unreadable naming killed.sh's exit 137 alone", err)
 	}
 }
 
@@ -145,16 +152,20 @@ func TestShellCheckEachParseReadsEachFilesStatus(t *testing.T) {
 	}
 }
 
+// TestShellCheckRunsTheImageWhenDockerIsOnPath: with docker, the program runs as the entrypoint of
+// one container of the image, with its limits and the tree mounted as its working directory;
+// without docker, the program on PATH runs with the same arguments.
 func TestShellCheckRunsTheImageWhenDockerIsOnPath(t *testing.T) {
-	name, args := shellcheckCommand("/work/repo", true, []string{"--version"})
-	want := []string{
+	loop := []string{"-c", shellcheckLoop, "sh", "error", "a.sh", "b.sh"}
+	name, args := shellcheckCommand("/work/repo", true, "sh", loop)
+	want := append([]string{
 		"run", "--rm", "--cpus", "1", "--memory", "8g", "--mount", "type=bind,src=/work/repo,dst=/repo", "-w", "/repo",
-		"--entrypoint", "shellcheck", ShellCheckImage, "--version",
-	}
+		"--entrypoint", "sh", ShellCheckImage,
+	}, loop...)
 	if name != "docker" || !reflect.DeepEqual(args, want) {
 		t.Errorf("command = %s %q, want docker %q", name, args, want)
 	}
-	if name, args := shellcheckCommand("/work/repo", false, []string{"--version"}); name != "shellcheck" || !reflect.DeepEqual(args, []string{"--version"}) {
+	if name, args := shellcheckCommand("/work/repo", false, "shellcheck", []string{"--version"}); name != "shellcheck" || !reflect.DeepEqual(args, []string{"--version"}) {
 		t.Errorf("command = %s %q, want shellcheck [--version]", name, args)
 	}
 }

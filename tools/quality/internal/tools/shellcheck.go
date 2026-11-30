@@ -34,9 +34,9 @@ const (
 	shellcheckMemory = "8g"
 )
 
-// shellcheckLoop is the program ShellCheck's container runs, with the severity and then the files
-// as its arguments: one ShellCheck process for each file, each followed by a line {"status":N}
-// that holds that process's exit status.
+// shellcheckLoop is the program sh runs, in ShellCheck's container or on this machine, with the
+// severity and then the files as its arguments: one ShellCheck process for each file, each
+// followed by a line {"status":N} that holds that process's exit status.
 const shellcheckLoop = `s=$1; shift; for f; do shellcheck --norc --severity="$s" --format=json1 -- "$f"; printf '\n{"status":%d}\n' "$?"; done`
 
 // shellcheckTool is ShellCheck over the changed shell files of each side, at every severity.
@@ -57,16 +57,12 @@ func (shellcheckTool) Plan(context.Context, run.Env, []string, []string, bool) (
 // Run reads the version, then runs ShellCheck at style severity, every finding, over the side's
 // files. Inputs is the file count. Execute holds the version to the plan's pin.
 func (shellcheckTool) Run(ctx context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
-	root, err := filepath.Abs(side.Root)
-	if err != nil {
-		return run.Result{}, err
-	}
 	docker := onPath("docker")
-	version, err := shellcheckVersionAt(ctx, root, docker)
+	version, err := shellcheckVersionAt(ctx, side.Root, docker)
 	if err != nil {
 		return run.Result{}, err
 	}
-	findings, err := shellcheckRun(ctx, root, docker, side.Files, "style")
+	findings, err := shellcheckRun(ctx, side.Root, docker, side.Files, "style")
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -74,12 +70,13 @@ func (shellcheckTool) Run(ctx context.Context, _ run.Env, side run.Side, _ run.P
 }
 
 // ShellCheck runs ShellCheck over files, paths relative to root, at severity (error, warning, info
-// or style), with no .shellcheckrc, one process for each file: ShellCheckImage in one container
-// of shellcheckCPUs and shellcheckMemory when docker is on PATH, else the shellcheck on PATH, which
-// it first holds to shellcheckVersion (the image is pinned by its digest). Its findings carry no
-// anchor. A version off the pin, a file whose process exited other than 0 or 1 (137 named as the
-// memory cap), and an output that does not parse or holds no comments list, are each
-// *run.Unreadable that names the file. The replay of the lint job's error gate runs it.
+// or style), with no .shellcheckrc, one process for each file (shellcheckLoop): in one container
+// of ShellCheckImage, of shellcheckCPUs and shellcheckMemory, when docker is on PATH, else with
+// the shellcheck on PATH, which it first holds to shellcheckVersion (the image is pinned by its
+// digest). Its findings carry no anchor. A version off the pin, a file whose process exited other
+// than 0 or 1 (137 named as the memory cap), and an output that does not parse or holds no
+// comments list, are each a *run.Unreadable; a failure of one file's process names that file. The
+// replay of the lint job's error gate runs it.
 func ShellCheck(ctx context.Context, root string, files []string, severity string) ([]diag.Finding, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -101,7 +98,7 @@ func ShellCheck(ctx context.Context, root string, files []string, severity strin
 // shellcheckVersionAt is the version `shellcheck --version` prints, run as shellcheckCommand runs
 // it in root.
 func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string, error) {
-	name, args := shellcheckCommand(root, docker, []string{"--version"})
+	name, args := shellcheckCommand(root, docker, "shellcheck", []string{"--version"})
 	out, err := command(ctx, root, nil, name, args...)
 	if err != nil {
 		return "", err
@@ -112,51 +109,25 @@ func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string,
 	return shellcheckVersionOf(out.Stdout)
 }
 
-// shellcheckRun runs ShellCheck over files at severity in root, one process for each file: one
-// container of ShellCheckImage that runs shellcheckLoop when docker is true, else one shellcheck
-// command for each file.
+// shellcheckRun runs shellcheckLoop over files at severity in root, as shellcheckCommand runs sh
+// there, and reads its output with shellcheckEachParse.
 func shellcheckRun(ctx context.Context, root string, docker bool, files []string, severity string) ([]diag.Finding, error) {
-	if docker {
-		name, args := shellcheckEachCommand(root, severity, files)
-		out, err := command(ctx, root, nil, name, args...)
-		if err != nil {
-			return nil, err
-		}
-		return shellcheckEachParse(out, files)
+	name, args := shellcheckCommand(root, docker, "sh", append([]string{"-c", shellcheckLoop, "sh", severity}, files...))
+	out, err := command(ctx, root, nil, name, args...)
+	if err != nil {
+		return nil, err
 	}
-	var findings []diag.Finding
-	for _, f := range files {
-		name, args := shellcheckCommand(root, false, shellcheckArgs(severity, []string{f}))
-		out, err := command(ctx, root, nil, name, args...)
-		if err != nil {
-			return nil, err
-		}
-		found, err := shellcheckParse(out)
-		if err != nil {
-			return nil, ofFile(f, err)
-		}
-		findings = append(findings, found...)
-	}
-	return findings, nil
-}
-
-// shellcheckEachCommand is the docker command that runs shellcheckLoop over files at severity in
-// a container of ShellCheckImage, root mounted as its working directory.
-func shellcheckEachCommand(root, severity string, files []string) (string, []string) {
-	return "docker", append([]string{
-		"run", "--rm", "--cpus", shellcheckCPUs, "--memory", shellcheckMemory, "--mount", DockerMount(root, "/repo"), "-w", "/repo",
-		"--entrypoint", "sh", ShellCheckImage, "-c", shellcheckLoop, "sh", severity,
-	}, files...)
+	return shellcheckEachParse(out, files)
 }
 
 // shellcheckEachParse reads what shellcheckLoop printed for files: for each file in order, its
 // json1 output (none when ShellCheck could not start on it) and then {"status":N}. Each file's
-// output and status are read as shellcheckParse reads one process's; a file it refuses, a
-// container that exited other than 0, and an answer for another count of files are each
+// output and status are read as shellcheckParse reads one process's. A file it refuses (named),
+// a loop that exited other than 0, and an answer for another count of files are each a
 // *run.Unreadable.
 func shellcheckEachParse(out output, files []string) ([]diag.Finding, error) {
 	if out.Exit != 0 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's container exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's loop exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
 	}
 	dec := json.NewDecoder(bytes.NewReader(out.Stdout))
 	var findings []diag.Finding
@@ -178,18 +149,18 @@ func shellcheckEachParse(out output, files []string) ([]diag.Finding, error) {
 			continue
 		}
 		if done == len(files) {
-			return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's container answered for more than the %d files it was given", len(files))}
+			return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's loop answered for more than the %d files it was given", len(files))}
 		}
 		found, err := shellcheckParse(output{Stdout: stdout, Stderr: out.Stderr, Exit: *status.Status})
 		if err != nil {
-			unread = append(unread, ofFile(files[done], err).Error())
+			unread = append(unread, files[done]+": "+err.Error())
 		}
 		findings = append(findings, found...)
 		stdout = nil
 		done++
 	}
 	if done != len(files) {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's container answered for %d of %d files: %s", done, len(files), lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's loop answered for %d of %d files: %s", done, len(files), lastLines(out.Stderr, 20))}
 	}
 	if len(unread) > 0 {
 		return nil, &run.Unreadable{Reason: strings.Join(unread, "; ")}
@@ -197,31 +168,16 @@ func shellcheckEachParse(out output, files []string) ([]diag.Finding, error) {
 	return findings, nil
 }
 
-// ofFile names the file f in err, a *run.Unreadable of one ShellCheck process.
-func ofFile(f string, err error) error {
-	var unreadable *run.Unreadable
-	if errors.As(err, &unreadable) {
-		return &run.Unreadable{Reason: f + ": " + unreadable.Reason}
-	}
-	return fmt.Errorf("%s: %w", f, err)
-}
-
-// shellcheckArgs are ShellCheck's arguments over files at severity: no .shellcheckrc, JSON, and
-// each path after -- as one argument, which no shell expands.
-func shellcheckArgs(severity string, files []string) []string {
-	return append([]string{"--norc", "--severity=" + severity, "--format=json1", "--"}, files...)
-}
-
-// shellcheckCommand is the program and arguments that run ShellCheck with args in the tree root:
-// ShellCheckImage with root mounted as its working directory when docker is true, else the
-// shellcheck on PATH.
-func shellcheckCommand(root string, docker bool, args []string) (string, []string) {
+// shellcheckCommand is the program and arguments that run program with args in the tree root: in
+// a container of ShellCheckImage, program its entrypoint and root mounted as its working
+// directory, when docker is true, else program on PATH.
+func shellcheckCommand(root string, docker bool, program string, args []string) (string, []string) {
 	if !docker {
-		return "shellcheck", args
+		return program, args
 	}
 	return "docker", append([]string{
 		"run", "--rm", "--cpus", shellcheckCPUs, "--memory", shellcheckMemory, "--mount", DockerMount(root, "/repo"), "-w", "/repo",
-		"--entrypoint", "shellcheck", ShellCheckImage,
+		"--entrypoint", program, ShellCheckImage,
 	}, args...)
 }
 
