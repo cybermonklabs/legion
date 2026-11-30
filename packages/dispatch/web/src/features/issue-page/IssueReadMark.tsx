@@ -25,9 +25,10 @@ import { useSendMarkOnce } from "../writes/useSendMarkOnce";
  * its end is not the conversation's.
  *
  * The foot that draws it hands it the issue's head, from the issue the page has read, and
- * whether the outline holds its asks, comments and messages, from `useOutlineReads`, which reads
- * them under the outline's keys and with its freshness. The mark reads none of them itself: one
- * place reads them, so the mark cannot drift from the keys the outline reads them by.
+ * whether the outline holds the tree read, which every row comes from, and its asks, comments and
+ * messages, from `useOutlineReads`, which reads them under the outline's keys and with its
+ * freshness. The mark reads none of them itself: one place reads them, so the mark cannot drift
+ * from the keys the outline reads them by.
  */
 export function IssueReadMark({
   headSeq,
@@ -40,13 +41,14 @@ export function IssueReadMark({
    *  compares with the same stored mark (`UnreadDot.tsx`). */
   readonly headSeq: number;
   readonly issueKey: string;
-  /** Whether the outline holds the reads it draws the conversation from: its asks, its comments
-   *  and its messages. Until each holds an answer the outline is short of what it will draw -
-   *  its empty line, or the documents' rows alone - and the end under it stands on screen with
-   *  none of the conversation above it, so the dwell waits on them, as main's Conversation tab
-   *  draws no end of the conversation before its reads answer. One whose first read failed holds
-   *  none, and the issue is not marked read over rows never drawn. An answer held is enough: a
-   *  refetch that fails keeps the rows the outline drew. */
+  /** Whether the outline holds the reads it draws the conversation from: the tree read, which
+   *  every row comes from, and its asks, its comments and its messages. Until each holds an
+   *  answer the outline is short of what it will draw - no row at all while the tree read is
+   *  out, and its empty line or the documents' rows alone while one of the others is - and the
+   *  end under it stands on screen with none of the conversation above it, so the dwell waits on
+   *  them, as main's Conversation tab draws no end of the conversation before its reads answer.
+   *  One whose first read failed holds none, and the issue is not marked read over rows never
+   *  drawn. An answer held is enough: a refetch that fails keeps the rows the outline drew. */
   readonly outlineHeld: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();

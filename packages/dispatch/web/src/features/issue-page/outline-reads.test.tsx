@@ -212,11 +212,12 @@ test("the outline's reads are settled once each read and the tree read have answ
   }
 });
 
-// The read mark at the foot waits on the reads the outline draws the conversation from, its asks,
-// its comments and its messages (`reads.conversationHeld`, which `slots/foot.tsx` hands
-// `IssueReadMark`): until each holds an answer the outline draws none of the conversation, and the
-// end under it is no end the reader has read to. The case holds the comments read out while every
-// other read answers, and then answers it.
+// The read mark at the foot waits on the tree read and on the reads the outline draws the
+// conversation from, its asks, its comments and its messages (`treeHeld` and
+// `reads.conversationHeld`, which `slots/foot.tsx` hands `IssueReadMark` together): until each
+// holds an answer the outline draws none of the conversation, and the end under it is no end the
+// reader has read to. The case holds the comments read out while every other read answers, and
+// then answers it.
 test("the conversation is not held while the comments read is out, though every other read has answered, and is held once it answers", async () => {
   const issue = issueDetails();
   const client = new QueryClient({

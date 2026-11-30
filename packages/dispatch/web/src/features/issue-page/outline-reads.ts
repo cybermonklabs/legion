@@ -94,15 +94,15 @@ export interface OutlineReads {
     readonly asks: IssueTreeReads["asks"];
     readonly comments: IssueTreeReads["comments"];
     /** Whether the asks, the comments and the messages each hold an answer: the reads the
-     *  outline draws the conversation from. The read mark at the foot waits on it
-     *  (`slots/foot.tsx`'s `IssueReadMark`), since until each holds one the end under the
-     *  outline stands with none of the conversation above it. */
+     *  outline draws the conversation from. The read mark at the foot waits on it and on the tree
+     *  read (`treeHeld`), since until each holds one the end under the outline stands with none
+     *  of the conversation above it (`slots/foot.tsx`'s `IssueReadMark`). */
     readonly conversationHeld: boolean;
     readonly held: boolean;
     readonly messages: readonly MessageRead[] | undefined;
   };
   /** Whether every read the tree is built from holds its answer: `reads.held`, and the tree read
-   *  holding its answer (`IssueTreeView.blocksHeld`). */
+   *  holding its answer (`treeHeld`). */
   readonly readsHeld: boolean;
   /** Whether every read the tree's rows come from has answered, with its data or with its
    *  failure: the six reads here and the tree read (`TreeRead.pending`). It is what the page's
@@ -117,6 +117,13 @@ export interface OutlineReads {
   readonly refused: readonly RefusedLine[];
   /** The whole tree (`useIssueTree`). */
   readonly root: TreeNode;
+  /** Whether the tree read holds its answer (`IssueTreeView.blocksHeld`), which every node of the
+   *  tree comes from: until it does, the outline draws no row. The read mark at the foot waits on
+   *  it with the conversation's reads (`reads.conversationHeld`, `slots/foot.tsx`'s
+   *  `IssueReadMark`), since until it holds one the end under the outline stands with no row
+   *  above it, however the asks, the comments and the messages have answered. An answer held is
+   *  enough, as for those reads: a refetch that fails keeps the rows the outline drew. */
+  readonly treeHeld: boolean;
 }
 
 /** A line as a view tells the stage by it (`OutlineReads.refused`): its key, and whether rows come
@@ -337,5 +344,6 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     readsSettled: own.settled && !pending,
     refused,
     root,
+    treeHeld: blocksHeld,
   };
 }

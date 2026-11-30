@@ -53,8 +53,10 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
   // so it costs no request: the box reads off it which entries and statements a draft it keeps
   // can go back to. Until every read the tree is built from holds its answer and its names are
   // held, the tree may lack a row that is there, so the box is handed none and draws no draft as
-  // gone meanwhile.
-  const { namesHeld, reads, readsHeld, root } = useOutlineReads(issue);
+  // gone meanwhile. The mark waits on fewer: the tree read, which every row comes from, and the
+  // asks, comments and messages the conversation is drawn from. Until each holds its answer the
+  // end can stand on screen with rows still to come above it, so a dwell there marks nothing.
+  const { namesHeld, reads, readsHeld, root, treeHeld } = useOutlineReads(issue);
   const shown = useComposerShown(place);
   const wrapper = useRef<HTMLDivElement>(null);
   useFootInset(wrapper, shown, "page");
@@ -65,7 +67,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
           <IssueReadMark
             headSeq={issue.last_seq}
             issueKey={issue.key}
-            outlineHeld={reads.conversationHeld}
+            outlineHeld={reads.conversationHeld && treeHeld}
           />
         </div>
       )}
