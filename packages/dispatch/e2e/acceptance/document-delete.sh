@@ -976,7 +976,8 @@ walk_deleted() {
 # walk_row DELETER: the c-delete walk, both documents deleted by DELETER and then restored: DELETE
 # /api/v1/artifacts/{id} and `dispatch artifact-restore` naming each by its slug (v1), DELETE and
 # POST …/restores at /api/v2 (v2), or `dispatch artifact-delete` and `dispatch artifact-restore`
-# naming each by its file name (cli). Each restored document reads live again.
+# naming each by its file name (cli), where `dispatch doc-read` of the deleted document, before
+# its restore, exits non-zero naming ARTIFACT_DELETED. Each restored document reads live again.
 walk_row() {
   tree
   walk_fixture
@@ -996,6 +997,10 @@ walk_row() {
       ;;
   esac
   walk_deleted
+  if [[ "$1" == cli ]]; then
+    refused_cli "dispatch doc-read of the deleted document exits non-zero naming ARTIFACT_DELETED" \
+      ARTIFACT_DELETED doc-read --issue "$key" --artifact design-md
+  fi
   case "$1" in
     v1)
       cli_restored "--issue $key" "$doc_slug"
@@ -1041,13 +1046,8 @@ row_delete_v1() {
 row_delete_v2() { walk_row v2; }
 
 # delete-cli-filename: the same delete through `dispatch artifact-delete` naming the document by its
-# file name, then the whole walk; `dispatch doc-read` of the deleted document exits non-zero naming
-# ARTIFACT_DELETED.
-row_delete_cli_filename() {
-  walk_row cli
-  refused_cli "dispatch doc-read of the deleted document exits non-zero naming ARTIFACT_DELETED" ARTIFACT_DELETED \
-    doc-read --issue "$key" --artifact design-md
-}
+# file name, then the whole walk, `dispatch doc-read` of the deleted document among it (walk_row).
+row_delete_cli_filename() { walk_row cli; }
 
 # closed-issue: a document of a closed issue is deleted, and restored by its slug.
 row_closed_issue() {
