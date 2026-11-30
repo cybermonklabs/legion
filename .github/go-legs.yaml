@@ -308,9 +308,10 @@ packages/envoy:
     # migrations both stores apply, the Postgres helpers, the load test and the small packages.
     # Each time is the package's longest `Elapsed` over the legs 3-5 of the same three runs (jobs
     # 140647302877, 140647302738 and 140647302865; 140647425996, 140647426132 and 140647426423;
-    # 140646999931, 140646999777 and 140646999843): 1,876 s in all, 469 s over four cores. Two
-    # packages added since, internal/dispatch/specform and internal/dispatch/asof, carry the time
-    # beside each, measured elsewhere, and add 94 s.
+    # 140646999931, 140646999777 and 140646999843): 1,876 s in all, 469 s over four cores. Four
+    # packages added since, internal/dispatch/specform, internal/dispatch/asof,
+    # internal/dispatch/mergewindow and internal/dispatch/mergewindow/conflicts, carry the time
+    # beside each, measured elsewhere, and add 133 s.
     6:
       - cmd/dispatch                            # 326 s
       - internal/dispatch/pmdoc                 # 264 s
