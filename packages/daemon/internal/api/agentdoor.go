@@ -174,7 +174,8 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by}, true
 }
 
-// roleList names the roles a claim can be on, in claim.Roles' order.
+// roleList names Legion's six roles, in claim.Roles' order: the roles this door and the operator's
+// spawn route take (claim.IsBuiltin).
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
