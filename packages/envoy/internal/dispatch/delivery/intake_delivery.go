@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -705,13 +706,18 @@ func (d *intakeDelivery) mayAnswer() bool {
 }
 
 // intakeKey reads from a message's subject, notifications.github.<owner>.<repo>.<kind>..., and
-// from its envelope, whether the intake wants it and the key its handler runs under. Only three
-// shapes can carry a kind route handles: a pull request's own subject, pr.<n> and nothing after
-// it (pr.<n>.review and pr.<n>.comment carry other kinds, contracts' githubTopic), a workflow
-// run's, workflow.<file>.<action>, and a push of a branch's, push.branch.<branch>, whose branch is
-// one segment however many dots or slashes it holds (contracts.GithubPushSubject). Every other
-// subject -- checks, comments, issues, a push of a tag (push.tag.<tag>), job events -- is not
-// wanted, and is decided with no decode at all.
+// from its envelope, whether the intake wants it and the key its handler runs under. Only these
+// shapes can carry a kind route handles: a pull request's own subject, pr.<n>; a workflow run's,
+// workflow.<file>.<action>; a push of a branch's, push.branch.<branch>, whose branch is one
+// segment however many dots or slashes it holds (contracts.GithubPushSubject); and, for a
+// repository of windowRepos (DISPATCH_MERGE_WINDOW_REPOS) alone, the merge window's: a pull
+// request's review and checks settlement, pr.<n>.review and pr.<n>.checks, keyed with the pull
+// request, so one pull request's events are handled in order, and a merge group's, merge_group,
+// keyed by its repository. Every other subject -- comments and mentions (pr.<n>.comment and
+// pr.<n>.mention carry other kinds, contracts' githubTopic), issues, a push of a tag
+// (push.tag.<tag>), job events, and the window's subjects of any other repository or with the
+// window off -- is not wanted, and is decided with no decode at all, so it holds none of the
+// intake's in-flight slots (intakeMaxAckPending).
 //
 // Every wanted message is decoded, and one whose subject names a repository other than the one
 // its payload names is not wanted. That message is the second copy the listener publishes of a
@@ -744,15 +750,17 @@ func (d *intakeDelivery) mayAnswer() bool {
 // push are keyed by their subjects whatever the payload holds. A workflow message whose envelope
 // or payload does not decode is keyed by its subject, and its handler logs it; an envelope that
 // does not decode is handed on undecoded, so deliver reports the decode failure.
-func intakeKey(msg *natsgo.Msg) (key string, envelope *contracts.Envelope, wanted bool) {
+func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *contracts.Envelope, wanted bool) {
 	tokens := strings.Split(msg.Subject, ".")
 	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
 		return "", nil, false
 	}
-	pullRequest := tokens[4] == "pr" && len(tokens) == 6
+	window := slices.ContainsFunc(windowRepos, func(repo string) bool { return subjectNamesRepo(tokens, repo) })
+	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || window && len(tokens) == 7 && (tokens[6] == "review" || tokens[6] == "checks"))
+	mergeGroup := window && tokens[4] == "merge_group" && len(tokens) == 5
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
-	if !pullRequest && !workflow && !branchPush {
+	if !pullRequest && !mergeGroup && !workflow && !branchPush {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -785,6 +793,8 @@ func subjectKey(subject string, tokens []string) string {
 		return "pr " + tokens[2] + "/" + tokens[3] + "#" + tokens[5]
 	case "push":
 		return "push " + tokens[2] + "/" + tokens[3]
+	case "merge_group":
+		return "merge_group " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject
 }
