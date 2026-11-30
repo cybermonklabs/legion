@@ -406,6 +406,66 @@ test("a version named offline lets its dialog close, and the stopped save is sti
   }
 });
 
+// INFRA-5613 R1: the Spec tab's Name is held, not disabled, while the version it names is saving.
+// The name dialog closes while the save is out, here held at the route, and gives the focus back to
+// Name, which keeps it; once the save lands, Name opens the dialog again. On main before
+// INFRA-5613 the focus assertion fails: Name is `disabled` while the save is out
+// (`SpecToolbar.tsx`), so the focus the dialog hands back drops onto the page's body.
+test("a version save the name dialog closed over leaves the focus on Name, which names again once the save lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "VERS", name: "Versions" });
+  const issue = await createIssue({
+    project: "VERS",
+    spec: initialMarkdown,
+    title: "Naming held",
+  });
+  const artifactId = issue.primary_artifact_id;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    // The save waits at the route until the row lets it through.
+    const held = Promise.withResolvers<void>();
+    let saves = 0;
+    await page.route(`**/api/v1/artifacts/${artifactId}/versions`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      saves += 1;
+      await held.promise;
+      await route.continue();
+    });
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText("Use SQLite");
+    const nameVersion = page.getByRole("button", { exact: true, name: "Name version" });
+    await nameVersion.click();
+    const nameDialog = page.getByRole("dialog", { name: "Name this version" });
+    await nameDialog.getByLabel("What changed?").fill("Named while held");
+    await nameDialog.getByRole("button", { exact: true, name: "Save" }).click();
+    await expect(nameDialog.getByRole("button", { exact: true, name: "Saving…" })).toBeVisible();
+    await expect.poll(() => saves).toBe(1);
+
+    // Escape closes the dialog while the save is out, and the focus goes back to Name, held.
+    await page.keyboard.press("Escape");
+    await expect(nameDialog).toHaveCount(0);
+    await expect(nameVersion, "the focus dropped onto the page's body").toBeFocused();
+    await expect(nameVersion).toHaveAttribute("aria-disabled", "true");
+
+    // The save lands, and Name names again.
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/artifacts/${artifactId}/versions`
+    );
+    held.resolve();
+    expect((await saved).ok()).toBe(true);
+    await expect(nameVersion).not.toHaveAttribute("aria-disabled");
+    await nameVersion.click();
+    await expect(nameDialog).toBeVisible();
+    expect(saves).toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
 // @pr: The live document: an agent's edit has to land in every open editor.
 test("an agent edit lands live in every open editor @pr", async ({ browser }) => {
   await createProject({ key: "LIVE", name: "Live updates" });

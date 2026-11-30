@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from "react";
 
+import { heldPress } from "../../components/held-press";
 import {
   dangerText,
   inputClasses,
@@ -60,11 +61,16 @@ export function SpecToolbar({
           </option>
         ))}
       </select>
+      {/* Held, not disabled, while the version it names is saving: the naming dialog closes
+          while the save is out too, and gives the focus back to this button as it closes, which
+          a disabled button would drop onto the page's body (`ArtifactHeader`'s Name version
+          holds so too). The hold ends with the save, which the shell's Stop trying ends where
+          Dispatch does not answer. A closed issue's document takes no name at all. */}
       <button
         aria-label="Name version"
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
-        disabled={isClosed || toolbar.isNamingVersion}
-        onClick={toolbar.requestNamedVersion}
+        disabled={isClosed}
+        {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
         Name

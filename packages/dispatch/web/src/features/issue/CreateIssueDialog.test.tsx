@@ -68,7 +68,8 @@ function CurrentRoute(): ReactNode {
 }
 
 /** The dialog as the shell mounts it (`app.tsx`): drawn while open and unmounted once it closes,
- *  which a create still out goes on past. */
+ *  which a create still out goes on past, and opened again, as a fresh mount, by the shell's New
+ *  issue. */
 function ShellDialog({
   create,
   onClose,
@@ -88,7 +89,11 @@ function ShellDialog({
       }}
       onMadeUnanswered={onMadeUnanswered}
     />
-  ) : null;
+  ) : (
+    <button onClick={() => setOpen(true)} type="button">
+      New issue
+    </button>
+  );
 }
 
 /** The dialog as the shell mounts it, beside the shell's pending writes, its project list and its
@@ -419,6 +424,56 @@ test("a create that lands with no answer after its dialog closed tells the host 
     await waitFor(() => expect(made).toEqual([{ project: "CORE", title: "Closed over" }]));
     expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
     expect(screen.getByTestId("current-route").textContent).toBe("/");
+  } finally {
+    view.unmount();
+  }
+});
+
+// INFRA-5613 R1: a landing closes only the dialog that sent it. The reader closed the dialog while
+// its create was out and opened it again, a fresh mount, to write another draft; the first create
+// then lands with its answer. The new issue opens, and the dialog the reader opened again stays
+// open with its draft, since it sent nothing.
+test("a create that lands after its dialog closed opens its issue and leaves a dialog opened again since open with its draft", async () => {
+  const out = Promise.withResolvers<Issue>();
+  const sent: CreateIssueInput[] = [];
+  let closed = 0;
+  const view = renderDialog(
+    userEvent.setup(),
+    (input) => {
+      sent.push(input);
+      return out.promise;
+    },
+    "/",
+    () => {
+      closed += 1;
+    }
+  );
+  try {
+    await createOut(view.user, "Closed over", () => sent.length);
+    await view.user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(closed).toBe(1);
+    await view.user.click(screen.getByRole("button", { name: "New issue" }));
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Second draft");
+
+    const first = sent[0];
+    if (first === undefined) throw new Error("the first create was not sent");
+    await act(async () => {
+      out.resolve(issue(first, "CORE-7"));
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Create issue" }),
+      "the first create's landing closed the dialog opened again since"
+    ).not.toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe(
+      "Second draft"
+    );
+    expect(closed).toBe(1);
+    expect(sent).toHaveLength(1);
   } finally {
     view.unmount();
   }

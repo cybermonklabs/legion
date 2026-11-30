@@ -60,7 +60,9 @@ export function IssueMadeWithoutAnswer({ press }: { readonly press: CreateIssueI
  * palette as well as from the navigation's New issue, which a narrow window keeps in a drawer; and
  * the shell's Retry makes a stopped create again under its own key, so it makes one issue at most,
  * where the dialog's Create, gone with its draft, would be a press of its own under a new key. A
- * landing with an answer opens the new issue, as it does from the open dialog.
+ * landing with an answer opens the new issue, as it does from the open dialog, and closes no
+ * dialog: the reader may have opened the dialog again since, and that one holds a draft of its
+ * own, which goes with its own close or its own create.
  */
 export function CreateIssueDialog({
   onClose,
@@ -114,7 +116,9 @@ export function CreateIssueDialog({
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
       if (issue !== null) {
-        onClose();
+        // A landing closes only the dialog that sent it, while it is still drawn: a dialog the
+        // reader opened again since is another mount, with a draft of its own.
+        if (shown.current) onClose();
         navigate(buildIssuePath({ key: issue.key, kind: "issue" }));
         return;
       }

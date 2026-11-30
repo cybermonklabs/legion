@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { DocumentToolbar } from "../doc/ProofDocument";
@@ -12,7 +12,11 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function renderToolbar(copied: boolean) {
+function renderToolbar(
+  copied: boolean,
+  naming: Partial<Pick<DocumentToolbar, "isNamingVersion" | "requestNamedVersion">> = {},
+  isClosed = false
+) {
   const toolbar: DocumentToolbar = {
     connection: "connected",
     copyBlockLink: async () => copied,
@@ -20,10 +24,11 @@ function renderToolbar(copied: boolean) {
     pending: undefined,
     requestNamedVersion: () => {},
     versions: [],
+    ...naming,
   };
   return render(
     <SpecToolbar
-      isClosed={false}
+      isClosed={isClosed}
       onShowDiffChange={() => {}}
       onVersionChange={() => {}}
       reference={{ key: "CORE-1", kind: "spec" }}
@@ -47,5 +52,43 @@ test("SpecToolbar reports whether copying a document link succeeded", async () =
     } finally {
       view.unmount();
     }
+  }
+});
+
+// INFRA-5613 R1: while the version it names is saving, Name is held rather than disabled, so the
+// name dialog, which closes while the save is out, gives the focus back to it, and a press of it
+// opens nothing. A closed issue's document takes no name: there it is disabled.
+test("SpecToolbar holds Name while its version saves, and disables it on a closed issue", async () => {
+  const user = userEvent.setup();
+  let requested = 0;
+  const requestNamedVersion = () => {
+    requested += 1;
+  };
+  const saving = renderToolbar(false, { isNamingVersion: true, requestNamedVersion });
+  try {
+    const name = screen.getByRole("button", { name: "Name version" });
+    expect(name).not.toBeDisabled();
+    expect(name).toHaveAttribute("aria-disabled", "true");
+    act(() => name.focus());
+    expect(name).toHaveFocus();
+    await user.click(name);
+    expect(requested).toBe(0);
+  } finally {
+    saving.unmount();
+  }
+  const idle = renderToolbar(false, { requestNamedVersion });
+  try {
+    const name = screen.getByRole("button", { name: "Name version" });
+    expect(name).not.toHaveAttribute("aria-disabled");
+    await user.click(name);
+    expect(requested).toBe(1);
+  } finally {
+    idle.unmount();
+  }
+  const closed = renderToolbar(false, { requestNamedVersion }, true);
+  try {
+    expect(screen.getByRole("button", { name: "Name version" })).toBeDisabled();
+  } finally {
+    closed.unmount();
   }
 });

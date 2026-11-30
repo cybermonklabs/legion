@@ -232,6 +232,66 @@ test("a create pressed offline lets its dialog close, and the stopped create is 
   }
 });
 
+// INFRA-5613 R1: a create that lands closes only the dialog that sent it. The reader closes the
+// dialog while its create is out, here held at the route, and opens it again to write another
+// draft; the first create then lands with its answer. The page opens the new issue, and the dialog
+// opened again stays open with its draft. On main before INFRA-5613 the assertion that the
+// dialog opened again is still visible fails: the first create's landing calls `onClose`
+// (`CreateIssueDialog.tsx`), which closes the dialog the reader opened since, and its draft goes
+// with it.
+test("a create that lands after its dialog closed opens its issue and leaves the dialog opened again since open with its draft", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    // The create waits at the route until the row lets it through.
+    const held = Promise.withResolvers<void>();
+    let creates = 0;
+    await page.route("**/api/v1/issues", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      creates += 1;
+      await held.promise;
+      await route.continue();
+    });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    const first = await openCreateDialog(page);
+    await expect(first.dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
+    await first.title.fill("Filed first");
+    await first.dialog.getByRole("button", { exact: true, name: "Create" }).click();
+    await expect(
+      first.dialog.getByRole("button", { exact: true, name: "Creating…" })
+    ).toBeVisible();
+    await expect.poll(() => creates).toBe(1);
+    await page.keyboard.press("Escape");
+    await expect(first.dialog).toHaveCount(0);
+
+    // Opened again, with a draft of its own, while the first create is still out.
+    const second = await openCreateDialog(page);
+    await second.title.fill("Second draft");
+    const created = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/api/v1/issues"
+    );
+    held.resolve();
+    const answer = await created;
+    expect(answer.ok()).toBe(true);
+    const filed = (await answer.json()) as { key: string };
+    await expect(page).toHaveURL(new RegExp(`/issues/${filed.key}$`));
+    await expect(
+      second.dialog,
+      "the first create's landing closed the dialog opened again since"
+    ).toBeVisible();
+    await expect(second.title).toHaveValue("Second draft");
+    expect(creates).toBe(1);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a title whose rare words match an existing issue lists it with its link", async ({
   browser,
 }, testInfo) => {
