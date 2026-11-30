@@ -868,8 +868,11 @@ Each of `packages/envoy/internal/cipher/requests`, `packages/envoy/internal/ciph
 database of its own (`storetest.URL`), so its migration and its brokers' advisory locks wait on no
 other test.
 
-A test stays serial when it, or a helper it calls, changes or reads back something the whole test
-process shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
+A test in `requests` reads the lines the request machine writes through a logger of its own (the
+machine's `Log`, and a sweeper's `Log`) and runs beside the others; only a test of a line another
+package writes to the default logger, such as the `policy` package's, captures that logger. A test
+stays serial when it, or a helper it calls, changes or reads back something the whole test process
+shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
 `policytest.CaptureLog`'s `log.SetFlags`), the environment (`t.Setenv`), or a package variable. It
 stays serial too when it holds code to a bound on a measured time that the parallel tests' load
 could push past, or to a product latency carried by a context's deadline, as the judge's
