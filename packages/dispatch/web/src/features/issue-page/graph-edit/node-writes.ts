@@ -820,12 +820,19 @@ export function parentRefOf(parent: TreeAnswerNode): NonNullable<TreeAnswerNode[
  *  under the parent at `nodes[from]`, at `place`, among all of the parent's children on every page
  *  (`placement.ts`' `siblingPlace`): right after the subtree of the child the place follows,
  *  wherever that child stands, or right before the child the place stands before. Where it stands
- *  before no child `nodes` holds, it is right after the parent's own subtree, the place past the
- *  loaded pages, which ends with the subtree of its last child that `nodes` holds, and is the
- *  parent alone where it holds none. */
+ *  before no child `nodes` holds, it is the place past the loaded pages: right after the subtree
+ *  of the parent's last child that `nodes` holds, and right after the parent alone where it holds
+ *  none. That is not always where the parent's own subtree seems to end (`subtreeEnd`): a node
+ *  whose parent no page holds - a reply of the newest comment page whose head comment stands on
+ *  an older one, which the walk stands where it stands that head, among the issue's posts - ends
+ *  that subtree there, before the parent's later children. */
 function placeIn(nodes: readonly TreeAnswerNode[], from: number, place: SiblingPlace): number {
   if (place.kind === "after") return subtreeEnd(nodes, nodes.indexOf(place.child));
-  return place.child === undefined ? subtreeEnd(nodes, from) : nodes.indexOf(place.child);
+  if (place.child !== undefined) return nodes.indexOf(place.child);
+  const parent = nodes[from]?.id;
+  let last = nodes.length - 1;
+  while (last > from && nodes[last]?.parent?.id !== parent) last -= 1;
+  return subtreeEnd(nodes, last);
 }
 
 /** A change the page writes at a place over Graph's read: the read id of its node (`node`), and

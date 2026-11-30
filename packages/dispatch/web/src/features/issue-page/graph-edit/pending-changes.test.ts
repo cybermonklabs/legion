@@ -31,7 +31,13 @@ import {
   signedIn,
   typeNewRowIn,
 } from "./graph-edit-fixtures";
-import { heldWithNewRows, type NewRowAsk, queueNewRowMove, useNewRows } from "./new-rows";
+import {
+  heldWithNewRows,
+  type NewRowAsk,
+  queueNewRowMove,
+  useNewRows,
+  withPendingChanges,
+} from "./new-rows";
 import {
   type DeleteOutcome,
   drawnRead,
@@ -42,7 +48,7 @@ import {
   useNodeWriteLine,
   useNodeWrites,
 } from "./node-writes";
-import { subscribeChanges } from "./pending-changes";
+import { changesOf, subscribeChanges } from "./pending-changes";
 import { openOf, placementOf } from "./placement";
 
 /**
@@ -525,6 +531,139 @@ test("a move to a place past the loaded pages is drawn after the last row and re
   await waitInAct(50);
   expect(reads.cursors, "a page was read twice, or the outline again").toEqual([firstPage.cursor]);
   expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
+});
+
+/** The rows Graph draws now, in order, each by its level and the read id of its node - the issue's
+ *  key for the issue's own: the tree built from the held read (`heldRead`) with each change pressed
+ *  and not answered yet drawn over it, at the place the read the page draws gives it
+ *  (`new-rows.ts`' `withPendingChanges`), as the outline draws it (`IssueTree.tsx`). */
+function graphRows(client: QueryClient): string[] {
+  const root = buildIssueTree({ issue: issueDetails(), tree: heldRead(client, KEY) });
+  const drawn = withPendingChanges(root, changesOf(client, KEY).pending, drawnRead(client, KEY));
+  return treeRows(drawn).map((row) =>
+    row.kind === "node"
+      ? `${row.level} ${row.node.readId ?? row.node.id}`
+      : `${row.level} ${row.left} more`
+  );
+}
+
+// R1, R2: Graph's read of a long issue is its first page, shaped as such a page is: the posts the
+// issue placed, by their placement_seq; a reply of the newest comment page whose head comment
+// stands on an older one, where the server's walk stands that head among the posts; the posts
+// placed nowhere; then the issue's own ranked blocks, which go on past that page. A new prose row
+// under a post is outdented under the issue: its old parent is no block of its document, so the
+// body names no sibling, and the server puts it last of the issue's own blocks, past the loaded
+// pages. It is drawn at its press after the last row of the issue's children the page holds, at
+// their level - only the reply, which the outline draws under the issue for want of its head,
+// comes after it - and the server's answer, which names a sibling past that page, draws it
+// nowhere else. The next page then draws its row above it.
+test("an outdent from under a post of a long issue is drawn after the issue's last row the page holds, and its answer moves nothing", async () => {
+  const QUESTION = "<question>";
+  const POST = "<post>";
+  const REPLY = "<reply-to-older-post>";
+  const STATEMENT_1 = "<statement-1>";
+  const ROW = `${KEY}/tree#<row-under-post>`;
+  const underIssue = nodeOf(converted, QUESTION).parent;
+  const { anchor: _anchor, ...comment } = nodeOf(converted, "<comment-on-statement-3>");
+  const commentBlock = nodeOf(converted, "comment/<comment-on-statement-3>#b1");
+  const commentRef = (id: string) => ({
+    first_line: comment.text,
+    id,
+    kind: "comment",
+    supertag: "comment",
+  });
+  // A comment on the issue, on no text and placed nowhere, under `parent`, with its block.
+  const post = (id: string, parent: TreeAnswerNode["parent"]): TreeAnswerNode[] => [
+    { ...comment, id, parent, placement_seq: null },
+    { ...commentBlock, id: `comment/${id}#b1`, parent: commentRef(id) },
+  ];
+  // A statement of the spec under the issue, with nothing under it.
+  const block = (id: string): TreeAnswerNode => ({ ...nodeOf(converted, id), parent: underIssue });
+  const typed = nodeOf(renamed(fixture.prose.body) as unknown as TreeAnswer, "<typed-prose>");
+  const row: TreeAnswerNode = {
+    ...typed,
+    block_id: "<row-under-post>",
+    id: ROW,
+    parent: commentRef(POST),
+    placement_seq: "<seq:row-under-post>" as unknown as number,
+  };
+  const context = (converted.nodes ?? []).filter((node) => node.role === "context");
+  const firstPage: TreeAnswer = {
+    ...converted,
+    comments_before: `${typed.made_at},${REPLY}`,
+    cursor: "<cursor:page-2>",
+    nodes: [
+      nodeOf(converted, KEY),
+      nodeOf(converted, QUESTION),
+      nodeOf(converted, `ask/${QUESTION}#b1`),
+      nodeOf(converted, `ask/${QUESTION}#b2`),
+      ...post(REPLY, commentRef("<older-post>")),
+      ...post(POST, underIssue),
+      row,
+      block(STATEMENT_1),
+      block(STATEMENT_2),
+      ...context,
+    ],
+    remaining: 2,
+  };
+  const answer = {
+    body: { after: STATEMENT, parent: `issue/${KEY}`, placement_seq: "<seq:row-under-post>@2" },
+    status: 200,
+  };
+  // The server's next page once it took the outdent: the issue's last own block, then the row.
+  const secondPage: TreeAnswer = {
+    ...converted,
+    nodes: [
+      block(STATEMENT),
+      { ...row, parent: underIssue, placement_seq: answer.body.placement_seq as unknown as number },
+      ...context,
+    ],
+  };
+  const page = Promise.withResolvers<void>();
+  const reads = answerTreeReads([firstPage, secondPage], page.promise);
+  const out = Promise.withResolvers<void>();
+  const patches = answerPatches({ ...answer, gate: out.promise });
+  const { client, writes } = mount(firstPage);
+  const issueRows = [`1 ${KEY}`, `2 ${QUESTION}`, `2 ${POST}`];
+  expect(graphRows(client), "the row is not drawn under the post").toEqual([
+    ...issueRows,
+    `3 ${ROW}`,
+    `2 ${STATEMENT_1}`,
+    `2 ${STATEMENT_2}`,
+    `2 ${REPLY}`,
+  ]);
+  let taken: Promise<MoveOutcome> | undefined;
+  act(() => {
+    taken = writes().move(ROW, "outdent");
+  });
+  const pressed = graphRows(client);
+  expect(pressed, "the outdent was not drawn after the issue's last row, at its level").toEqual([
+    ...issueRows,
+    `2 ${STATEMENT_1}`,
+    `2 ${STATEMENT_2}`,
+    `2 ${ROW}`,
+    `2 ${REPLY}`,
+  ]);
+  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  expect(patches.calls[0]?.body).toEqual({ parent: `issue/${KEY}` });
+  await act(async () => {
+    out.resolve();
+    await taken;
+  });
+  expect(graphRows(client), "the answer drew the row again").toEqual(pressed);
+  await act(async () => {
+    page.resolve();
+    await waitFor(() => expect(graphRows(client)).toContain(`2 ${STATEMENT}`));
+  });
+  expect(graphRows(client), "the next page did not draw its row above the row").toEqual([
+    ...issueRows,
+    `2 ${STATEMENT_1}`,
+    `2 ${STATEMENT_2}`,
+    `2 ${STATEMENT}`,
+    `2 ${ROW}`,
+    `2 ${REPLY}`,
+  ]);
+  expect(reads.cursors, "a page was read twice, or the outline again").toEqual([firstPage.cursor]);
 });
 
 // R2: a taken answer that names the place the press drew changes no drawing: at each change of the
