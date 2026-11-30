@@ -102,8 +102,6 @@ func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 	}
 }
 
-// Every publish carries `"handoff": false`, so the listener never hands a daemon notice off to the
-// daemon in place of answering a role with no holder: the field is present and false.
 func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The Envoy listener answers an unauthenticated publish with 401 (packages/envoy/cmd/listener/apiauth.go).
@@ -117,8 +115,7 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 		// The body is read as the listener's publish route reads it. The daemon keeps its own
 		// queue of notices, so it asks the listener to keep nothing and to answer a role nobody
 		// holds with its 404 (ErrNoHolder). A missing keep would read as the listener's default,
-		// which is to keep. A daemon notice is never a message the listener hands off to this
-		// daemon's answer loop, so every publish says so with handoff false.
+		// which is to keep.
 		var body listenerwire.PublishRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest) // the listener answers "invalid json"
@@ -129,9 +126,6 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 		}
 		if body.Keep == nil || *body.Keep {
 			t.Fatalf("publish keep = %v, want false: the daemon keeps its own notice queue", body.Keep)
-		}
-		if body.Handoff == nil || *body.Handoff {
-			t.Fatalf("publish handoff = %v, want present and false", body.Handoff)
 		}
 		var payload map[string]string
 		if body.Payload == nil {
@@ -520,5 +514,57 @@ func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
 	}
 	if body["handoff"] != false {
 		t.Fatalf("send body = %v, want handoff false", body)
+	}
+}
+
+// Every publish of the daemon opts out of the listener's hand-off: its body carries "handoff":
+// false, so the listener hands no notice to a stopped agent's daemon (optedOutOfHandoff,
+// packages/envoy/cmd/listener). A handed-off notice answers 200, and the outbox records an
+// owner-step that a 200 answers as told (ownerStepTold), although no turn of the owner heard it.
+// The daemon's publishers are Publish, which answers the holder the listener stored the message
+// for, and PublishKept. A stand-in listener records each request body as it came, so a body with
+// no handoff field fails as a body with handoff: true does.
+func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
+	const topic = "notifications.role.legion-demo-architect"
+	for _, tc := range []struct {
+		name    string
+		publish func(*HTTPPublisher) error
+	}{
+		{"Publish", func(p *HTTPPublisher) error {
+			_, err := p.Publish(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			return err
+		}},
+		{"PublishKept", func(p *HTTPPublisher) error {
+			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies []map[string]json.RawMessage
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				bodies = append(bodies, body)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"event_id":"evt-1","topic":"` + topic + `","holder":"ses_a","holder_state":"live"}`))
+			}))
+			defer server.Close()
+
+			if err := tc.publish(New(server.URL, "")); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if len(bodies) != 1 {
+				t.Fatalf("%s sent %d requests, want one", tc.name, len(bodies))
+			}
+			handoff, ok := bodies[0]["handoff"]
+			if !ok || string(handoff) != "false" {
+				t.Fatalf("%s sent handoff %q (present %t), want false: the listener hands a body without it to a stopped agent's daemon, and its 200 reads as told",
+					tc.name, handoff, ok)
+			}
+		})
 	}
 }
