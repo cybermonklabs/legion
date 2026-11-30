@@ -2,33 +2,34 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
-import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { roleTopic } from "@legion/contracts";
 import {
-  type Block,
   type Cleanup,
   call,
-  deleteRelayCapturingStreams,
   describeDifference,
   firstRequestDifference,
   isSelfCheck,
   isSummarization,
   type LegionPane,
   type LegionPaneOptions,
-  messageStream,
   ompNatsGuard,
   type PaneStep,
   type Request,
   refusalStream,
-  roleLaneEnvelope,
   runLegionPane,
   type StandinProvider,
-  sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
-import { SYSTEM_PROMPT_HOOK_BLOCK } from "../test/system-prompt-block-hook";
+import {
+  conversation,
+  HOOK_EXTENSION,
+  hookBlocks,
+  MODEL,
+  roleLaneCards,
+  streamed,
+} from "../test/infra-6536-rows";
 
 // The inventory of R2 for the causes INFRA-6536's K1 names in pi-legion's reach
 // (dispatch://INFRA-6536/artifact/k1-causes-md): each row drives one cause's input through two main
@@ -50,9 +51,10 @@ import { SYSTEM_PROMPT_HOOK_BLOCK } from "../test/system-prompt-block-hook";
 //   only for a run a prompt starts (`AgentSession.#prepareAgentStart`), so the hook's block is in
 //   a prompt-started run's requests and not in a card-started run's, and both rows fail on that
 //   pin, naming a system block. They pass on a cut that carries FX1's member.
-// - `K1 C4` (FX3): pi-legion registered the `legion` tool only once the claim had booted, which can
-//   outlast Oh My Pi's 30-second `session_start` budget, so the row fails naming the tools until
-//   FX3's change to `extensions/legion.ts`.
+// - `K1 C4` (FX3): the `legion` tool is in a process's first request although the claim's boot can
+//   outlast Oh My Pi's 30-second `session_start` budget, because `extensions/legion.ts` turns the
+//   tool on before the boot; on a pi-legion that turns it on only once the boot answers (the base),
+//   the row fails, naming the tools.
 // - `K1 T1` (FX8): a regression row, which passes since pi-legion 3cfa5068e made the model
 //   fallback's return set the thinking level the session ran at before the fallback.
 //
@@ -81,47 +83,10 @@ const PANE = { name: "prefix", role: "architect", tree: "PREFIX-1", issue: "PREF
  *  the claim's Envoy role, whose lane a card arrives on. */
 const CLAIM_TOKEN = `legion-${PANE.name}-${PANE.issue.toLowerCase()}-${PANE.role}`;
 
-/** The model of every row: an id whose catalog rule binds thinking to the prompt prefix. */
-const MODEL = "claude-opus-5-5";
-
 /** The stand-in's one provider, whose model reasons. */
 const PROVIDERS: readonly StandinProvider[] = [
   { provider: "standin", models: [MODEL], reasoning: true },
 ];
-
-/** The extension with pi-codegraph's hook, loaded before pi-envoy and pi-legion. */
-const HOOK_EXTENSION = path.resolve(import.meta.dir, "../test/system-prompt-block-hook.ts");
-
-/** What each reply says it did with the prompt cache: any read or write leaves a live entry. */
-const CACHE_USE = { read: 4096, write: 256 } as const;
-
-/** The gateway's answer to one main request: `blocks`, with the cache use every reply reports. */
-function streamed(blocks: readonly Block[], id: string): Response {
-  return new Response(messageStream(blocks, id, 5, { cache: CACHE_USE }), {
-    headers: { "content-type": "text/event-stream" },
-  });
-}
-
-/** The text of every message of a request, as JSON: where a card's summary or a prompt is found. */
-function conversation(request: Request): string {
-  return JSON.stringify(request.body.messages ?? null);
-}
-
-/** How many times the hook's block is in a request's system prompt. */
-function hookBlocks(request: Request): number {
-  const system = request.body.system;
-  const blocks: unknown[] =
-    typeof system === "string" ? [system] : Array.isArray(system) ? system : [];
-  return blocks
-    .map((block) =>
-      typeof block === "string"
-        ? block
-        : typeof block === "object" && block !== null && "text" in block
-          ? String(block.text)
-          : ""
-    )
-    .reduce((count, text) => count + text.split(SYSTEM_PROMPT_HOOK_BLOCK).length - 1, 0);
-}
 
 /** A request's thinking setting: its `thinking` block and its `output_config`'s effort, which is
  *  where the Anthropic provider puts the session's thinking level for an adaptive model. */
@@ -132,13 +97,6 @@ function thinkingOf(request: Request): { readonly thinking: unknown; readonly ef
     effort:
       typeof output === "object" && output !== null && "effort" in output ? output.effort : null,
   };
-}
-
-/** Where `next` first stops repeating `previous`, as a failing row prints it; undefined when it
- *  repeats all of it. */
-function differenceOf(previous: Request, next: Request): string | undefined {
-  const difference = firstRequestDifference(previous.body, next.body);
-  return difference === undefined ? undefined : describeDifference(difference);
 }
 
 /** What a settled prefix pane left, beside every pane's own record. */
@@ -165,41 +123,14 @@ async function prefixPane(options: {
   readonly env?: Readonly<Record<string, string>>;
 }): Promise<{ readonly pane: PrefixPane; readonly card: (summary: string) => PaneStep }> {
   const { binary, nats } = setup();
-  const connection = await connect({ servers: nats });
-  cleanup.push(() => connection.close());
-  // No stream another suite left on this server may answer the frames
-  // (`deleteRelayCapturingStreams`).
-  await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const cardStep = await roleLaneCards(nats, roleTopic(CLAIM_TOKEN), cleanup);
   /** The stream sequence of the last card: one stream for the whole case, across both lives. */
   let seq = 0;
-  const card =
-    (summary: string): PaneStep =>
-    async (requests) => {
-      // The newest registration's session: the one the listener relays to.
-      const sessionID = await until("the pane to register with the Envoy listener", () =>
-        requests
-          .filter((request) => request.path === "/v1/interests/subscribe")
-          .map((request) => request.body.session_id)
-          .filter((id): id is string => typeof id === "string" && id !== "")
-          .at(-1)
-      );
+  const card = (summary: string): PaneStep =>
+    cardStep(summary, () => {
       seq += 1;
-      await sendRelayFrame({
-        connection,
-        newHeaders: headers,
-        sessionID,
-        subject: `notifications.agent.${sessionID}`,
-        seq,
-        payload: codec.encode(
-          roleLaneEnvelope(
-            `${ROLE_TOPIC_PREFIX}${CLAIM_TOKEN}`,
-            summary,
-            `prefix-${seq}-${randomUUID()}`
-          )
-        ),
-      });
-    };
+      return { seq, label: `prefix-${seq}-${randomUUID()}` };
+    });
   let served = 0;
   const pane = await runLegionPane(
     binary,
@@ -231,17 +162,11 @@ async function prefixPane(options: {
     },
     cleanup
   );
-  // A main request is a Messages request that is a turn of the session's own conversation. Oh My
-  // Pi's side requests are left out: the run-end self-check (`isSelfCheck`) and a compaction's
-  // summary calls (`isSummarization`); the pane starts with no title call and no skills
-  // (`spawnRpc`), so it sends no title request and no skill-description hint.
-  const main = (): Request[] =>
-    pane.requests.filter(
-      (request) =>
-        request.path === "/anthropic/v1/messages" &&
-        !isSelfCheck(request) &&
-        !isSummarization(request)
-    );
+  // A main request is a turn of the session's own conversation (`turns`, which leaves out Oh My
+  // Pi's run-end self-check), and not a compaction's summary call (`isSummarization`); the pane
+  // starts with no title call and no skills (`spawnRpc`), so it sends no title request and no
+  // skill-description hint.
+  const main = (): Request[] => pane.turns().filter((request) => !isSummarization(request));
   return { pane: { ...pane, main }, card };
 }
 
@@ -266,7 +191,7 @@ test.skipIf(skip)(
     // The request before the prompt's is the card run's: no request carried the task before it.
     expect(conversation(cardLast)).toContain(summary);
     expect({
-      firstDifference: differenceOf(cardLast, promptFirst),
+      firstDifference: describeDifference(firstRequestDifference(cardLast.body, promptFirst.body)),
       hookBlocks: { cardRun: hookBlocks(cardLast), promptRun: hookBlocks(promptFirst) },
     }).toEqual({ firstDifference: undefined, hookBlocks: { cardRun: 1, promptRun: 1 } });
   },
@@ -294,7 +219,7 @@ test.skipIf(skip)(
     const firstAfter = pane.main()[before.length] as Request;
     expect(conversation(firstAfter)).toContain(summary);
     expect({
-      firstDifference: differenceOf(lastBefore, firstAfter),
+      firstDifference: describeDifference(firstRequestDifference(lastBefore.body, firstAfter.body)),
       hookBlocks: { beforeResume: hookBlocks(lastBefore), afterResume: hookBlocks(firstAfter) },
     }).toEqual({ firstDifference: undefined, hookBlocks: { beforeResume: 1, afterResume: 1 } });
   },
@@ -367,7 +292,7 @@ test.skipIf(skip)(
         (tool) =>
           typeof tool === "object" && tool !== null && "name" in tool && tool.name === "legion"
       ),
-      firstDifference: differenceOf(first, second),
+      firstDifference: describeDifference(firstRequestDifference(first.body, second.body)),
     }).toEqual({ legionToolInFirstRequest: true, firstDifference: undefined });
   },
   COLD_PANE_GUARD_MS

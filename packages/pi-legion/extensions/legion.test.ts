@@ -1962,8 +1962,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   });
   // The tool is on before the claim's boot has answered, so a session's first request holds it
   // however long the boot takes (C4 of `infra-6536-prefix-causes-omp.test.ts`), and a boot that
-  // fails turns it off again, as no session whose boot failed held it before: a refusal, which
-  // exits, and an outage, which leaves the process to the daemon's registration deadline.
+  // fails turns it off again, so no session whose boot failed holds it: a refusal, which exits,
+  // and an outage, which leaves the process to the daemon's registration deadline.
   for (const [status, exits] of [
     [403, [1]],
     [503, []],

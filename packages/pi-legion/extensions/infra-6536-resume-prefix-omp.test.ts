@@ -2,33 +2,37 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { roleTopic } from "@legion/contracts";
 import {
-  type Block,
   type Cleanup,
-  deleteRelayCapturingStreams,
+  customEntriesIn,
   describeDifference,
   firstRequestDifference,
   isSelfCheck,
+  isSkillHint,
   isSummarization,
   type LegionPaneOptions,
-  messageStream,
   ompNatsGuard,
   ownMessages,
   type PaneLife,
-  type PaneStep,
   type Request,
   type Rpc,
-  roleLaneEnvelope,
   runLegionPane,
   type StandinSkill,
-  sendRelayFrame,
+  textsOf,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
-import { SYSTEM_PROMPT_HOOK_BLOCK } from "../test/system-prompt-block-hook";
+import {
+  conversation,
+  HOOK_EXTENSION,
+  hookBlocks,
+  MODEL,
+  roleLaneCards,
+  streamed,
+  systemBlocks,
+} from "../test/infra-6536-rows";
 
 // K4, the check of INFRA-6536's R4 (rule 9 of its plan, `c-resume`): when a session's process
 // starts again in the same session, its first request sends the system prompt bytes the session
@@ -105,23 +109,14 @@ const PANE = { name: "resume", role: "architect", tree: "RESUME-1", issue: "RESU
  *  the claim's Envoy role, whose lane a card arrives on. */
 const CLAIM_TOKEN = `legion-${PANE.name}-${PANE.issue.toLowerCase()}-${PANE.role}`;
 
-/** The model of every row: an id whose catalog rule binds thinking to the prompt prefix. */
-const MODEL = "claude-opus-5-5";
-
 /** Row 4's model after the relaunch: another id of a prefix-bound family. */
 const NEW_MODEL = "claude-sonnet-5-5";
-
-/** The extension with pi-codegraph's hook, loaded before pi-envoy and pi-legion. */
-const HOOK_EXTENSION = path.resolve(import.meta.dir, "../test/system-prompt-block-hook.ts");
 
 /** The daemon's appended prompt texts, one golden per launch (`TestComposePromptResumeGoldens`). */
 const GOLDENS = path.resolve(
   import.meta.dir,
   "../../daemon/internal/runtime/testdata/resume-prompt/golden"
 );
-
-/** What each main reply says it did with the prompt cache: any read or write leaves a live entry. */
-const CACHE_USE = { read: 4096, write: 256 } as const;
 
 /** The first process's assignment, and the prompt each second process is given after the card. */
 const TASK = "Legion task: plan RESUME-1.";
@@ -216,48 +211,9 @@ function launchFlags(file: string, model = "@default"): string[] {
   return ["--model", model, "--append-system-prompt", file];
 }
 
-/** The gateway's answer to one request: `blocks`, with the cache use every main reply reports. */
-function streamed(blocks: readonly Block[], id: string, cache = true): Response {
-  return new Response(messageStream(blocks, id, 5, cache ? { cache: CACHE_USE } : {}), {
-    headers: { "content-type": "text/event-stream" },
-  });
-}
-
-/** The text pieces of one message: its string content, or each of its text blocks. */
-function textsOf(message: unknown): string[] {
-  if (typeof message !== "object" || message === null || !("content" in message)) return [];
-  const { content } = message;
-  if (typeof content === "string") return [content];
-  if (!Array.isArray(content)) return [];
-  return content.flatMap((block: unknown) =>
-    typeof block === "object" && block !== null && "text" in block && typeof block.text === "string"
-      ? [block.text]
-      : []
-  );
-}
-
 /** A request's messages, as sent. */
 function messagesOf(request: Request): unknown[] {
   return Array.isArray(request.body.messages) ? request.body.messages : [];
-}
-
-/** The text of every message of a request, as JSON: where a card's summary or a prompt is found. */
-function conversation(request: Request): string {
-  return JSON.stringify(request.body.messages ?? null);
-}
-
-/** A request's system prompt blocks, as text. */
-function systemBlocks(request: Request): string[] {
-  const system = request.body.system;
-  const blocks: unknown[] =
-    typeof system === "string" ? [system] : Array.isArray(system) ? system : [];
-  return blocks.map((block) =>
-    typeof block === "string"
-      ? block
-      : typeof block === "object" && block !== null && "text" in block
-        ? String(block.text)
-        : ""
-  );
 }
 
 /** A request's system prompt, its blocks joined. */
@@ -265,34 +221,10 @@ function systemText(request: Request): string {
   return systemBlocks(request).join("\n");
 }
 
-/** How many times the hook's block is in a request's system prompt. */
-function hookBlocks(request: Request): number {
-  return systemBlocks(request).reduce(
-    (count, text) => count + text.split(SYSTEM_PROMPT_HOOK_BLOCK).length - 1,
-    0
-  );
-}
-
-/** Where `next` first stops repeating `previous`, as a failing row prints it; undefined when it
- *  repeats all of it. */
-function differenceOf(previous: Request, next: Request): string | undefined {
-  const difference = firstRequestDifference(previous.body, next.body);
-  return difference === undefined ? undefined : describeDifference(difference);
-}
-
 /** The section notices among the text pieces of `messages`: each piece that says its text
  *  replaces the section of the same heading. */
 function sectionNotices(messages: readonly unknown[]): string[] {
   return messages.flatMap(textsOf).filter((text) => text.includes(REPLACES_SECTION));
-}
-
-/** Whether a Messages request is Oh My Pi's ask for a skill's routing hint
- *  (`prompts/skills/compress-description.md` at the pin), which it sends in the background for
- *  each skill whose hint the profile does not hold yet: no turn of the session. */
-function isSkillHint(request: Request): boolean {
-  return textsOf(ownMessages(request.body).at(-1)).some((text) =>
-    text.startsWith("Compress into one routing hint")
-  );
 }
 
 /** The one hint the stand-in gives a skill, the same every time it is asked. */
@@ -340,7 +272,7 @@ async function writeCheckout(workspace: string, files: Checkout, at?: Date): Pro
 interface Relaunch {
   /** The golden of the relaunch's appended prompt file; the first launch's (`launch`) unless
    *  given. */
-  readonly prompt?: string;
+  readonly promptGolden?: string;
   /** The relaunch's checkout; the first launch's unless given. */
   readonly checkout?: Checkout;
   /** The new checkout's files keep the first checkout's times (row 1) instead of new ones. */
@@ -372,14 +304,7 @@ interface ResumeRun {
 
 /** The digest of the newest `system-prompt-digest` entry among `entries`. */
 function newestDigest(entries: readonly unknown[]): string | undefined {
-  return entries
-    .filter(
-      (entry): entry is Frame =>
-        typeof entry === "object" &&
-        entry !== null &&
-        "customType" in entry &&
-        entry.customType === "system-prompt-digest"
-    )
+  return customEntriesIn(entries, "system-prompt-digest")
     .map((entry) => (typeof entry.data === "string" ? entry.data : undefined))
     .at(-1);
 }
@@ -397,33 +322,9 @@ function newestDigest(entries: readonly unknown[]): string | undefined {
  */
 async function resumeRow(relaunch: Relaunch = {}): Promise<ResumeRun> {
   const { binary, nats } = setup();
-  const connection = await connect({ servers: nats });
-  cleanup.push(() => connection.close());
-  // No stream another suite left on this server may answer the frames
-  // (`deleteRelayCapturingStreams`).
-  await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const cardStep = await roleLaneCards(nats, roleTopic(CLAIM_TOKEN), cleanup);
   const summary = `CARD-${randomUUID().slice(0, 8)}`;
-  const card: PaneStep = async (requests) => {
-    // The newest registration's session: the one the listener relays to.
-    const sessionID = await until("the pane to register with the Envoy listener", () =>
-      requests
-        .filter((request) => request.path === "/v1/interests/subscribe")
-        .map((request) => request.body.session_id)
-        .filter((id): id is string => typeof id === "string" && id !== "")
-        .at(-1)
-    );
-    await sendRelayFrame({
-      connection,
-      newHeaders: headers,
-      sessionID,
-      subject: `notifications.agent.${sessionID}`,
-      seq: 1,
-      payload: codec.encode(
-        roleLaneEnvelope(`${ROLE_TOPIC_PREFIX}${CLAIM_TOKEN}`, summary, `resume-${randomUUID()}`)
-      ),
-    });
-  };
+  const card = cardStep(summary, () => ({ seq: 1, label: `resume-${randomUUID()}` }));
 
   // The claim's one prompt file, which the daemon writes before each launch.
   const promptFile = path.join(scratch(), "system-prompt.md");
@@ -476,16 +377,10 @@ async function resumeRow(relaunch: Relaunch = {}): Promise<ResumeRun> {
     },
     cleanup
   );
-  // A main request is a Messages request that is a turn of the session's own conversation: not
-  // the run-end self-check, a compaction's summary call, or a skill's routing hint.
+  // A main request is a turn of the session's own conversation (`turns`, which leaves out the
+  // run-end self-check): not a compaction's summary call, or a skill's routing hint.
   const main = (): Request[] =>
-    pane.requests.filter(
-      (request) =>
-        request.path === "/anthropic/v1/messages" &&
-        !isSelfCheck(request) &&
-        !isSummarization(request) &&
-        !isSkillHint(request)
-    );
+    pane.turns().filter((request) => !isSummarization(request) && !isSkillHint(request));
   const before = main();
   const lastBefore = before.at(-1);
   if (lastBefore === undefined) throw new Error("the first process sent no main request");
@@ -498,7 +393,7 @@ async function resumeRow(relaunch: Relaunch = {}): Promise<ResumeRun> {
     relaunch.checkout ?? CHECKOUT,
     relaunch.keepTimes === true ? firstCheckoutAt : undefined
   );
-  await writePrompt(relaunch.prompt ?? "launch");
+  await writePrompt(relaunch.promptGolden ?? "launch");
   const life: PaneLife = {
     args: launchFlags(
       promptFile,
@@ -509,13 +404,14 @@ async function resumeRow(relaunch: Relaunch = {}): Promise<ResumeRun> {
   };
   await pane.resume([], relaunch.compact === true ? [card] : [card, NEXT_TASK], life);
 
-  const firstAfter = main()[before.length];
+  const after = main().slice(before.length);
+  const firstAfter = after[0];
   if (firstAfter === undefined) throw new Error("the relaunch sent no main request");
   // The relaunch's first run is the card's.
   expect(conversation(firstAfter)).toContain(summary);
   const afterCompaction =
     relaunch.compact === true
-      ? main().find((request) => conversation(request).includes(NEXT_TASK))
+      ? after.find((request) => conversation(request).includes(NEXT_TASK))
       : undefined;
   const entries = await pane.transcript();
   const compactedAt = entries.findIndex(
@@ -593,9 +489,20 @@ async function compactThenPrompt(rpc: Rpc, frames: object[]): Promise<void> {
  *  last one before it, the hook's block in both, and the restore kept the session's digest. */
 function unchangedReport(run: ResumeRun) {
   return {
-    firstDifference: differenceOf(run.lastBefore, run.firstAfter),
+    firstDifference: describeDifference(
+      firstRequestDifference(run.lastBefore.body, run.firstAfter.body)
+    ),
     hookBlocks: { beforeStop: hookBlocks(run.lastBefore), afterResume: hookBlocks(run.firstAfter) },
     digestAfterRestart: run.digestAfter,
+  };
+}
+
+/** What rows 1 and 6 expect of `unchangedReport`. */
+function unchangedKept(run: ResumeRun) {
+  return {
+    firstDifference: undefined,
+    hookBlocks: { beforeStop: 1, afterResume: 1 },
+    digestAfterRestart: run.digestBefore,
   };
 }
 
@@ -605,7 +512,9 @@ function unchangedReport(run: ResumeRun) {
 function sectionReport(run: ResumeRun, section: Section) {
   const tail = messagesOf(run.firstAfter).slice(messagesOf(run.lastBefore).length);
   return {
-    firstDifference: differenceOf(run.lastBefore, run.firstAfter),
+    firstDifference: describeDifference(
+      firstRequestDifference(run.lastBefore.body, run.firstAfter.body)
+    ),
     sectionNotices: sectionNotices(tail).map((notice) => ({
       namesTheSection: notice.includes(section.name),
       carriesTheCurrentText: section.now.every((text) => notice.includes(text)),
@@ -654,11 +563,7 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = await resumeRow({ keepTimes: true });
     expect(run.digestBefore).toBeString();
-    expect(unchangedReport(run)).toEqual({
-      firstDifference: undefined,
-      hookBlocks: { beforeStop: 1, afterResume: 1 },
-      digestAfterRestart: run.digestBefore,
-    });
+    expect(unchangedReport(run)).toEqual(unchangedKept(run));
   },
   COLD_PANE_GUARD_MS
 );
@@ -667,7 +572,7 @@ test.skipIf(skip)(
   "K4 row 2: a changed section of the deployment instructions is a tail message after the resume, and the prefix holds",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ prompt: "relaunch-deployment-section" });
+    const run = await resumeRow({ promptGolden: "relaunch-deployment-section" });
     expect(run.digestBefore).toBeString();
     expect(sectionReport(run, DEPLOYMENT_SECTION)).toEqual(sectionKept(run));
   },
@@ -678,7 +583,7 @@ test.skipIf(skip)(
   "K4 row 2a: a changed section of the role prompt is a tail message after the resume, and the prefix holds",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ prompt: "relaunch-role-section" });
+    const run = await resumeRow({ promptGolden: "relaunch-role-section" });
     expect(run.digestBefore).toBeString();
     expect(sectionReport(run, ROLE_SECTION)).toEqual(sectionKept(run));
   },
@@ -714,7 +619,7 @@ test.skipIf(skip)(
   "K4 row 3: after row 2's resume, the first request after a compaction carries the current deployment instructions and no section message",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ prompt: "relaunch-deployment-section", compact: true });
+    const run = await resumeRow({ promptGolden: "relaunch-deployment-section", compact: true });
     expect(run.digestBefore).toBeString();
     expect({
       resume: sectionReport(run, DEPLOYMENT_SECTION),
@@ -728,7 +633,7 @@ test.skipIf(skip)(
   "K4 row 3a: after row 2a's resume, the first request after a compaction carries the current role prompt and no section message",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ prompt: "relaunch-role-section", compact: true });
+    const run = await resumeRow({ promptGolden: "relaunch-role-section", compact: true });
     expect(run.digestBefore).toBeString();
     expect({
       resume: sectionReport(run, ROLE_SECTION),
@@ -800,11 +705,7 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = await resumeRow();
     expect(run.digestBefore).toBeString();
-    expect(unchangedReport(run)).toEqual({
-      firstDifference: undefined,
-      hookBlocks: { beforeStop: 1, afterResume: 1 },
-      digestAfterRestart: run.digestBefore,
-    });
+    expect(unchangedReport(run)).toEqual(unchangedKept(run));
   },
   COLD_PANE_GUARD_MS
 );

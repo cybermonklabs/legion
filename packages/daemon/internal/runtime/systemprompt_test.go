@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bytes"
 	"errors"
 	"flag"
 	"os"
@@ -11,6 +10,10 @@ import (
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the prompt goldens this package pins")
+
+// resumePromptDir holds the synthetic inputs of INFRA-6536's resume rows and, under golden/, the
+// prompt files ComposePrompt makes of them (TestComposePromptResumeGoldens).
+var resumePromptDir = filepath.Join("testdata", "resume-prompt")
 
 // writePromptFiles writes each name's text under dir and returns the paths, in the order given.
 func writePromptFiles(t *testing.T, dir string, files ...[2]string) []string {
@@ -76,8 +79,7 @@ func TestComposePrompt(t *testing.T) {
 // launch only where its changed file does: the first launch's text holds the unchanged file's text
 // once, and that text replaced by the changed file's is the relaunch's.
 func TestComposePromptResumeGoldens(t *testing.T) {
-	dir := filepath.Join("testdata", "resume-prompt")
-	in := func(name string) string { return filepath.Join(dir, name) }
+	in := func(name string) string { return filepath.Join(resumePromptDir, name) }
 	// The rows' pane's role topic: `runLegionPane`'s claim token for its name, issue and role.
 	first := PromptParts{
 		RolePromptPaths:            []string{in("role-common.md"), in("role-architect.md")},
@@ -118,7 +120,7 @@ func composeGolden(t *testing.T, name string, parts PromptParts) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join("testdata", "resume-prompt", "golden", name+".md")
+	path := filepath.Join(resumePromptDir, "golden", name+".md")
 	if *updateGolden {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -132,7 +134,7 @@ func composeGolden(t *testing.T, name string, parts PromptParts) string {
 	if err != nil {
 		t.Fatalf("read golden (run `go test ./internal/runtime/ -run '^TestComposePromptResumeGoldens$' -update`): %v", err)
 	}
-	if !bytes.Equal([]byte(text), want) {
+	if string(want) != text {
 		t.Fatalf("%s is stale\n got: %q\nwant: %q", path, text, want)
 	}
 	return text

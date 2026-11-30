@@ -2,10 +2,12 @@
 // worker image loads beside pi-envoy and pi-legion (packages/daemon/docker/omp-plugins): a
 // `before_agent_start` handler that returns the run's system prompt with one block of its own
 // appended, and nothing when a block of the prompt already holds that block's opening words. The
-// block's text is this fixture's own. `extensions/infra-6536-prefix-causes-omp.test.ts` loads it
-// as a Legion pane loads pi-codegraph, so a row reads whether each request's system prompt carries
-// the block: Oh My Pi runs the hook only for a run a prompt starts (INFRA-6536's K1 causes C1 and
-// C2), so a run an Envoy card starts sends the prompt without it.
+// block's text is this fixture's own. Both `extensions/infra-6536-*-omp.test.ts` files,
+// `infra-6536-prefix-causes-omp.test.ts` and `infra-6536-resume-prefix-omp.test.ts`, load it
+// (`HOOK_EXTENSION` in `infra-6536-rows.ts`) as a Legion pane loads pi-codegraph, so a row reads
+// whether each request's system prompt carries the block: Oh My Pi runs the hook only for a run a
+// prompt starts (INFRA-6536's K1 causes C1 and C2), so a run an Envoy card starts sends the
+// prompt without it.
 
 /** The opening words the hook looks for in the system prompt's blocks, as pi-codegraph looks for
  *  "Use `codegraph`": the block is already there when a block holds them. */

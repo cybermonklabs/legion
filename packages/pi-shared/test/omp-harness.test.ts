@@ -134,15 +134,6 @@ function request(system: unknown[], messages: unknown[]): Record<string, unknown
   return { model: "standin-model", max_tokens: 8000, tools: [TOOL], system, messages };
 }
 
-/** `firstRequestDifference(previous, next)` as a failing row prints it, or undefined. */
-function difference(
-  previous: Record<string, unknown>,
-  next: Record<string, unknown>
-): string | undefined {
-  const found = firstRequestDifference(previous, next);
-  return found === undefined ? undefined : describeDifference(found);
-}
-
 test("a request that repeats the one before and appends messages to it repeats it", () => {
   const system = [{ ...PERSONA, ...MARK }, DATE];
   const previous = request(system, [userMessage("First question.", true)]);
@@ -151,10 +142,10 @@ test("a request that repeats the one before and appends messages to it repeats i
     assistantMessage("An answer."),
     userMessage("Next."),
   ]);
-  expect(difference(previous, next)).toBeUndefined();
+  expect(describeDifference(firstRequestDifference(previous, next))).toBeUndefined();
   // A string `system` is one block, and a request can repeat itself whole.
   const plain = { system: "You are a stand-in.", messages: [userMessage("First question.")] };
-  expect(difference(plain, plain)).toBeUndefined();
+  expect(describeDifference(firstRequestDifference(plain, plain))).toBeUndefined();
 });
 
 test("a changed first message differs at its first changed byte, counted in UTF-8 bytes", () => {
@@ -168,7 +159,9 @@ test("a changed first message differs at its first changed byte, counted in UTF-
     part: "messages",
     block: 0,
   });
-  expect(difference(previous, next)).toBe("first difference at byte 235 in messages block 0");
+  expect(describeDifference(firstRequestDifference(previous, next))).toBe(
+    "first difference at byte 235 in messages block 0"
+  );
 });
 
 test("a changed system block differs, though every message after it is the same", () => {
@@ -195,7 +188,7 @@ test("a cache_control marker that moved to another block is no difference", () =
     [PERSONA, { ...DATE, ...MARK }],
     [userMessage("First question."), assistantMessage("An answer."), userMessage("Next.", true)]
   );
-  expect(difference(previous, next)).toBeUndefined();
+  expect(describeDifference(firstRequestDifference(previous, next))).toBeUndefined();
 });
 
 test("a message's string content is the one text block it stands for", () => {
@@ -208,7 +201,7 @@ test("a message's string content is the one text block it stands for", () => {
     assistantMessage("An answer."),
     userMessage("Next.", true),
   ]);
-  expect(difference(previous, next)).toBeUndefined();
+  expect(describeDifference(firstRequestDifference(previous, next))).toBeUndefined();
   // Another text still differs at its first changed byte, counted in the text block it stands
   // for: 77 + 63 + 45 bytes, then the 50 the two messages share:
   // {"role":"user","content":[{"type":"text","text":"F
@@ -274,7 +267,9 @@ function streamUsage(stream: string): {
 
 test("a reply reports prompt-cache usage only when given it, its write as the five-minute split", () => {
   const blocks = [{ type: "text", text: "Done." }] as const;
-  const cached = streamUsage(messageStream(blocks, "msg_1", 7, { cache: { read: 40, write: 12 } }));
+  const cached = streamUsage(
+    messageStream(blocks, "msg_1", { inputTokens: 7, cache: { read: 40, write: 12 } })
+  );
   expect(cached.start).toEqual({
     input_tokens: 7,
     output_tokens: 1,

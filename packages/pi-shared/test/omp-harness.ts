@@ -227,8 +227,9 @@ export function firstRequestDifference(
   return undefined;
 }
 
-/** A `firstRequestDifference` as a row prints it when it fails. */
-export function describeDifference(difference: RequestDifference): string {
+/** A `firstRequestDifference` as a row prints it when it fails, or undefined when there is none. */
+export function describeDifference(difference: RequestDifference | undefined): string | undefined {
+  if (difference === undefined) return undefined;
   return `first difference at byte ${difference.offset} in ${difference.part} block ${difference.block}`;
 }
 
@@ -1012,7 +1013,8 @@ export function spawnInteractive(
 
 /**
  * The Anthropic Messages stream for one scripted reply. `inputTokens` is the input usage its
- * `message_start` reports, which a caller raises to push the session past a compaction threshold.
+ * `message_start` reports, 5 unless given, which a caller raises to push the session past a
+ * compaction threshold.
  *
  * `cache` is what the reply says it did with the prompt cache: `message_start`'s usage then carries
  * `read` as `cache_read_input_tokens`, `write` as `cache_creation_input_tokens`, and `write` again as
@@ -1034,8 +1036,13 @@ export function spawnInteractive(
 export function messageStream(
   blocks: readonly Block[],
   id: string,
-  inputTokens = 5,
-  { cache }: { readonly cache?: { readonly read: number; readonly write: number } } = {}
+  {
+    inputTokens = 5,
+    cache,
+  }: {
+    readonly inputTokens?: number;
+    readonly cache?: { readonly read: number; readonly write: number };
+  } = {}
 ): string {
   const events: [string, unknown][] = [
     [
@@ -1313,6 +1320,28 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
+/** The text pieces of one message: its string content, or each of its text blocks. */
+export function textsOf(message: unknown): string[] {
+  if (typeof message !== "object" || message === null || !("content" in message)) return [];
+  const { content } = message;
+  if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block: unknown) =>
+    typeof block === "object" && block !== null && "text" in block && typeof block.text === "string"
+      ? [block.text]
+      : []
+  );
+}
+
+/** Whether a Messages request is Oh My Pi's ask for a skill's routing hint
+ *  (`prompts/skills/compress-description.md` at the pin), which it sends in the background for
+ *  each skill whose hint the profile does not hold yet: no turn of the session. */
+export function isSkillHint(request: Request): boolean {
+  return textsOf(ownMessages(request.body).at(-1)).some((text) =>
+    text.startsWith("Compress into one routing hint")
+  );
+}
+
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
 function systemText(request: Request): string {
   const system = request.body.system;
@@ -1519,7 +1548,7 @@ export interface TranscriptRecord {
 
 /** The entries of `customType` among `entries` (each a transcript line parsed whole), in order:
  *  each an object, not null, whose `customType` is that one. */
-function customEntriesIn(
+export function customEntriesIn(
   entries: readonly unknown[],
   customType: string
 ): Readonly<Record<string, unknown>>[] {

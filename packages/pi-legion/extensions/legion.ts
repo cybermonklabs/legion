@@ -763,10 +763,10 @@ export default function legionExtension(pi: PiApi): void {
     // `infra-6536-prefix-causes-omp.test.ts`). The claim's boot below can outlast Oh My Pi's
     // 30-second budget for a `session_start` handler, since `register` has no deadline and `ready`
     // is retried for about a minute, and the cards the session holds then start its first run: a
-    // tool turned on after the boot joined the tools and the Tool Inventory at a later request,
-    // which wrote the whole prompt cache again. Until the claim registers, the tool answers each
-    // call with its refusal (`registerLegionTool`), and a boot that fails takes it off again
-    // (`bootHoldingLegionTool`).
+    // tool turned on after the boot would join the tools and the Tool Inventory at a later request,
+    // and the provider would write the whole prompt cache again. Until the claim registers, the
+    // tool answers each call with its refusal (`registerLegionTool`), and a boot that fails takes
+    // it off again (`bootHoldingLegionTool`).
     registerLegionTool();
     await activateLegionTool();
     // Every Legion session watches its own tool calls; a subagent's instance returned above. The
@@ -1101,15 +1101,14 @@ export default function legionExtension(pi: PiApi): void {
 
   /**
    * A Legion session's claim boot at `session_start`, which runs with the `legion` tool already
-   * on. A boot that fails takes the tool off again before its error ends the handler, since no
-   * session whose boot failed held the tool before the tool came first: an outage at the
-   * registration (a 5xx, a 408, a 429, or a request that never reached the daemon), which leaves
-   * the process to the daemon's registration deadline, and a boot token that cannot be read. A
-   * registration the daemon refuses, a failure after a registration, and a failed claim of the
-   * controller the daemon launched exit the process inside the boot (`exitAfterHostStop`); a
-   * test's stand-in for that exit throws, and ends here the same way. One that comes once the
-   * host's stop has begun settles the boot and leaves the tool on until that stop ends the
-   * process, as such a session held it before.
+   * on. A boot that fails takes the tool off again before its error ends the handler, so no
+   * session whose boot failed holds the tool: an outage at the registration (a 5xx, a 408, a 429,
+   * or a request that never reached the daemon), which leaves the process to the daemon's
+   * registration deadline, and a boot token that cannot be read. A registration the daemon
+   * refuses, a failure after a registration, and a failed claim of the controller the daemon
+   * launched exit the process inside the boot (`exitAfterHostStop`); a test's stand-in for that
+   * exit throws, and ends here the same way. One that comes once the host's stop has begun
+   * settles the boot and leaves the tool on until that stop ends the process.
    */
   const bootHoldingLegionTool = async (boot: () => Promise<void>): Promise<void> => {
     try {

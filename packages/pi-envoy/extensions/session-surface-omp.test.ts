@@ -249,7 +249,7 @@ async function startSession(
         request: { path: url.pathname, body },
         index,
         reply: (blocks, inputTokens) =>
-          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens)),
+          answer.resolve(messageStream(blocks, `msg_${index}`, { inputTokens })),
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
