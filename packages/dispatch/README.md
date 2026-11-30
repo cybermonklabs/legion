@@ -824,7 +824,8 @@ share: it refuses an unset input or a missing command with exit 2, reads the bea
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
 script starts inherits it, and holds the `pass`, `fail`, `skip`, `want_status`, `expect` and
 `query` each of them checks with.
-Every driver sources it but those named below, most of them directly.
+Every driver sources it, most of them directly, except those the list after "These drivers source
+none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
 `restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
 `node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
@@ -833,12 +834,12 @@ These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
 `outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
 is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
-`outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since they
-run on a runner on the public internet and a developer box on the private network rather than
-beside the harness.
+`outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
+`outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
+`declare -A` and `mapfile`).
 `with-harness.sh` is no driver and sources none of it, and a file another script of the directory
 sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file the drivers share, not a
+`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
 driver.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
