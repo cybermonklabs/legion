@@ -1130,6 +1130,33 @@ notice_line() { { claim_session_text "$1" "$2" || true; } | grep -F '"customType
 # counted, so a step that must see one of those matches on something else.
 architect_messages() { notice_deliveries "$1" "$2" "notifications.role.$(claim_token "$1" architect)"; }
 notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
+# worker_sessions SESSIONS prints each phase-worker session file under SESSIONS and the role it
+# claims, tab-separated. A session's role is its newest Envoy role claim; an architect or controller
+# session is not a phase worker's.
+worker_sessions() {
+  local f role
+  while IFS= read -r f; do
+    role=$(jq -R -r 'fromjson? | select(.customType == "envoy-role-claim") | .data.role' "$f" | tail -1)
+    case "$role" in *-planner | *-implementer | *-tester | *-reviewer | *-merger) printf '%s\t%s\n' "$f" "$role" ;; esac
+  done < <(find "$1" -type f -name '*.jsonl' | sort)
+}
+# worker_notices SESSIONS prints one line for each workflow notice delivered into a phase-worker
+# session under SESSIONS: the session file, the role it claims, and the delivery's summary. Every
+# notice kind is for an architect, the issue's own or the one above it that the daemon routes it
+# to, published on that architect's role topic, whatever role it names: a review-stuck notice can
+# name the reviewer's topic for the architect to ask, and a task-stopped notice names the role of
+# the phase the task stopped in. So a phase worker's session holds none, and a line here is a
+# notice routed to the wrong session.
+worker_notices() {
+  local f role
+  while IFS=$'\t' read -r f role; do
+    jq -R -r --arg file "${f##*/}" --arg role "$role" '
+      fromjson? | select(.customType == "envoy-message") | (.content | tostring)
+      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|provider-errors|claim-write-refused|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step) on [^\\n]*)")
+      | "\($file) \($role) \(.summary)"' "$f"
+  done < <(worker_sessions "$1")
+}
+assert_no_worker_notices() { [ -z "$(worker_notices "$1")" ]; }
 
 # ---- negative controls ----------------------------------------------------------------------------
 

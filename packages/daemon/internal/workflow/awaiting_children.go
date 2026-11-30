@@ -635,8 +635,13 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	role := RoleFor(back.Phase)
 	starts := role != "" && role != claim.RoleArchitect
+	// The owner's acceptance starts no worker, and its owner is told it with the whole task the
+	// agent of the step would get, as a worker's start is given its own (start,
+	// tellOwnersAcceptance): the held task, which holdForChildren built for the place of the
+	// acceptance, with the children that merged during the wait.
+	tells := back.Phase == phase.Accepting
 	work := ""
-	if starts {
+	if starts || tells {
 		at, err := e.standingPart(ctx, tx, back, w)
 		if err != nil {
 			return err

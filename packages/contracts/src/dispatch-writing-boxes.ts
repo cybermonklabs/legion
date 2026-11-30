@@ -221,9 +221,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "[data-issue-composer]",
     write: "message-reply",
   },
-  // Only an Edit of the reader's own comment opens the box's edit line, and the page draws no
-  // such control yet, so no reader reaches this write until one is under the box; the row is
-  // covered then, with a driver step through that Edit.
   {
     box: "issue-page-composer",
     covered: false,
@@ -268,8 +265,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "A message names its agent by its target, so the box offers no @ and stores no mention (R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
     write: "message-reply",
   },
-  // New thread's box in Threads (R10 of dispatch://INFRA-5704): a root message of the issue to
-  // the agent the chooser above the box names, in Threads' own field, which takes no picker.
   {
     box: "threads-new-thread",
     covered: false,
@@ -571,8 +566,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "/priorities/<ID>, the Description editor",
     write: "priority-description",
   },
-  // A priority's title, the heading of its own page, which opens into a `textarea` as an issue's
-  // title does, so a long title wraps as the heading does (`InPlaceField`'s `closed="heading"`).
   {
     box: "priority-title",
     covered: false,
@@ -583,9 +576,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reason: "A title is one line of text that holds no markup, so the box takes no picker.",
     write: "priority-title",
   },
-  // The new issue page's title, which is its own editor (`IssueTitleRow.tsx`): a `textarea` so
-  // it wraps as the heading it stands over does, where today's page edits the title in an
-  // `<input>`. Neither takes a picker.
   {
     box: "issue-title",
     covered: false,

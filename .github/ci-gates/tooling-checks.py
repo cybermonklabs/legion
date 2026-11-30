@@ -15,6 +15,10 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
                             f"itself is {SESSIONS_JOB}'s"),
     ("scripts/approval-eval/**", f"{at(TOOLING_JOB, 'Lint the approval-eval statistics')} and typecheck"),
     ("scripts/e2e/lib/**", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json"),
+    ("scripts/e2e/*.ts", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json "
+                         "includes the drivers beside it (../*.ts)"),
+    ("packages/pi-envoy/src/dispatch-session.ts", "`scripts/e2e/dispatch-broker-clients.ts#sessionDispatchClient` imports it, and "
+                                                  f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that driver"),
     ("packages/envoy-client/test/fake-dispatch.ts", f"`scripts/e2e/lib/step-records-read.test.ts#fakeDispatchFetch` imports it by path, and "
                                                     f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that test"),
     ("packages/pi-shared/test/omp-harness.ts", f"`scripts/e2e/lib/messages-standin.ts#messageStream` imports it by path, and "
@@ -29,7 +33,9 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` "
                                                     f"imports it by path, and {at(TOOLING_JOB, 'Typecheck the Dispatch census script')} "
                                                     "compiles that test"),
-    ("packages/pi-shared/src/**", "packages/claude-envoy's build bundles it; scripts/sessions and scripts/dispatch typecheck against it"),
+    ("packages/pi-shared/src/**", "packages/claude-envoy's build bundles it; scripts/sessions and scripts/dispatch typecheck against it; "
+                                  "`scripts/e2e/completion-head.ts#paneHandoffReport` imports packages/pi-shared/src/handoff-record.ts, "
+                                  f"which {at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles"),
     (".github/actions/install-changie/**", at(TOOLING_JOB, "./.github/actions/install-changie")),
     (".github/ci-tools.yaml", "`.github/actions/install-changie/action.yml#ci_tools_field` and `.github/actions/install-changie/action.yml#ci_tools_fetch` installs the tarball of the changie row, "
                               "or of changie-aarch64 on an arm64 runner"),
