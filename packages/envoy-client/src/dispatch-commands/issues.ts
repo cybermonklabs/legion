@@ -147,6 +147,27 @@ function refuseUnsavedRepository(
   );
 }
 
+/** A Dispatch server from before due dates that takes a write naming the due date answers without
+ *  `due_date`: it did not save the day, or did not clear it, and that must not pass as a success.
+ *  An update meets one while a release rolls, when its read reached a build that knows due dates
+ *  and its PATCH one that does not: a day says it was not saved, and a clear (null, or an empty
+ *  `--due-date`) that the due date was not cleared. A create that names no day,
+ *  `--clear-due-date` included, stores what such a server stores, none, so it asks nothing of the
+ *  answer. */
+function refuseUnsavedDueDate(
+  verb: "created" | "updated" | "already holds",
+  issue: { readonly key: string; readonly due_date?: string | null },
+  dueDate: string | null | undefined
+): void {
+  if (dueDate === undefined || issue.due_date !== undefined) return;
+  const clears = dueDate === null || dueDate === "";
+  if (clears && verb !== "updated") return;
+  const lost = clears ? "the due date was not cleared" : `${dueDate} was not saved`;
+  throw new Error(
+    `Dispatch ${verb} ${issue.key} without its due date: this Dispatch server predates due dates, so ${lost}; upgrade the server`
+  );
+}
+
 /** A Dispatch server from before priorities answers a read without `advances_revision` and
  *  refuses a write naming `advances`, so a call that names `advances` says so and sends nothing,
  *  the closing reason included. */
@@ -154,6 +175,16 @@ function refuseServerWithoutAdvances(issue: IssueDetails): void {
   if (issue.advances_revision !== undefined) return;
   throw new Error(
     `Dispatch read ${issue.key} without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server`
+  );
+}
+
+/** A Dispatch server from before due dates answers a read without `due_date` and ignores one in a
+ *  PATCH, so a call that names the due date says so and sends nothing, the closing reason
+ *  included. */
+function refuseServerWithoutDueDate(issue: IssueDetails): void {
+  if (issue.due_date !== undefined) return;
+  throw new Error(
+    `Dispatch read ${issue.key} without its due date: this Dispatch server predates due dates, so nothing was sent; upgrade the server`
   );
 }
 
@@ -181,6 +212,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
   const assignee = optionalString(args, "assignee");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
+  const dueDate = optionalNullableString(args, "due_date");
   const labels = args.labels;
   const blockedBy = args.blocked_by;
   const advances = optionalStringArray(args, "advances");
@@ -198,10 +230,12 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       ...(assignee === undefined ? {} : { assignee }),
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo }),
+      ...(dueDate === undefined ? {} : { due_date: dueDate }),
       ...(Array.isArray(labels) ? { labels: labels as string[] } : {}),
       actor,
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
+    refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -282,6 +316,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const parent = optionalNullableString(args, "parent");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
+  const dueDate = optionalNullableString(args, "due_date");
   const rankBefore = optionalString(args, "before");
   const rankAfter = optionalString(args, "after");
   const priority = optionalPriority(args, "priority");
@@ -304,6 +339,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     throw refusalWithCode(error);
   }
   if (advances !== undefined) refuseServerWithoutAdvances(before);
+  if (dueDate !== undefined) refuseServerWithoutDueDate(before);
   // The command replaces the issue's own set. The revision it carries is the caller's alone: a
   // revision says which read the whole set answers, and only a read the caller saw can be that
   // read. The revision of this command's own read would let the set retract a relation another
@@ -397,6 +433,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
+      // `--due-date ''` clears as `--clear-due-date` does, as an empty `--parent` does: the server
+      // clears the day on JSON null and refuses a blank one (400 DUE_DATE_INPUT).
+      ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
       ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
       actor,
@@ -434,6 +473,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     throw withAccount(error, [taken, landed].filter((clause) => clause !== "").join("; "));
   }
   refuseUnsavedRepository("updated", after, repo);
+  refuseUnsavedDueDate("updated", after, dueDate);
   const links = after.external_links ?? [];
   const linkCount = `(${links.length} ${links.length === 1 ? "link" : "links"})`;
   // What the issue states itself after the write: the answer carries the inherited ones beside
@@ -503,6 +543,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
             ? `repo cleared (resolves to ${after.resolved_repo ?? "none"})`
             : `repo -> ${after.repo}`,
         ]),
+    ...(dueDate === undefined
+      ? []
+      : [after.due_date === null ? "due date cleared" : `due date -> ${after.due_date}`]),
   ];
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,

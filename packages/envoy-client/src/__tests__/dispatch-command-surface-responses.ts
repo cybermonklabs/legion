@@ -41,6 +41,7 @@ export function issueBody(key = ISSUE) {
     route: null,
     repo: "owner/repo",
     resolved_repo: "owner/repo",
+    due_date: null,
     created_by: actor,
     created_at: AT,
     updated_at: AT,
