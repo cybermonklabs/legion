@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -33,6 +34,12 @@ func drawnInto(t *testing.T, pool *pgxpool.Pool, key, experiment, variant, plan 
 // whose issues run the project's default steps.
 func inPlanningB(key string) string {
 	return key + " is in the variant b of the experiment planning, whose issues run the project's default steps."
+}
+
+// inPlanningC is how a notice names the group of key in the variant c of the experiment planning,
+// whose owner does the whole issue itself in one step.
+func inPlanningC(key string) string {
+	return key + " is in the variant c of the experiment planning, whose owner does the whole issue itself in one step."
 }
 
 // The first step of an issue whose group runs the project's default steps takes the default steps
@@ -228,7 +235,13 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 
 // planNotTakenOfB is the answer to a plan given for key, in the variant b of planning.
 func planNotTakenOfB(key string) *intake.Refusal {
-	return &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(key) +
+	return planNotTakenIn(inPlanningB(key))
+}
+
+// planNotTakenIn is the answer to a plan given for an issue of a group that takes no plan from its
+// owner, which group names (inPlanningB, inPlanningC).
+func planNotTakenIn(group string) *intake.Refusal {
+	return &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: group +
 		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default. " +
 		"This plan changed nothing."}
 }
@@ -460,8 +473,7 @@ func TestTheGroupDefaultStopsNoTask(t *testing.T) {
 		firstStep(t, pool, engine, root.Key)
 
 		result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, plan.DefaultTask))
-		want := &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(root.Key) +
-			" Legion takes no stop of its tasks from its owner. This stop changed nothing."}
+		want := stopNotTakenIn(inPlanningB(root.Key))
 		if !reflect.DeepEqual(result.Refusal, want) {
 			t.Fatalf("the owner's stop of default = %+v, want the refusal %+v", result.Refusal, want)
 		}
@@ -482,6 +494,338 @@ func TestTheGroupDefaultStopsNoTask(t *testing.T) {
 		}
 		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation).state; got != record.TaskStopped {
 			t.Fatalf("default after its owner's stop is %s, want stopped", got)
+		}
+	})
+}
+
+// stopNotTakenIn is the answer to the owner's stop of a task of an issue of a group that takes no
+// plan from its owner, which group names (inPlanningB, inPlanningC).
+func stopNotTakenIn(group string) *intake.Refusal {
+	return &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: group + " Legion takes no stop of its tasks from its owner. This stop changed nothing."}
+}
+
+// ownerAloneStoredSteps is the one step of an issue whose group is owner-alone
+// (plan.OwnerAloneSteps), as the walk stores it.
+var ownerAloneStoredSteps = []string{"implementer:owner/implementation"}
+
+// assertOwnerAlonePlan fails unless key's run at generation holds the plan of the group owner-alone
+// alone (assertChosenPlan): one task, default, whose block text says that its owner does the whole
+// issue, run by default on the one step implementer:owner.
+func assertOwnerAlonePlan(t *testing.T, stored *record.StoredPlan, key string, generation uint64) {
+	t.Helper()
+	assertChosenPlan(t, stored, key, generation, "The owner does the whole issue itself, in one step.", ownerAloneStoredSteps)
+}
+
+// ownersRetro is the owner's report of the retro of key's task, as the route complete_step applies
+// it (intake.HandoffComplete): step 0, of the role implementer, whose step's agent runs the retro,
+// under claimed, at entry, the entry the retro's start raised on the implementer's row, with the
+// owner's rating of the plan. A retro ends with no handoff record. The fact names no task, as
+// ownersReport's names none: the route holds the report to the task it names, and the engine to
+// the place.
+func ownersRetro(key string, claimed claim.Token, entry int64, rating record.PlanRating) intake.HandoffComplete {
+	return intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer, Claim: claimed, Generation: 1, Entry: entry, Step: 0,
+		Summary: "retro done", Commit: stepHead, PlanRating: &rating}
+}
+
+// An issue whose group is owner-alone runs one step, its owner's. Its first step writes version 0
+// of the source default, with no document, whose one task default says that the owner does the
+// whole issue itself, in one step, and runs on the one step implementer:owner: the issue stands
+// implementing at step 1, and its plan node names that step. Its owner's plan is answered 409
+// PLAN_NOT_TAKEN with the sentence of the group, given once or again, before the first step or
+// after it, and changes nothing. The one version taken changes nothing but the text of the
+// running task default: it keeps the source default and the one step, and the task runs on at
+// step 1. A stop of the task is answered PLAN_NOT_TAKEN too, and the task runs on. A plan given
+// before the daemon recorded the issue is passed over at its first step, and the one notice that
+// tells it names the group. The control is the same issue drawn into the arm b, whose first step
+// plans on the project's default steps.
+//
+// The owner does that step and the retro, and the merge follows. The first step tells the owner,
+// the architect of the issue, one owner-step of step 1 of the task default, writes the owner's
+// claim on the implementer's row at step 1, and starts no claim. The owner's report of step 1
+// (complete_step) moves the task to its retro, which is told to the owner as one more owner-step,
+// with the owner's claim on the implementer's row at the retro and no start of the implementer's
+// claim. The owner's report of the retro, with its rating of the plan, is taken: the rating lands
+// on the record of the retro's run under the owner's agent, and the issue stands merging. While the
+// owner does that step and its retro its slot acts as the implementer, whose App is the implement
+// App that holds the workflows permission, and not as the review App, and after the retro as the
+// owner's own App, the review App, again.
+//
+// The faults it catches: a first step that runs the project's default steps for owner-alone
+// (defaultRows), takesNoPlan true for default alone, under which the owner's plan and stop are
+// taken, a refusal or a notice that names the sentence of the group default, the step or the retro
+// given to an implementer's claim, and the owner's report of the retro refused.
+func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
+	t.Parallel()
+	atStep := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	// drawn is LEGION-208 at admitted, drawn into variant of planning, whose arm's plan is group.
+	drawn := func(t *testing.T, variant, group string) (*pgxpool.Pool, *Engine, record.Issue) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		drawnInto(t, pool, root.Key, "planning", variant, group)
+		return pool, engine, root
+	}
+	// assertNode fails unless the plan node of key's run names the source default, no document, and
+	// the one task default on the step implementer:owner.
+	assertNode := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+		t.Helper()
+		node := planNode(issueOf(t, pool, engine, key), walkOf(t, pool, engine, key))
+		if node.Source != record.PlanSourceDefault || node.PlanDocument != nil || len(node.Tasks) != 1 ||
+			node.Tasks[0].ID != plan.DefaultTask || !reflect.DeepEqual(node.Tasks[0].Steps, []string{"implementer:owner"}) {
+			t.Fatalf("the plan node of %s = %+v, want the source default with no document and the task default on implementer:owner", key, node)
+		}
+	}
+
+	t.Run("the first step runs the owner's one step", func(t *testing.T) {
+		pool, engine, root := drawn(t, "c", "owner-alone")
+
+		firstStep(t, pool, engine, root.Key)
+
+		assertOwnerAlonePlan(t, planStandingOf(t, pool, engine, root.Key, root.Generation).plan, root.Key, root.Generation)
+		want := walkStanding{phase.Implementing, atStep, record.TaskRunning, []string{"0 default"}, ownerAloneStoredSteps}
+		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s after its first step stands at %+v, want %+v", root.Key, got, want)
+		}
+		if got := planRowsOf(t, pool, root.Key); got != [3]int{1, 1, 1} {
+			t.Fatalf("the plan rows of %s = %v, want one version, one task and one step", root.Key, got)
+		}
+		assertNode(t, pool, engine, root.Key)
+	})
+
+	t.Run("the owner's plan is not taken", func(t *testing.T) {
+		pool, engine, root := drawn(t, "c", "owner-alone")
+		key, gen := root.Key, root.Generation
+		id, given := planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
+		refused := planNotTakenIn(inPlanningC(key))
+		before := planStandingOf(t, pool, engine, key, gen)
+
+		assertPlanRefusal(t, pool, engine, key, gen, id, applyFacts(t, pool, engine)(id, given), refused, before)
+		assertPlanRefusal(t, pool, engine, key, gen, id, applyFacts(t, pool, engine)(id, given), refused, before)
+		if got := planRowsOf(t, pool, key); got != [3]int{} {
+			t.Fatalf("the plan rows of %s = %v, want none: Legion records nothing when it takes no plan", key, got)
+		}
+
+		firstStep(t, pool, engine, key)
+		inForce := planStandingOf(t, pool, engine, key, gen)
+		assertPlanRefusal(t, pool, engine, key, gen, id, applyFacts(t, pool, engine)(id, given), refused, inForce)
+	})
+
+	t.Run("a change of the text of default alone is taken", func(t *testing.T) {
+		const now = "Start with the changelog entry."
+		pool, engine, root := drawn(t, "c", "owner-alone")
+		key, gen := root.Key, root.Generation
+		firstStep(t, pool, engine, key)
+
+		mustTake(t, "version 1, which changes only the text of default",
+			applyFacts(t, pool, engine)(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
+
+		after := planStandingOf(t, pool, engine, key, gen)
+		if v := after.plan.Version; v.Source != record.PlanSourceDefault || v.Version != 1 || v.ArtifactID != planArtifact {
+			t.Fatalf("the version in force after version 1 = %+v, want version 1 of %s with the source default", v, planArtifact)
+		}
+		if text := after.task(t).BlockText; text != now {
+			t.Fatalf("the text of default after version 1 = %q, want %q", text, now)
+		}
+		want := walkStanding{phase.Implementing, atStep, record.TaskRunning, []string{"0 default", "1 default"}, ownerAloneStoredSteps}
+		if got := walkStandingOf(t, pool, engine, key, gen); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s after version 1 stands at %+v, want %+v: default running at step 1 on the owner's one step", key, got, want)
+		}
+		assertNode(t, pool, engine, key)
+	})
+
+	t.Run("the owner's stop is not taken, and the task runs on", func(t *testing.T) {
+		pool, engine, root := drawn(t, "c", "owner-alone")
+		firstStep(t, pool, engine, root.Key)
+
+		result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, plan.DefaultTask))
+		want := stopNotTakenIn(inPlanningC(root.Key))
+		if !reflect.DeepEqual(result.Refusal, want) {
+			t.Fatalf("the owner's stop of default = %+v, want the refusal %+v", result.Refusal, want)
+		}
+		runs := walkStanding{phase.Implementing, atStep, record.TaskRunning, []string{"0 default"}, ownerAloneStoredSteps}
+		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(got, runs) {
+			t.Fatalf("%s after the refused stop stands at %+v, want %+v", root.Key, got, runs)
+		}
+	})
+
+	t.Run("a plan given before the draw is passed over and told", func(t *testing.T) {
+		const child = "LEGION-209"
+		pool := migratedPool(t)
+		engine := returnEngine()
+		recordedAt(t, pool, "LEGION-208", "LEGION-208")
+		mustTake(t, "version 1 at generation 0", applyFacts(t, pool, engine)(planID(child, 0, 1),
+			ownersPlan(t, child, 0, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+		recordedAt(t, pool, child, "LEGION-208")
+		drawnInto(t, pool, child, "planning", "c", "owner-alone")
+
+		firstStep(t, pool, engine, child)
+
+		assertOwnerAlonePlan(t, planStandingOf(t, pool, engine, child, 1).plan, child, 1)
+		if got := planRowsOf(t, pool, child); got != [3]int{1, 1, 1} {
+			t.Fatalf("the plan rows of %s = %v, want the group's alone: the plan of generation 0 deleted", child, got)
+		}
+		told := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of " + child +
+			" took no plan: version 1 of document " + planArtifact + ", given by " + treeRoleToken(t, "LEGION-208", claim.RoleArchitect) +
+			". " + inPlanningC(child)}}
+		if got := noticesOf(t, pool, child, "plan-not-taken"); !reflect.DeepEqual(got, told) {
+			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, told)
+		}
+	})
+
+	t.Run("the owner does the step and the retro, then the merge", func(t *testing.T) {
+		pool, engine, root := drawn(t, "c", "owner-alone")
+		key := root.Key
+		owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+
+		firstStep(t, pool, engine, key)
+
+		assertNoClaimStarts(t, pool, key)
+		if row := roleRowOf(t, pool, engine, key, claim.RoleImplementer); row.Claim != owner || row.StepTask != plan.DefaultTask || row.StepPlace != 1 || row.Entry == 0 {
+			t.Fatalf("the implementer's row after the first step = %+v, want the owner's claim %s at an entry of step 1 of task default", row, owner)
+		}
+		told := ownerSteps(t, pool, key)
+		if len(told) != 1 || told[0].Role != claim.RoleImplementer || told[0].Phase != phase.Implementing {
+			t.Fatalf("the first step told %+v, want one owner-step of the implementer's step in implementing", told)
+		}
+		if step := told[0].OwnerStep; step == nil || step.Task != plan.DefaultTask || step.Kind != "step" || step.Place != 1 {
+			t.Fatalf("the first step's owner-step names the run %+v, want step 1 of task default", told[0].OwnerStep)
+		}
+		if starts := stepStartsAt(t, pool, key, "step", 1); len(starts) != 1 || starts[0].Agent != string(owner) {
+			t.Fatalf("the start records of step 1 = %+v, want one naming the owner %s", starts, owner)
+		}
+
+		ownerReportsStep1(t, pool, engine, key)
+
+		assertWalksAt(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		told = ownerSteps(t, pool, key)
+		if len(told) != 2 || told[1].Role != "" || told[1].Phase != phase.Retro {
+			t.Fatalf("the owner's report of step 1 told %+v, want a second owner-step, of the retro", told)
+		}
+		if step := told[1].OwnerStep; step == nil || step.Task != plan.DefaultTask || step.Kind != "retro" || step.Place != 0 {
+			t.Fatalf("the retro's owner-step names the run %+v, want the retro of task default", told[1].OwnerStep)
+		}
+		row := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
+		if row.Claim != owner || row.StepPlace != 0 || row.Entry == 0 {
+			t.Fatalf("the implementer's row at the retro = %+v, want the owner's claim %s at an entry of the retro", row, owner)
+		}
+		if starts := roleStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
+			t.Fatalf("the retro wrote the implementer's starts %+v, want none: the owner does it", starts)
+		}
+		if starts := stepStartsAt(t, pool, key, "retro", 0); len(starts) != 1 || starts[0].Agent != string(owner) {
+			t.Fatalf("the start records of the retro = %+v, want one naming the owner %s", starts, owner)
+		}
+
+		rating := record.PlanRating{Rating: 4, Reason: "One step left the review to the owner alone."}
+		if result := applyFacts(t, pool, engine)("retro", ownersRetro(key, owner, row.Entry, rating)); result.Refusal != nil {
+			t.Fatalf("the owner's report of the retro was refused: %+v", result.Refusal)
+		}
+
+		merging := walkStanding{phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning, []string{"0 default"}, ownerAloneStoredSteps}
+		if got := walkStandingOf(t, pool, engine, key, root.Generation); !reflect.DeepEqual(got, merging) {
+			t.Fatalf("%s after the owner's retro stands at %+v, want %+v", key, got, merging)
+		}
+		ends, rated := retroEndsAndRatings(t, pool, key)
+		if len(ends) != 1 || len(rated) != 1 || rated[0].ID != ends[0].ID || rated[0].Agent != string(owner) || !reflect.DeepEqual(rated[0].PlanRating, &rating) {
+			t.Fatalf("the owner's retro wrote the retro ends %+v and the ratings %+v, want one of each, the rating %+v on the record of its end under the owner %s",
+				ends, rated, rating, owner)
+		}
+	})
+
+	// While the owner of an issue of owner-alone does its one step implementer:owner, and while it
+	// does the retro of that step, its slot acts as the implementer, whose App is the implement App,
+	// the App of a step of the type implementation, and not as the review App of the architect; after
+	// the retro it acts as the owner's own App, the review App, again. At each of the three points the
+	// subtest reads the issue and the plan rows of its run as the store holds them and asks the rule
+	// of the owner's place (record.OwnerActsAs, the rule internal/daemon's ownerActsAs reads for the
+	// slot), then the App of the role it gives, the architect's where it gives none
+	// (appauth.AppRoleFor, asked with no deployment and no plan as workflow's actsAsOwnApp asks it:
+	// both roles are Legion's names, whose App neither overrides). The implement App's write set
+	// holds workflows and the review App's does not (writePermissions in
+	// packages/daemon/internal/appauth/permissions.go), so the owner can push each change an
+	// implementer can push, a change under .github/workflows among them. The end of the step and the
+	// end of the retro each queue one supervise slot_credential of the owner, which writes its slot
+	// back to its own App (ownerSlotCredential). The fault it catches is an owner's place whose slot
+	// keeps the review App at the step or at the retro, so a push of a workflow file is refused.
+	t.Run("the owner's slot acts as the implement App at the step and at the retro, then as its own", func(t *testing.T) {
+		pool, engine, root := drawn(t, "c", "owner-alone")
+		key := root.Key
+		owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+		if app, err := appauth.AppRoleFor(claim.RoleImplementer, nil, appauth.Planned{}); err != nil || app != appauth.Implement {
+			t.Fatalf("the App of a fresh implementer = %q (%v), want the implement App: this case proves nothing", app, err)
+		}
+		// slotActs is the role the owner's slot acts as at point, whether it acts as another role than
+		// its own, and the App of that role, the architect's where it acts as none.
+		slotActs := func(t *testing.T, point string) (claim.Role, bool, appauth.AppRole) {
+			t.Helper()
+			issue, w := issueOf(t, pool, engine, key), walkOf(t, pool, engine, key)
+			if !w.Stored {
+				t.Fatalf("%s %s's run stores no plan", point, key)
+			}
+			role, acts := record.OwnerActsAs(issue, w.Steps)
+			appOf := role
+			if !acts {
+				appOf = claim.RoleArchitect
+			}
+			app, err := appauth.AppRoleFor(appOf, nil, appauth.Planned{})
+			if err != nil {
+				t.Fatalf("%s: the App of the role %q the owner's slot acts as: %v", point, appOf, err)
+			}
+			return role, acts, app
+		}
+		// actsAsImplementer fails unless the owner's slot acts as the implementer at point, whose App
+		// is the implement App.
+		actsAsImplementer := func(t *testing.T, point string) {
+			t.Helper()
+			if role, acts, app := slotActs(t, point); role != claim.RoleImplementer || !acts || app != appauth.Implement {
+				t.Fatalf("%s the owner's slot acts as the role %q (acting as another role: %v), whose App is the %s App; want the implementer, whose App is the implement App, which holds workflows",
+					point, role, acts, app)
+			}
+		}
+		// writtenBack fails unless key's outbox holds want supervise slot_credential rows, each of the
+		// owner, at point.
+		writtenBack := func(t *testing.T, point string, want int) {
+			t.Helper()
+			rows := superviseRowsOf(t, pool, key, "slot_credential")
+			if len(rows) != want {
+				t.Fatalf("%s %s's outbox holds the slot_credential rows %+v, want %d of the owner %s", point, key, rows, want, owner)
+			}
+			assertOwnersSlotCredentials(t, rows, root)
+		}
+
+		firstStep(t, pool, engine, key)
+		assertWalksAt(t, pool, engine, key, phase.Implementing, atStep)
+		actsAsImplementer(t, "at step 1, implementing,")
+		writtenBack(t, "at step 1, implementing,", 0)
+
+		ownerReportsStep1(t, pool, engine, key)
+		assertWalksAt(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		actsAsImplementer(t, "at the retro")
+		writtenBack(t, "at the retro, the end of step 1 queued,", 1)
+
+		entry := roleRowOf(t, pool, engine, key, claim.RoleImplementer).Entry
+		rating := record.PlanRating{Rating: 4, Reason: "One step left the review to the owner alone."}
+		if result := applyFacts(t, pool, engine)("retro", ownersRetro(key, owner, entry, rating)); result.Refusal != nil {
+			t.Fatalf("the owner's report of the retro was refused: %+v", result.Refusal)
+		}
+		if got := issueOf(t, pool, engine, key); got.Phase != phase.Merging || got.Hold != nil {
+			t.Fatalf("%s stands in %s (hold %+v) after the owner's retro, want merging", key, got.Phase, got.Hold)
+		}
+		if role, acts, app := slotActs(t, "after the retro"); acts || app != appauth.Review {
+			t.Fatalf("after the retro, merging, the owner's slot acts as the role %q (acting as another role: %v), whose App is the %s App; want no other role, so the owner's own App, the review App",
+				role, acts, app)
+		}
+		writtenBack(t, "after the retro, the end of the retro queued,", 2)
+	})
+
+	t.Run("the control: drawn into the arm b, the first step plans on the default steps", func(t *testing.T) {
+		pool, engine, root := drawn(t, "b", "default")
+
+		firstStep(t, pool, engine, root.Key)
+
+		want := walkStanding{phase.Planning, atStep, record.TaskRunning, []string{"0 default"}, todaysStoredSteps}
+		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s after its first step stands at %+v, want %+v", root.Key, got, want)
 		}
 	})
 }

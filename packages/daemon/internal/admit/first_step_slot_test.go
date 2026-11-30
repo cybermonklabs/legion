@@ -95,9 +95,12 @@ func releasedChild(t *testing.T, pool *pgxpool.Pool, root, child string) {
 // steps start with the owner's acceptance; and a child drawn into an experiment's group that runs
 // the project's default steps, which start so, whatever plan its owner gave. Its controls are a
 // first step that keeps a slot — the owner's `implementer reviewer`, a plan of the child's own
-// generation an earlier owner gave, which the first step passes over for the default steps, and an
-// owner's acceptance that a child of that group passes over for the default steps: each of those
-// takes the row, and the root behind it waits.
+// generation an earlier owner gave, which the first step passes over for the default steps, an
+// owner's acceptance that a child of that group passes over for the default steps, and a child
+// drawn into the group owner-alone, whose first step is its owner's implementer step
+// (plan.OwnerAloneSteps), not the default steps' acceptance: each of those takes the row, and the
+// root behind it waits. The last control catches a read of the first phase that judges an
+// owner-alone child by the project's default steps, which starts its implementer step on no row.
 func TestAFirstStepThatKeepsNoSlotStartsOnNoRow(t *testing.T) {
 	t.Parallel()
 	const second, blocker = "LEGION-300", "LEGION-BLOCKER"
@@ -145,13 +148,19 @@ func TestAFirstStepThatKeepsNoSlotStartsOnNoRow(t *testing.T) {
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				releasedChild(t, pool, pathsRoot, pathsChild)
 				seedPlanOf(t, pool, pathsChild, 1, architectClaim(t, pathsRoot), "implementer", "reviewer")
-				drawnIntoTheDefaultSteps(t, pool, pathsChild)
+				drawnIntoGroup(t, pool, pathsChild, "b", config.PlanGroupDefault)
 			}},
 		{name: "control: a child whose group runs the default steps passes over its owner's acceptance", key: pathsChild, stands: phase.Planning, takes: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				releasedChild(t, pool, pathsRoot, pathsChild)
 				seedPlanOf(t, pool, pathsChild, 1, architectClaim(t, pathsRoot), "acceptance")
-				drawnIntoTheDefaultSteps(t, pool, pathsChild)
+				drawnIntoGroup(t, pool, pathsChild, "b", config.PlanGroupDefault)
+			}},
+		{name: "control: a child of the group owner-alone starts its implementer step, though the default steps start with the owner's acceptance", key: pathsChild, stands: phase.Implementing, takes: true,
+			defaults: []plan.Step{{Role: "acceptance", Key: "owner"}, {Role: "implementer"}},
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				releasedChild(t, pool, pathsRoot, pathsChild)
+				drawnIntoGroup(t, pool, pathsChild, "c", config.PlanGroupOwnerAlone)
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,15 +181,15 @@ func TestAFirstStepThatKeepsNoSlotStartsOnNoRow(t *testing.T) {
 	}
 }
 
-// drawnIntoTheDefaultSteps records key as drawn into the variant b of an experiment of unit issue
-// whose arm runs the project's default steps (config.PlanGroupDefault), as the draw at the issue's
-// first record writes it: its first step takes no plan its owner gave (workflow's takesNoPlan).
-func drawnIntoTheDefaultSteps(t *testing.T, pool *pgxpool.Pool, key string) {
+// drawnIntoGroup records key as drawn into variant of an experiment of unit issue whose arm's plan
+// is group, as the draw at the issue's first record writes it: for config.PlanGroupDefault and
+// config.PlanGroupOwnerAlone its first step takes no plan its owner gave (workflow's takesNoPlan).
+func drawnIntoGroup(t *testing.T, pool *pgxpool.Pool, key, variant string, group config.PlanGroup) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := record.NewStore().PutAssignments(context.Background(), tx, key, []record.Assignment{
-			{Experiment: "planning", Unit: "issue", Variant: "b", Mode: "random", DrawnAt: &fixedNow, Plan: string(config.PlanGroupDefault)}}); err != nil {
-			t.Fatalf("draw %s into the default steps: %v", key, err)
+			{Experiment: "planning", Unit: "issue", Variant: variant, Mode: "random", DrawnAt: &fixedNow, Plan: string(group)}}); err != nil {
+			t.Fatalf("draw %s into the group %s: %v", key, group, err)
 		}
 	})
 }

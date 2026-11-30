@@ -29,14 +29,14 @@ func PlanID(issue string, generation uint64) string {
 
 // planNode is the plan node of issue's run: the plan w walks, as Dispatch records it under
 // the run's one id (PlanID). Its source is the version in force's (record.PlanVersion.Source):
-// owner, with the document and the version of it Legion took, or default, the project's default
-// steps, with neither. Its task is the run's one task, with its steps in order, each a role or
-// `role:key` (plan.Step.String), and the tasks it needs, each by the id register_plan resolved
-// (record.PlanTask.Needs), [] where it needs none: the one record of the needs that Dispatch
-// serves. The node is written at the start of the work and again, whole, at each later version
-// Legion takes (planGiven): Dispatch replaces all four fields for a version above the one it
-// holds. Both read w with its plan rows: the start's first step writes them (planFirstStep), and a
-// version taken is one. A run with no plan rows walks today's line, so its node is the task
+// owner, with the document and the version of it Legion took, or default, the steps Legion chose
+// (defaultRows), with neither. Its task is the run's one task, with its steps in order, each a
+// role or `role:key` (plan.Step.String), and the tasks it needs, each by the id register_plan
+// resolved (record.PlanTask.Needs), [] where it needs none: the one record of the needs that
+// Dispatch serves. The node is written at the start of the work and again, whole, at each later
+// version Legion takes (planGiven): Dispatch replaces all four fields for a version above the one
+// it holds. Both read w with its plan rows: the start's first step writes them (planFirstStep),
+// and a version taken is one. A run with no plan rows walks today's line, so its node is the task
 // default of todaysSteps, which needs none: a hand-over's carry of an orphan that ran before plans
 // (WritePlan).
 func planNode(issue record.Issue, w Walk) record.PlanRecord {
@@ -82,28 +82,43 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 }
 
 // takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
-// runs the project's default steps, and the issue takes from its owner no plan but a version that
+// is default, which runs the project's default steps, or owner-alone, which runs the one step of
+// plan.OwnerAloneSteps (defaultRows), and the issue takes from its owner no plan but a version that
 // changes nothing but the text of its running task default (versionRefusal). It is the one answer
-// the three readers of the group read — the first step (planFirstStep), register_plan (planGiven)
-// and stop_task (taskStopped) —
-// and it holds only the word this release carries out: the loader refuses `owner-alone`
-// (config's readVariants), so no draw of this release writes it.
+// the three readers of the group read: the first step (planFirstStep), register_plan (planGiven)
+// and stop_task (taskStopped).
 func takesNoPlan(group record.Assignment) bool {
-	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
+	word := config.PlanGroup(group.Plan)
+	return word == config.PlanGroupDefault || word == config.PlanGroupOwnerAlone
 }
 
 // TakesNoPlan is takesNoPlan over an issue's assignments (record.Store.AssignmentsFor), its group
-// as groupOf reads it: admission judges by it, beside DefaultSteps, the phase the first step of the
-// issue's run starts in before planFirstStep settles the plan (record.ReadFirstPhases).
+// as groupOf reads it: admission judges by it, beside StepsByDefault, the phase the first step of
+// the issue's run starts in before planFirstStep settles the plan (record.ReadFirstPhases).
 func TakesNoPlan(assignments []record.Assignment) bool {
 	return takesNoPlan(experiment.GroupOf(assignments))
 }
 
-// DefaultSteps is the project's default steps (Config.DefaultSteps), which the run of an issue
-// whose owner gave no plan, or whose group takes none, takes at its first step (defaultRows), and
-// which admission reads the phase of that step from before the step runs
-// (record.ReadFirstPhases). The slice is the engine's own, which the caller does not change.
-func (e *Engine) DefaultSteps() []plan.Step { return e.cfg.DefaultSteps }
+// stepsByDefault is the steps of the one task default of the plan the first step of an issue of
+// group writes where no plan stands (defaultRows), with the text of that task: the one step of
+// plan.OwnerAloneSteps for the group owner-alone, and the project's default steps
+// (Config.DefaultSteps) for any other issue. The slice is the engine's own or the plan package's,
+// which the caller does not change.
+func (e *Engine) stepsByDefault(group record.Assignment) ([]plan.Step, string) {
+	if config.PlanGroup(group.Plan) == config.PlanGroupOwnerAlone {
+		return plan.OwnerAloneSteps, "The owner does the whole issue itself, in one step."
+	}
+	return e.cfg.DefaultSteps, "The project's default steps."
+}
+
+// StepsByDefault is stepsByDefault over an issue's assignments, its group as groupOf reads it:
+// admission reads the phase of the first of them before the step runs (record.ReadFirstPhases),
+// so an issue of the group owner-alone is judged by its implementer step, not the project's first
+// default step.
+func (e *Engine) StepsByDefault(assignments []record.Assignment) []plan.Step {
+	steps, _ := e.stepsByDefault(experiment.GroupOf(assignments))
+	return steps
+}
 
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
 // starts it (gateOpened) and before the transition reads it (walk), so each run that starts its
@@ -119,9 +134,9 @@ func (e *Engine) DefaultSteps() []plan.Step { return e.cfg.DefaultSteps }
 // is passed over or written, so the default steps are named from the rows that show which names a
 // key held, as a version an owner gives is (record.NameAgents).
 //
-// An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes the default
-// steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
-// what it passed over names the group (tellNotTaken).
+// An issue whose group takes no plan (groupOf, takesNoPlan) takes the steps of its group
+// (defaultRows): the owner's plans are passed over too (passOverOwners), and the one notice that
+// tells what it passed over names the group (tellNotTaken).
 //
 // Admission reads the phase the first step of that plan runs as before this settles it, for the
 // slot the promotion that starts the step takes or does not take (record.ReadFirstPhases), from
@@ -152,7 +167,7 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		// The group's one notice tells the earlier owners' versions with its owner's, so the plans of
 		// earlier owners go to tellNotTaken and none to tellPassedOver, whose text offers register_plan.
-		if err := e.takeFirstPlan(ctx, tx, issue, stored, nil, steps); err != nil {
+		if err := e.takeFirstPlan(ctx, tx, issue, group, stored, nil, steps); err != nil {
 			return err
 		}
 		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
@@ -162,17 +177,17 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return err
 		}
 	}
-	return e.takeFirstPlan(ctx, tx, issue, stored, earlier, steps)
+	return e.takeFirstPlan(ctx, tx, issue, group, stored, earlier, steps)
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
-// generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
-// none (defaultRows), named from steps, every plan_steps row of the issue as planFirstStep read
-// them, a plan of another generation carried from its start (CarryPlan without carried), and the
-// generation's own rows kept as they are. planFirstStep and the stop of a task before that step
-// (taskStopped) take the first plan through it.
-func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion,
-	steps []record.PlanStep,
+// generation, and tells what passed over earlier (tellPassedOver): for none, the steps Legion
+// chose for the issue's group (defaultRows), named from steps, every plan_steps row of the issue
+// as planFirstStep read them, a plan of another generation carried from its start (CarryPlan
+// without carried), and the generation's own rows kept as they are. planFirstStep and the stop of
+// a task before that step (taskStopped) take the first plan through it.
+func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, group record.Assignment, stored *record.StoredPlan,
+	earlier []record.PlanVersion, steps []record.PlanStep,
 ) error {
 	switch {
 	case stored == nil:
@@ -184,7 +199,7 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		version, tasks, named := e.defaultRows(issue, steps, held, claims)
+		version, tasks, named := e.defaultRows(issue, group, steps, held, claims)
 		if err := e.store.PutPlan(ctx, tx, version, tasks, named); err != nil {
 			return err
 		}
@@ -198,7 +213,7 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // passOverOwners deletes every plan of issue's owner that its first step could take, for an issue
-// whose group runs the project's default steps, and answers the versions it passed over, in the
+// whose group takes no plan (takesNoPlan), and answers the versions it passed over, in the
 // order they were given, and the plan of the run's generation that stands after it (stored, as the
 // caller read it): the owner's plan in force at each generation (record.PlansOfOwners), the
 // run's own, generation 0, which holds a plan given before the daemon recorded and drew the issue,
@@ -224,18 +239,21 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes
 // no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
-// document and no giver, and one task, default, whose block names no steps and so runs the
-// project's default steps (Config.DefaultSteps), waiting at no act. Its agents are named as a given
-// version's are (record.NameAgents): from earlier, every plan_steps row of the issue, held, the
-// lasting record of the names its keys held (record.KeyNames), and claims, the issue's stored
-// claims by name (nameClaims), so no agent of the default steps takes the name of a key an earlier
-// plan gave, whatever release wrote the rows that show it, nor a name whose claim holds another
-// role.
-func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+// document and no giver, and one task, default, waiting at no act, whose block names no steps and
+// so runs the steps Legion chose for its group (stepsByDefault), which the task's text names. Its
+// agents are named as a given version's are (record.NameAgents): from earlier, every plan_steps row
+// of the issue, held, the lasting record of the names its keys held (record.KeyNames), and claims,
+// the issue's stored claims by name (nameClaims), so no agent of those steps takes the name of a key
+// an earlier plan gave, whatever release wrote the rows that show it, nor a name whose claim holds
+// another role.
+func (e *Engine) defaultRows(issue record.Issue, group record.Assignment, earlier []record.PlanStep, held []record.KeyName,
+	claims record.NameClaims,
+) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+	steps, text := e.stepsByDefault(group)
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
-	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
+	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: text,
 		StepsByDefault: true, State: record.TaskWaiting}
-	return version, []record.PlanTask{task}, record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
+	return version, []record.PlanTask{task}, record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, steps))
 }
 
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
@@ -276,19 +294,19 @@ func (e *Engine) tellPassedOver(ctx context.Context, tx pgx.Tx, issue record.Iss
 		issue.Key, namedOnce(earlier), told)})
 }
 
-// tellNotTaken says what the first step of issue, whose group runs the project's default steps
-// (group), passed over: every plan of an earlier owner (passOverEarlierOwners) and of its owner
-// (passOverOwners), in that order. One log line for each copy it deleted, with its generation, and
-// one plan-not-taken notice to the issue's architect, which names each version once (namedOnce)
-// and the group, so the owner learns why no plan of its own is taken. Unlike the notice of an
-// earlier owner's plan alone (tellPassedOver), it offers no register_plan: no plan given for this
-// issue is taken. Nothing passed over tells nothing.
+// tellNotTaken says what the first step of issue, whose group takes no plan from its owner
+// (group, takesNoPlan), passed over: every plan of an earlier owner (passOverEarlierOwners) and of
+// its owner (passOverOwners), in that order. One log line for each copy it deleted, with its
+// generation, and one plan-not-taken notice to the issue's architect, which names each version
+// once (namedOnce) and the group, so the owner learns why no plan of its own is taken. Unlike the
+// notice of an earlier owner's plan alone (tellPassedOver), it offers no register_plan: no plan
+// given for this issue is taken. Nothing passed over tells nothing.
 func (e *Engine) tellNotTaken(ctx context.Context, tx pgx.Tx, issue record.Issue, group record.Assignment, passed []record.PlanVersion) error {
 	if len(passed) == 0 {
 		return nil
 	}
 	for _, version := range passed {
-		e.logOnCommit(ctx, "workflow: a plan is not taken: the issue's group runs the project's default steps", "issue", issue.Key,
+		e.logOnCommit(ctx, "workflow: a plan is not taken: the issue's group sets how it is done", "issue", issue.Key,
 			"generation", version.Generation, "version", version.Version, "document", version.ArtifactID, "giver", giversOf(version),
 			"experiment", group.Experiment, "variant", group.Variant)
 	}

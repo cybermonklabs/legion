@@ -51,6 +51,12 @@ The opening is decided for each holder in one function, `openingDelivery`, which
 every other holder is sent the opened role message, with the clause that nothing its issue holds changed where its told row shows it.
 The closed message goes to every holder as before.
 
+An issue that a project's experiment drew into a group that sets how it is done takes no plan from its owner: `internal/workflow`'s `takesNoPlan` is true for the groups `default` and `owner-alone`, the word of the issue's own `experiment_assignments` row (`groupOf`), never of the file.
+Its first step (`planFirstStep`) passes over every plan its owner or an earlier owner gave (`passOverOwners`, `passOverEarlierOwners`), tells them in one `plan-not-taken` notice (`tellNotTaken`), and writes the plan `defaultRows` chooses for the group: version 0 of the source `default`, with no document and no giver, and one task `default`.
+That task runs the project's default steps for `default`, and for `owner-alone` it runs `plan.OwnerAloneSteps`, the one step `implementer:owner`, which the issue's owner does.
+`register_plan` (`planGiven`, through `versionRefusal`) and `stop_task` (`taskStopped`) of such an issue are refused `409 PLAN_NOT_TAKEN`, and the refusal starts with `intake.GroupClause`'s sentence, which names the variant, the experiment and how its issues are done.
+The one version `versionRefusal` takes is a later version that changes nothing but the text of the running task `default` (`retextsAlone`), stored with the source `default`, since the issue still runs the steps Legion chose.
+
 The end of a task's retro moves its issue by whether the issue had a pull request when the task's last step passed, not by the pull request record at the retro's end.
 The pass of the last step stores that on the issue's own record, with the run of the step it passed, whether the pass moves the issue into its retro or into the hold before it, where a parent waits for the issues beneath it (`Engine.storeMergeDecision`, `record.Postgres.MarkLastStepPassed`).
 The columns are `issues.last_step_pull_request` and the run's `last_step_task`, `last_step_kind`, `last_step_place` and `last_step_starts`, added by migration `20261129221754_last_step_pull_request`, which filled them for each issue whose task's last step had passed at the upgrade, but one whose plan rows hold more than one task.

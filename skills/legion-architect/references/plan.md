@@ -8,7 +8,7 @@ Stopping a task, a later version of a plan Legion runs and the reasons it gets f
 ## The task block
 
 You choose which steps each issue of your tree runs, in any order and with no role required.
-An issue whose experiment's group runs the project's default steps is the exception ("What Legion refuses").
+An issue of the group `default` or `owner-alone` is the exception ("What Legion refuses").
 The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
 In this release it holds one `plan_task` block, the issue's task:
 
@@ -67,10 +67,9 @@ Fix each reason and give a new version; the next refusal names what is left.
 A reason ending `This release of Legion does not carry it out yet.` names what a later release takes: more than one task, or a task block's `needs`, `owner` or `parent`.
 Write the plan again as one task without them; a step's key `owner` is no such attribute.
 
-An issue whose experiment's group runs the project's default steps takes no plan: give it none, and it runs the default steps.
-Once the daemon records such an issue, `register_plan` on it answers `409 PLAN_NOT_TAKEN`, which is no fault of the plan.
-The one exception is a version that changes only the text of its running task `default`, which Legion takes as for any issue.
-`read_record` shows such an issue: one of its `assignments` has `plan` `default`.
+An issue `read_record` shows in the group `default` or `owner-alone`, an `assignments` entry of that `plan`, takes no plan: give it none.
+Once the daemon records it, `register_plan` and `stop_task` answer `409 PLAN_NOT_TAKEN`, no fault of the plan, but to a version that changes only the text of its running task `default`, which Legion takes.
+Its one task `default` runs the default steps, or for `owner-alone` the one step `implementer:owner`: its own architect does the whole issue in its own session, then its retro.
 
 ## When to give it
 
@@ -79,8 +78,7 @@ The one exception is a version that changes only the text of its running task `d
 - **A child:** before `release_children` releases it, since its first step can start in the same admission pass.
   The daemon has not recorded the child yet, so Legion keeps the plan until the release;
   the answer is the plan's `version` and each task with its `steps`, and `running` for a task that runs.
-  A project's experiment draws the child when the daemon records it.
-  If the child's group runs the project's default steps, its first step passes your plan over (`plan-not-taken`).
+  A project's experiment draws the child when the daemon records it, and where its group is `default` or `owner-alone` its first step passes your plan over (`plan-not-taken`).
   A child the daemon has not recorded is refused once its Dispatch status is none of `triage`, `backlog`, `icebox` and `todo` (`ISSUE_ALREADY_RELEASED`).
 
 ## A root with no code of its own

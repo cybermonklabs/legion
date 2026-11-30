@@ -17,32 +17,52 @@ import (
 // The helpers of R7 of dispatch://INFRA-4382 (rule 17 of its plan): the retro after a close names
 // the agent record.PlaceWorker names, and where that agent is the owner, the owner is told the
 // retro as an owner-step and reports it on the done issue. Each case of
-// TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro that reads them runs a plan this release
-// takes: `tester`, whose retro is the owner's (api's TestEachPlanOfOneTaskTheOwnerWritesIsTaken),
-// or `implementer:x reviewer implementer:y`, two agents of one role (plan's
-// TestARoleCanStandAtTwoSteps). It gives that plan before the run's first step as register_plan's
-// fact records it, through the store's plan writer (seedStepsPlan: record.Store.PutPlan, each
-// step's agent named by record.NameAgents, as workflow's planGiven names them). The route itself is
-// api's, and its read of the plan document needs a Dispatch that this package's tests do not serve.
+// TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro that reads them, but those of the group
+// owner-alone, runs a plan this release takes: `tester`, whose retro is the owner's (api's
+// TestEachPlanOfOneTaskTheOwnerWritesIsTaken), or `implementer:x reviewer implementer:y`, two
+// agents of one role (plan's TestARoleCanStandAtTwoSteps). `planned` gives it before the run's first
+// step as register_plan's fact records it, through the store's plan writer (seedStepsPlan:
+// record.Store.PutPlan, each step's agent named by record.NameAgents, as workflow's planGiven names
+// them). The route itself is api's, and its read of the plan document needs a Dispatch that this
+// package's tests do not serve. A case of the group owner-alone gives no plan: its run walks the
+// plan Legion writes for that group (drawnOwnerAlone).
 
 // retroOfTask is the retro's place, which no plan names.
 var retroOfTask = record.TaskPlace{Kind: record.PlaceRetro}
 
-// planned seeds the rig's tree and starts the run of key on the plan words through the admission's
-// own start of its first phase (StartFirstPhase): the root LEGION-208 at generation 1 where child
-// is false, else the child LEGION-209 at generation 3 under a root in implementing, with its open
-// pull request #43. It answers key and its generation.
+// seeded seeds the rig's tree: the root LEGION-208 at generation 1 where child is false, else the
+// child LEGION-209 at generation 3 under a root in implementing, with its open pull request #43.
+// It answers the key whose run the case starts, and its generation.
+func (r *retroRig) seeded(t *testing.T, child bool) (string, uint64) {
+	t.Helper()
+	if !child {
+		r.root(t, phase.Admitted)
+		return "LEGION-208", 1
+	}
+	r.root(t, phase.Implementing)
+	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+	return "LEGION-209", 3
+}
+
+// planned seeds the rig's tree (seeded) and starts the run of key on the plan words through the
+// admission's own start of its first phase (StartFirstPhase). It answers key and its generation.
 func (r *retroRig) planned(t *testing.T, child bool, words ...string) (string, uint64) {
 	t.Helper()
-	key, generation := "LEGION-208", uint64(1)
-	if child {
-		r.root(t, phase.Implementing)
-		key, generation = "LEGION-209", 3
-		r.member(t, key, "LEGION-208", phase.Admitted, 43)
-	} else {
-		r.root(t, phase.Admitted)
-	}
+	key, generation := r.seeded(t, child)
 	seedStepsPlan(t, r.pool, key, generation, words...)
+	firstStep(t, r.pool, r.engine, key)
+	return key, generation
+}
+
+// drawnOwnerAlone seeds the rig's tree (seeded), records key as drawn into the arm c of the
+// experiment planning, whose plan is owner-alone (drawnInto), and starts its run through the
+// admission's own start of its first phase (StartFirstPhase). It seeds no plan rows: the run walks
+// the plan Legion writes for that group (defaultRows), the one task default on the one step
+// implementer:owner. It answers key and its generation.
+func (r *retroRig) drawnOwnerAlone(t *testing.T, child bool) (string, uint64) {
+	t.Helper()
+	key, generation := r.seeded(t, child)
+	drawnInto(t, r.pool, key, "planning", "c", "owner-alone")
 	firstStep(t, r.pool, r.engine, key)
 	return key, generation
 }
@@ -65,10 +85,12 @@ func (r *retroRig) ownersReport(t *testing.T, key string, generation uint64) int
 
 // placeWorkerClaim is the claim of the agent record.PlaceWorker names at place of key's run of
 // generation, read from that run's plan rows: the owner's claim (record.OwnerClaim) where the owner
-// does it, else the claim of the agent the place names (claim.AgentToken).
-func placeWorkerClaim(t *testing.T, r *retroRig, key string, generation uint64, place record.TaskPlace) claim.Token {
+// does it, else the claim of the agent the place names (claim.AgentToken). It answers that claim
+// and the run's one task (record.StoredPlan.Task).
+func placeWorkerClaim(t *testing.T, r *retroRig, key string, generation uint64, place record.TaskPlace) (claim.Token, string) {
 	t.Helper()
 	var token claim.Token
+	var task record.PlanTask
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
 		issue, err := store.Issue(t.Context(), tx, key)
@@ -79,8 +101,7 @@ func placeWorkerClaim(t *testing.T, r *retroRig, key string, generation uint64, 
 		if err != nil || stored == nil {
 			return fmt.Errorf("read the plan of %s at generation %d: %v", key, generation, err)
 		}
-		task, err := stored.Task()
-		if err != nil {
+		if task, err = stored.Task(); err != nil {
 			return err
 		}
 		steps := stored.Steps[task.Task]
@@ -99,7 +120,7 @@ func placeWorkerClaim(t *testing.T, r *retroRig, key string, generation uint64, 
 		token, err = claim.AgentToken(project, key, worker.Name(steps))
 		return err
 	})
-	return token
+	return token, task.Task
 }
 
 // ownerStepsSince is every owner-step notice of key newer than mark, oldest first.
@@ -119,20 +140,25 @@ func ownerStepsSince(t *testing.T, r *retroRig, key string, mark int64) []record
 }
 
 // assertOwnersRetroAfterClose fails unless the close of key since mark told its owner the retro of
-// run as R7 asks (rule 17's form (A)): exactly one owner-step since mark, of task a's retro, place
-// 0, at the run's count of starts starts, whose task is the retro's after the close and names
+// run as R7 asks (rule 17's form (A)): exactly one owner-step since mark, of the retro of the run's
+// one task (placeWorkerClaim: a of a seeded plan, default of the group owner-alone's), place 0,
+// at the run's count of starts starts, whose task is the retro's after the close and names
 // complete_step; that one is the only owner-step of that run the outbox holds, so a queued one was
 // dropped; no start of any claim, the implementer's among them, and no start of a retro after a
-// close; the owner's claim, the one record.PlaceWorker names at the retro, spared by the close;
-// and the run's record open with that claim as the retro's agent. It answers the owner-step.
+// close; the owner's claim, the one record.PlaceWorker names at the retro, spared by the close, which
+// queues nothing for it but a slot_credential, the write of its slot back to its own App where the
+// close ended a step of its that acted as another App (ownerSlotCredential), which leaves the claim
+// running; and the run's record open with that claim as the retro's agent. It answers the
+// owner-step.
 func assertOwnersRetroAfterClose(t *testing.T, r *retroRig, key string, run uint64, starts int64, mark int64) record.Notice {
 	t.Helper()
 	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
-	if worker := placeWorkerClaim(t, r, key, run, retroOfTask); worker != owner {
+	worker, task := placeWorkerClaim(t, r, key, run, retroOfTask)
+	if worker != owner {
 		t.Fatalf("record.PlaceWorker names %s at the retro of %s run %d, want the owner %s: this case proves nothing", worker, key, run, owner)
 	}
 	told := ownerStepsSince(t, r, key, mark)
-	want := record.NoticeStep{Task: "a", Kind: record.PlaceRetro, Place: 0, Starts: starts}
+	want := record.NoticeStep{Task: task, Kind: record.PlaceRetro, Place: 0, Starts: starts}
 	if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || told[0].Phase != phase.Retro ||
 		!strings.Contains(told[0].Reason, "This issue is closed") || !strings.Contains(told[0].Reason, "complete_step, step 0") {
 		t.Fatalf("the close of %s told %+v, want exactly one owner-step of the retro %+v whose task is the retro's after the close", key, told, want)
@@ -153,7 +179,7 @@ func assertOwnersRetroAfterClose(t *testing.T, r *retroRig, key string, run uint
 		}
 	}
 	for _, request := range supervises {
-		if request.Claim == owner || request.Role == claim.RoleArchitect && request.Claim == "" {
+		if request.Op != "slot_credential" && (request.Claim == owner || request.Role == claim.RoleArchitect && request.Claim == "") {
 			t.Fatalf("the close of %s queued %+v for its owner, want the owner's claim spared for the retro", key, request)
 		}
 	}
@@ -162,6 +188,25 @@ func assertOwnersRetroAfterClose(t *testing.T, r *retroRig, key string, run uint
 		t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open by the owner %s", key, run, row, found, owner)
 	}
 	return told[0]
+}
+
+// assertOwnersSlotWrittenBack fails unless the close of key since mark queued exactly one supervise
+// slot_credential, of the owner's claim: the close of an issue of the group owner-alone ended the
+// owner's step implementer:owner, whose slot acts as the implement App, so the owner's slot gets
+// its own App back (ownerSlotCredential). The fault it catches is a close that leaves the owner's
+// slot acting as the implement App once its step has ended.
+func assertOwnersSlotWrittenBack(t *testing.T, r *retroRig, key string, mark int64) {
+	t.Helper()
+	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+	var written []record.SuperviseRequest
+	for _, request := range supervisesSince(t, r.pool, key, mark) {
+		if request.Op == "slot_credential" {
+			written = append(written, request)
+		}
+	}
+	if len(written) != 1 || written[0].Claim != owner || written[0].Role != claim.RoleArchitect {
+		t.Fatalf("the close of %s queued the slot_credential rows %+v, want one, of the owner %s, which gives its slot its own App back", key, written, owner)
+	}
 }
 
 // assertOwnersReportTaken fails unless the owner's rated report of key's retro after its close, of

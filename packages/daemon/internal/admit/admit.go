@@ -3063,15 +3063,16 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 // makes them stale: the project's live records, the slots, and the facts the line, the release
 // and the repair passes are all judged from (readProject), with the one of them only a reader
 // holding the project's settings can read, the phase each issue whose promotion starts its first
-// step starts in (record.LineFacts.FirstPhases, over the project's default steps and the
-// experiment group each issue was drawn into). Every pass reads through reread, so the grant, its
-// count and the stall measure's free-slot term judge each entry by one fact (slotFor).
+// step starts in (record.LineFacts.FirstPhases, over the experiment group each issue was drawn
+// into: the steps it runs where no plan stands, workflow's StepsByDefault, and whether it takes
+// one). Every pass reads through reread, so the grant, its count and the stall measure's
+// free-slot term judge each entry by one fact (slotFor).
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
 	issues, slots, facts, err := a.readProject(ctx, tx)
 	if err != nil {
 		return nil, nil, record.LineFacts{}, err
 	}
-	if facts.FirstPhases, err = record.ReadFirstPhases(ctx, tx, a.store, issues, facts.Gates, a.engine.DefaultSteps(), workflow.TakesNoPlan); err != nil {
+	if facts.FirstPhases, err = record.ReadFirstPhases(ctx, tx, a.store, issues, facts.Gates, a.engine.StepsByDefault, workflow.TakesNoPlan); err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("read the phase the first step of each issue starts in: %w", err)
 	}
 	return issues, slots, facts, nil

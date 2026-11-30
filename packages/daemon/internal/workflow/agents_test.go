@@ -275,7 +275,7 @@ func TestTheDefaultStepsAreNamedWhenTheyAreWritten(t *testing.T) {
 		{earlier: []record.PlanStep{{Generation: 1, Task: "a", Position: 1, Role: "implementer", Agent: "implementer"}},
 			want: []claim.Agent{"implementer", "tester", "tester"}},
 	} {
-		_, _, steps := engine.defaultRows(record.Issue{Key: "LEGION-208", Generation: 2}, tc.earlier, nil, tc.claims)
+		_, _, steps := engine.defaultRows(record.Issue{Key: "LEGION-208", Generation: 2}, record.Assignment{}, tc.earlier, nil, tc.claims)
 		var names []claim.Agent
 		for _, step := range steps {
 			names = append(names, step.Agent)
@@ -951,7 +951,7 @@ func TestADefaultStepIsHandedAKeysNameAnEarlierDefaultRunShowedBeforeTheKeyHeldI
 		t.Run(tc.name, func(t *testing.T) {
 			engine := returnEngine()
 			engine.cfg.DefaultSteps = []plan.Step{{Role: "tester"}, {Role: "reviewer"}}
-			_, _, steps := engine.defaultRows(record.Issue{Key: "LEGION-208", Generation: 3}, tc.earlier, []record.KeyName{tc.held}, nil)
+			_, _, steps := engine.defaultRows(record.Issue{Key: "LEGION-208", Generation: 3}, record.Assignment{}, tc.earlier, []record.KeyName{tc.held}, nil)
 			if steps[0].Agent != "tester-2" {
 				t.Fatalf("the default tester is named %q, want tester-2 beside key k's held name tester", steps[0].Agent)
 			}

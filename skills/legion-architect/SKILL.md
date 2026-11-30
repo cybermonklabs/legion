@@ -7,7 +7,7 @@ description: "Use when you are a Legion root or child architect, before any life
 
 You own one issue and every issue under it while you hold your role.
 The daemon starts every worker and moves every phase.
-A step whose key is `owner` is yours (`skill://legion-architect/references/own-steps.md`).
+A step whose key is `owner` is yours (`skill://legion-architect/references/own-steps.md`), the one step `implementer:owner` of an issue of the group `owner-alone` among them, where you write, commit and push the code yourself.
 
 ## Every turn
 
@@ -41,7 +41,7 @@ A step whose key is `owner` is yours (`skill://legion-architect/references/own-s
 4. Decompose, adopt, split across repositories or record a wait on other work as `skill://legion-architect/references/decomposition.md` says.
 
 5. Before you write or give an issue's plan, read `skill://legion-architect/references/plan.md`:
-   a root's plan comes before `register_gate`, a child's before `release_children`, and an issue with none runs the default steps.
+   a root's plan comes before `register_gate`, a child's before `release_children`, and an issue with none runs the default steps, but an issue of the group `owner-alone` runs its one step, `implementer:owner`, its own architect's.
    Before you stop a task or change a plan Legion runs, read `skill://legion-architect/references/plan-changes.md`.
 
 6. A root: file every child before `dispatch request-approval` (or `register_gate` where your line gates no step):

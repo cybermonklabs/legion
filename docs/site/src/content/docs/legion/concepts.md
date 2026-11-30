@@ -136,7 +136,11 @@ admission to close. The architect:
 6. accepts the issue where its plan has the step `acceptance:owner`, once the steps before it have passed (in the default steps, up to the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the issue then goes on to its next step, or to its retro where the acceptance is its last. A step `acceptance` with no key is a fresh agent's reading of the work instead, and an issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on without one;
 7. does each step of the issue's plan whose key is `owner` itself, of any role and at any place, and the retro of a task whose last step of the type implementation is its own or that has none, each told and reported as [the plan of an issue](#the-plan-of-an-issue) says.
 
-The architect writes code only in a step of its plan that it does itself, such as `implementer:owner`.
+The architect writes code only in a step that it does itself: a step of its plan such as
+`implementer:owner`, or the one step `implementer:owner` of an issue that a project's experiment
+drew into the group `owner-alone` ([The plan of an issue](#the-plan-of-an-issue)).
+There it writes, commits and pushes the issue's code itself, as it does in a merge of the base
+forward that the daemon asks of it; every other code change is a phase worker's.
 A child issue runs the steps its own plan names, or the default steps, as its root does, with a
 pull request of its own where those steps open one, inside the same tree.
 An issue closes at its merge where it has a pull request, and at the end of its retro where it has none.
@@ -211,7 +215,7 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | `awaiting_person` | none | The root keeps its admission slot while its live architect waits for and reads a person's answer to a question on the root. | none |
 | `awaiting_children` | none | A parent whose phases started waits here while Dispatch shows an open child under it. It holds no admission slot, Dispatch shows it `in_progress`, and no role of it works. It goes back to the phase it held once no child is open, a held test, review or acceptance as the first step of its plan after the implementer's (`testing` on the default steps) unless its pull request merged during the wait. | none |
 | `planning` | planner | Writes the implementation plan into the issue's `plan.md` document. | review App |
-| `implementing` | implementer | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
+| `implementing` | implementer, or the owner in its own step `implementer:owner` | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the pull request and submits an approval of the head, or changes requested. On an issue with no pull request it reviews the work its task text names and reports `pass` or `fail`, with the commit it read, instead. | review App |
 | `step` | the role of the deployment or of the issue's plan the step names | Runs each step of a role the deployment defines (`roles` in `legion.yaml`, below) or the issue's plan defines (a `plan_role` block, below). Its agent does what its `prompt_file` or its block's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | for a role of the deployment, the App its `github_app` names, the review App by default; for a role of the plan, the implement App for the type implementation and the review App for any other |
@@ -295,15 +299,23 @@ its earlier owner gave: at its first step Legion deletes that plan, logs
 `workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
 `plan-not-taken` notice, which version it did not take and which plan the step runs instead, the
 new owner's or the default steps.
-An issue that a project's experiment drew into a group whose issues run the project's default
-steps (an arm's `plan: default`) runs the task `default`.
-Its owner can give a version that changes nothing but the text of that running task, which Legion
-takes as for any issue.
+An issue that a project's experiment drew into a group that sets how it is done takes no plan from
+its owner.
+An issue of the group whose issues run the project's default steps (an arm's `plan: default`)
+runs the task `default` on those steps.
+An issue of the group whose owner does the whole issue itself (an arm's `plan: owner-alone`) runs
+the task `default` with one step, `implementer:owner`: its owner does the whole issue in that step,
+in its own session, and then does the issue's retro.
+Legion starts no planner, implementer, tester or reviewer for its task; Legion's merger merges it,
+and the production check after the merge runs, as for every issue.
+The owner of an issue of either group can give a version that changes nothing but the text of
+that running task, which Legion takes as for any issue, and which keeps the plan's source
+`default`.
 Once the daemon records the issue, every other `register_plan` of its owner and every `stop_task`
 are answered `409 PLAN_NOT_TAKEN`, naming the group.
 A plan its owner or an earlier owner gave before the issue's first step is deleted at that step.
 Each version it deletes is logged as
-`workflow: a plan is not taken: the issue's group runs the project's default steps`.
+`workflow: a plan is not taken: the issue's group sets how it is done`.
 It is not logged as an earlier owner's plan.
 The step tells them in one `plan-not-taken` notice, which names each version and the group and
 offers no `register_plan`.

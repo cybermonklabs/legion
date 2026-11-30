@@ -20,12 +20,13 @@ import (
 // own architect (record.OwnerClaim) does it, and no worker runs it. A step of any role can carry
 // the key owner, at any place of the task, and the retro is the owner's where the task's last step
 // of the type implementation is the owner's or the task has none (Walk.OwnerAt); on the default
-// steps the one such step is the acceptance `acceptance:owner`. The owner ends a step with
-// complete_step, and its acceptance also with sign_off or request_backward_move. Its start tells
-// that architect the step once, as the notice owner-step with the task a worker of the step would
-// get (startStep, from every start path: a transition, a task started again, a held retro, a
-// return out of awaiting_children and a re-admission's promotion), beside the reviewer's
-// phase-finished at an acceptance.
+// steps the one such step is the acceptance `acceptance:owner`, and the task Legion writes for an
+// issue of the group owner-alone has the one step `implementer:owner`, so its retro is the owner's
+// too. The owner ends a step with complete_step, and its acceptance also with sign_off or
+// request_backward_move. Its start tells that architect the step once, as the notice owner-step
+// with the task a worker of the step would get (startStep, from every start path: a transition, a
+// task started again, a held retro, a return out of awaiting_children and a re-admission's
+// promotion), beside the reviewer's phase-finished at an acceptance.
 //
 // One notice can reach no turn: it can be dropped, refused at its publish, or delivered to an
 // agent that died or lost its session before it read it, and the release of the owner's pod then
@@ -342,9 +343,11 @@ func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // ownerToldAgainLine is the line each telling again of an owner's step logs as its fact commits
-// (tellOwedStep), which names the issue, the run and the path that told it. The check of the
-// release in production reads it, for the acceptance, the owner's step on the default steps, so
-// its words are the ones that check reads.
+// (tellOwedStep), which names the issue, the run and the path that told it. It covers each step
+// the owner does: the acceptance `acceptance:owner`, and the one step `implementer:owner` of an
+// issue of the group owner-alone with its retro, the retro after the issue's close among them.
+// Its words name the acceptance alone because the check of the release in production reads them
+// as they are, so they stay those words.
 const ownerToldAgainLine = "workflow: the owner of an acceptance that no turn heard is told it again"
 
 // tellOwedStep tells the owner of issue again the step owed names, with the task a resumed agent of

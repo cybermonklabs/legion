@@ -32,12 +32,13 @@ const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
 	// document.
 	PlanSourceOwner = "owner"
-	// PlanSourceDefault is the project's default steps as one task, written at the start of the
-	// work of a generation no owner's plan reached, or whose experiment's group takes no plan from
-	// its owner: version 0, no document and no giver. A later version an owner gives an issue of
-	// that group, which changes nothing but the text of its running task default (the workflow's
-	// versionRefusal), keeps this source, since the issue still runs the default steps, and names
-	// its document, its version and its giver.
+	// PlanSourceDefault is the steps Legion chose as one task, written at the start of the work of
+	// a generation no owner's plan reached, or whose experiment's group takes no plan from its
+	// owner: the project's default steps, or the steps of that group (plan.OwnerAloneSteps),
+	// version 0, no document and no giver. A later version an owner gives an issue of such a
+	// group, which changes nothing but the text of its running task default (the workflow's
+	// versionRefusal), keeps this source, since the issue still runs the steps Legion chose, and
+	// names its document, its version and its giver.
 	PlanSourceDefault = "default"
 )
 
@@ -231,8 +232,9 @@ type PlanTask struct {
 	OwnerRole string
 	Merges    bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
-	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
-	// with the block as it was given, which names none (plan.ChangedTasks).
+	// ones Legion chose, not steps its block names: the project's default steps (plan.StepsOf),
+	// or the steps of the issue's experiment group (plan.OwnerAloneSteps). A later version is
+	// compared with the block as it was given, which names none (plan.ChangedTasks).
 	StepsByDefault bool
 	State          TaskState
 	StoppedReason  string
@@ -922,12 +924,14 @@ func (s *Postgres) FirstStepsInForce(ctx context.Context, tx pgx.Tx, keys []stri
 // The phase is the one the first step of the plan that step walks runs as, the first of its line
 // (plan.Line), read before the step settles the plan, from the sources the step settles it from
 // and in their order (workflow's planFirstStep): a plan that only earlier owners gave is passed
-// over (GivenByEarlierOwners); an issue whose experiment group runs the project's default steps
-// (takesNoPlan, over the issue's assignments) takes no plan an owner gave, so only its own
-// generation's plan of another source stands, else defaults; any other issue takes the plan in
-// force of its own generation, else the newest plan in force an owner of the issue gave, of any
-// generation (OwnersNewestPlan), else defaults, the project's default steps. The caller passes
-// defaults and takesNoPlan because this package holds no project's settings.
+// over (GivenByEarlierOwners); an issue whose experiment group sets how it is done (takesNoPlan,
+// over the issue's assignments) takes no plan an owner gave, so only its own generation's plan of
+// another source stands, else defaults; any other issue takes the plan in force of its own
+// generation, else the newest plan in force an owner of the issue gave, of any generation
+// (OwnersNewestPlan), else defaults. defaults answers, over an issue's assignments, the steps of
+// the one task default the first step writes where no plan stands (workflow's defaultRows): the
+// project's default steps, or the steps of the issue's group where it is owner-alone. The caller
+// passes defaults and takesNoPlan because this package holds no project's settings.
 //
 // It is one read for every issue (Store.FirstStepsInForce), with one read of their assignments,
 // and none where no issue stands so: the line is judged on every fact, and three reads for each
@@ -936,8 +940,8 @@ func (s *Postgres) FirstStepsInForce(ctx context.Context, tx pgx.Tx, keys []stri
 // and only for an owner's version that can change the answer: none of an issue that takes no plan
 // an owner gave, whose owners' versions the answer never reads, and, once the newest version an
 // owner gave is found, none of a generation other than the issue's own.
-func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, gates map[string]TreeGate, defaults []plan.Step,
-	takesNoPlan func([]Assignment) bool,
+func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, gates map[string]TreeGate,
+	defaults func([]Assignment) []plan.Step, takesNoPlan func([]Assignment) bool,
 ) (map[string]phase.Phase, error) {
 	starting := make(map[string]Issue)
 	for _, issue := range issues {
@@ -991,19 +995,19 @@ func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue
 			own[issue.Key] = inForce
 		}
 	}
-	byDefault := phase.Retro
-	if len(defaults) > 0 {
-		byDefault = firstOfLine(defaults[0].Role)
-	}
 	phases := make(map[string]phase.Phase, len(starting))
 	for key := range starting {
 		taken, ok := own[key]
 		if !ok && !takesNoPlan(groups[key]) {
 			taken, ok = owners[key]
 		}
-		phases[key] = byDefault
 		if ok {
 			phases[key] = firstOfLine(taken.FirstRole)
+			continue
+		}
+		phases[key] = phase.Retro
+		if steps := defaults(groups[key]); len(steps) > 0 {
+			phases[key] = firstOfLine(steps[0].Role)
 		}
 	}
 	return phases, nil

@@ -1025,9 +1025,11 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	// record.PlaceWorker names on the run that owes it. Where that agent is the owner, the close
 	// tells it the retro as one owner-step (form (A)) and keeps its claim, and the owner's rated
 	// report, the fact complete_step builds from that owner-step's fields, is taken on the done
-	// issue. Each row runs a plan this release takes, `tester` or `implementer:x reviewer
-	// implementer:y`, and gives it before the run's first step as register_plan's fact records it,
-	// through the store's plan writer (planned, whose file says why not through the route).
+	// issue. The rows of the group owner-alone give no plan: their run walks the plan Legion writes
+	// for that group, whose one step is the owner's. Every other row runs a plan this release takes,
+	// `tester` or `implementer:x reviewer implementer:y`, and gives it before the run's first step as
+	// register_plan's fact records it, through the store's plan writer (planned, whose file says why
+	// not through the route).
 	for _, child := range []bool{true, false} {
 		tree := "a root"
 		if child {
@@ -1057,14 +1059,23 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				assertOwnersRetroAfterClose(t, r, key, run, 1, mark)
 				assertOwnersReportTaken(t, r, key, run)
 			}},
+			row{"r7 the owner's retro of the group owner-alone, " + tree + " closed before its retro", func(t *testing.T) {
+				r := newRetroRig(t)
+				key, run := r.drawnOwnerAlone(t, child)
+				mark := r.mark(t)
+				r.closeOf(t, key)
+				assertOwnersRetroAfterClose(t, r, key, run, 1, mark)
+				assertOwnersSlotWrittenBack(t, r, key, mark)
+				assertOwnersReportTaken(t, r, key, run)
+			}},
 		)
 	}
 	rows = append(rows,
 		row{"r7 two agents of one role, implementer:x reviewer implementer:y, a child closed before its retro", func(t *testing.T) {
 			r := newRetroRig(t)
 			key, run := r.planned(t, true, "implementer:x", "reviewer", "implementer:y")
-			y := placeWorkerClaim(t, r, key, run, retroOfTask)
-			if x := placeWorkerClaim(t, r, key, run, stepPlace(1)); x == y {
+			y, _ := placeWorkerClaim(t, r, key, run, retroOfTask)
+			if x, _ := placeWorkerClaim(t, r, key, run, stepPlace(1)); x == y {
 				t.Fatalf("x and y of %s are one claim %s: this case proves nothing", key, x)
 			}
 			mark := r.mark(t)

@@ -28,15 +28,16 @@ your own.
 
 You own the child issue named by `LEGION_ISSUE` while you hold your role, as the root architect owns
 its tree, except that an architect above you moves your own issue into and out of the workflow.
-Except when you end a child, and at a step of your plan whose key is `owner`, which you do yourself
-(the daemon part below says how), every code or repository mutation is a phase worker's, which you
-delegate rather than do. The daemon starts every other step's agent itself. You may dispatch
-`task` subagents for your own work, for example to measure or investigate what a decision needs;
-request no `isolated` work, since `LEGION_WORKSPACE` is the only workspace here. A subagent claims
-no Legion role; it inherits your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours
-does; code changes stay the phase workers', and yours only at a step of your own. You write no code
-but at such a step, so an update message's steps that name commits and pushes ask nothing of you
-or of your subagents unless you do a step of your own plan.
+Except when you end a child, at a step whose key is `owner`, which you do yourself (the daemon part
+below says how), and in a merge of the base forward that the daemon asks of you, every code or
+repository mutation is a phase worker's, which you delegate rather than do. Such a step is a step of your plan, or the one step `implementer:owner` of an issue
+that a project's experiment drew into the group `owner-alone`. In that step you write the code,
+commit it, push it and open the pull request yourself, in your own session, and then you do its
+retro. The daemon starts every other step's agent itself. You may dispatch `task` subagents for your own work,
+for example to measure or investigate what a decision needs; request no `isolated` work, since
+`LEGION_WORKSPACE` is the only workspace here. A subagent claims no Legion role; it inherits your
+`GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours does; a code change outside a step of
+your own and outside a merge forward asked of you stays the phase workers'.
 
 The daemon started you with your child's first phase, and no agent asked for that start. At each
 launch, once your session is ready, the daemon sends you a `catch-up` notice of your issue and
@@ -60,10 +61,11 @@ root (`skill://legion-architect`, "Every turn").
 ## Ownership
 
 Own lifecycle steps 1-7 for this child: decompose or adopt, give each issue its plan (an issue a
-project's experiment drew into a group whose issues run the default steps takes none), release
-children and verify integration. Do each step of its task whose key is `owner`, and accept its
-head where its task holds your step `acceptance:owner`. Require retro, and let it close: by the
-merge where it has a pull request, at the end of its retro where it has none. If the issue already has children, adopt them without
+project's experiment drew into a group whose issues run the default steps, or into a group whose
+owner does the whole issue itself in one step, takes none), release children and verify
+integration. Do each step of its task whose key is `owner`, and accept its head where its task
+holds your step `acceptance:owner`. Require retro, and let it close: by the merge where it has a
+pull request, at the end of its retro where it has none. If the issue already has children, adopt them without
 re-decomposing them. If it has none, decide whether a single-issue scope is sufficient or create a
 complete decomposition. File each child you create under your own issue
 (`--parent "$LEGION_ISSUE"`), never below a child of yours: that child's own architect files its
@@ -184,7 +186,10 @@ not hold its role, which the daemon's `holdsRole` decides, the child's notices c
 an `owner-step`. That notice goes to the child's own architect alone and waits for it while the
 step runs; where its claim failed, it is told the step again when it runs again, whatever session
 it resumes
-(`skill://legion-architect/references/wake-routing.md`).
+(`skill://legion-architect/references/wake-routing.md`). A child that a project's experiment drew
+into the group `owner-alone` runs the one step `implementer:owner`: Legion starts no planner,
+implementer, tester or reviewer for its task, its merger merges it, and the child's own architect
+does that step.
 
 ## Escalation
 

@@ -990,15 +990,21 @@ func blockersDatabase(t *testing.T) string {
 	return testdb.Database(t, "legion_blockers_test")
 }
 
-// blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's
-// default branch, the ref of that branch, and the create of an issue branch, for any repository.
-// The issue-branch row admission queues runs before the tree's architect starts, so a daemon whose
-// GitHub answers nothing would never launch the architect whose grant this test needs. Any other
-// request is a 404, logged rather than failed: nothing this test asserts on reads GitHub.
+// blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it
+// (blockersGitHubHandler).
 func blockersGitHub(t *testing.T) string {
 	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: blockersGitHubHandler(t)})
+}
+
+// blockersGitHubHandler answers what blockersGitHub serves: a repository's default branch, the ref
+// of that branch, and the create of an issue branch, for any repository. The issue-branch row
+// admission queues runs before the tree's architect starts, so a daemon whose GitHub answers
+// nothing would never launch the architect whose grant this test needs. Any other request is a
+// 404, logged rather than failed: nothing this test asserts on reads GitHub.
+func blockersGitHubHandler(t *testing.T) http.HandlerFunc {
 	const head = "c0ffee0123456789abcdef0123456789abcdef01"
-	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 		parts := strings.SplitN(rest, "/", 3)
 		if !isRepository || len(parts) < 2 {
@@ -1023,7 +1029,7 @@ func blockersGitHub(t *testing.T) string {
 			t.Logf("the GitHub stand-in answered 404 to %s %s", r.Method, r.URL.Path)
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		}
-	}})
+	}
 }
 
 // scratchDispatchClient is the test's own client of the scratch Dispatch server; the daemon has
