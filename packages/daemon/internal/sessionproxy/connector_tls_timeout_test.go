@@ -30,73 +30,17 @@ import (
 // alone and the handshake timeout as its event, with neither the writer token the exchange sent
 // nor its path. The record's curl starts through the start the proxy was given (startCurl), once.
 func TestTheSessionProxysWriterTokenExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets environment variables (neverAskThePodsCredentials).
-	neverAskThePodsCredentials(t)
-	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
-	const writerToken = "invented-writer-token-not-a-secret"
-	dir := t.TempDir()
-	tokenFile := filepath.Join(dir, "token")
-	writeWriterToken(t, tokenFile, writerToken)
+	// Not parallel: it sets environment variables (neverAskThePodsCredentials, in dialWithAWriterToken).
 	iam := &iamCredentialsFake{t: t}
-	admin := newAdminAPIFake(t)
 	host := tlstimeouttest.Silent(t)
-	var stderr testlog.Buffer
-	curl := filepath.Join(dir, "no-curl")
-	var (
-		mu      sync.Mutex
-		started []string
-	)
-	start := func(cmd *exec.Cmd) (func(), error) {
-		mu.Lock()
-		started = append(started, cmd.Path)
-		mu.Unlock()
-		return procgroup.NoReaper(cmd)
-	}
-	// The proxy's serving context, which ends every exchange still running once the test is over.
-	serving, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	opts, err := connectorOptions(serving, Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile}, googleEndpoints{
-		iam: handlerTransport{iam}, stsURL: "https://" + host + "/v1/token",
-		tlsTimeouts: tlstimeout.Recorder{Stderr: &stderr, Bound: time.Second, StampDir: filepath.Join(dir, "stamps"), Curl: curl},
-	}, start)
-	if err != nil {
-		t.Fatalf("connectorOptions: %v", err)
-	}
-	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
-	if err != nil {
-		t.Fatalf("NewDialer: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	conn, dialErr := dialer.Dial(ctx, testInstance)
-	if conn != nil {
-		_ = conn.Close()
-	}
-	if err := dialer.Close(); err != nil {
-		t.Errorf("close the connector: %v", err)
-	}
-	stop()
-
-	if !tlstimeout.IsTimeout(dialErr) {
-		t.Errorf("Dial = %v, want net/http's TLS handshake timeout of the writer token's exchange", dialErr)
+	dial := dialWithAWriterToken(t, handlerTransport{iam}, "https://"+host+"/v1/token")
+	if !tlstimeout.IsTimeout(dial.err) {
+		t.Errorf("Dial = %v, want net/http's TLS handshake timeout of the writer token's exchange", dial.err)
 	}
 	if asked := iam.requests(); len(asked) != 0 {
 		t.Errorf("IAM Credentials was sent %d requests, want none: no federated token was ever given to sign one", len(asked))
 	}
-	written := stderr.String()
-	if strings.Count(written, "\n") != 1 || !strings.HasPrefix(written, "legion: tls handshake timeout recorded: host="+host+" event=handshake_timeout ") {
-		t.Errorf("the exchange wrote %q, want one record line naming legion, host=%s and event=handshake_timeout", written, host)
-	}
-	for _, word := range []string{writerToken, "/v1", "token"} {
-		if strings.Contains(written, word) {
-			t.Errorf("the record holds %q of the exchange: %q", word, written)
-		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(started, []string{curl}) {
-		t.Errorf("the proxy's start was asked to start %q, want the record's curl %s once", started, curl)
-	}
+	dial.checkRecord(t, "the exchange", host, tlsTimeoutWriterToken, "/v1", "token")
 }
 
 // iamCredentialsHost is the host of the IAM Credentials API, which the impersonation library calls
@@ -119,7 +63,7 @@ const iamCredentialsHost = "iamcredentials.googleapis.com"
 //   - a nil base, a pod's case, which is http.DefaultTransport read at each call
 //     (tlstimeout.Transport): the test puts a clone of the default in its place, whose dial reaches
 //     the silent peer for iamcredentials.googleapis.com:443 alone and dials every other address,
-//     the fakes', as the default does, so the call's handshake times out after the default's 10 s.
+//     the fakes', as the default does, and whose handshake times out after a second too.
 //
 // Each base has no proxy, so the call reaches the silent peer. The record's Go probe GETs
 // https://iamcredentials.googleapis.com/ on a transport of its own, through the proxy the
@@ -128,16 +72,17 @@ const iamCredentialsHost = "iamcredentials.googleapis.com"
 func TestTheSessionProxysIAMCredentialsCallRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets environment variables (neverAskThePodsCredentials), and its second subtest replaces http.DefaultTransport.
 	t.Run("a base of the test's own", func(t *testing.T) {
-		iamCallRecordsATLSHandshakeTimeout(t, &http.Transport{DialContext: silentDial(tlstimeouttest.Silent(t)), TLSHandshakeTimeout: time.Second})
+		iamCallRecordsATLSHandshakeTimeout(t, &http.Transport{DialContext: tlstimeouttest.SilentDial(tlstimeouttest.Silent(t)), TLSHandshakeTimeout: time.Second})
 	})
 	t.Run("a nil base", func(t *testing.T) {
-		silent := silentDial(tlstimeouttest.Silent(t))
+		silent := tlstimeouttest.SilentDial(tlstimeouttest.Silent(t))
 		original, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
 			t.Fatalf("http.DefaultTransport is a %T, not the *http.Transport this test clones", http.DefaultTransport)
 		}
 		replaced := original.Clone()
 		replaced.Proxy = nil
+		replaced.TLSHandshakeTimeout = time.Second
 		dial := replaced.DialContext
 		replaced.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 			if address == iamCredentialsHost+":443" {
@@ -151,48 +96,70 @@ func TestTheSessionProxysIAMCredentialsCallRecordsATLSHandshakeTimeout(t *testin
 	})
 }
 
-// silentDial is a dial of host, a peer that never answers TLS (tlstimeouttest.Silent), whatever
-// address the transport asks for.
-func silentDial(host string) func(ctx context.Context, network, address string) (net.Conn, error) {
-	return func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var dialer net.Dialer
-		return dialer.DialContext(ctx, network, host)
-	}
-}
-
-// iamCallRecordsATLSHandshakeTimeout dials through the real connector with a writer token, whose
+// iamCallRecordsATLSHandshakeTimeout dials with a writer token (dialWithAWriterToken), whose
 // exchange the security token service fake answers and whose IAM Credentials client sends over
 // iam (googleEndpoints.iam, nil for a pod's http.DefaultTransport), a base that meets the silent
 // peer at iamcredentials.googleapis.com:443, and checks what
 // TestTheSessionProxysIAMCredentialsCallRecordsATLSHandshakeTimeout says.
 func iamCallRecordsATLSHandshakeTimeout(t *testing.T, iam http.RoundTripper) {
 	t.Helper()
+	sts := newSTSFake(t, 3600)
+	dial := dialWithAWriterToken(t, iam, sts.url)
+	if !tlstimeout.IsTimeout(dial.err) {
+		t.Fatalf("Dial = %v, want net/http's TLS handshake timeout of the generateAccessToken call", dial.err)
+	}
+	// The two impersonated sources send their calls at once, and of the records their two
+	// timeouts start at once one alone goes on (tlstimeout.Recorder.RecordContext): the other
+	// returns at once, so its call's error can end the dial while the first still probes.
+	testwait.Eventually(t, "the IAM Credentials call's record line", func() bool { return strings.Contains(dial.stderr.String(), "\n") })
+	if got := sts.exchanged(); !slices.Equal(got, []string{tlsTimeoutWriterToken}) {
+		t.Errorf("the security token service was sent the subject tokens %q, want the writer token once", got)
+	}
+	dial.checkRecord(t, "the IAM Credentials call", iamCredentialsHost, tlsTimeoutWriterToken, federatedToken, "/v1")
+}
+
+// tlsTimeoutWriterToken is the writer token of each dial dialWithAWriterToken makes.
+const tlsTimeoutWriterToken = "invented-writer-token-not-a-secret"
+
+// writerTokenDial is one dial dialWithAWriterToken made: its error, what the records of its
+// clients wrote, and the record's curl and every command the proxy's start was asked to start.
+type writerTokenDial struct {
+	err    error
+	stderr testlog.Buffer
+	curl   string
+
+	mu      sync.Mutex
+	started []string
+}
+
+// dialWithAWriterToken dials testInstance through the real connector with the writer token
+// tlsTimeoutWriterToken, whose exchange goes to stsURL and whose IAM Credentials client sends over
+// iam (googleEndpoints), and the admin API a fake of the test's own, and closes the connector and
+// ends the proxy's serving context once the dial is over. The records of both clients write to the
+// dial's stderr, each probe has a second, and the record's curl, which names no program, starts
+// through the start the proxy was given (startCurl). The pod's own credentials are never asked
+// (neverAskThePodsCredentials).
+func dialWithAWriterToken(t *testing.T, iam http.RoundTripper, stsURL string) *writerTokenDial {
+	t.Helper()
 	neverAskThePodsCredentials(t)
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
-	const writerToken = "invented-writer-token-not-a-secret"
 	dir := t.TempDir()
 	tokenFile := filepath.Join(dir, "token")
-	writeWriterToken(t, tokenFile, writerToken)
-	sts := newSTSFake(t, 3600)
+	writeWriterToken(t, tokenFile, tlsTimeoutWriterToken)
 	admin := newAdminAPIFake(t)
-	var stderr testlog.Buffer
-	curl := filepath.Join(dir, "no-curl")
-	var (
-		mu      sync.Mutex
-		started []string
-	)
+	dialed := &writerTokenDial{curl: filepath.Join(dir, "no-curl")}
 	start := func(cmd *exec.Cmd) (func(), error) {
-		mu.Lock()
-		started = append(started, cmd.Path)
-		mu.Unlock()
+		dialed.mu.Lock()
+		dialed.started = append(dialed.started, cmd.Path)
+		dialed.mu.Unlock()
 		return procgroup.NoReaper(cmd)
 	}
 	// The proxy's serving context, which ends every exchange still running once the test is over.
 	serving, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	opts, err := connectorOptions(serving, Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile}, googleEndpoints{
-		iam: iam, stsURL: sts.url,
-		tlsTimeouts: tlstimeout.Recorder{Stderr: &stderr, Bound: time.Second, StampDir: filepath.Join(dir, "stamps"), Curl: curl},
+		iam: iam, stsURL: stsURL,
+		tlsTimeouts: tlstimeout.Recorder{Stderr: &dialed.stderr, Bound: time.Second, StampDir: filepath.Join(dir, "stamps"), Curl: dialed.curl},
 	}, start)
 	if err != nil {
 		t.Fatalf("connectorOptions: %v", err)
@@ -202,7 +169,7 @@ func iamCallRecordsATLSHandshakeTimeout(t *testing.T, iam http.RoundTripper) {
 		t.Fatalf("NewDialer: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 	conn, dialErr := dialer.Dial(ctx, testInstance)
 	if conn != nil {
 		_ = conn.Close()
@@ -211,29 +178,27 @@ func iamCallRecordsATLSHandshakeTimeout(t *testing.T, iam http.RoundTripper) {
 		t.Errorf("close the connector: %v", err)
 	}
 	stop()
+	dialed.err = dialErr
+	return dialed
+}
 
-	if !tlstimeout.IsTimeout(dialErr) {
-		t.Fatalf("Dial = %v, want net/http's TLS handshake timeout of the generateAccessToken call", dialErr)
+// checkRecord holds what the records of d's clients wrote to one line naming legion, host and the
+// handshake timeout as its event, holding none of words, and the proxy's start to one start, of
+// the record's curl. what names the call the line is of.
+func (d *writerTokenDial) checkRecord(t *testing.T, what, host string, words ...string) {
+	t.Helper()
+	written := d.stderr.String()
+	if strings.Count(written, "\n") != 1 || !strings.HasPrefix(written, "legion: tls handshake timeout recorded: host="+host+" event=handshake_timeout ") {
+		t.Errorf("%s wrote %q, want one record line naming legion, host=%s and event=handshake_timeout", what, written, host)
 	}
-	// The two impersonated sources send their calls at once, and of the records their two
-	// timeouts start at once one alone goes on (tlstimeout.Recorder.RecordContext): the other
-	// returns at once, so its call's error can end the dial while the first still probes.
-	testwait.Eventually(t, "the IAM Credentials call's record line", func() bool { return strings.Contains(stderr.String(), "\n") })
-	if got := sts.exchanged(); !slices.Equal(got, []string{writerToken}) {
-		t.Errorf("the security token service was sent the subject tokens %q, want the writer token once", got)
-	}
-	written := stderr.String()
-	if strings.Count(written, "\n") != 1 || !strings.HasPrefix(written, "legion: tls handshake timeout recorded: host="+iamCredentialsHost+" event=handshake_timeout ") {
-		t.Errorf("the IAM Credentials call wrote %q, want one record line naming legion, host=%s and event=handshake_timeout", written, iamCredentialsHost)
-	}
-	for _, word := range []string{writerToken, federatedToken, "/v1"} {
+	for _, word := range words {
 		if strings.Contains(written, word) {
-			t.Errorf("the record holds %q of the call: %q", word, written)
+			t.Errorf("the record holds %q of %s: %q", word, what, written)
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(started, []string{curl}) {
-		t.Errorf("the proxy's start was asked to start %q, want the record's curl %s once", started, curl)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !slices.Equal(d.started, []string{d.curl}) {
+		t.Errorf("the proxy's start was asked to start %q, want the record's curl %s once", d.started, d.curl)
 	}
 }

@@ -1,9 +1,10 @@
+//go:build !gcplive
+
 package gcp_test
 
 import (
 	"context"
 	"crypto/rand"
-	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -32,14 +33,10 @@ func TestTheUserinfoReadRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 	var stderr logtest.Buffer
 	dir := t.TempDir()
-	silent := tlstimeouttest.Silent(t)
 	base := &http.Transport{
 		// No proxy: TestMain's would take the CONNECT and close it, and no handshake would start.
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, network, silent)
-		},
+		Proxy:               nil,
+		DialContext:         tlstimeouttest.SilentDial(tlstimeouttest.Silent(t)),
 		TLSHandshakeTimeout: 500 * time.Millisecond,
 	}
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })

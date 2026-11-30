@@ -116,14 +116,8 @@ func runResultGrant(t *testing.T, broker *resultBroker, extra ...string) (string
 // does, with argv as COMMAND.
 func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, extra ...string) (string, string, int) {
 	t.Helper()
-	runner := runnerTokenEndpoint(t)
 	command := exec.Command(buildAgentSecrets(t), append([]string{"result-grant", "--"}, argv...)...)
-	command.Env = append([]string{
-		"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir(),
-		"AGENT_SECRETS_URL=" + broker.URL, "AGENT_SECRETS_MACHINE_IDENTITY=github-actions",
-		"AGENT_SECRETS_MACHINE_AUDIENCE=example-broker", "ACTIONS_ID_TOKEN_REQUEST_URL=" + runner.URL,
-		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken, "DISPATCH_URL=https://" + resultHost,
-	}, extra...)
+	command.Env = append(resultGrantEnviron(t, broker.URL), extra...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
@@ -136,6 +130,21 @@ func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, ex
 	default:
 		t.Fatalf("run agent-secrets result-grant: %v", err)
 		return "", "", 0
+	}
+}
+
+// resultGrantEnviron is the environment `agent-secrets result-grant` runs with as a GitHub job
+// runs it, at the broker brokerURL names: a machine identity of the job's workflow, whose runner's
+// token endpoint is a stand-in of the test's own (runnerTokenEndpoint), and DISPATCH_URL at
+// resultHost.
+func resultGrantEnviron(t *testing.T, brokerURL string) []string {
+	t.Helper()
+	runner := runnerTokenEndpoint(t)
+	return []string{
+		"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir(),
+		"AGENT_SECRETS_URL=" + brokerURL, "AGENT_SECRETS_MACHINE_IDENTITY=github-actions",
+		"AGENT_SECRETS_MACHINE_AUDIENCE=example-broker", "ACTIONS_ID_TOKEN_REQUEST_URL=" + runner.URL,
+		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken, "DISPATCH_URL=https://" + resultHost,
 	}
 }
 

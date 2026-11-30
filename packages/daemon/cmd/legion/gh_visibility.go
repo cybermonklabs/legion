@@ -161,11 +161,10 @@ func ghGuardRead(env map[string]string) func(slug string, environ []string) (lea
 		if err != nil {
 			return leakguard.GhReadChild{}, err
 		}
-		read.Env = append(slices.Clone(read.Env), "GH_DEBUG="+ghDebugValue)
-		dir := envValue(read.Env, "GH_CONFIG_DIR")
+		read.Env = append(read.Env, "GH_DEBUG="+ghDebugValue)
 		read.Output = func(stderr io.Writer) (io.Writer, func(status int)) {
 			record := newGhCallRecord(readEnv)
-			record.guardReads(repo, dir)
+			record.guardReads(repo, read.Env)
 			filter := &ghDebugFilter{ghPasser: ghPasser{out: stderr}, state: ghRequestState{record: record}}
 			record.startReporting()
 			return ghDebugWriter{filter}, func(status int) {
@@ -177,21 +176,22 @@ func ghGuardRead(env map[string]string) func(slug string, environ []string) (lea
 	}
 }
 
-// guardReads makes c the record of one of the guard's own visibility reads of repo, run with the
-// gh directory dir: no line of the call log and the command `api`. With no caller token it also
-// names the repository by the owner lowercased, as `legion gh` routes it, and the owner whose
-// installation's token the read runs with (ghCallOwner). Under the caller's GH_TOKEN or
-// GITHUB_TOKEN the read is routed by nothing (ghVisibilityReadChild), and its line names neither.
-// runGh's ghVisibilityCall mode and ghGuardRead's read, which the guard runs in this process,
-// both record the read here, so their lines never part.
-func (c *ghCallRecord) guardReads(repo ghrepo.Repository, dir string) {
+// guardReads makes c the record of one of the guard's own visibility reads of repo, whose gh runs
+// with the environment childEnv: no line of the call log and the command `api`. With no caller
+// token it also names the repository by the owner lowercased, as `legion gh` routes it, and the
+// owner whose installation's token the read runs with (ghCallOwner), of childEnv's gh directory.
+// Under the caller's GH_TOKEN or GITHUB_TOKEN the read is routed by nothing
+// (ghVisibilityReadChild), and its line names neither. runGh's ghVisibilityCall mode and
+// ghGuardRead's read, which the guard runs in this process, both record the read here, so their
+// lines never part.
+func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 	c.kind, c.command = ghKindGuardRead, "api"
 	if ghroute.CallerToken(c.env) != "" {
 		return
 	}
 	owner := strings.ToLower(repo.Owner())
 	c.repository = owner + "/" + repo.Name()
-	c.owner = ghCallOwner(c.env, dir, owner)
+	c.owner = ghCallOwner(c.env, envValue(childEnv, "GH_CONFIG_DIR"), owner)
 }
 
 // ghDebugWriter is the writer gh writes through to ghGuardRead's filter: each write is fed to it

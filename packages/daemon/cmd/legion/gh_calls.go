@@ -329,8 +329,14 @@ func (c *ghCallRecord) startReporting() {
 	}()
 }
 
-// end writes the call's logs, by its kind, with the status it exits with.
+// end writes the call's logs, by its kind, with the status it exits with, and closes the
+// container's log where a line of the call opened it (writeLine), whichever path it ends on.
 func (c *ghCallRecord) end(status int) {
+	defer func() {
+		if c.sink != nil {
+			_ = c.sink.Close()
+		}
+	}()
 	if c.stop != nil {
 		close(c.stop)
 		<-c.stopped
@@ -354,9 +360,6 @@ func (c *ghCallRecord) end(status int) {
 		}
 	}
 	c.report(true, status)
-	if c.sink != nil {
-		_ = c.sink.Close()
-	}
 }
 
 // report writes the call's line: what it made since its last line that was written.

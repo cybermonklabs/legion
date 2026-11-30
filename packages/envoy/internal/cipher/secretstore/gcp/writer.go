@@ -218,14 +218,12 @@ const UserinfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
 // words: a Google error body has carried a token, and x/oauth2 keeps the token endpoint's body in
 // the error a refused refresh answers. It is Options.Userinfo's production default, so no form's
 // test makes a network call for it.
-func userinfo(ctx context.Context, creds *google.Credentials) (string, error) {
-	// oauth2.NewClient sends over the transport of the context's client (oauth2.HTTPClient): here
-	// the one cipherclient.SetTransport set, which in agent-secrets records each TLS handshake
-	// timeout (cmd/cipher's recordTLSTimeouts), else nil, http.DefaultTransport, which a process that
-	// never sets one, the broker, keeps as before. The client sets no Timeout: NewClient copies the
-	// context client's, and the read had none.
-	base := &http.Client{Transport: cipherclient.HTTPClient().Transport}
-	httpClient := oauth2.NewClient(context.WithValue(ctx, oauth2.HTTPClient, base), creds.TokenSource)
+func userinfo(_ context.Context, creds *google.Credentials) (string, error) {
+	// The read sends with creds' token over cipherclient's transport: the one SetTransport set,
+	// which in agent-secrets records each TLS handshake timeout, else http.DefaultTransport.
+	httpClient := &http.Client{Transport: &oauth2.Transport{
+		Base: cipherclient.HTTPClient().Transport, Source: oauth2.ReuseTokenSource(nil, creds.TokenSource),
+	}}
 	resp, err := httpClient.Get(UserinfoURL)
 	if err != nil {
 		return "", fmt.Errorf("read the Google sign-in's email from %s: %w", UserinfoURL, redact.Class(err))

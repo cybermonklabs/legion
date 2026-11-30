@@ -464,7 +464,7 @@ func program(base []string, name string) string {
 // standard error: both streams, as one writer, where run reads them together, so exec still copies
 // them through one pipe and one goroutine writes printed; its standard error alone where c.stderr
 // takes it. The end c.output answers is called once the child has run, whatever it answered, with
-// the status the child ran to (endStatus), and before printed is read.
+// the status the child ran to (procgroup.ExitStatus), and before printed is read.
 func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	cmd, killed := g.command(ctx, c)
 	var printed bytes.Buffer
@@ -483,7 +483,7 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	}
 	started := time.Now()
 	err := procgroup.Err(cmd.Run())
-	end(endStatus(cmd.ProcessState))
+	end(procgroup.ExitStatus(cmd.ProcessState))
 	switch {
 	case killed():
 		return 0, printed.String(), stopped(ctx, c, started)
@@ -491,19 +491,6 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 		return 0, printed.String(), err
 	}
 	return cmd.ProcessState.ExitCode(), printed.String(), nil
-}
-
-// endStatus is the status a child ran to, as `legion gh` writes a call's (runGhChild): its exit
-// code, 128+<signal> for one a signal ended, and -1 for one that never started, whose ProcessState
-// is nil.
-func endStatus(state *os.ProcessState) int {
-	if state == nil {
-		return -1
-	}
-	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		return 128 + int(status.Signal())
-	}
-	return state.ExitCode()
 }
 
 // command is c as a command under ctx, not yet started, in a process group of its own, and the

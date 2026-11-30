@@ -1,58 +1,18 @@
+//go:build !gcplive
+
 package gcp_test
 
 import (
-	"fmt"
-	"net"
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// TestMain is the gcp package's one, and it governs every test in the package's binary: it keeps
-// the Go probe of a TLS handshake timeout's record off the network
-// (TestTheUserinfoReadRecordsATLSHandshakeTimeout). On a timeout the record GETs https://<host>/
-// itself, on a transport of its own whose Proxy is http.ProxyFromEnvironment (tlstimeout's
-// probeGo), so for the userinfo read it would GET the real https://www.googleapis.com/. So before
-// any test runs, HTTPS_PROXY and https_proxy name a proxy of the binary's own, at a loopback
-// address, that closes each connection it takes at once, and NO_PROXY and no_proxy, which a pod
-// sets, are unset. It is here and not in a test because http.ProxyFromEnvironment reads the
-// environment once in a process, at its first call, so a test's t.Setenv comes too late; and as a
-// TestMain has no *testing.T, it sets them with os.Setenv and os.Unsetenv (fixtureenv.Unset says
-// why). http.ProxyFromEnvironment never proxies a request to localhost or a loopback address, so
-// the package's local fakes, each at a loopback address, are reached directly as before.
-func TestMain(m *testing.M) { os.Exit(runBehindAClosingProxy(m)) }
-
-func runBehindAClosingProxy(m *testing.M) int {
-	proxy, err := testport.ListenLoopback()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "listen for the proxy that keeps the tests off the network:", err)
-		return 1
-	}
-	defer proxy.Close()
-	go closeEach(proxy)
-	for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {
-		if err := os.Setenv(name, "http://"+proxy.Addr().String()); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-	}
-	for _, name := range []string{"NO_PROXY", "no_proxy"} {
-		if err := os.Unsetenv(name); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-	}
-	return m.Run()
-}
-
-// closeEach closes each connection listener takes, at once, until the listener is closed.
-func closeEach(listener net.Listener) {
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		_ = conn.Close()
-	}
-}
+// TestMain is the gcp package's one: it runs every test in the package's binary behind a proxy
+// that closes each connection it takes (tlstimeouttest.RunBehindAClosingProxy), so the record's
+// Go probe of TestTheUserinfoReadRecordsATLSHandshakeTimeout never GETs the real
+// https://www.googleapis.com/. It is out of the gcplive build, as that test is: the live tests
+// reach the real Secret Manager and Google's token endpoints through http.ProxyFromEnvironment,
+// and that proxy would close their connections.
+func TestMain(m *testing.M) { os.Exit(tlstimeouttest.RunBehindAClosingProxy(m)) }

@@ -407,7 +407,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
-		call.guardReads(visibilityRead, envValue(readChild.Env, "GH_CONFIG_DIR"))
+		call.guardReads(visibilityRead, readChild.Env)
 		gh, childEnv = readChild.Program, readChild.Env
 	} else {
 		dir := env["GH_CONFIG_DIR"]
@@ -460,7 +460,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	streams, uncounted := ghStreamsOf(target.Command, target.Verbose, os.Stdout, os.Stderr)
 	call.uncounted = uncounted
 	steps.write(ghStepGh)
-	return runGhChild(ctx, gh, args, childEnv, buffered, stderr, call, streams, mode != ghVisibilityCall)
+	return runGhChild(ctx, gh, args, childEnv, buffered, stderr, call, streams)
 }
 
 // ghCallMode is what runGh does with a call before gh runs it, decided once per call
@@ -642,13 +642,14 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // is standard error where it is a terminal, so gh's reading of its terminal — its colour, its
 // spinner, its prompts — is what an exec'd gh would have read.
 //
-// Where callersOutput says gh's output is the caller's (every call but the guard's own visibility
-// reads, whose output the guard reads, ghVisibilityCall) and this process's standard error is no
-// terminal, gh's standard error is a pipe this process copies on to its own at once and keeps
-// the end of (ghStderrTail), so that a TLS handshake timeout gh met is recorded where it happened:
-// after a gh that exited non-zero whose kept text holds a line of Go's `<Method> "<URL>":
-// net/http: TLS handshake timeout` (tlstimeout.HostInLine, its last), this writes the record line
-// for that URL's host on stderr, with gh's own CPU (ghTLSTimeouts), unless a signal ended ctx.
+// Where gh's output is the caller's (every call but the guard's own visibility reads, whose output
+// the guard reads: ghVisibilityCall, whose call is of kind ghKindGuardRead) and this process's
+// standard error is no terminal, gh's standard error is a pipe this process copies on to its own
+// at once and keeps the end of (ghStderrTail), so that a TLS handshake timeout gh met is recorded
+// where it happened: after a gh that exited non-zero whose kept text holds a line of Go's
+// `<Method> "<URL>": net/http: TLS handshake timeout` (tlstimeout.HostInLine, its last), this
+// writes the record line for that URL's host on stderr, with gh's own CPU (ghTLSTimeouts), unless
+// a signal ended ctx.
 // The record runs under ctx, so a SIGINT or a SIGTERM that comes while its probes run ends them,
 // and the status is then that signal's, 128+<signal> (endedBySignal), as for a signal that came
 // before gh started. Otherwise gh's status is the status, record or none, and its standard error
@@ -698,12 +699,13 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // error, so a pipe that cannot be made leaves gh writing the caller's own descriptors, uncounted
 // (ghUncountedNoPipe). The reporter of call's line starts with gh (ghCallRecord.startReporting).
 //
-// Where callersOutput says gh's output is the caller's, and this process's standard error is no
-// terminal, gh's standard error is also kept in its last bytes as it passes (ghStderrTail): from
-// what the stream copy passes on, where gh's standard error is piped through it, and through a
-// pipe of exec's otherwise. A gh that exited non-zero whose last line there is Go's TLS handshake
-// timeout (tlstimeout.HostInLine) is recorded (ghTLSTimeouts) once gh and its output are done.
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord, streams ghStreams, callersOutput bool) int {
+// Where gh's output is the caller's (call's kind is not ghKindGuardRead), and this process's
+// standard error is no terminal, gh's standard error is also kept in its last bytes as it passes
+// (ghStderrTail): from what the stream copy passes on, where gh's standard error is piped through
+// it, and through a pipe of exec's otherwise. A gh that exited non-zero whose last line there is
+// Go's TLS handshake timeout (tlstimeout.HostInLine) is recorded (ghTLSTimeouts) once gh and its
+// output are done.
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord, streams ghStreams) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
 	child.Stdin = os.Stdin
@@ -749,7 +751,7 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 	}
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	var tail *ghStderrTail
-	if callersOutput && !term.IsTerminal(int(os.Stderr.Fd())) {
+	if call.kind != ghKindGuardRead && !term.IsTerminal(int(os.Stderr.Fd())) {
 		tail = &ghStderrTail{}
 	}
 	var copied *ghStreamCopy
@@ -787,10 +789,7 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		ghroute.PrintRefusal(stderr, fmt.Errorf("run %s: %w", gh, err))
 		return 1
 	default:
-		status = exited.ExitCode()
-		if signaled, ok := exited.Sys().(syscall.WaitStatus); ok && signaled.Signaled() {
-			status = 128 + int(signaled.Signal())
-		}
+		status = procgroup.ExitStatus(exited.ProcessState)
 	}
 	if _, ended := signalled(ctx); tail != nil && status != 0 && !ended {
 		if host, ok := tlstimeout.HostInLine(string(tail.kept)); ok {

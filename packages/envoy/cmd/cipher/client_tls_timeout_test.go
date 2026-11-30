@@ -25,14 +25,7 @@ import (
 // (AGENT_SECRETS_URL names <base>): net/http: TLS handshake timeout`.
 func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts.
-	var stderr logtest.Buffer
-	dir := t.TempDir()
-	previous := tlsTimeouts
-	tlsTimeouts = &tlstimeout.Recorder{
-		Client: "agent-secrets", Stderr: &stderr, Bound: time.Second,
-		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
-	}
-	t.Cleanup(func() { tlsTimeouts = previous })
+	stderr := swapTLSTimeouts(t)
 	host := tlstimeouttest.Silent(t)
 	base := cipheraddr.New("https://" + host)
 	_, err := newClient(base).do(context.Background(), http.MethodGet, "https://"+host+"/v1/requests/req-1?wait=30", nil, nil)
@@ -62,14 +55,7 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 // handshake timeout as its event, with neither the token the call carried nor its path or query.
 func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
-	var stderr logtest.Buffer
-	dir := t.TempDir()
-	previous := tlsTimeouts
-	tlsTimeouts = &tlstimeout.Recorder{
-		Client: "agent-secrets", Stderr: &stderr, Bound: time.Second,
-		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
-	}
-	t.Cleanup(func() { tlsTimeouts = previous })
+	stderr := swapTLSTimeouts(t)
 	host := tlstimeouttest.Silent(t)
 	bare := cipherclient.HTTPClient()
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
@@ -105,4 +91,20 @@ func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
 			t.Errorf("the record holds %q of the call: %q", word, written)
 		}
 	}
+}
+
+// swapTLSTimeouts gives the test a tlsTimeouts of its own, restored when it ends: its line goes to
+// the buffer it answers, its stamps to a directory of the test's own, it runs no curl and each
+// probe has a second.
+func swapTLSTimeouts(t *testing.T) *logtest.Buffer {
+	t.Helper()
+	stderr := &logtest.Buffer{}
+	dir := t.TempDir()
+	previous := tlsTimeouts
+	tlsTimeouts = &tlstimeout.Recorder{
+		Client: "agent-secrets", Stderr: stderr, Bound: time.Second,
+		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
+	}
+	t.Cleanup(func() { tlsTimeouts = previous })
+	return stderr
 }
