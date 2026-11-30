@@ -144,3 +144,19 @@ func hostVersions(ctx context.Context, path []string) (map[string]string, []stri
 	}
 	return versions, notes, missing
 }
+
+// ShimMain runs this program as the shim a prepush run put on its steps' PATH under the name it
+// was called by: `docker`, the runner of the pinned images CI's steps name (DockerMain), or a
+// runner-image tool this machine lacks (MissingMain). ok is false when argv names neither. A
+// shell runs a program found on PATH under the bare name it was called by, so a shim is known by
+// that name, and a missing tool's by the run's shim directory too, not by its path.
+func ShimMain(argv []string, stdout, stderr io.Writer) (code int, ok bool) {
+	name := filepath.Base(argv[0])
+	switch {
+	case name == "docker":
+		return DockerMain(argv[1:], stdout, stderr), true
+	case os.Getenv(MissingEnv) != "" && IsMissingShim(name):
+		return MissingMain(name, argv[1:], stderr), true
+	}
+	return 0, false
+}

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/fetch"
 	"github.com/sjawhar/legion/tools/quality/internal/proc"
@@ -19,13 +20,17 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// The test binary is also the image runner: run with QUALITY_DOCKER_SHIM=1 it is `docker`.
+// The test binary is also the image runner: run with QUALITY_DOCKER_SHIM=1, or under a shim's
+// name as the quality command is (ShimMain), it is that shim.
 // Otherwise the package's tests get a state home and a TMPDIR of their own, so no run leaves an
 // execution tree or an invocation directory behind; the fetched tools stay in the real user
 // cache.
 func TestMain(m *testing.M) {
 	if os.Getenv("QUALITY_DOCKER_SHIM") == "1" {
 		os.Exit(DockerMain(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	if code, ok := ShimMain(os.Args, os.Stdout, os.Stderr); ok {
+		os.Exit(code)
 	}
 	state, err := os.MkdirTemp("", "prepush-state-")
 	if err != nil {
@@ -240,5 +245,26 @@ func TestDockerRefusalReachesTheRunsFile(t *testing.T) {
 		if err != nil || !strings.HasPrefix(string(raw), prefix) {
 			t.Errorf("%s holds %q, %v; want a line that starts %q", path, raw, err, prefix)
 		}
+	}
+}
+
+// Run under the name docker, as a prepush run puts it on its steps' PATH, this package's test
+// binary is the shim, as the quality command is: the parity driver runs prepush inside it.
+func TestTheTestBinaryIsTheShimByName(t *testing.T) {
+	dir := t.TempDir()
+	docker := filepath.Join(dir, "docker")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, docker); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, docker, "pull", actionlintImage)
+	out, _ := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 125 || !strings.Contains(string(out), "quality docker:") {
+		t.Fatalf("the test binary run as docker exited %v: %s", cmd.ProcessState, out)
 	}
 }
