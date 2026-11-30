@@ -428,12 +428,18 @@ func (c *liveClaimant) startTurn(prompt string) {
 	})
 }
 
-// endTurn is the agent finishing its turn: the agent_end, and behind it the prompt's own result,
-// which is what names the prompt the turn belonged to (shimwire.PromptResult) and retires the
-// task. It returns once the daemon has recorded the claim out of its turn.
+// endTurn is the agent finishing its turn, as its pane does: the activity report the plugin's
+// session_stop handler sends and awaits before the run settles (reportActivity in
+// packages/pi-legion/extensions/legion.ts), then the agent_end, and behind it the prompt's own
+// result, which is what names the prompt the turn belonged to (shimwire.PromptResult) and retires
+// the task. The report goes first because the daemon holds the issue's next phase task for the
+// grace a turn's end gets (turnEndReportGrace) unless a report read at that end is stored when
+// the end is decided (claimBackgroundWork), and nothing wakes a held task on a report that comes
+// after. It returns once the daemon has recorded the claim out of its turn.
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
+	c.reportActivity()
 	c.sh.send(shimwire.AgentEnd{})
 	if c.turn != "" {
 		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
@@ -442,6 +448,20 @@ func (c *liveClaimant) endTurn() {
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
 		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
 	})
+}
+
+// reportActivity is the session's report at a turn's end, as the plugin sends one after every
+// turn, whatever it says: a session that runs no background work reports it running none, with no
+// reminder armed, read now (POST /legion/v1/claims/activity, which answers 204).
+func (c *liveSession) reportActivity() {
+	t := c.p.t
+	t.Helper()
+	if status, body := c.p.d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC()},
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("the activity report of %s = %d %s, want 204", c.token, status, body)
+	}
 }
 
 // liveGitHub is GitHub's REST API for acme/widgets as a live proof's daemon reads it: the one
