@@ -74,6 +74,7 @@ func (js *heldBucketReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.
 // holdKeeperUpdates with no wait, or with its wait before the swap, returns while that pass is
 // still held, and the row fails by name; no span decides it.
 func TestHoldKeeperUpdatesWaitsOutAKeeperPassBegunBeforeItsSwap(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_keeper_held_pass"
 	cluster, _ := startClusterJetStream(t)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(bucket), WithKeepInterval(testKeepInterval), heldKeeperStepGuard(t))

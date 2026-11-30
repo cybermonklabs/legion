@@ -20,6 +20,8 @@ import (
 // done, which fails "called its hook before it reset the connection's sockets", and one that calls
 // it after the close, which fails "called its hook after it closed the connection".
 func TestSeverCallsItsTestHookBetweenTheResetAndTheClose(t *testing.T) {
+	// Not parallel: it installs severResetHook (AfterSeverResetForTest), the hook every Sever of
+	// the process runs.
 	// Not parallel: it sets the package's sever hook (AfterSeverResetForTest), which every Sever of
 	// the process reads.
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})

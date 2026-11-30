@@ -25,6 +25,7 @@ import (
 // with it the consumer delivers neither notifications.team.t nor notifications.team.u after the
 // restore, and the delivery step fails.
 func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	ctx := context.Background()
 	const session = "ses_a"
