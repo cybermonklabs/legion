@@ -38,15 +38,7 @@ func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue rec
 	if err != nil {
 		return false, err
 	}
-	return finishedBy(issue, pr), nil
-}
-
-// finishedBy is PhaseFinished's rule over the issue's pull request as its caller read it, nil for
-// none, so a caller that read the pull requests of many issues in one query
-// (record.Store.PullRequestsOf, the merge holds' mergeHoldsChanged) judges each by the same rule
-// with no read of its own. The rule is merging's one statement (record.MergedInMerging).
-func finishedBy(issue record.Issue, pr *record.PullRequest) bool {
-	return record.MergedInMerging(pr, issue.Phase)
+	return record.MergedInMerging(pr, issue.Phase), nil
 }
 
 // RoleFor is phase.RoleFor, which is where the role that works a phase is decided
@@ -1452,14 +1444,11 @@ type StuckRound struct {
 // reason did ("the owner gave version %d of the plan while task %s was stopped", "the issue was
 // set to todo while its task was stopped").
 //
-// A merger started in merging at the head a merge forward landed on where the task's reviewer step
-// already ran (mergeForwardLanded), while the
-// review that landing asked of the reviewer stands for that head (mergeForwardReviewOwed), is told
-// the base that merge brought forward and that head as the one whose approval it waits for: the
-// daemon records no decision outside reviewing, so the approval is the merger's to read on GitHub,
-// and its prompt says to merge that head only once the approval is on the pull request. The
-// merger's task is built at retro's completion, the one move into merging, and at the retry of a
-// held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
+// A merger started in merging at the head a merge forward left (mergedForwardHead) is told the
+// base that merge brought forward and that head as the one it merges once the checks the
+// repository requires pass, with no new review. The merger's task is built at retro's completion,
+// the one move into merging, and at the retry of a held merging (retryPhase); each reads the pull
+// request in its own transaction, so pr says what
 // the record holds.
 //
 // The retro of an issue whose pull request merged before its retro sends its findings as the
@@ -1489,8 +1478,8 @@ func PhaseAssignment(issue record.Issue, at Standing, handoff record.PhaseRow, p
 			task.FindingsTo = topic
 		}
 	}
-	if issue.Phase == phase.Merging && pr != nil && mergeForwardReviewOwed(*pr) {
-		task.MergedForward, task.ApprovalOwed = pr.MergeForward.Base, pr.HeadSHA
+	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
+		task.MergedForward, task.Landed = pr.MergeForward.Base, pr.HeadSHA
 	}
 	switch {
 	case move.BackFrom != "":

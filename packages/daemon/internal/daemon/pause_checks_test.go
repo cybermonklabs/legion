@@ -88,8 +88,10 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	controllerShim := r.controllerUp()
 
 	// D takes its task in a turn; E's boot launch is let straight out by the burst, its process
-	// dies, and its relaunch waits in the pacing for the interval after it.
+	// dies, and its relaunch waits in the pacing for the interval after it. D's task adopts its
+	// issue's working copy, so the daemon first asks D's agent whether it is in a turn; it is not.
 	dShim := r.dialShim(pauseRigBootToken(D))
+	r.answerIdle(dShim)
 	dPrompt := r.startTurn(dShim, "")
 	if lines := strings.Split(dPrompt.Message, "\n"); !strings.HasPrefix(dPrompt.Message, "kind: "+string(texts.PhaseResume)+"\n") ||
 		!slices.Contains(lines, "phase: "+string(phase.Implementing)) || !slices.Contains(lines, "branch: "+claim.IssueBranch(W)) {
@@ -895,7 +897,8 @@ func (r *pauseDaemonRig) ready(token claim.Token) {
 }
 
 // turnStartedLine is the line a machine writes when its claim's turn starts (supervise's
-// turnStarted), which k1 counts after the pause.
+// turnStarted), which k1 counts after the pause and a turn of a step claimant's own waits for
+// (stepClaimant.turnAlone).
 func turnStartedLine() string { return "supervise: a turn started" }
 
 // pullRequest records issue's open pull request number, its head at head.
@@ -907,6 +910,33 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 	}); err != nil {
 		r.t.Fatalf("record the pull request of %s: %v", issue, err)
 	}
+}
+
+// answerIdle is sh's agent answering the daemon's next get_state as Oh My Pi answers it out of a
+// turn, not streaming, and each negotiation before it as prompt answers one. The daemon asks it
+// before it sends a phase task that adopts the issue's working copy (supervise's adoptionHeld),
+// so the pane given such a task reads the question before the prompt.
+func (r *pauseDaemonRig) answerIdle(sh *shim) {
+	r.t.Helper()
+	frame := sh.next()
+	for {
+		negotiate, ok := frame.(shimwire.NegotiateProtocol)
+		if !ok {
+			break
+		}
+		sh.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		frame = sh.next()
+	}
+	asked, ok := frame.(shimwire.GetState)
+	if !ok {
+		r.t.Fatalf("the daemon sent %#v, want get_state before the phase task that adopts the working copy", frame)
+	}
+	streaming := false
+	data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+	if err != nil {
+		r.t.Fatalf("encode the agent's state: %v", err)
+	}
+	sh.send(shimwire.Response{ID: asked.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 }
 
 // noPrompt is sh reading no prompt from the daemon within a second: whatever else the daemon

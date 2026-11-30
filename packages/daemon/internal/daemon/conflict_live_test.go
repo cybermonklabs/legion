@@ -1,17 +1,18 @@
 //go:build e2e
 
 // The harness the two live proofs of a head that conflicts with its base share:
-// conflict_no_takeover_live_test.go's, a conflict in testing that the implementer merges forward
-// (dispatch://INFRA-4374), and conflict_merger_live_test.go's, a conflict past the review that the
-// merger merges forward (cybermonklabs/legion#4979). Each driver embeds conflictLive, liveIssueProof
-// (live_issue_proof_test.go) grown for a conflict: the daemon booted with its own log kept in
-// memory as it is written, which the steps read the daemon's decisions of a conflicting head from,
-// and with the listener stand-in refusing a publish to a role no session holds, as the real
-// listener does; what the listener stand-in took on each role topic of an issue since a step's
-// baseline; the notices the issue's architect took since then; the wait for the outbox to have
-// published every message of an issue; the read of a role's connection that must stay silent; and
-// what GitHub answers of the base branch for a head it answers conflicting. What one proof alone
-// drives stays in its driver.
+// conflict_no_takeover_live_test.go's, a conflict in testing that keeps the tester's round, asks
+// no merge forward and tells the tester once (dispatch://INFRA-4374), and
+// conflict_merger_live_test.go's, a conflict past the review that the merger merges forward. Each
+// driver embeds conflictLive, liveIssueProof (live_issue_proof_test.go) grown for a conflict:
+// the daemon booted with its own log kept in memory as it is written, which the steps read the
+// daemon's decisions of a conflicting head from, and with the listener stand-in refusing a publish
+// to a role no session holds, as the real listener does; what the listener stand-in took on each
+// role topic of an issue since a step's baseline; the notices the issue's architect took since
+// then; the merge-forward messages the daemon logged; the wait for the outbox to have published
+// every message of an issue; the read of a role's connection that must stay silent; the pull
+// request's record of its conflict and its merge forward; and what GitHub answers of the base
+// branch for a head it answers conflicting. What one proof alone drives stays in its driver.
 package daemon
 
 import (
@@ -24,14 +25,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // conflictBase is the base branch of every pull request of these proofs, the repository's
-// default, and conflictRequiredCheck the one check its ruleset requires (conflictBaseRules). The
+// default, and conflictRequiredCheck the one check its ruleset requires (conflictRulesFor). The
 // daemon reads that ruleset for a conflicting head (readBaseRules).
 const (
 	conflictRequiredCheck = "ci"
@@ -210,7 +214,7 @@ func (r *conflictLive) published(issue string) {
 // request as the record holds it at delivery (record.MergeForwardMessage.Record), encoded as JSON.
 func (r *conflictLive) recordOf(message record.MergeForwardMessage, pr record.PullRequest) string {
 	r.t.Helper()
-	encoded, err := json.Marshal(message.Record(r.key, pr))
+	encoded, err := json.Marshal(message.Record(r.key, pr.Repo))
 	if err != nil {
 		r.t.Fatalf("encode the record of the merge forward's %s: %v", message.Step, err)
 	}
@@ -224,20 +228,64 @@ func (r *conflictLive) toldRecord(told listenerPublish, message record.MergeForw
 	return told.Message == noticeSummary(message.Kind(), r.key) && told.Payload == r.recordOf(message, pr)
 }
 
-// conflictBaseRules is what GitHub answers of the base for a head it answers conflicting, as the
-// daemon reads it (readBaseRules): the rules of the branch, one ruleset requiring ci whose rule
-// does not require a pull request to be current with the branch, and the branch itself unprotected
-// otherwise, which a 404 would make rules the daemon could not read, and act on at once
-// (record.ConflictRulesUnread). Each answer is keyed by its path under /repos/acme/widgets, as
-// liveGitHub's also holds it, and a driver adds its own answers to the map it is given.
-func conflictBaseRules() map[string]any {
+// conflictNoticeOf is the record of the conflict notice for the issue as the runner publishes it,
+// where pr is the pull request as the record holds it at delivery (record.ConflictNotice),
+// encoded as JSON.
+func (r *conflictLive) conflictNoticeOf(pr record.PullRequest) string {
+	r.t.Helper()
+	encoded, err := json.Marshal(record.ConflictNotice(r.key, &pr))
+	if err != nil {
+		r.t.Fatalf("encode the record of the conflict notice: %v", err)
+	}
+	return string(encoded)
+}
+
+// toldConflictNotice says whether told is the conflict notice for pr as the runner publishes it:
+// under the summary `conflict-notice on <KEY>`, with its record as its payload (conflictNoticeOf).
+func (r *conflictLive) toldConflictNotice(told listenerPublish, pr record.PullRequest) bool {
+	r.t.Helper()
+	return told.Message == noticeSummary(texts.ConflictNotice, r.key) && told.Payload == r.conflictNoticeOf(pr)
+}
+
+// mergeForwardsLogged is every line the daemon logged for a merge-forward message of issue, oldest
+// first: the daemon logs each such message it delivers or ends undelivered, with the role and the
+// step it names.
+func (r *conflictLive) mergeForwardsLogged(issue string) []loggedRecord {
+	return r.logged.matching(func(kept loggedRecord) bool {
+		return strings.HasPrefix(kept.Message, "outbox merge-forward message") && kept.Attrs["issue"] == issue
+	})
+}
+
+// pullRequestOf is issue's pull request as the store records it, which no route shows whole: its
+// conflicting head and its merge forward.
+func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
+	r.t.Helper()
+	var pr *record.PullRequest
+	r.write("nothing: a read of the pull request of "+issue, func(tx pgx.Tx) error {
+		var err error
+		pr, err = r.records.PullRequest(context.Background(), tx, issue)
+		return err
+	})
+	if pr == nil {
+		r.t.Fatalf("the store records no pull request for %s", issue)
+	}
+	return *pr
+}
+
+// conflictRulesFor is GitHub's answer for base: a ruleset that requires ci and, when strict, a
+// pull request current with base, on a branch otherwise unprotected. A 404 would instead leave the
+// rules unread (record.ConflictRulesUnread). Each answer is keyed by its path under
+// /repos/acme/widgets, as liveGitHub's also holds it, and a driver adds its own answers to the map
+// it is given.
+func conflictRulesFor(base string, strict bool) map[string]any {
 	return map[string]any{
-		"/rules/branches/" + conflictBase: []map[string]any{
+		"/rules/branches/" + base: []map[string]any{
 			{"type": "pull_request"},
 			{"type": "required_status_checks", "parameters": map[string]any{
-				"required_status_checks": []map[string]string{{"context": conflictRequiredCheck}},
+				"required_status_checks":               []map[string]string{{"context": conflictRequiredCheck}},
+				"strict_required_status_checks_policy": strict,
 			}},
 		},
-		"/branches/" + conflictBase: map[string]any{"name": conflictBase, "protected": false},
+		"/branches/" + base: map[string]any{"name": base, "protected": false},
 	}
 }

@@ -15,7 +15,7 @@ import (
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
 // kind, main's sentence as the Go literal of its builder at b4a566cb, or at 237f31c7, 724196ef,
 // c7e1cbd5, 3d2dddd0, 6d50ef31, a4cd4949, 5f2bf9af, d46ec4e0, c03d3afe, b537812f, 2f7ee6dc,
-// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7, b32d942f, 1cc898294 or c296381d4 for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
+// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7, b32d942f, 1cc898294, c296381d4 or 73fb109d for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
 // stand for any text), and the readers.
 type goldenStep struct {
 	kind     texts.Kind
@@ -40,6 +40,7 @@ var goldenSteps = []goldenStep{
 	{texts.PhaseAssignment, " Handoff: %s version %d (dispatch handoff-read --issue %s --phase %s --version %d).", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, "Continue %s. Issue: %s. Phase: %s.", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, " Head %s is the merge of %s forward that landed after the review, and the reviewer is asked to read it: merge head %s only once the reviewer's approval of it is on the pull request.", "merger"},
+	{texts.PhaseAssignment, " Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.", "merger"},
 	{texts.PhaseAssignment, "the reviewer completed its round on pull request #%d with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round", "reviewer"},
 	{texts.PhaseAssignment, "; a review that would otherwise have decided this round was set aside - ", "reviewer"},
 	{texts.PhaseAssignment, ", from an account with write access to the repository or from the reviewer's own session as the review App (…), and a COMMENT decides nothing", "reviewer"},
@@ -308,6 +309,7 @@ var goldenSteps = []goldenStep{
 	{texts.WorkerSilent, "the daemon wrote the start row that sends the phase's task again", "architect"},
 	{texts.WorkerBackgroundStalled, "The daemon sent that worker nothing and will send it nothing for this: nothing can tell a background job that hung from a long one, so read what its session says it is waiting on and decide whether that work needs a decision of its own", "architect"},
 	{texts.WorkerBackgroundStalled, "which is past the bound this deployment sets for it (worker_background_hours)", "architect"},
+	{texts.WorkerBackgroundStalled, "Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.", "architect"},
 	{texts.SessionLost, "It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.", "architect"},
 	{texts.SessionLost, "It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.", "controller"},
 	{texts.SessionForgotten, "its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id.", "architect"},
@@ -468,6 +470,7 @@ var goldenSteps = []goldenStep{
 	{texts.MergeForwardAsk, " Your own assignment in implementing stands, and so does its completion.", "implementer"},
 	{texts.MergeForwardAsk, " The merge and its conflict are yours to resolve, as your role says.", "merger"},
 	{texts.MergeForwardAsk, " When your merge lands, the daemon asks the reviewer to read it and approve the new head, where your task has a reviewer step.", "merger"},
+	{texts.MergeForwardAsk, " When your merge lands, the new head needs no new review: merge it once the checks that the repository requires pass.", "merger"},
 	{texts.MergeForwardHold, " The implementer is asked to merge %s forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.", "tester, reviewer, merger"},
 	{texts.MergeForwardHold, " Stop writing the workspace now.", "tester, reviewer, merger"},
 	{texts.MergeForwardHold, " Do not merge the pull request, and do not put it in the merge queue.", "merger"},
@@ -481,6 +484,8 @@ var goldenSteps = []goldenStep{
 	{texts.MergeForwardLanded, " Read what changed since the old head: for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict, and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.", "tester, reviewer, merger"},
 	{texts.MergeForwardLanded, " Then go on with your work at the new head.", "tester, reviewer, merger"},
 	{texts.MergeForwardLanded, " Merge the pull request or put it in the merge queue at head %s only once the reviewer's approval of that head is on the pull request.", "merger"},
+	{texts.MergeForwardLanded, " Merge the pull request or put it in the merge queue at head %s once the checks that the repository requires pass. It needs no new review.", "merger"},
+	{texts.ConflictNotice, "Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward request is open.", "architect, planner, implementer, tester, reviewer, merger"},
 	{texts.MergeForwardReview, " Read what the merge changed since the old head: for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict, and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.", "reviewer"},
 	{texts.MergeForwardReview, " Then approve the new head %s by its SHA, with the Legion footer of your review naming that head, or request changes.", "reviewer"},
 	{texts.MergeForwardReview, " Write no handoff and make no completion for this review.", "reviewer"},
@@ -664,15 +669,7 @@ var goldenSteps = []goldenStep{
 	{texts.BasisChangesRequested, "The step of %s stays open.", "architect"},
 	{texts.BasisChangesRequested, "The daemon's read of Dispatch gave no reason; read the review on the document.", "architect"},
 	{texts.BasisChangesRequested, "The person's reason: %q", "architect"},
-	// The merge holds change (record.MergeHoldsChangedReason, which the architect's notice and the
-	// merger's message carried as one text) and the prompt that ended undelivered
-	// (daemon/hook_prompt.go:hookPromptUndeliveredNotice).
-	{texts.MergeHoldsChanged, "The merge holds of project %s changed. They are in dispatch://%s/artifact/%s.", "architect"},
-	{texts.MergeHoldsChanged, " If a line holds your sign-off or your merge, end your turn again with a WAITING line that names the hold.", "architect"},
-	{texts.MergeHoldsChanged, " If no line holds it, go on.", "architect"},
-	{texts.MergerHoldsChanged, "The merge holds of project %s changed. They are in dispatch://%s/artifact/%s.", "merger"},
-	{texts.MergerHoldsChanged, " If a line holds your sign-off or your merge, end your turn again with a WAITING line that names the hold.", "merger"},
-	{texts.MergerHoldsChanged, " If no line holds it, go on.", "merger"},
+	// The prompt that ended undelivered (daemon/hook_prompt.go:hookPromptUndeliveredNotice).
 	{texts.HookPromptUndelivered, "Legion hook %s's prompt to the %s of %s was not delivered, because %s. ", "architect"},
 	{texts.HookPromptUndelivered, "A message on %s names it with its words, with every other prompt to the %s that ends undelivered before that message posts at %s. ", "architect"},
 	{texts.HookPromptUndelivered, "Give the words to the %s another way if its round still needs them.", "architect"},

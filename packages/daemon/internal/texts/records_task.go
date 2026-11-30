@@ -78,10 +78,10 @@ const (
 // GitHub's id of the review (ReviewID, absent where the decision an older daemon recorded holds
 // none), and the review's body goes in the body block, by its author: where the block names a
 // rest, or that more follows, the whole body is that review's on the pull request, the item's
-// reference dispatch://INFRA-3686's R1 has a cut text carry. A merger's task at a head that a merge
-// forward left after the review, while the review that landing asked of the reviewer stands for
-// that head, names the base the merge brought forward (MergedForward) and that head as the one
-// whose approval it waits for (ApprovalOwed). A retry names who retried (architect, operator, or a
+// reference dispatch://INFRA-3686's R1 has a cut text carry. A merger's task at the head that a
+// merge forward left names the base the merge brought forward (MergedForward) and that head
+// (Landed), the head it merges once the checks the repository requires pass, with no new review.
+// A retry names who retried (architect, operator, or a
 // todo written on the held issue), and the architect's own words go in the reason block. A retry
 // of a review round that nothing on its way ends names the round's cause (StuckRound, a
 // ReviewStuckRecord cause), its head, the head the reviewer approved where that is other code
@@ -117,7 +117,7 @@ type PhaseAssignmentRecord struct {
 	ReviewedHead      string            `json:"reviewed_head,omitempty"`
 	ReviewID          int64             `json:"review_id,omitempty"`
 	MergedForward     string            `json:"merged_forward,omitempty"`
-	ApprovalOwed      string            `json:"approval_owed,omitempty"`
+	Landed            string            `json:"landed,omitempty"`
 	Head              string            `json:"head,omitempty"`
 	Retried           string            `json:"retried,omitempty"`
 	StuckRound        string            `json:"stuck_round,omitempty"`

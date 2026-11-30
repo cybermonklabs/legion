@@ -178,10 +178,15 @@ type WorkerSilentRecord struct {
 }
 
 // WorkerBackgroundStalledRecord is the notice of a phase worker that waits on background work of
-// its own past its bound (workflow's workerBackgroundStalled): the role, the phase, each kind of
-// work its session reported, when it reported it, how long the report has stood, and the bound
-// (worker_background_hours).
-// Its builder is workflow's WorkerBackgroundNotice.
+// its own past its bound (workflow's workerBackgroundStalled), or of a phase task whose adoption
+// waits on background work that a live claim of the issue reports (the daemon's
+// adoptionBackgroundStalled): the role, the phase, each kind of work the session reported, when
+// it reported it, how long the report has stood, and, for a worker, the bound
+// (worker_background_hours). A task's adoption has no bound; it names the task that cannot adopt
+// (Adopting), the claim it waits for, whose role Role is (Claim), and the claim whose session
+// reports the work (Holder), which can be the waiting claim itself. The notice releases neither
+// hold. What the architect does with it is its prompt's.
+// Its builders are workflow's WorkerBackgroundNotice and the daemon's adoptionBackgroundStalled.
 type WorkerBackgroundStalledRecord struct {
 	NoticeHead
 	Role       claim.Role  `json:"role,omitempty"`
@@ -190,6 +195,9 @@ type WorkerBackgroundStalledRecord struct {
 	ReportedAt time.Time   `json:"reported_at"`
 	StoodFor   string      `json:"stood_for"`
 	Bound      string      `json:"bound,omitempty"`
+	Adopting   string      `json:"adopting,omitempty"`
+	Claim      claim.Token `json:"claim,omitempty"`
+	Holder     claim.Token `json:"holder,omitempty"`
 }
 
 // HeldRecord is the notice of an issue's hold (workflow's claimFailed, retryOrEscalate and
@@ -714,6 +722,7 @@ const (
 	StuckByPush             = "a push"
 	StuckByMergeState       = "GitHub's merge state for the head"
 	StuckByMergeStateUnread = "a read of GitHub's merge state for the head that failed"
+	StuckByWaitExpired      = "the wait for a merge-state answer expired"
 	StuckByMerge            = "the pull request's merge"
 )
 
@@ -1259,17 +1268,6 @@ type RestingRootRecord struct {
 	BasisEnd
 	Reason string               `json:"reason,omitempty" texts:"words"`
 	Words  map[string]WordsMeta `json:"words,omitempty"`
-}
-
-// MergeHoldsChangedRecord is the notice to the architect of an issue in accepting that the merge
-// holds document of the issue's project changed (workflow's mergeHoldsChanged): the project, the
-// document (a dispatch:// link) and the phase. It names no hold: the document is the whole hold.
-// What the architect does with it is its prompt's.
-type MergeHoldsChangedRecord struct {
-	NoticeHead
-	Phase    phase.Phase `json:"phase,omitempty"`
-	Project  string      `json:"project"`
-	Document string      `json:"document"`
 }
 
 // HookPromptUndeliveredRecord is the notice to the issue's architect of a hook's prompt to a role

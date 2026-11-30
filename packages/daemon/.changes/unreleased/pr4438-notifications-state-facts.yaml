@@ -177,17 +177,19 @@ body: |-
   the plan it runs (`runs`); `retro-held` (`low`) names each issue the retro waits for
   (`waiting_for`) and keeps the two texts on ending a child word for word. A `worker-stalled`
   notice whose replacement waits at its issue pod's start gate names `end: relaunch waits for its
-  pod`. The merger's merge-forward landed message names the head whose approval it waits for,
-  where its task has a reviewer step (`approval_owed`). No field of a daemon text holds NEXT LINE,
-  LINE SEPARATOR or PARAGRAPH SEPARATOR: the writer writes each as a space, so an issue's title that
-  holds one stays on its field's line. A queued changes request from an earlier release matches
-  the current request only if its whole reason matches. A shared prefix does not match.
+  pod`. The merger's task names the head that a forward merge left (`merged_forward` and
+  `landed`), which it merges once the checks the repository requires pass. No field of a daemon
+  text holds NEXT LINE, LINE SEPARATOR or PARAGRAPH SEPARATOR: the writer writes each as a space, so
+  an issue's title that holds one stays on its field's line. A queued changes request from an
+  earlier release matches the current request only if its whole reason matches. A shared prefix
+  does not match.
   The texts that main added while this change was open state their facts as fields too, each a kind
   on the one list: the `awaiting-children`, `basis-ended`, `basis-changes-requested`,
-  `resting-root`, `merge-holds-changed`, `hook-prompt-undelivered`, `workspace-kept`,
-  `workspace-taken` and `claim-write-refused` notices, the `merger-holds-changed`, `pod-kept`,
-  `phase-ended`, `merge-forward-dropped` and `merge-forward-withdrawn` role messages, and the
-  `children-merged` and `resting-roots` parts of a task.
+  `resting-root`, `hook-prompt-undelivered`, `workspace-kept`, `workspace-taken` and
+  `claim-write-refused` notices, the `pod-kept`, `phase-ended`, `merge-forward-dropped`,
+  `merge-forward-withdrawn` and `conflict-notice` role messages, and the `children-merged` and
+  `resting-roots` parts of a task. A `worker-background-stalled` notice of a phase task's adoption
+  names what waits (`adopting`), the claim it waits on (`claim`) and that claim's holder (`holder`).
   A gate that opens on Dispatch's verdict states the version an approval stands for as fields:
   `approved_version` and `current_for` where a person approved a version below the document's
   latest, `gate_approved_version` on the design news, `verdict_version`, `own_current_for` and

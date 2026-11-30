@@ -708,7 +708,7 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 		}
 		asked := record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Merging, Why: record.ConflictMergeNext, AskedAt: time.Now().UTC()}
 		landed := asked
-		landed.Landed, landed.ReviewAsked = "d00d", true
+		landed.Landed = "d00d"
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: mergingKey, Repo: "acme/widgets",
 				Number: 87, Branch: "legion/" + mergingKey, HeadSHA: "c0de", Base: "main", MergeForward: &asked}); err != nil {

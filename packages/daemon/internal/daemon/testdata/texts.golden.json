@@ -42,23 +42,23 @@
     },
     {
       "kind": "phase-assignment",
-      "variant": "merge-forward-review",
+      "variant": "merged-forward",
       "sample": 1,
       "reader": "merger",
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1004",
-      "text": "kind: phase-assignment\nissue: ALPHA-1004\ntitle: \"123456e78901\"\nphase: merging\nbranch: legion/ALPHA-1004\npull_request: alpha-works/alpha-tower#71\nmerged_forward: main-ljmpnd\napproval_owed: 24bf8be033875913c42e98f5fd5680cf6900f54e"
+      "text": "kind: phase-assignment\nissue: ALPHA-1004\ntitle: \"123456e78901\"\nphase: merging\nbranch: legion/ALPHA-1004\npull_request: alpha-works/alpha-tower#71\nmerged_forward: main-ljmpnd\nlanded: 24bf8be033875913c42e98f5fd5680cf6900f54e"
     },
     {
       "kind": "phase-assignment",
-      "variant": "merge-forward-review",
+      "variant": "merged-forward",
       "sample": 2,
       "reader": "merger",
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2004",
-      "text": "kind: phase-assignment\nissue: BRAVO-2004\ntitle: \"\"\nphase: merging\nbranch: legion/BRAVO-2004\npull_request: bravo-labs/bravo-yard#72\nmerged_forward: main-jaicxs\napproval_owed: ba73a469a2a7e91d7d3e038d71dcdbcc46d10a0d"
+      "text": "kind: phase-assignment\nissue: BRAVO-2004\ntitle: \"\"\nphase: merging\nbranch: legion/BRAVO-2004\npull_request: bravo-labs/bravo-yard#72\nmerged_forward: main-jaicxs\nlanded: ba73a469a2a7e91d7d3e038d71dcdbcc46d10a0d"
     },
     {
       "kind": "phase-assignment",
@@ -2966,6 +2966,55 @@
         "sent": "phase-task",
         "entry": 6,
         "given": 4
+      }
+    },
+    {
+      "kind": "worker-background-stalled",
+      "variant": "adopting",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "worker-background-stalled on ALPHA-1100",
+      "payload": {
+        "kind": "worker-background-stalled",
+        "role": "tester",
+        "phase": "testing",
+        "issue": "ALPHA-1100",
+        "work": [
+          "subagent"
+        ],
+        "reported_at": "2026-11-18T02:50:00Z",
+        "stood_for": "6h40m0s",
+        "adopting": "ad457d7c9c210af833f572530521fc1c16082c6f",
+        "claim": "legion-alpha-alpha-1100-tester",
+        "holder": "legion-alpha-alpha-1100-implementer"
+      }
+    },
+    {
+      "kind": "worker-background-stalled",
+      "variant": "adopting",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "worker-background-stalled on BRAVO-2100",
+      "payload": {
+        "kind": "worker-background-stalled",
+        "role": "tester",
+        "phase": "testing",
+        "issue": "BRAVO-2100",
+        "work": [
+          "subagent",
+          "async-job"
+        ],
+        "reported_at": "2027-04-07T10:05:00Z",
+        "stood_for": "6h40m0s",
+        "adopting": "fe1cbf090bb8e85996347dbe6e557e96da32a997",
+        "claim": "legion-bravo-bravo-2100-tester",
+        "holder": "legion-bravo-bravo-2100-implementer"
       }
     },
     {
@@ -7555,40 +7604,6 @@
         "serves": [
           "Rq"
         ]
-      }
-    },
-    {
-      "kind": "merge-holds-changed",
-      "variant": "holds",
-      "sample": 1,
-      "reader": "architect",
-      "form": "notice",
-      "urgency": "med",
-      "issue": "ALPHA-1320",
-      "summary": "merge-holds-changed on ALPHA-1320",
-      "payload": {
-        "kind": "merge-holds-changed",
-        "phase": "accepting",
-        "issue": "ALPHA-1320",
-        "document": "dispatch://ALPHA/artifact/merge-holds-md",
-        "project": "ALPHA"
-      }
-    },
-    {
-      "kind": "merge-holds-changed",
-      "variant": "holds",
-      "sample": 2,
-      "reader": "architect",
-      "form": "notice",
-      "urgency": "med",
-      "issue": "BRAVO-2320",
-      "summary": "merge-holds-changed on BRAVO-2320",
-      "payload": {
-        "kind": "merge-holds-changed",
-        "phase": "accepting",
-        "issue": "BRAVO-2320",
-        "document": "dispatch://BRAVO/artifact/merge-holds-md",
-        "project": "BRAVO"
       }
     },
     {
@@ -14433,8 +14448,7 @@
         "head": "454bcc3badb4b52ee18c24294633649dbdaa8fe2",
         "landed": "0021af707958b12430f752a50c33ea0e573ce0b1",
         "conflicts_with": "main-knboh",
-        "phase": "merging",
-        "approval_owed": "0021af707958b12430f752a50c33ea0e573ce0b1"
+        "phase": "merging"
       }
     },
     {
@@ -14453,8 +14467,7 @@
         "head": "2ea6b3169417aed84e417bc26ccf66948dc2b587",
         "landed": "8d840a7ad632e1238e91608047b7a44d198b2dc2",
         "conflicts_with": "main-esxue",
-        "phase": "merging",
-        "approval_owed": "8d840a7ad632e1238e91608047b7a44d198b2dc2"
+        "phase": "merging"
       }
     },
     {
@@ -14618,38 +14631,6 @@
           "9c0683a4a8bd3daccf18d4cd59ddcdc926e93871",
           "960bbf12fd6f6bb36015aebe0cfdd236fb4f6507"
         ]
-      }
-    },
-    {
-      "kind": "merger-holds-changed",
-      "variant": "holds",
-      "sample": 1,
-      "reader": "merger",
-      "form": "role-message",
-      "urgency": "med",
-      "issue": "ALPHA-1330",
-      "summary": "merger-holds-changed on ALPHA-1330",
-      "payload": {
-        "kind": "merger-holds-changed",
-        "issue": "ALPHA-1330",
-        "project": "ALPHA",
-        "document": "dispatch://ALPHA/artifact/merge-holds-md"
-      }
-    },
-    {
-      "kind": "merger-holds-changed",
-      "variant": "holds",
-      "sample": 2,
-      "reader": "merger",
-      "form": "role-message",
-      "urgency": "med",
-      "issue": "BRAVO-2330",
-      "summary": "merger-holds-changed on BRAVO-2330",
-      "payload": {
-        "kind": "merger-holds-changed",
-        "issue": "BRAVO-2330",
-        "project": "BRAVO",
-        "document": "dispatch://BRAVO/artifact/merge-holds-md"
       }
     },
     {
@@ -14874,6 +14855,42 @@
         "head": "45df7d09c161a337a3a9137b99326e8a1cbf66d3",
         "conflicts_with": "main-ypr",
         "phase": "implementing"
+      }
+    },
+    {
+      "kind": "conflict-notice",
+      "variant": "conflict",
+      "sample": 1,
+      "reader": "tester",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1260",
+      "summary": "conflict-notice on ALPHA-1260",
+      "payload": {
+        "kind": "conflict-notice",
+        "issue": "ALPHA-1260",
+        "pull_request": "alpha-works/alpha-tower#1401",
+        "head": "454bcc3badb4b52ee18c24294633649dbdaa8fe2",
+        "conflicts_with": "main-knboh",
+        "merge_forward": "none"
+      }
+    },
+    {
+      "kind": "conflict-notice",
+      "variant": "conflict",
+      "sample": 2,
+      "reader": "reviewer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2260",
+      "summary": "conflict-notice on BRAVO-2260",
+      "payload": {
+        "kind": "conflict-notice",
+        "issue": "BRAVO-2260",
+        "pull_request": "bravo-labs/bravo-yard#1402",
+        "head": "2ea6b3169417aed84e417bc26ccf66948dc2b587",
+        "conflicts_with": "main-esxue",
+        "merge_forward": "none"
       }
     }
   ]

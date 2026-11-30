@@ -110,11 +110,6 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 		Steps: []string{"spec", "criteria"}, GateDecision: texts.GateDecision{Ref: ref}, Status: "backlog"}
 	b.notice(r, "left", arch, left, goldenWant("issue", ancestor, "change", texts.RestingLeft, "steps", []string{"spec", "criteria"}, "status", "backlog"))
 
-	// merge-holds-changed.
-	b.notice(r, "holds", arch, texts.MergeHoldsChangedRecord{NoticeHead: texts.NoticeHead{Kind: texts.MergeHoldsChanged, Issue: parent},
-		Phase: phase.Accepting, Project: r.prefix, Document: record.MergeHoldsDocumentRef(r.prefix)},
-		goldenWant("issue", parent, "phase", phase.Accepting, "project", r.prefix, "document", record.MergeHoldsDocumentRef(r.prefix)))
-
 	// hook-prompt-undelivered: the role's claim ended, and the hour passed.
 	prompt := record.HookPrompt{Hook: "hook-" + r.words("hook/name", 1), Role: claim.RoleImplementer}
 	posts := r.at(120)
@@ -169,10 +164,6 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 
 func (b *goldenBuild) newRoleMessages(r goldenRendering) {
 	issue := r.key(330)
-	holds := record.MergeHoldsChanged{Project: r.prefix}.Record(issue)
-	b.roleMessage(r, "holds", claim.RoleMerger, issue, holds, texts.UrgencyOf(texts.MergerHoldsChanged, claim.RoleMerger, texts.Variant{}),
-		goldenWant("issue", issue, "project", r.prefix, "document", record.MergeHoldsDocumentRef(r.prefix)))
-
 	// pod-kept: a round's keep.
 	work := runtime.WorkspaceWork{Head: r.sha("podkept/head"), Changed: true, Commits: []string{r.sha("podkept/commit")}, Count: 1}
 	drift := r.words("podkept/drift", 10)
@@ -201,7 +192,7 @@ func (b *goldenBuild) newRoleMessages(r goldenRendering) {
 	// merge-forward-withdrawn.
 	withdrawn := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardWithdrawn, Head: r.sha("withdrawn/head"),
 		Base: "main-" + r.words("withdrawn/base", 3), Phase: phase.Implementing, PullRequest: 900 + r.n}
-	b.roleMessage(r, "withdrawn", claim.RoleImplementer, issue, withdrawn.Record(issue, record.PullRequest{Repo: r.repo}),
+	b.roleMessage(r, "withdrawn", claim.RoleImplementer, issue, withdrawn.Record(issue, r.repo),
 		texts.UrgencyOf(texts.MergeForwardWithdrawn, claim.RoleImplementer, texts.Variant{}),
 		goldenWant("issue", issue, "pull_request", texts.PullRequestRef(r.repo, withdrawn.PullRequest), "head", withdrawn.Head, "conflicts_with", withdrawn.Base,
 			"phase", phase.Implementing))

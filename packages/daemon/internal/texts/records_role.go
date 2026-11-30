@@ -194,12 +194,8 @@ type MergeForwardHoldRecord struct {
 // MergeForwardLandedRecord is the message to that same worker that the merge forward landed
 // (record.MergeForwardMessage, its landed): the pull request, the head the merge replaced, the
 // head it left (Landed), the base it brought forward, absent where the daemon has not recorded it,
-// and the phase the issue stays in. To the merger in merging, where the landing asked the reviewer
-// to read the merge (record.MergeForward.ReviewAsked, a task with a reviewer step), it names the
-// new head as the head whose approval the merger waits for before it merges or enqueues
-// (ApprovalOwed, as the phase assignment's approval_owed names it), as main's landed said ("Merge
-// the pull request or put it in the merge queue at head %s only once the reviewer's approval of
-// that head is on the pull request."); a landing that asked no review names none.
+// and the phase the issue stays in. To the merger in merging the head the merge left is the head
+// it merges once the checks the repository requires pass, with no new review.
 type MergeForwardLandedRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -207,7 +203,6 @@ type MergeForwardLandedRecord struct {
 	Landed        string      `json:"landed"`
 	ConflictsWith string      `json:"conflicts_with,omitempty"`
 	Phase         phase.Phase `json:"phase"`
-	ApprovalOwed  string      `json:"approval_owed,omitempty"`
 }
 
 // MergeForwardReviewRecord is the ask to the reviewer to read the merge forward that landed on an
@@ -441,17 +436,6 @@ type IdleReleaseDeclinedRecord struct {
 	MoreCommitIDs int      `json:"more_commit_ids,omitempty"`
 }
 
-// MergerHoldsChangedRecord is the message to the merger of an issue in merging that the merge
-// holds document of the issue's project changed (record.MergeHoldsChanged): the project and the
-// document (a dispatch:// link). The architects of the issues in accepting are told the same by
-// the merge-holds-changed notice. It names no hold: the document is the whole hold. What the
-// merger does with it is its prompt's (roles/merger.md).
-type MergerHoldsChangedRecord struct {
-	RoleHead
-	Project  string `json:"project"`
-	Document string `json:"document"`
-}
-
 // PodKeptRecord is the message to the worker of an issue's open phase that the daemon kept the
 // issue's pod for its disk (the daemon's podKeptRecord): an update round's read of the workspace
 // before its replacement found work that no branch or tag on origin holds, and the round ended
@@ -511,3 +495,22 @@ type MergeForwardWithdrawnRecord struct {
 	ConflictsWith string      `json:"conflicts_with,omitempty"`
 	Phase         phase.Phase `json:"phase"`
 }
+
+// ConflictNoticeRecord is the message to the owner of the phase an issue stands in that the head
+// of its pull request conflicts with its base while no merge forward request covers the conflict
+// (record.ConflictNotice, which the workflow queues in tellConfirmedConflict): the pull request,
+// the head, the base it conflicts with, absent where the daemon has not recorded the base, and
+// that no merge forward request is open (MergeForward, MergeForwardNone). It asks nothing of its
+// reader; the daemon tells each launch of the owner once for that head, and what the reader does
+// is its prompt's.
+type ConflictNoticeRecord struct {
+	RoleHead
+	PullRequest   string `json:"pull_request"`
+	Head          string `json:"head"`
+	ConflictsWith string `json:"conflicts_with,omitempty"`
+	MergeForward  string `json:"merge_forward"`
+}
+
+// MergeForwardNone is what a conflict notice's merge_forward says (ConflictNoticeRecord): no merge
+// forward request is open for the head.
+const MergeForwardNone = "none"

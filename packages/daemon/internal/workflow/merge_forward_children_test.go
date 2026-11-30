@@ -126,7 +126,7 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 					want = []any{&told}
 				}
 			}
-			if told := childrenRoleMessages(t, pool)[messages:]; !reflect.DeepEqual(told, want) {
+			if told := childrenRoleMessages(t, pool)[messages:]; len(told) != len(want) || len(want) != 0 && !reflect.DeepEqual(told, want) {
 				t.Errorf("the role messages the stop sent are %+v, want %+v", told, want)
 			}
 			ended := cwPhaseEnded(t, pool, "LEGION-208")[ends:]

@@ -65,7 +65,6 @@ const (
 	BasisEnded              Kind = "basis-ended"
 	BasisChangesRequested   Kind = "basis-changes-requested"
 	RestingRoot             Kind = "resting-root"
-	MergeHoldsChanged       Kind = "merge-holds-changed"
 	HookPromptUndelivered   Kind = "hook-prompt-undelivered"
 	WorkspaceKept           Kind = "workspace-kept"
 	WorkspaceTaken          Kind = "workspace-taken"
@@ -103,11 +102,11 @@ const (
 	MergeForwardLanded    Kind = "merge-forward-landed"
 	MergeForwardReview    Kind = "merge-forward-review"
 	IdleReleaseDeclined   Kind = "idle-release-declined"
-	MergerHoldsChanged    Kind = "merger-holds-changed"
 	PodKept               Kind = "pod-kept"
 	PhaseEnded            Kind = "phase-ended"
 	MergeForwardDropped   Kind = "merge-forward-dropped"
 	MergeForwardWithdrawn Kind = "merge-forward-withdrawn"
+	ConflictNotice        Kind = "conflict-notice"
 )
 
 // list is the one list: one entry for each kind, in the order of the constants above.
@@ -164,7 +163,6 @@ var list = []Entry{
 	{Kind: BasisEnded, Form: Notice, Record: BasisEndedRecord{}, Readers: toArchitect},
 	{Kind: BasisChangesRequested, Form: Notice, Record: BasisChangesRequestedRecord{}, Readers: toArchitect},
 	{Kind: RestingRoot, Form: Notice, Record: RestingRootRecord{}, Readers: toArchitect, Urgency: restingRootUrgency},
-	{Kind: MergeHoldsChanged, Form: Notice, Record: MergeHoldsChangedRecord{}, Readers: toArchitect},
 	{Kind: HookPromptUndelivered, Form: Notice, Record: HookPromptUndeliveredRecord{}, Readers: toArchitect},
 	{Kind: WorkspaceKept, Form: Notice, Record: WorkspaceKeptRecord{}, Readers: toArchitectAndController},
 	{Kind: WorkspaceTaken, Form: Notice, Record: WorkspaceTakenRecord{}, Readers: toArchitectAndController},
@@ -196,9 +194,9 @@ var list = []Entry{
 	{Kind: MergeForwardLanded, Form: RoleMessage, Record: MergeForwardLandedRecord{}, Readers: toHoldingWorkers},
 	{Kind: MergeForwardReview, Form: RoleMessage, Record: MergeForwardReviewRecord{}, Readers: toReviewer},
 	{Kind: IdleReleaseDeclined, Form: RoleMessage, Record: IdleReleaseDeclinedRecord{}, Readers: toPodRoles},
-	{Kind: MergerHoldsChanged, Form: RoleMessage, Record: MergerHoldsChangedRecord{}, Readers: toMerger},
 	{Kind: PodKept, Form: RoleMessage, Record: PodKeptRecord{}, Readers: toPhaseWorkers},
 	{Kind: PhaseEnded, Form: RoleMessage, Record: PhaseEndedRecord{}, Readers: toHeldPhaseWorkers},
 	{Kind: MergeForwardDropped, Form: RoleMessage, Record: MergeForwardDroppedRecord{}, Readers: toMergeForwardAskers},
 	{Kind: MergeForwardWithdrawn, Form: RoleMessage, Record: MergeForwardWithdrawnRecord{}, Readers: toImplementer},
+	{Kind: ConflictNotice, Form: RoleMessage, Record: ConflictNoticeRecord{}, Readers: toPodRoles},
 }

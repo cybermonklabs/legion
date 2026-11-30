@@ -150,7 +150,7 @@ func relaunched(machine *supervise.Machine) error {
 func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask record.MergeForwardMessage, launch uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || !reflect.DeepEqual(delivered[0].payload, ask.Record("LEGION-208", record.PullRequest{Repo: "acme/widgets"})) {
+	if len(delivered) != 1 || !reflect.DeepEqual(delivered[0].payload, ask.Record("LEGION-208", "acme/widgets")) {
 		t.Errorf("the %s was told %d messages (%+v), want the ask once, at its launch %d", ask.Role, len(delivered), delivered, launch)
 	}
 	if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward); rows != 0 {
@@ -414,7 +414,7 @@ func TestAnAskReachesTheFreshSessionOfTheLaunchWhileTheOldSessionHoldsTheRole(t 
 	publisher.holdBy(func() string { return "ses-implementer" })
 	retriedIntoAFreshSession(t, runner, machine)
 	drainAt(t, runner, 0, "the ask's attempt while launch 2 comes up")
-	want := owedAsk.Record("LEGION-208", record.PullRequest{Repo: "acme/widgets"})
+	want := owedAsk.Record("LEGION-208", "acme/widgets")
 	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-implementer", want); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of launch 2 was told the ask %d times (every delivery: %+v), want once", told, delivered)
@@ -613,7 +613,7 @@ func endedAndRetried(machine *supervise.Machine, ready bool) error {
 func toldAtTwoLaunches(t *testing.T, pool *store.Pool, publisher *holderPublisher, first, second uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	want := owedAsk.Record("LEGION-208", record.PullRequest{Repo: "acme/widgets"})
+	want := owedAsk.Record("LEGION-208", "acme/widgets")
 	if len(delivered) != 2 || !reflect.DeepEqual(delivered[0].payload, want) || !reflect.DeepEqual(delivered[1].payload, want) {
 		t.Errorf("the implementer was told %d messages (%+v), want the ask once at its launch %d and once at its launch %d",
 			len(delivered), delivered, first, second)

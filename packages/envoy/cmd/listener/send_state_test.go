@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -405,19 +404,6 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 		t.Fatalf("the send answered stopped after %s, want within 1.5s", stopped.elapsed)
 	}
 	t.Logf("the send to a session whose connection closed answered stopped after %s", stopped.elapsed)
-}
-
-// asListenerUser is uri with the credentials listenerGrant's configuration gives the listener's
-// NATS user. They are set through net/url rather than written into the string, so no literal of
-// the form scheme://user:password@host stands in the tree.
-func asListenerUser(t *testing.T, uri string) string {
-	t.Helper()
-	parsed, err := url.Parse(uri)
-	if err != nil {
-		t.Fatalf("parse the server's URL %q: %v", uri, err)
-	}
-	parsed.User = url.UserPassword("listener", "listener")
-	return parsed.String()
 }
 
 // Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
@@ -870,7 +856,7 @@ func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		wakesRole, err := keptLaneWakesItsRole(ctx, client, role, 1, time.Now())
+		wakesRole, err := keptLaneWakesItsRole(ctx, client, role, 1, time.Now(), roleKeepScanMax)
 		if err != nil {
 			t.Fatalf("read role %s's kept lane for a wake: %v", role, err)
 		}
@@ -1176,7 +1162,7 @@ func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T)
 	}
 	sweepCtx, cancelSweep := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelSweep()
-	sweepWakes, err := keptLaneWakesItsRole(sweepCtx, client, stamped, 1, time.Now())
+	sweepWakes, err := keptLaneWakesItsRole(sweepCtx, client, stamped, 1, time.Now(), roleKeepScanMax)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane for a wake: %v", stamped, err)
 	}

@@ -139,6 +139,17 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	b.notice(r, "background", arch, workflow.WorkerBackgroundNotice(issue, claim.RoleTester, []string{"subagent", "async-job"}[:r.n], r.at(-400),
 		400*time.Minute, time.Duration(2+r.n)*time.Hour),
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "reported_at", r.at(-400)))
+	// The same notice for a phase task whose adoption waits on the background work a live claim of
+	// the issue reports (the daemon's adoptionBackgroundStalled): the task that cannot adopt, the
+	// claim it waits for, and the claim whose session reports the work, which can be another claim.
+	{
+		waiting, reporting, adopting := r.token(b.t, issue.Key, claim.RoleTester), r.token(b.t, issue.Key, claim.RoleImplementer), r.sha("adopting/delivery")
+		b.notice(r, "adopting", arch, texts.WorkerBackgroundStalledRecord{NoticeHead: texts.NoticeHead{Kind: texts.WorkerBackgroundStalled, Issue: issue.Key},
+			Role: claim.RoleTester, Phase: issue.Phase, Work: []string{"subagent", "async-job"}[:r.n], ReportedAt: r.at(-400), StoodFor: (400 * time.Minute).String(),
+			Adopting: adopting, Claim: waiting, Holder: reporting},
+			goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "work", []string{"subagent", "async-job"}[:r.n],
+				"reported_at", r.at(-400), "adopting", adopting, "claim", string(waiting), "holder", string(reporting)))
+	}
 
 	// held: a carried hold, a failure's, and an escalation with the architect's words.
 	held := issue
@@ -991,7 +1002,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		ref := texts.PullRequestRef(r.repo, number)
 		why := []record.ConflictWhy{record.ConflictCheckNotGreen, record.ConflictRequiresCurrent}[r.n-1]
 		at := []phase.Phase{phase.Testing, phase.Reviewing}[r.n-1]
-		pull := record.PullRequest{Repo: r.repo}
+		pull := r.repo
 		ask := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: head, Base: base,
 			Phase: at, PullRequest: number, Why: why})
 		b.published(r, texts.MergeForwardAsk, "ask", claim.RoleImplementer, issue, ask.Record(issue, pull),
@@ -1033,16 +1044,19 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		b.published(r, texts.MergeForwardReview, "review", claim.RoleReviewer, issue, review.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardReview, claim.RoleReviewer, texts.Variant{Phase: past}),
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "landed", landed, "conflicts_with", base, "phase", past))
-		// The landed to the merger in merging whose landing asked the reviewer to read the merge
-		// (MergeForward.ReviewAsked): it names the new head as the approval it waits for.
+		// The landed to the merger in merging names the head the merge left, which it merges once the
+		// checks the repository requires pass, with no new review.
 		mergerLanded := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: head, Landed: landed,
 			Base: base, Phase: phase.Merging, PullRequest: number, Why: record.ConflictMergeNext})
-		reviewAsked := record.PullRequest{Repo: r.repo, MergeForward: &record.MergeForward{Head: head, Base: base, Phase: phase.Merging,
-			Why: record.ConflictMergeNext, Landed: landed, ReviewAsked: true}}
-		b.published(r, texts.MergeForwardLanded, "landed-merger", claim.RoleMerger, issue, mergerLanded.Record(issue, reviewAsked),
+		b.published(r, texts.MergeForwardLanded, "landed-merger", claim.RoleMerger, issue, mergerLanded.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardLanded, claim.RoleMerger, texts.Variant{Phase: phase.Merging}),
-			goldenWant("issue", issue, "pull_request", ref, "head", head, "landed", landed, "conflicts_with", base, "phase", phase.Merging,
-				"approval_owed", landed))
+			goldenWant("issue", issue, "pull_request", ref, "head", head, "landed", landed, "conflicts_with", base, "phase", phase.Merging))
+		// The conflict notice to the owner of the phase the issue stands in (record.ConflictNotice,
+		// which the workflow queues in tellConfirmedConflict): the head conflicts with its base and
+		// no merge forward request is open.
+		b.roleMessage(r, "conflict", worker, issue, record.ConflictNotice(issue, &record.PullRequest{Repo: r.repo, Number: number, HeadSHA: head, Base: base}),
+			texts.UrgencyOf(texts.ConflictNotice, worker, texts.Variant{Phase: at}),
+			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "merge_forward", texts.MergeForwardNone))
 	}
 
 	// idle-release-declined, as the release's workspace check queues it (declineFor, declinedRecord):

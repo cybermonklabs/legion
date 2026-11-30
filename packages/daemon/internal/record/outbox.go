@@ -92,9 +92,6 @@ const (
 	OutboxKindStateChange    OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission OutboxKind = stateevent.KindAdmission
 	OutboxKindStateBoot      OutboxKind = stateevent.KindBoot
-	// OutboxKindMergeHoldsChanged tells the merger of an issue in merging that the project's merge
-	// holds document changed (MergeHoldsChanged).
-	OutboxKindMergeHoldsChanged OutboxKind = "merge_holds_changed"
 	// OutboxKindStepRecord writes one start or one end of a step of the issue onto Dispatch's
 	// record of that step, or the rating a retro gave the plan onto the retro's record
 	// (StepRecord).
@@ -128,21 +125,20 @@ const (
 // issue's rows and holding none of them back. The role-message lane runs the kinds the daemon
 // addresses to one role of the issue on that role's own topic: the end of a parent's phase that
 // its open children stopped, which goes to that phase's worker (phase_ended), a hook's words,
-// which go to a phase worker (hook_prompt), the messages that tell the merger its pull request
-// left the merge queue (merge_queue_removal) and that the project's merge holds changed
-// (merge_holds_changed), the messages of a merge forward, which go to the role asked to merge
-// (MergeForwardAsker) and to the worker of the phase the issue stays in (merge_forward), and an
-// update round's ask, which goes to any role whose process runs in the issue's pod, its architect
-// included (update_ask). It also runs the two reads of GitHub that come before a message: the
-// read before a merge-queue removal's message (merge_queue_read), and the second read of a head a
-// first read found conflicting, whose
-// confirmation is what writes a merge forward's messages (conflict_confirm). It is a lane of its
-// own because the board lane's architect notices are ordered among themselves and one of them waits
-// for as long as its architect holds no role (the daemon's errNoticeWaits): a worker told that its
-// open children ended its phase, a role given the words a hook fired on a move back, told that its
-// pull request left the merge queue or that the merge holds changed, asked to merge the base
-// forward or to hold while that merge runs, or asked to get ready for the replacement of its pod
-// must hear it while that is news, not after whatever the architect that owns its issue is owed.
+// which go to a phase worker (hook_prompt), the message that tells the merger its pull request
+// left the merge queue (merge_queue_removal), the messages of a merge forward, which go to the
+// role asked to merge (MergeForwardAsker) and to the worker of the phase the issue stays in
+// (merge_forward), and an update round's ask, which goes to any role whose process runs in the
+// issue's pod, its architect included (update_ask). It also runs the two reads of GitHub that
+// come before a message: the read before a merge-queue removal's message (merge_queue_read), and
+// the second read of a head a first read found conflicting, whose confirmation is what writes a
+// merge forward's messages (conflict_confirm). It is a lane of its own because the board lane's
+// architect notices are ordered among themselves and one of them waits for as long as its
+// architect holds no role (the daemon's errNoticeWaits): a worker told that its open children
+// ended its phase, a role given the words a hook fired on a move back, told that its pull request
+// left the merge queue, asked to merge the base forward or to hold while that merge runs, or asked
+// to get ready for the replacement of its pod must hear it while that is news, not after whatever
+// the architect that owns its issue is owed.
 // The claim lane runs the release of an issue's Dispatch claim (claim_release) on a lane of its
 // own, because that row may wait up to an hour on a holder that has not stopped, and an hour of
 // waiting on one issue's claim must delay no status write and no notice of that same issue, which
@@ -187,7 +183,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
-	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindMergeHoldsChanged, OutboxKindConflictConfirm, OutboxKindMergeForward},
+	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
@@ -241,20 +237,18 @@ type pauseHold struct {
 // or ends a production check's look. Those are a supervise row whose op is `start`, an architect's
 // notice (which resumes a released architect, the daemon's wakeForDelivery), the five messages to
 // one role (phase_ended, hook_prompt, role_message, update_ask, merge_forward), the merger's
-// merge-queue message and its message that the project's merge holds changed
-// (merge_holds_changed, which resumes a released merger as the merge-queue message does), and the
-// three rows of a production check (check_wake, check_look, check_bound). Every other row runs
-// while the project is paused: the stops (a supervise row of any other op, issue_suspend,
-// issue_release, and the bound of a retro after a close, retro_bound, which ends a retro nobody
-// reported and starts no turn), a supervise row that takes back a stopped phase's task
-// (`retire_task`) or an ended look's task (`retire_look`), the reads and writes of Dispatch (the
-// gate, pending-basis and re-parent seeds among them), the reconcile of a tree's news of its
-// approved design (design_changes), which reads Dispatch and writes the news record and tells a
-// role only by a news-only start, which is a start this list holds, the controller's notices
-// (controller_notice), since the pause never holds the controller (spec Design item 8), and the
-// state events (LaneState), since a pause's own claim moves are changes Dispatch observes. A state
-// row carries the bare project key, which the pause's project scope matches, so it runs through
-// the pause only because its kind is none of these.
+// merge-queue message, and the three rows of a production check (check_wake, check_look,
+// check_bound). Every other row runs while the project is paused: the stops (a supervise row of
+// any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
+// which ends a retro nobody reported and starts no turn), a supervise row that takes back a
+// stopped phase's task (`retire_task`) or an ended look's task (`retire_look`), the reads and
+// writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the reconcile of a
+// tree's news of its approved design (design_changes), which reads Dispatch and writes the news
+// record and tells a role only by a news-only start, which is a start this list holds, the
+// controller's notices (controller_notice), since the pause never holds the controller (spec
+// Design item 8), and the state events (LaneState), since a pause's own claim moves are changes
+// Dispatch observes. A state row carries the bare project key, which the pause's project scope
+// matches, so it runs through the pause only because its kind is none of these.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
@@ -270,7 +264,6 @@ var pauseHolds = []pauseHold{
 	{kind: OutboxKindUpdateAsk},
 	{kind: OutboxKindMergeForward},
 	{kind: OutboxKindMergeQueueRemoval},
-	{kind: OutboxKindMergeHoldsChanged},
 	{kind: OutboxKindCheckWake},
 	{kind: OutboxKindCheckLook},
 	{kind: OutboxKindCheckBound},
@@ -693,6 +686,12 @@ type Notice struct {
 	Work           []string  `json:"work,omitempty"`
 	ReportedAt     time.Time `json:"reported_at,omitzero"`
 	StoodFor       string    `json:"stood_for,omitempty"`
+	// The phase task whose adoption waits on background work (worker-background-stalled,
+	// texts.WorkerBackgroundStalledRecord), the claim it waits for and the claim whose session
+	// reports the work.
+	Adopting string      `json:"adopting,omitempty"`
+	Claim    claim.Token `json:"claim,omitempty"`
+	Holder   claim.Token `json:"holder,omitempty"`
 	// Hold is what held the issue (a held notice's variant word, which its urgency rule reads),
 	// and what holds the held issue a checks-red notice is of, in the same words.
 	Hold string `json:"hold,omitempty"`
@@ -805,10 +804,8 @@ type Notice struct {
 	// daemon tries again.
 	Detail     string `json:"detail,omitempty"`
 	RetryEvery string `json:"retry_every,omitempty"`
-	// The ask a basis-ended or resting-root notice names, and the merge holds document a
-	// merge-holds-changed notice names.
-	Ask      string `json:"ask,omitempty"`
-	Document string `json:"document,omitempty"`
+	// The ask a basis-ended or resting-root notice names.
+	Ask string `json:"ask,omitempty"`
 	// The answer of an ask and the options it chose (parked-decision).
 	Answer  string   `json:"answer,omitempty"`
 	Options []string `json:"options,omitempty"`
@@ -906,9 +903,6 @@ type Notice struct {
 	RestingRoot       string      `json:"resting_root,omitempty"`
 	Steps             []string    `json:"steps,omitempty"`
 	Serves            []string    `json:"serves,omitempty"`
-	// The project and the document of a merge holds change (merge-holds-changed,
-	// texts.MergeHoldsChangedRecord), Document above being that document's link.
-	Project string `json:"project,omitempty"`
 	// A hook's prompt that ended undelivered (hook-prompt-undelivered,
 	// texts.HookPromptUndeliveredRecord): the hook, and when the message on the issue that names
 	// it posts.
@@ -2223,12 +2217,17 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // whatever its urgency, and that publish wakes it; a low one, whose wake the listener does not
 // report, the daemon wakes the role for itself (internal/daemon's outbox.roleMessage, R4 of
 // dispatch://INFRA-3759).
+//
+// A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
+// for the recipient's session, wakes a released role, and is checked against the current issue,
+// pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
 type RoleMessage struct {
-	Role    string          `json:"role"`
-	Kind    texts.Kind      `json:"kind,omitempty"`
-	Urgency texts.Urgency   `json:"urgency,omitempty"`
-	Fields  json.RawMessage `json:"fields,omitempty"`
-	Body    string          `json:"body,omitempty"`
+	Role     string            `json:"role"`
+	Kind     texts.Kind        `json:"kind,omitempty"`
+	Urgency  texts.Urgency     `json:"urgency,omitempty"`
+	Fields   json.RawMessage   `json:"fields,omitempty"`
+	Body     string            `json:"body,omitempty"`
+	Conflict *ConflictDelivery `json:"conflict,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
@@ -2269,6 +2268,21 @@ func (m RoleMessage) Record() (any, error) {
 		return nil, fmt.Errorf("the fields of a %s role message do not name that kind", m.Kind)
 	}
 	return rec.Interface(), nil
+}
+
+// ConflictDelivery identifies the conflict and phase a conflict notice's row still applies to:
+// the issue generation, the phase the issue stood at when the notice was assigned, and the pull
+// request and head of the conflict. SentLaunch is the launch of the owner's claim the workflow
+// sent the row again at (workflow's tellConflictAgain), 0 for the first row, as
+// MergeForwardMessage.SentLaunch is for a merge-forward ask. A queued row is matched by these
+// fields by name, SentLaunch aside (Store.QueuedConflictNotice).
+type ConflictDelivery struct {
+	Generation uint64      `json:"generation"`
+	Phase      phase.Phase `json:"phase"`
+	Repo       string      `json:"repo"`
+	Number     int         `json:"number"`
+	Head       string      `json:"head"`
+	SentLaunch uint64      `json:"sentLaunch,omitempty"`
 }
 
 // GatedStepsPublish is the design-gate steps the deployment gates, written onto the Dispatch
@@ -2868,51 +2882,6 @@ func (p MergeQueueRemoval) Record(issue, repo string) texts.MergeQueueRemovalRec
 	}
 }
 
-// MergeHoldsDocument is the slug of the Dispatch document of a project that holds the project's
-// merge holds (merge-holds.md). Only the project's controller writes it, one line per hold
-// (skill://legion-controller, "Merge holds"). An architect reads it before every sign_off, and a
-// merger reads it before it merges. Dispatch publishes each event of the document on
-// notifications.dispatch.document.<project>.merge-holds-md.<type>, which the daemon's Dispatch
-// consumer hears (intake.MergeHoldsChanged).
-const MergeHoldsDocument = "merge-holds-md"
-
-// MergeHoldsDocumentRef is the Dispatch link of project's merge holds document
-// (MergeHoldsDocument), which the architect's merge-holds-changed notice and the merger's
-// merger-holds-changed message name (texts.MergeHoldsChangedRecord,
-// texts.MergerHoldsChangedRecord). Every role in accepting or merging is told, held or not; what
-// each does, read the document again and either wait again with a WAITING line that names the
-// hold or go on, is its prompt's.
-func MergeHoldsDocumentRef(project string) string {
-	return fmt.Sprintf("dispatch://%s/artifact/%s", project, MergeHoldsDocument)
-}
-
-// MergeHoldsChanged tells the merger of an issue in merging, on the merger's own role topic, that
-// the merge holds document of Project changed (MergeHoldsDocument). The fact of an event of that
-// document writes it (intake.MergeHoldsChanged), and the same fact writes a merge-holds-changed
-// notice to the architect of each issue in accepting. A held merger ends its turn with a WAITING
-// line and subscribes to nothing, so this row is what wakes it when a hold changes, whether its pod
-// was released or not. The row names no role: the merger is the one role it is ever for.
-//
-// The row is held as a merge-queue removal is held (MergeQueueRemoval): it wakes a released merger
-// and waits until the merger's session holds its role, and while the rule that holds the merger's
-// start holds it (the daemon's mergerWaitsForTheDesignGate: the root's design gate is closed, or
-// the news of the approved design the merger is owed is not yet recorded) it neither wakes nor
-// tells a released merger. It ends undelivered when the issue has left
-// merging (its phase is not merging, it is out of the workflow, its tree lingers, or its pull
-// request has merged), and when the merger's claim is failed or retired.
-type MergeHoldsChanged struct {
-	Project string `json:"project"`
-}
-
-func (MergeHoldsChanged) OutboxKind() OutboxKind { return OutboxKindMergeHoldsChanged }
-
-// Record is what the runner publishes for issue to its merger (texts.MergerHoldsChangedRecord):
-// the project and its merge holds document (MergeHoldsDocumentRef).
-func (p MergeHoldsChanged) Record(issue string) texts.MergerHoldsChangedRecord {
-	return texts.MergerHoldsChangedRecord{RoleHead: texts.RoleHead{Kind: texts.MergerHoldsChanged, Issue: issue}, Project: p.Project,
-		Document: MergeHoldsDocumentRef(p.Project)}
-}
-
 // ConflictConfirm is the daemon's second read of a pull request whose head a first read found
 // conflicting with its base (PullRequest.ConflictRead, dispatch://INFRA-4374 R2). The transaction
 // that records the first read writes it, due a minute after that read (workflow's mergeability),
@@ -2947,8 +2916,8 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 
 // MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
 // (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
-// writes where the merger's ask ends the implementer's, and the two the landing of a new head
-// writes.
+// writes where the merger's ask ends the implementer's, the landed the landing of a new head
+// writes, and the review, which nothing writes.
 type MergeForwardStep string
 
 const (
@@ -2961,8 +2930,13 @@ const (
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
-	// MergeForwardReview asks the reviewer to read the merge that landed on an issue whose task's
-	// reviewer step already ran, and to approve the new head or request changes.
+	// MergeForwardReview is written by nothing: a forward merge after the reviewer's approval
+	// asks no new review. A stored review row, which asks the reviewer to approve the head a
+	// landed merge left, can still be in the table at deploy. The outbox
+	// decodes and validates each row it runs (DecodeOutboxPayload, validateOutboxPayload), and a
+	// payload the decode refuses is a row that retries for ever, so the step stays decodable; and
+	// such a row is delivered as written (Message), because a merger task composed with it waits
+	// for that review's approval.
 	MergeForwardReview MergeForwardStep = "review"
 	// MergeForwardWithdrawn tells the implementer that the merge forward it was asked for is no
 	// longer its work: the merger is asked for the same head (workflow's mergeForward), and one
@@ -2975,8 +2949,8 @@ const (
 // the merger); the hold to a worker of the phase the issue stays in that is neither the role
 // asked, whom the ask tells, nor the architect, whom the checks-red notice tells; the landed to the
 // worker of that phase, the merger included, which in merging made the merge and learns from it
-// to merge only once the reviewer approved the new head, where its task has a reviewer step; the
-// review to the reviewer; and the withdrawal to the implementer, whose ask the merger's ends. The
+// to merge the new head once the checks the repository requires pass; the review, which nothing
+// writes, to the reviewer; and the withdrawal to the implementer, whose ask the merger's ends. The
 // hold and the landed go to each role that works the head in the
 // workspace every role of the issue shares: the planner, whose step may follow the implementer's,
 // the tester, the reviewer, and the merger, which is held in merging while another role's merge
@@ -3017,7 +2991,7 @@ func MergeForwardWorker(step MergeForwardStep, at phase.Phase) (claim.Role, bool
 // Two checks of the state stand apart, on purpose, since neither reads the record's ask: the
 // workflow's mergeForward guards the writing of a new ask, so a closed pull request is asked
 // nothing, and its leftMergeForwardAt ends every queued row of a pull request that is not open,
-// the landed and the review among them.
+// the landed among them.
 func OpenMergeForward(pr PullRequest) (MergeForward, bool) {
 	asked := pr.MergeForward
 	if pr.State != PullRequestOpen || asked == nil || asked.Head != pr.HeadSHA || asked.Landed != "" {
@@ -3098,16 +3072,38 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 	return reaches && worker == role && role != asked.Asked()
 }
 
+// ConflictNotice is the record of the conflict notice for issue, the message to the owner of its
+// phase that pr's head conflicts with its base and that no merge forward request covers the
+// conflict (texts.ConflictNoticeRecord).
+func ConflictNotice(issue string, pr *PullRequest) texts.ConflictNoticeRecord {
+	return texts.ConflictNoticeRecord{RoleHead: texts.RoleHead{Kind: texts.ConflictNotice, Issue: issue},
+		PullRequest: texts.PullRequestRef(pr.Repo, pr.Number), Head: pr.HeadSHA, ConflictsWith: pr.Base,
+		MergeForward: texts.MergeForwardNone}
+}
+
+// NewConflictNotice is the role message that tells owner, the claim token of the owner of issue's
+// phase, the conflict of pr's head (ConflictNotice), with the delivery the row is fenced by
+// (RoleMessage's note on a conflict notice). It is published at the urgency the list gives the
+// kind for owner's role.
+func NewConflictNotice(owner claim.Token, issue string, pr *PullRequest, delivery ConflictDelivery) (RoleMessage, error) {
+	role, _ := owner.Role() // validateOutboxPayload refuses a row whose token names no role.
+	message, err := NewRoleMessage(string(owner), ConflictNotice(issue, pr), texts.UrgencyOf(texts.ConflictNotice, role, texts.Variant{}))
+	if err != nil {
+		return RoleMessage{}, err
+	}
+	message.Conflict = &delivery
+	return message, nil
+}
+
 // MergeForwardMessage is one message of a merge forward (PullRequest.MergeForward,
 // dispatch://INFRA-4374 R1) to one role of the issue, on that role's own Envoy topic. The daemon
 // acts on a confirmed conflict without moving the issue out of its phase: it asks the implementer,
 // or in merging the merger (MergeForwardAsker, cybermonklabs/legion#4979), to merge Base forward onto
 // Head in the issue workspace and push (MergeForwardAsk), and tells the worker of the phase the
 // issue stays in, where that is another role, to stop writing that workspace while the merge runs
-// (MergeForwardHold). Once a new head lands it tells that worker so (MergeForwardLanded), and asks
-// the reviewer to read the merge where the reviewer step of the issue's task already ran
-// (MergeForwardReview). Where the merger is asked for a head the implementer was asked to merge
-// forward, it tells the implementer that the merge is no longer its work (MergeForwardWithdrawn).
+// (MergeForwardHold). Once a new head lands it tells that worker so (MergeForwardLanded). Where
+// the merger is asked for a head the implementer was asked to merge forward, it tells the
+// implementer that the merge is no longer its work (MergeForwardWithdrawn).
 //
 // Role is the recipient, and Step the message (mergeForwardRoles says which role each step goes
 // to). Head is the head that conflicted, Landed the head the merge left ("" before it lands), Base
@@ -3170,12 +3166,10 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 	return ""
 }
 
-// Record is what the runner publishes for issue to Role, where pr is the pull request as the
-// record holds it when the row is delivered: the repository it is held under (PullRequest.Repo),
-// and its merge forward (PullRequest.MergeForward), whose ReviewAsked says whether the landing
-// asked the reviewer to read the merge. It is the record of the step's kind, with the pull
-// request as owner/name#n, the head that conflicted, the base where the record holds one, and the
-// phase the issue stays in. The ask and the hold name why the daemon acted; the landed and the
+// Record is what the runner publishes for issue to Role, where repo is the repository the record
+// holds the pull request under (PullRequest.Repo). It is the record of the step's kind, with the
+// pull request as owner/name#n, the head that conflicted, the base where the record holds one, and
+// the phase the issue stays in. The ask and the hold name why the daemon acted; the landed and the
 // review name the head the merge left. The ask goes to the role asked (MergeForwardAsker): the
 // implementer, or in merging the merger (cybermonklabs/legion#4979), each with the same fields. It
 // also says that the head conflicts with its base, whether or not the record holds the base, and
@@ -3187,24 +3181,21 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 // it say. The hold names the role asked, the implementer on every hold: before merging the
 // implementer is the role asked, and the merger is held only behind an ask of the implementer that
 // has not landed (workflow's holdMerger), as main's hold said that the implementer is asked. The
-// landed to the merger in merging, where the landing asked the reviewer to read the merge
-// (MergeForward.ReviewAsked), names the new head as the head whose approval the merger waits for
-// before it merges or enqueues (ApprovalOwed), as main's landed said ("Merge the pull request or
-// put it in the merge queue at head %s only once the reviewer's approval of that head is on the
-// pull request."); a landing on a task with no reviewer step asks no review, so its landed names
-// no approval owed. The review names the review it asks for (texts.MergeForwardReviewAsked), which
-// R1 has it ask.
+// landed names the head the merge left (Landed), and the review, a row an earlier daemon stored
+// (MergeForwardReview), which nothing writes now, names the review it asks for
+// (texts.MergeForwardReviewAsked), which R1 has it ask.
 // What each reader does with its message - the merge in the issue workspace and the push with no
 // handoff and no completion, the stop of every write and of a completion at the old head, the read
 // of what the merge changed (for a merge of the base its remerge diff and the files the base
-// brought in, for any other new head the diff from the old head), and the roles the reviewer tells
-// (the architect in every phase and, beside it, the worker of the phase the issue stands in that
-// Tells names: the planner in planning, the tester in testing, the implementer in retro, the
+// brought in, for any other new head the diff from the old head), the merger's merge of the new
+// head, which needs no new review and waits for the checks the repository requires, and the roles
+// the reviewer tells (the architect in every phase and, beside it, the worker of the phase the
+// issue stands in: the planner in planning, the tester in testing, the implementer in retro, the
 // merger in merging) - is its prompt's (internal/prompts/go/worker-common.md and the prompt of
 // each role). So is what the merger's ask told the merger beside the implementer's
 // (cybermonklabs/legion#4979): that the merge and its conflict are its own to resolve, and that,
-// where its task has a reviewer step, the reviewer is asked to read its merge when it lands and
-// approve the new head (internal/prompts/roles/merger.md).
+// once its merge lands, the new head needs no new review and the merger merges it once the checks
+// the repository requires pass (internal/prompts/roles/merger.md).
 //
 // The withdrawal (texts.MergeForwardWithdrawnRecord) names the pull request, the head, the base and
 // the phase the issue stands in. That the merge forward the implementer was asked for is no longer
@@ -3212,9 +3203,9 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 // (workflow's withdrawUnowed) - and that it merges and pushes nothing for that ask, with no handoff
 // and no completion for the message, since the daemon asks the role whose merge it is where the
 // next step needs it, are its prompt's.
-func (p MergeForwardMessage) Record(issue string, pr PullRequest) any {
+func (p MergeForwardMessage) Record(issue, repo string) any {
 	head := texts.RoleHead{Kind: p.Kind(), Issue: issue}
-	pull := texts.PullRequestRef(pr.Repo, p.PullRequest)
+	pull := texts.PullRequestRef(repo, p.PullRequest)
 	switch p.Step {
 	case MergeForwardAsk:
 		ask := texts.MergeForwardAskRecord{RoleHead: head, PullRequest: pull, Head: p.Head, ConflictsWith: p.Base, HeadConflictsWithBase: true,
@@ -3227,11 +3218,7 @@ func (p MergeForwardMessage) Record(issue string, pr PullRequest) any {
 		return texts.MergeForwardHoldRecord{RoleHead: head, PullRequest: pull, Head: p.Head, ConflictsWith: p.Base, Phase: p.Phase, Why: string(p.Why),
 			Asked: claim.RoleImplementer}
 	case MergeForwardLanded:
-		landed := texts.MergeForwardLandedRecord{RoleHead: head, PullRequest: pull, Head: p.Head, Landed: p.Landed, ConflictsWith: p.Base, Phase: p.Phase}
-		if p.Role == claim.RoleMerger && p.Phase == phase.Merging && pr.MergeForward != nil && pr.MergeForward.ReviewAsked {
-			landed.ApprovalOwed = p.Landed
-		}
-		return landed
+		return texts.MergeForwardLandedRecord{RoleHead: head, PullRequest: pull, Head: p.Head, Landed: p.Landed, ConflictsWith: p.Base, Phase: p.Phase}
 	case MergeForwardWithdrawn:
 		return texts.MergeForwardWithdrawnRecord{RoleHead: head, PullRequest: pull, Head: p.Head, ConflictsWith: p.Base, Phase: p.Phase}
 	}
@@ -3476,12 +3463,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindMergeQueueRemoval:
 		value := MergeQueueRemoval{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindMergeHoldsChanged:
-		value := MergeHoldsChanged{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -3839,8 +3820,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if value.Body == "" {
 				return fmt.Errorf("role message requires body")
 			}
-			if value.Urgency != "" || len(value.Fields) > 0 {
-				return fmt.Errorf("a role message of no kind carries its body alone, with no urgency and no fields")
+			if value.Urgency != "" || len(value.Fields) > 0 || value.Conflict != nil {
+				return fmt.Errorf("a role message of no kind carries its body alone, with no urgency, no fields and no conflict")
 			}
 			break
 		}
@@ -3855,6 +3836,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if _, err := value.Record(); err != nil {
 			return err
+		}
+		if c := value.Conflict; c != nil {
+			if value.Kind != texts.ConflictNotice {
+				return fmt.Errorf("a %s role message carries no conflict delivery, which is the conflict notice's alone", value.Kind)
+			}
+			if _, valid := claim.Token(value.Role).Role(); !valid || c.Generation == 0 ||
+				c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
+				return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
+			}
 		}
 	case GatedStepsPublish:
 		if value.Project == "" {
@@ -3979,10 +3969,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case MergeQueueRemoval:
 		if value.Number < 1 || value.Head == "" {
 			return fmt.Errorf("a merge-queue removal names the pull request that left the queue and the head it left at; it names #%d at %q", value.Number, value.Head)
-		}
-	case MergeHoldsChanged:
-		if value.Project == "" {
-			return fmt.Errorf("a merge-holds change names the project whose merge holds document changed")
 		}
 	case ConflictConfirm:
 		if value.Number < 1 || value.Head == "" {

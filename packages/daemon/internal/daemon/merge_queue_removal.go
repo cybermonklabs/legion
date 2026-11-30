@@ -195,9 +195,9 @@ type heldMessage struct {
 }
 
 // deliverHeld publishes m's payload to the Envoy topic of m's role, and to nothing else, and holds
-// the row until a session of that role takes it: the delivery a merge-queue removal, a merge holds
-// change and a merge-forward message share (mergeQueueRemoval, mergeHoldsChanged,
-// mergeForwardMessage), once each has read what ends its row on its own terms. It stops nothing it
+// the row until a session of that role takes it: the delivery a merge-queue removal, a
+// merge-forward message and a conflict notice share (mergeQueueRemoval, mergeForwardMessage,
+// conflictRoleMessage), once each has read what ends its row on its own terms. It stops nothing it
 // reaches, as a hook prompt stops nothing. A released role is woken (wakeForDelivery), and the row
 // waits on its backoff until the woken session holds the role, or, while the wake pacing holds that
 // resume, for its turn, reading the claim again at most parkedWakeBound apart (parkedWait), as it

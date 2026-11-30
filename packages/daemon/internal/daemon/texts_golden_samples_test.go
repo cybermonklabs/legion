@@ -370,16 +370,16 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "reviewed_head", head, "review_id", review.ID,
 				"pull_request", texts.PullRequestRef(r.repo, 60+r.n), "body", body, "body@by", by, "body@at", r.at(9)))
 	}
-	// A merger started in merging at the head a merge forward landed after the review, while the
-	// review that landing asked of the reviewer stands for that head.
+	// A merger started in merging at the head a merge forward landed: it merges that head once the
+	// checks the repository requires pass, with no new review.
 	{
 		issue := record.Issue{Key: r.key(4), Title: hostile[3], Phase: phase.Merging}
 		request := pr(70+r.n, "merge-forward")
 		request.MergeForward = &record.MergeForward{Head: r.sha("merge-forward/old"), Base: request.Base, Phase: phase.Retro,
-			Why: record.ConflictMergeNext, Landed: request.HeadSHA, ReviewAsked: true}
-		b.task(r, "merge-forward-review", claim.RoleMerger, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, request, workflow.PhaseMove{}),
+			Why: record.ConflictMergeNext, Landed: request.HeadSHA}
+		b.task(r, "merged-forward", claim.RoleMerger, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, request, workflow.PhaseMove{}),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "merged_forward", request.Base,
-				"approval_owed", request.HeadSHA, "pull_request", texts.PullRequestRef(r.repo, request.Number)))
+				"landed", request.HeadSHA, "pull_request", texts.PullRequestRef(r.repo, request.Number)))
 	}
 	// A retry of a held phase, with the architect's words or none (the operator's).
 	{
