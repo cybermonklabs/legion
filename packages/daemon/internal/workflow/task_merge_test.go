@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -517,4 +518,79 @@ func TestOnlyTheLastTasksRetroIsTheIssuesAcceptance(t *testing.T) {
 		assertIssueAt(t, pool, engine, root.Key, phase.Retro, nil)
 		assertActContinues(t, pool, engine, root.Key, atRetro, phase.Retro, claim.RoleImplementer, "impl-b")
 	})
+}
+
+// The removal of b's pull request queues a GitHub read and then a message to the merger
+// while a implements. The removal of a's pull request queues neither. The control reads
+// the issue's phase in leftMergingAt and drops b's removal because the issue is implementing.
+func TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Implementing)
+	seedMergingPair(t, pool, root, stepPlace(1), atMerge)
+	apply := applyFacts(t, pool, engine)
+
+	for _, pr := range []record.MergeQueueRead{{Number: 45, Head: "head-b"}, {Number: 42, Head: "head"}} {
+		mustTake(t, "pull request dequeued", apply(fmt.Sprintf("dequeued-%d", pr.Number),
+			intake.PullRequestDequeued{Repo: root.GitHubRepo, Number: pr.Number, HeadSHA: pr.Head}))
+		mustTake(t, "merge queue read done", apply(fmt.Sprintf("read-%d", pr.Number),
+			intake.MergeQueueReadDone{Issue: root.Key, Number: pr.Number, Head: pr.Head}))
+	}
+	for _, row := range []struct {
+		kind record.OutboxKind
+		want record.OutboxPayload
+	}{
+		{record.OutboxKindMergeQueueRead, record.MergeQueueRead{Number: 45, Head: "head-b"}},
+		{record.OutboxKindMergeQueueRemoval, record.MergeQueueRemoval{Number: 45, Head: "head-b"}},
+	} {
+		rows := issueOutboxOf(t, pool, root.Key, string(row.kind))
+		if len(rows) != 1 {
+			t.Fatalf("%s rows = %d, want one for b's pull request #45 while a implements", row.kind, len(rows))
+		}
+		got, err := record.DecodeOutboxPayload(record.OutboxRow{ID: rows[0].id, Issue: root.Key, Kind: row.kind, Payload: rows[0].payload})
+		if err != nil || got != row.want {
+			t.Fatalf("%s = %+v, %v; want %+v", row.kind, got, err, row.want)
+		}
+	}
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, why, err := MergingAt(ctx, engine.store, tx, root.Key, 42, "head")
+		if err == nil && why != "task a stands at step 1 (implementer), not at its merge" {
+			t.Errorf("removal of a's pull request #42: %q, want a refusal that names a's implementer step", why)
+		}
+		return err
+	})
+}
+
+// Both tasks stand at their merges, but a is waiting for the merger while b runs. The
+// merger's move back restarts b's implementer and leaves a at its merge. The control
+// ignores the merger's running step and reads the move on a, sending back the wrong task.
+func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Merging)
+	seedMergingPair(t, pool, root, atMerge, atMerge)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		since := stepClock
+		return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "a", record.StepWaitAgent, &since)
+	})
+	before := tasksOf(t, pool, engine, root.Key)["a"]
+	starts := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
+
+	mustTake(t, "the merger's move back", applyFacts(t, pool, engine)("merger-back", intake.BackwardMove{
+		Issue: root.Key, Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the merge queue refused the head",
+		By: agentClaim(t, root.Key, claim.Agent("merger")),
+	}))
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
+	if !reflect.DeepEqual(tasks["a"], before) {
+		t.Fatalf("task a after the merger moved b back = %+v, want %+v", tasks["a"], before)
+	}
+	implementers := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+	if len(implementers) != starts+1 {
+		t.Fatalf("implementer starts after the merger moved b back = %d, want %d", len(implementers), starts+1)
+	}
+	assertStartOf(t, implementers[starts], root.Key, "b", "impl-b")
 }

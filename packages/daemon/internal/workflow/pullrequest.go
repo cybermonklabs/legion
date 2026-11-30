@@ -677,8 +677,8 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 }
 
 // dequeued writes the daemon's one read of a pull request that GitHub reports left the merge
-// queue (intake.PullRequestDequeued, record.MergeQueueRead), while the issue stands in merging at
-// the head the event names (MergingAt). The event names no reason for the removal, since the
+// queue (intake.PullRequestDequeued, record.MergeQueueRead), while its task stands at its merge
+// at the head the event names (MergingAt). The event names no reason for the removal, since the
 // listener drops GitHub's, and GitHub's merge queue reports a removal in the same second as the
 // merge it makes, so the read decides and the event does not: a merged answer applies the merge,
 // and any other answer tells the merger (mergeQueueReadDone). The read is an outbox row, as every
@@ -687,7 +687,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 //
 // It moves no phase, writes no slot and wakes no claim: what a removal means is the merger's to
 // decide (dispatch://INFRA-3274/spec R1). A removal at a head other than the one the record holds,
-// of an issue that has left merging, or of a pull request that is not open writes nothing and is
+// of a task that has left its merge, or of a pull request that is not open writes nothing and is
 // logged, as a read of GitHub's merge state for a head the record has moved past is
 // (mergeability): the record has moved on since GitHub reported it.
 func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullRequestDequeued) (intake.Result, error) {
@@ -717,7 +717,7 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 // merge (intake.MergeQueueReadDone): GitHub answered it open or closed unmerged, or no read
 // succeeded (Unread), which the message then says. The read ran outside any transaction, for up
 // to two minutes while GitHub failed it, so the issue is judged again here by the rule the read
-// row judged it by before it read (MergingAt): an issue that has left merging at that head
+// row judged it by before it read (MergingAt): a task that has left its merge at that head
 // since writes nothing, and is logged. The message is a row of its own rather than a publish of
 // the read row's, because it waits until the merger's session holds its role, and a row that
 // waited there would read GitHub again at each try (record.MergeQueueRead).
@@ -742,17 +742,14 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 	return intake.Result{}, nil
 }
 
-// MergingAt reads in tx what the merging rule judges issue key by: the issue, whether its tree
-// lingers (record.TreeLingers) and the pull request of its merge, the task that merges, which the
-// merger merges and the merge queue holds. It returns the issue and that pull request, with why the
-// workflow no longer works the issue's merging phase at head of pull request number
-// (leftMergingAt), "" while it does. An issue the record does not hold is a nil issue, no pull
-// request and no reason. The facts that write the read and the merger's message (dequeued,
-// mergeQueueReadDone) and the daemon's outbox rows that read the pull request and deliver the
-// message read the issue through this one read, so all four judge it from the same records. It is
-// exported for those outbox rows (the daemon's mergingAt). The pull request is its row alone
-// (record.Store.MergePullRequestRow): no caller writes it back, and none reads what it remembers of
-// its settled heads.
+// MergingAt returns the issue, the pull request row, and why the workflow no longer works its
+// merge at head, or an empty reason while it does. With plan rows it finds number among the
+// issue's task pull requests and judges the place of that row's task, which can be merging
+// while another task keeps the issue in an earlier phase. With no plan rows it reads the
+// issue's merge pull request and judges the issue's phase. It returns nils and no reason if the
+// issue is not recorded. The facts and the daemon's outbox use this same rule before reading
+// GitHub and before queuing or delivering the message. No caller reads settled heads or writes
+// the pull request back, so this reads only the pull request row.
 func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, number int, head string) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -762,24 +759,67 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, n
 	if err != nil {
 		return nil, nil, "", err
 	}
-	pr, err := store.MergePullRequestRow(ctx, tx, key)
+	stored, err := store.Plan(ctx, tx, key, issue.Generation)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return issue, pr, leftMergingAt(*issue, lingers, pr, number, head), nil
+	if stored == nil {
+		pr, err := store.MergePullRequestRow(ctx, tx, key)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		return issue, pr, leftMergingAt(*issue, leftPhasePlace(issue.Phase, phase.Merging), lingers, pr, number, head), nil
+	}
+	prs, err := store.TaskPullRequestRows(ctx, tx, key)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	pr := pullRequestNumbered(prs, number)
+	return issue, pr, leftMergingAt(*issue, taskMergingAt(stored, pr, number), lingers, pr, number, head), nil
 }
 
-// leftMergingAt says why the workflow no longer works issue's merging phase at head of pull
-// request number, or "" while it does: the issue still works merging (leftPhase), and the pull
-// request the record holds for it (pr, nil for none) is number, open, at head. In each other state
-// no merger is told of a removal from the merge queue at head: the workflow no longer works that
-// phase at that head, and the merger of a lingering tree is suspended by its close and would
-// never hold its role to hear it. The facts that write the read and the merger's message
-// (dequeued, mergeQueueReadDone) and the daemon's outbox rows that read the pull request and
-// deliver the message all judge by this one rule, through MergingAt, so no two of them disagree
-// about an issue that left merging.
-func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, number int, head string) string {
-	if left := leftPhase(issue, phase.Merging, lingers); left != "" {
+// taskMergingAt says why the pull request's task is not running at its merge, or returns an
+// empty reason while it runs there.
+func taskMergingAt(stored *record.StoredPlan, pr *record.PullRequest, number int) string {
+	if pr != nil {
+		if task, ok := stored.TaskOf(pr.Task); ok {
+			switch {
+			case task.Place.Kind != record.PlaceMerge:
+				return fmt.Sprintf("task %s stands at %s, not at its merge", task.Task, taskPlaceWords(stored, task))
+			case task.State != record.TaskRunning:
+				return fmt.Sprintf("task %s is %s at its merge", task.Task, task.State)
+			}
+			return ""
+		}
+	}
+	return fmt.Sprintf("pull request #%d belongs to no task of the issue", number)
+}
+
+// taskPlaceWords describes the place where a planned task stands.
+func taskPlaceWords(stored *record.StoredPlan, task record.PlanTask) string {
+	switch task.Place.Kind {
+	case record.PlaceRetro:
+		return "its retro"
+	case record.PlaceMerge:
+		return "its merge"
+	case record.PlaceStep:
+		position := task.Place.Position
+		if steps := stored.Steps[task.Task]; position >= 1 && position <= len(steps) {
+			return fmt.Sprintf("step %d (%s)", position, steps[position-1].Role)
+		}
+		return fmt.Sprintf("step %d", position)
+	default:
+		return "no act"
+	}
+}
+
+// leftMergingAt says why the workflow no longer works the merge of number at head, or returns
+// an empty reason while it does. MergingAt supplies stands, the reason the task (or an issue
+// with no plan rows) is not at its merge. The issue must still be in the workflow in a tree
+// that does not linger, and the recorded pull request must still be number, open, at head.
+// A lingering tree's merger is suspended by its close and cannot receive a removal message.
+func leftMergingAt(issue record.Issue, stands string, lingers bool, pr *record.PullRequest, number int, head string) string {
+	if left := leftWorkflow(issue, stands, lingers); left != "" {
 		return left
 	}
 	switch {
@@ -799,12 +839,27 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, num
 // issue stands in at itself, not held from it; it is in the workflow; and its tree does not linger
 // (lingers, record.TreeLingers). The role of an issue that left the phase is told nothing that
 // only the phase needs: the workflow no longer works that phase, and the role of a lingering tree
-// is suspended by its close and would never hold its role to hear it. The merge-queue rule
-// (leftMergingAt) and the merge holds' rule (heldPhaseLeft) judge by it.
+// is suspended by its close and would never hold its role to hear it. The merge holds' rule
+// (heldPhaseLeft) judges by it, and the merge-queue rule (leftMergingAt) by its shared part
+// (leftWorkflow).
 func leftPhase(issue record.Issue, at phase.Phase, lingers bool) string {
+	return leftWorkflow(issue, leftPhasePlace(issue.Phase, at), lingers)
+}
+
+// leftPhasePlace says why the issue no longer stands at the wanted phase.
+func leftPhasePlace(current, wanted phase.Phase) string {
+	if current != wanted {
+		return fmt.Sprintf("the issue stands in %s, not %s", current, wanted)
+	}
+	return ""
+}
+
+// leftWorkflow keeps a place's refusal first, then applies the status and tree checks shared
+// by the merge queue and merge holds.
+func leftWorkflow(issue record.Issue, stands string, lingers bool) string {
 	switch {
-	case issue.Phase != at:
-		return fmt.Sprintf("the issue stands in %s, not %s", issue.Phase, at)
+	case stands != "":
+		return stands
 	case record.OutOfWorkflow(issue.Status):
 		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
 	case lingers:

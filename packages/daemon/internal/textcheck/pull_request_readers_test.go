@@ -43,8 +43,8 @@ const (
 	// write keyed by the issue and the branch replaces (record.Store.PutPullRequest), so the
 	// pull request of one task never takes the place of another's.
 	itsBranch pullRequestClass = "the row of its own branch"
-	// itsNumber is the row of the pull request number a merge-forward message carries
-	// (record.MergeForwardMessage.PullRequest).
+	// itsNumber is the row of the pull request number a merge-forward or merge-queue message
+	// carries.
 	itsNumber pullRequestClass = "the number its message names"
 	// itsFact is the row of the pull request number a fact names, among the rows of each task of the
 	// issue (record.Store.TaskPullRequests).
@@ -145,8 +145,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn"},
 	{file: "internal/workflow/pullrequest.go", fn: "Engine.pullRequestOpened"}: {reads: []string{"PullRequestOnBranch"}, class: itsBranch, part: "P2",
 		test: "TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn"},
-	{file: "internal/workflow/pullrequest.go", fn: "MergingAt"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
-		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
+	{file: "internal/workflow/pullrequest.go", fn: "MergingAt"}: {reads: []string{"MergePullRequestRow", "TaskPullRequestRows"}, class: itsNumber, part: "slice 9 part 3",
+		test: "TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger"},
 	{file: "internal/workflow/pullrequest.go", fn: "Engine.pullRequestMissing"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
 		test: "TestAMissingPullRequestIsOfTheCompletingTask"},
 	{file: "internal/workflow/resume.go", fn: "Engine.sweepMerged"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
