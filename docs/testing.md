@@ -877,7 +877,8 @@ could push past, or to a product latency carried by a context's deadline, as the
 
 ## A test in the broker's `oauth` package runs beside the others
 
-`packages/envoy/internal/cipher/oauth` holds to the rule above as the broker's `requests`, `api` and `cmd/cipherd` packages do, and its `TestMain` runs 4 at once (`oauthTestParallelism`) for their reason: each test has a database of its own (`storetest.URL`) and servers of its own.
+`packages/envoy/internal/cipher/oauth` holds to the rule above as the broker's `requests`, `api` and `cmd/cipherd` packages do, and its `TestMain` runs 4 at once (`oauthTestParallelism`), the runner's core count, as theirs do.
+Each test already has a database of its own (`storetest.URL`) and servers of its own.
 Its six serial tests change the default logger (`capturedLog`, which calls `logtest.SetDefault`), and each says so on its first line.
 Its `TestMain` also puts the default transport under `sharedTransport`, since product code in its test binary sends on that transport beside other tests' servers ("A request on `http.DefaultTransport` beside other tests' servers").
 

@@ -149,8 +149,8 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 // lock. The token expires no later than the lifetime from the check, and its expires_in is the
 // lifetime less the wait.
 //
-// Control: Reading time.Now() for StartAccessLifetime (M1) or calling it after liveCredential
-// returns (M2) makes the token expire about five seconds past the bound. The test reports that expiry.
+// Control: exchangeGrant reading time.Now() for StartAccessLifetime, or calling it after
+// liveCredential returns, and the token expires about five seconds past the bound, named.
 func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 	t.Parallel()
 	const hold = 5 * time.Second

@@ -177,8 +177,8 @@ func TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade(t *testing.T) {
 // nothing written, to a broker that serves no approve capability and to every trade that is no
 // person's sign-in: a dev box's machine token trade asking for it, and a machine whose fleet entry
 // names a person, whose trade acts for that person and holds a launcher credential but carries no
-// sign-in of theirs. Each case is a subtest with a fixture and a key of its own, and the three run
-// beside each other.
+// sign-in of theirs. The fleet case's DPoP key is its own: its machine token is bound to no key,
+// so the key changes nothing the case checks.
 func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	t.Parallel()
 	t.Run("a broker serving no approve capability", func(t *testing.T) {

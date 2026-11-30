@@ -469,7 +469,9 @@ func sameAnswer(t *testing.T, plainStatus int, plain map[string]any, readStatus 
 // that sees it, and is refused naming the project with a check that does not; an entry naming no
 // project mints while Dispatch cannot be asked, logging the unchecked mint for each trade; a
 // person's trade naming a project with no check configured is refused naming the setting. A
-// read-named token stored with no list of projects introspects not live, as a named one does.
+// read-named token stored with no list of projects introspects not live, as a named one does. Only
+// the subtest that reads the log changes the default logger, so the other four run beside each
+// other once the test's own body, that subtest included, has returned.
 func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	row := narrowingRows["pod-entry"]
@@ -481,6 +483,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		return plain, readStatus, read
 	}
 	t.Run("an entry naming a project mints with no check and with one that sees it", func(t *testing.T) {
+		t.Parallel()
 		for _, access := range []*fakeAccess{nil, newFakeAccess()} {
 			f := newNarrowingFixture(t, func(c *oauth.Config) {
 				if access != nil {
@@ -492,6 +495,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		}
 	})
 	t.Run("an entry naming a project its person cannot see is refused naming it", func(t *testing.T) {
+		t.Parallel()
 		access := newFakeAccess()
 		access.sees[person] = []string{"PRIV"}
 		f := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
@@ -517,6 +521,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		}
 	})
 	t.Run("a person's trade naming a project with no check is refused naming the setting", func(t *testing.T) {
+		t.Parallel()
 		f := newNarrowingFixture(t, func(*oauth.Config) {})
 		_, status, body := both(t, f, func() narrowingTrade {
 			tr := narrowingRows["machine-login"].trade(t, f)
@@ -526,6 +531,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "BROKER_PROJECT_ACCESS_URL")
 	})
 	t.Run("a narrowed named token stored with no list of projects is not live", func(t *testing.T) {
+		t.Parallel()
 		f := newNarrowingFixture(t, func(*oauth.Config) {})
 		plain, _, read := both(t, f, func() narrowingTrade { return row.trade(t, f) })
 		for _, table := range []string{"oauth_access_tokens", "oauth_narrowed_access_tokens"} {
