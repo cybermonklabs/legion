@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -97,16 +96,7 @@ func TestAStalledProjectLeavesOffOnlyTheRowsNamingIt(t *testing.T) {
 			m.Projects = stall
 			capture := &logtest.Recorder{}
 			logtest.SetDefault(t, capture)
-			fake := clocktest.New(time.Now())
-			m.Clock = fake
-			events := rowEvents(m)
-
-			ctx := t.Context()
-			start := fake.Now()
-			answered := onItsOwn(func() ([]string, error) { return c.read(ctx, m) })
-			testwait.Receive(t, "the question about SLOW to reach Dispatch", stall.arrived)
-			awaitReads(t, events, team, plain)
-			listed := endOwnRowsClock(t, fake, start, answered)
+			listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) { awaitReads(t, events, team, plain) })
 			t.Logf("the list answered %v", listed)
 
 			if stall.stalled.Load() == 0 {

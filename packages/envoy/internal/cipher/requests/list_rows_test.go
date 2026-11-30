@@ -288,21 +288,26 @@ func awaitReads(t *testing.T, events *testwait.Stream[rowEvent], rows ...string)
 	}
 }
 
-// endOwnRowsClock checks that the list read on answered (onItsOwn), begun at start on fake, has
-// not answered yet, moves fake past the list's clock for its reader's own rows (listOwnRowsBound)
-// once the list has armed it, and answers the ids the list then answers.
-func endOwnRowsClock(t *testing.T, fake *clocktest.Fake, start time.Time, answered <-chan callAnswer[[]string]) []string {
+// readPastOwnRowsClock reads list on m, whose questions about SLOW stall holds, with the machine's
+// clock on a clocktest.Fake of its own and the rows' seams reporting on a stream (rowEvents). The
+// read runs on a goroutine of its own (onItsOwn); once SLOW's question has reached Dispatch
+// (stall.arrived) and until, given that stream, has returned, the test moves the fake past the
+// list's clock for its reader's own rows (listOwnRowsBound) as passBound does. It answers the ids
+// the list then answers, and fails t when the list answers an error. until runs on the test
+// goroutine, as every check does.
+func readPastOwnRowsClock(t *testing.T, m *Machine, list listUnderTest, stall *stallFor, until func(events *testwait.Stream[rowEvent])) []string {
 	t.Helper()
-	select {
-	case got := <-answered:
-		t.Fatalf("the list answered %v, %v before its clock for its reader's own rows ran out; want it to wait for the rows naming SLOW until then", got.value, got.err)
-	default:
-	}
-	fake.AwaitArmedAt(t, "the list's clock for its reader's own rows", start.Add(listOwnRowsBound))
-	fake.Advance(listOwnRowsBound)
-	got := testwait.Receive(t, "the list's answer once its clock for its reader's own rows has run out", answered)
+	fake := clocktest.New(time.Now())
+	m.Clock = fake
+	events := rowEvents(m)
+	ctx := t.Context()
+	at := fake.Now().Add(listOwnRowsBound)
+	answered := onItsOwn(func() ([]string, error) { return list.read(ctx, m) })
+	testwait.Receive(t, "the question about SLOW to reach Dispatch", stall.arrived)
+	until(events)
+	got := passBound(t, fake, "the list's clock for its reader's own rows", at, answered)
 	if got.err != nil {
-		t.Fatalf("the list: %v", got.err)
+		t.Fatalf("%s of %s: %v", list.name, outsider, got.err)
 	}
 	return got.value
 }
@@ -335,16 +340,7 @@ func TestRowsWaitingOnAStalledProjectHoldNoQuestionSlot(t *testing.T) {
 			t.Parallel()
 			m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 			stall, team, slow := stalledRowsFirst(t, m, c, 20)
-			fake := clocktest.New(time.Now())
-			m.Clock = fake
-			events := rowEvents(m)
-
-			ctx := t.Context()
-			start := fake.Now()
-			answered := onItsOwn(func() ([]string, error) { return c.read(ctx, m) })
-			testwait.Receive(t, "the question about SLOW to reach Dispatch", stall.arrived)
-			awaitReads(t, events, team)
-			listed := endOwnRowsClock(t, fake, start, answered)
+			listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) { awaitReads(t, events, team) })
 			t.Logf("the list answered %d rows", len(listed))
 
 			if n := stall.stalled.Load(); n != 1 {
@@ -553,23 +549,16 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 				stall, team, slow := stalledRowsFirst(t, m, c, k.stalled)
 				capture := &logtest.Recorder{}
 				logtest.SetDefault(t, capture)
-				fake := clocktest.New(time.Now())
-				m.Clock = fake
-				events := rowEvents(m)
-
-				ctx := t.Context()
-				start := fake.Now()
-				answered := onItsOwn(func() ([]string, error) { return c.read(ctx, m) })
-				testwait.Receive(t, "the question about SLOW to reach Dispatch", stall.arrived)
-				if k.listed {
-					awaitReads(t, events, team)
-				} else {
+				listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) {
+					if k.listed {
+						awaitReads(t, events, team)
+						return
+					}
 					first := testwait.Next(t, "the TEAM row's first report: its wait for one of the list's places", events, func(e rowEvent) bool { return e.row == team })
 					if first.read {
 						t.Fatalf("the list read the TEAM row, %s, (listed %v, %v) beside %d rows waiting on SLOW; want it to wait for one of the list's %d places until the list's clock runs out", team, first.listed, first.err, k.stalled, listRowsAtOnce)
 					}
-				}
-				listed := endOwnRowsClock(t, fake, start, answered)
+				})
 
 				if stall.stalled.Load() == 0 {
 					t.Fatal("the list asked Dispatch nothing about SLOW, so nothing stalled: the test is blind")

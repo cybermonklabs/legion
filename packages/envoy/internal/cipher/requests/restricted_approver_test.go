@@ -893,8 +893,8 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	}
 	// Dispatch holds its answer past the run, so only the read's bound
 	// (projectaccess.RelayedReadBound) ends the read. The bound runs on the machine's clock, a
-	// clocktest.Fake here: the revoke runs on a goroutine of its own, and the test moves the fake
-	// past the bound once the read has reached Dispatch and armed it.
+	// clocktest.Fake here: the revoke runs on a goroutine of its own, and once the read has reached
+	// Dispatch the test moves the fake past the bound (passBound).
 	t.Run("the named approver's revoke goes ahead: Dispatch answers after the read's bound", func(t *testing.T) {
 		rows := ownerApproverRows(t, secondMember)
 		fake := clocktest.New(time.Now())
@@ -913,14 +913,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			n := rows.dispatch.Calls()
 			return n, n > calls
 		})
-		fake.AwaitArmedAt(t, "the relayed member-kind read's bound", at)
-		select {
-		case got := <-answered:
-			t.Fatalf("RevokeByApprover by %s answered %v before its member-kind read's bound passed; want it to wait for that bound", secondMember, got.err)
-		default:
-		}
-		fake.Advance(projectaccess.RelayedReadBound)
-		got := testwait.Receive(t, "the revoke's answer once its member-kind read's bound has passed", answered)
+		got := passBound(t, fake, "the revoke's relayed member-kind read's bound", at, answered)
 		revokedAhead(t, rows, secondMember, capture, got.err)
 	})
 	// unread, cannotRead and the two words after them are how a MemberKindUncheckable ends: the
@@ -1262,30 +1255,47 @@ func onItsOwn[V any](call func() (V, error)) <-chan callAnswer[V] {
 	return answered
 }
 
+// passBound moves fake past at, where the bound what names falls, for the call whose answer comes
+// on answered (onItsOwn): once the code has armed that bound (AwaitArmedAt), it fails t if the
+// call has answered already, moves fake forward to at, which fires the bound, and answers what the
+// call then answered. A fake already past at fails t rather than moving back. Every check runs on
+// the test goroutine.
+func passBound[V any](t *testing.T, fake *clocktest.Fake, what string, at time.Time, answered <-chan callAnswer[V]) callAnswer[V] {
+	t.Helper()
+	fake.AwaitArmedAt(t, what, at)
+	select {
+	case got := <-answered:
+		t.Fatalf("the call answered %+v, %v before %s passed; want it to wait for that bound", got.value, got.err, what)
+	default:
+	}
+	now := fake.Now()
+	if now.After(at) {
+		t.Fatalf("the fake is at %s, past %s at %s, before the move past it", now.Format(time.RFC3339Nano), what, at.Format(time.RFC3339Nano))
+	}
+	fake.Advance(at.Sub(now))
+	return testwait.Receive(t, "the call's answer once "+what+" has passed", answered)
+}
+
 // endsAtTheBound drives what, one call of a route Dispatch relays whose member-kind read s holds,
 // with the machine's clock on fake. It reads where the read's bound
 // (projectaccess.RelayedReadBound) falls on fake and how many of s's reads have returned, and
 // starts call on a goroutine of its own (onItsOwn). Once the read has reached Dispatch
 // (s.arrived) and its bound is armed on fake, it checks that no read of s has returned since the
-// call began and that the call has not answered, moves fake past the bound, and answers what the
-// call then answered. Every check runs on the test goroutine.
+// call began, and then passes the bound (passBound), whose own wait finds the bound still armed
+// and which checks that the call has not answered before it moves fake; it answers what the call
+// then answered. Every check runs on the test goroutine.
 func endsAtTheBound[V any](t *testing.T, s *stalledKind, fake *clocktest.Fake, what string, call func() (V, error)) callAnswer[V] {
 	t.Helper()
 	at := fake.Now().Add(projectaccess.RelayedReadBound)
+	bound := what + "'s relayed member-kind read's bound"
 	returned := s.returned.Load()
 	answered := onItsOwn(call)
 	testwait.Receive(t, what+"'s member-kind read to reach Dispatch", s.arrived)
-	fake.AwaitArmedAt(t, "the relayed member-kind read's bound", at)
+	fake.AwaitArmedAt(t, bound, at)
 	if n := s.returned.Load() - returned; n != 0 {
 		t.Fatalf("%s: %d member-kind reads returned before the fake reached their bound; want none, since Dispatch does not answer", what, n)
 	}
-	select {
-	case got := <-answered:
-		t.Fatalf("%s answered %+v before its member-kind read's bound passed; want it to wait for that bound", what, got)
-	default:
-	}
-	fake.Advance(projectaccess.RelayedReadBound)
-	return testwait.Receive(t, what+"'s answer once its member-kind read's bound has passed", answered)
+	return passBound(t, fake, bound, at, answered)
 }
 
 // TestAMemberKindReadDispatchDoesNotAnswerEndsWithinTheRelaysWait: Dispatch's server waits

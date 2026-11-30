@@ -80,12 +80,23 @@ func newClaimPod(t *testing.T, m *Machine, claim string) (string, *ecdsa.Private
 }
 
 // askShared asks for SHARED_KEY, the fixture's shared human-tier secret, as enrollment, and
-// fails t unless the request is pending on record.AnyoneApprover.
+// fails t unless the request is pending on record.AnyoneApprover. Create runs on a goroutine of
+// its own (askingShared) and the test waits for its answer (testwait.Receive), so a Create that
+// waits on a clocktest.Fake nothing moves fails t when that wait gives up rather than holding the
+// test binary until its -timeout. Every check runs on the test goroutine.
 func askShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
-	req, err := m.Create(context.Background(), enrollment, signShared(t, m, key), "")
-	requireSharedPending(t, req, err)
-	return req
+	got := testwait.Receive(t, "Create's answer for SHARED_KEY", askingShared(t, m, enrollment, key))
+	requireSharedPending(t, got.value, got.err)
+	return got.value
+}
+
+// askingShared starts Create's request for SHARED_KEY as enrollment, signed by key (signShared),
+// on a goroutine of its own (onItsOwn), and answers the channel its answer comes on.
+func askingShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKey) <-chan callAnswer[Request] {
+	t.Helper()
+	signed := signShared(t, m, key)
+	return onItsOwn(func() (Request, error) { return m.Create(context.Background(), enrollment, signed, "") })
 }
 
 // signShared is the request object askShared asks with, signed by key.
@@ -104,43 +115,37 @@ func requireSharedPending(t *testing.T, req Request, err error) {
 }
 
 // askSharedPastTheBound is askShared for a Dispatch that never answers the assignee read
-// (assignees blocks), with the machine's clock on fake: Create runs on a goroutine of its own,
-// and once it has asked for ACME-1's assignee and armed the read's bound (assigneeBound), the
-// test moves the fake past that bound, which alone ends the read. Every check runs on the test
-// goroutine.
+// (assignees blocks), with the machine's clock on fake: once Create, on a goroutine of its own
+// (askingShared), has asked for ACME-1's assignee, the test moves the fake past the read's bound
+// (assigneeBound, passBound), which alone ends the read. Every check runs on the test goroutine.
 func askSharedPastTheBound(t *testing.T, m *Machine, fake *clocktest.Fake, assignees *standInAssignees, enrollment string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
-	signed := signShared(t, m, key)
-	ctx := context.Background()
-	start := fake.Now()
-	answered := onItsOwn(func() (Request, error) { return m.Create(ctx, enrollment, signed, "") })
+	at := fake.Now().Add(assigneeBound)
+	answered := askingShared(t, m, enrollment, key)
 	testwait.Until(t, "Create to ask Dispatch for ACME-1's assignee", func() ([]string, bool) {
 		asked := assignees.keys()
 		return asked, slices.Contains(asked, "ACME-1")
 	})
-	select {
-	case got := <-answered:
-		t.Fatalf("Create answered %+v, %v before the assignee read's bound passed; want it to wait for that bound", got.value, got.err)
-	default:
-	}
-	fake.AwaitArmedAt(t, "the assignee read's bound", start.Add(assigneeBound))
-	fake.Advance(assigneeBound)
-	got := testwait.Receive(t, "Create's answer once the assignee read's bound has passed", answered)
+	got := passBound(t, fake, "the assignee read's bound", at, answered)
 	requireSharedPending(t, got.value, got.err)
 	return got.value
 }
 
 // listsFor reports whether GET /v1/pending's list for login holds recordID. It reads both of
 // PendingForApprover's statements, the one with no state and Dispatch's (pending and expired),
-// and fails when they disagree: the notify rule is one filter both read.
+// and fails when they disagree: the notify rule is one filter both read. Each read runs on a
+// goroutine of its own (onItsOwn) and the test waits for its answer (testwait.Receive), as
+// askShared's Create does; every check runs on the test goroutine.
 func listsFor(t *testing.T, m *Machine, login, recordID string) bool {
 	t.Helper()
 	holds := func(states PendingStates) bool {
-		pending, err := m.PendingForApprover(context.Background(), login, states)
-		if err != nil {
-			t.Fatalf("PendingForApprover(%s, %+v): %v", login, states, err)
+		got := testwait.Receive(t, fmt.Sprintf("PendingForApprover(%s, %+v)'s answer", login, states), onItsOwn(func() ([]PendingSummary, error) {
+			return m.PendingForApprover(context.Background(), login, states)
+		}))
+		if got.err != nil {
+			t.Fatalf("PendingForApprover(%s, %+v): %v", login, states, got.err)
 		}
-		return slices.ContainsFunc(pending, func(p PendingSummary) bool { return p.RecordID == recordID })
+		return slices.ContainsFunc(got.value, func(p PendingSummary) bool { return p.RecordID == recordID })
 	}
 	plain, byState := holds(PendingStates{}), holds(PendingStates{Pending: true, Expired: true})
 	if plain != byState {

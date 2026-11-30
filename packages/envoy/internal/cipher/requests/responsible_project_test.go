@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // wantListed fails t unless exactly the logins in want, of every login in all, list recordID.
@@ -41,7 +42,8 @@ func wantListed(t *testing.T, m *Machine, recordID string, all, want []string) {
 // member-kind read, made before the clock starts (listApprovesSecrets), is answered at once and
 // counted apart (kindApart). Every row the clock left off is off exactly the list it should be
 // off, since its responsible person may see it, so the list writes one line counting them and no
-// line for any one of them.
+// line for any one of them. Only the questions move the fake, so the list runs on a goroutine of
+// its own (onItsOwn) and the test waits for its answer (testwait.Receive).
 func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const rows = 20
@@ -61,9 +63,12 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	m.Projects = kindApart{slowAccess: slowAccess{inner: m.Projects, takes: takes, asked: &asked, clock: fake}, inner: m.Projects, kinds: &kinds}
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	listed, err := m.PendingForApprover(t.Context(), insider, PendingStates{})
-	if err != nil || len(listed) != 0 {
-		t.Fatalf("PendingForApprover(%s) = %d rows, %v; want none: every row is another person's, who may see it", insider, len(listed), err)
+	ctx := t.Context()
+	got := testwait.Receive(t, "insider's list", onItsOwn(func() ([]PendingSummary, error) {
+		return m.PendingForApprover(ctx, insider, PendingStates{})
+	}))
+	if got.err != nil || len(got.value) != 0 {
+		t.Fatalf("PendingForApprover(%s) = %d rows, %v; want none: every row is another person's, who may see it", insider, len(got.value), got.err)
 	}
 	t.Logf("the list asked Dispatch %d questions for %d other people's rows", asked.Load(), rows)
 	if n := kinds.Load(); n != 1 {
@@ -239,15 +244,79 @@ func TestTheFallbackFailsClosed(t *testing.T) {
 	})
 }
 
-// TestTheReadersOwnRowsAreNotCutByTheClock: twenty other people's rows, under a Dispatch that
-// takes 300 ms a question on a clocktest.Fake that is the machine's clock too, spend the
-// fallback's clock before insider's own older row is reached. That row is read on the list's own
-// context, not the clock, and is listed.
+// wikiProject is a public project that only the reader's own row of
+// TestTheReadersOwnRowsAreNotCutByTheClock names, so the row's question about it is its own.
+const wikiProject = "WIKI"
+
+// heldOwnQuestion is a projectaccess.Access whose access questions about project are held: each
+// says so on arrived (without blocking, so give it room for one) and waits until release is
+// closed, and is then answered by inner at once. Every other access question waits until proceed
+// is closed and is then slow's, which moves slow's fake. A member-kind or state question is
+// inner's, at once, and moves no clock. A question whose context ends while it waits, or had ended
+// when it came, is answered that context's error, as the client answers one it does not hold.
+type heldOwnQuestion struct {
+	inner   projectaccess.Access
+	slow    slowAccess
+	project string
+	arrived chan struct{}
+	proceed chan struct{}
+	release chan struct{}
+}
+
+func (h heldOwnQuestion) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
+	if err := ctx.Err(); err != nil {
+		return projectaccess.Answer{}, err
+	}
+	if project != h.project {
+		select {
+		case <-h.proceed:
+		case <-ctx.Done():
+			return projectaccess.Answer{}, ctx.Err()
+		}
+		return h.slow.Access(ctx, project, person)
+	}
+	select {
+	case h.arrived <- struct{}{}:
+	default:
+	}
+	select {
+	case <-h.release:
+		return h.inner.Access(ctx, project, person)
+	case <-ctx.Done():
+		return projectaccess.Answer{}, ctx.Err()
+	}
+}
+
+func (h heldOwnQuestion) MemberKind(ctx context.Context, person string) (string, error) {
+	return h.inner.MemberKind(ctx, person)
+}
+
+func (h heldOwnQuestion) States(ctx context.Context, projects []string) (map[string]projectaccess.Answer, error) {
+	return h.inner.States(ctx, projects)
+}
+
+// TestTheReadersOwnRowsAreNotCutByTheClock: a pending list starts its clock for the rows that
+// name another person (listFallbackBound, 2 s) and its clock for the reader's own rows
+// (listOwnRowsBound, 3 s) together, and reads the reader's own rows on the second alone, so an own
+// row whose question is still open when the first clock ends is waited for and listed. insider's
+// own row names WIKI, a public project no other row names (heldOwnQuestion holds that question);
+// twenty other people's rows name TEAM, and each of their questions moves a clocktest.Fake that is
+// the machine's clock too 300 ms (slowAccess), so the seventh moves it past the first clock's end
+// and no time of the wall clock passes. The list runs on a goroutine of its own (onItsOwn), and
+// the test, not the scheduler, fixes the order: Dispatch takes no other row's question until
+// WIKI's has reached it and both clocks are armed, and answers WIKI only once every other row's
+// read has ended, some of them cut by the first clock, with the fake past that clock's end and
+// short of the second's. So the own row's read is open when the first clock ends, and must end
+// inside the second, listed; a read of the row on the first clock ends with it, and the row is
+// left off.
 func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+	served := dispatchRows(publicTeam)
+	served[wikiProject] = publicTeam
+	answerFrom(t, m, served)
 	mine, mineKey := newEnrollment(t, m.Store, "session", "box-own-row", new(insider), nil)
-	own, err := m.Create(t.Context(), mine, signRequest(t, m, mineKey, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+	own, err := m.Create(t.Context(), mine, signRequest(t, m, mineKey, wikiProject+"-3: rotate the wiki key", "SHARED_KEY"), "")
 	if err != nil || own.RecordID == nil {
 		t.Fatalf("Create(own) = %+v, %v; want it pending", own, err)
 	}
@@ -260,20 +329,77 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 		}
 		others = append(others, *req.RecordID)
 	}
-	answerFrom(t, m, dispatchRows(publicTeam))
+	answerFrom(t, m, served)
 	fake := clocktest.New(time.Now())
 	m.Clock = fake
-	m.Projects = slowAccess{inner: m.Projects, takes: 300 * time.Millisecond, clock: fake}
-	listed, err := m.PendingForApprover(t.Context(), insider, PendingStates{})
-	if err != nil {
-		t.Fatal(err)
+	held := heldOwnQuestion{
+		inner:   m.Projects,
+		slow:    slowAccess{inner: m.Projects, takes: 300 * time.Millisecond, clock: fake},
+		project: wikiProject,
+		arrived: make(chan struct{}, 1),
+		proceed: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	m.Projects = held
+	// The rows' seam (testRowRead): the own row's read comes on ownRead with the fake's moment as
+	// it ended, and every other row's on otherReads, counted in cut where the read failed.
+	type ownRowRead struct {
+		at     time.Time
+		listed bool
+		err    error
+	}
+	ownRead := make(chan ownRowRead, 1)
+	otherReads := &testwait.Stream[rowEvent]{}
+	var cut atomic.Int32
+	m.testRowRead = func(_, row string, listed bool, err error) {
+		if row == *own.RecordID {
+			ownRead <- ownRowRead{at: fake.Now(), listed: listed, err: err}
+			return
+		}
+		if err != nil {
+			cut.Add(1)
+		}
+		otherReads.Add(rowEvent{row: row, read: true, listed: listed, err: err})
+	}
+
+	start := fake.Now()
+	fallbackEnd, ownEnd := start.Add(listFallbackBound), start.Add(listOwnRowsBound)
+	ctx := t.Context()
+	answered := onItsOwn(func() ([]PendingSummary, error) { return m.PendingForApprover(ctx, insider, PendingStates{}) })
+	testwait.Receive(t, "the own row's question about WIKI to reach Dispatch", held.arrived)
+	fake.AwaitArmedAt(t, "the list's clock for the rows that name another person", fallbackEnd)
+	fake.AwaitArmedAt(t, "the list's clock for its reader's own rows", ownEnd)
+	close(held.proceed)
+	awaitReads(t, otherReads, others...)
+	if cut.Load() == 0 {
+		t.Fatal("the list read every other person's row whole: its clock for them never ran out, so the test is blind")
+	}
+	if now := fake.Now(); !now.After(fallbackEnd) || !now.Before(ownEnd) {
+		t.Fatalf("every other person's row was read %s into the list; want it past the %s clock for those rows and short of the %s one for the reader's own", now.Sub(start), listFallbackBound, listOwnRowsBound)
+	}
+	select {
+	case read := <-ownRead:
+		t.Fatalf("the own row's read ended %s into the list, listed %v, %v, while Dispatch still held its question; want it to wait for that question", read.at.Sub(start), read.listed, read.err)
+	default:
+	}
+	close(held.release)
+	read := testwait.Receive(t, "the own row's read to end once Dispatch has answered its question", ownRead)
+	if read.err != nil || !read.listed {
+		t.Fatalf("the own row's read ended %s into the list, listed %v, %v; want it listed once Dispatch answered its question, inside the %s clock for the reader's own rows", read.at.Sub(start), read.listed, read.err, listOwnRowsBound)
+	}
+	if !read.at.After(fallbackEnd) || !read.at.Before(ownEnd) {
+		t.Fatalf("the own row's read ended %s into the list; want it after the %s clock for the other rows ended and before the %s one for the reader's own", read.at.Sub(start), listFallbackBound, listOwnRowsBound)
+	}
+	got := testwait.Receive(t, "insider's list", answered)
+	if got.err != nil {
+		t.Fatal(got.err)
 	}
 	var ids []string
-	for _, p := range listed {
+	for _, p := range got.value {
 		ids = append(ids, p.RecordID)
 	}
 	if !slices.Equal(ids, []string{*own.RecordID}) {
-		t.Fatalf("insider's list = %v; want exactly its own row %s, read after the clock was spent (others %v)", ids, *own.RecordID, others)
+		t.Fatalf("insider's list = %v; want exactly its own row %s, whose question was answered after the clock for the other rows ran out (others %v)", ids, *own.RecordID, others)
 	}
 }
 
