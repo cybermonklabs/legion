@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1101,7 +1102,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
-	panes := tmuxOptions(cfg, "test", nil, "", "", nil, quietLogger())
+	panes := tmuxOptions(cfg, "test", nil, "", "", nil, paneuser.Account{}, quietLogger())
 	for _, row := range []struct {
 		option    string
 		got, want time.Duration

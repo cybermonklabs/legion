@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -49,14 +50,15 @@ func ClaudeConfigDir(stateDir string, token claim.Token) string {
 // why the writing stays here; a pod's launcher writes the same document into its own directory.
 // configDir is the pane's own, which the pane can write, so the file is replaced by rename
 // (runtime.ReplaceFile) and never opened where it stands: a fifo the pane left at its path never
-// holds the spawn waiting for a reader, and a link there is never written through.
-func writeClaudeMCPConfig(configDir string, launch ClaudeLaunch) (string, error) {
+// holds the spawn waiting for a reader, and a link there is never written through. Under a pane
+// user modes gives it that user's group and 0640, since the pane reads it as another user.
+func writeClaudeMCPConfig(configDir string, launch ClaudeLaunch, modes paneuser.Modes) (string, error) {
 	raw, err := claudelaunch.MCPConfig(launch.Bun, launch.PluginDir, configDir)
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(configDir, "mcp.json")
-	if err := runtime.ReplaceFile(path, string(raw)); err != nil {
+	if err := runtime.ReplaceFile(path, string(raw), modes); err != nil {
 		return "", fmt.Errorf("write the Claude Code MCP configuration: %w", err)
 	}
 	return path, nil
@@ -94,10 +96,20 @@ func (claudeLauncher) SessionsDir(spec runtime.SpawnSpec, host Host, _ map[strin
 // Launch is the inner command and the extra -e pairs of a Claude Code launch: the claim's
 // directory made, its MCP configuration written, the session it starts or continues, and
 // promptFile as the system prompt.
+//
+// Under a pane user the claim's directory and the `claude` directory above it are the pane
+// user's to write — Claude Code keeps its transcripts and its phase-stall record there as that
+// user — so both are 02770 of that user's group (the table of decision D14). Without one
+// neither mode is touched, as no launch has ever touched them.
 func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (inner string, pairs []string, err error) {
 	configDir := ClaudeConfigDir(host.StateDir, spec.Claim)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return "", nil, fmt.Errorf("spawn %s: the Claude Code directory: %w", spec.Claim, err)
+	}
+	for _, dir := range []string{filepath.Dir(configDir), configDir} {
+		if err := host.Modes.Apply(dir, host.Modes.SharedDir()); err != nil {
+			return "", nil, fmt.Errorf("spawn %s: the Claude Code directory: %w", spec.Claim, err)
+		}
 	}
 	session, resume := claudelaunch.NewSessionID(), false
 	if spec.ResumeSessionFile != "" {
@@ -108,7 +120,7 @@ func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile str
 		}
 		resume = true
 	}
-	mcpConfig, err := writeClaudeMCPConfig(configDir, l.launch)
+	mcpConfig, err := writeClaudeMCPConfig(configDir, l.launch, host.Modes)
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}

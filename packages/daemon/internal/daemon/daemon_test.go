@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -2514,12 +2515,12 @@ func workflowNATS(t *testing.T) string {
 func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", nil, quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
+	if got := tmuxOptions(cfg, "test", nil, "", "", nil, paneuser.Account{}, quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
 		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
 	}
 	for _, block := range []*config.Tmux{nil, {}} {
 		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", nil, quietLogger()).TakeOver; got != "" {
+		if got := tmuxOptions(cfg, "test", nil, "", "", nil, paneuser.Account{}, quietLogger()).TakeOver; got != "" {
 			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
 		}
 	}

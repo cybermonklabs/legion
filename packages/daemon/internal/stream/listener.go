@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -92,6 +93,12 @@ type Options struct {
 	// listeners hands over one of a socket it holds for its whole run, so no other program can take
 	// the port between them (the daemon test's controllerSandboxRig).
 	Listen func(network, address string) (net.Listener, error)
+	// Modes is what a deployment whose panes run as a Unix user of their own gives the unix
+	// socket right after the bind: that user's group and 0660, so its shims connect
+	// (paneuser.Modes, the table of decision D14). The zero Modes is a deployment that names no
+	// pane user, and the socket then keeps the mode the kernel made it under the daemon's own
+	// umask, as it always has. A TCP listener has no socket file and ignores this.
+	Modes paneuser.Modes
 }
 
 // Listener accepts shim connections and keeps the live one for each claim. Its life is the
@@ -155,6 +162,15 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 	}
 	if err != nil {
 		return nil, fmt.Errorf("worker stream %s is unavailable: %w", addr, err)
+	}
+	// Right after the bind, and before anything can dial it: under a pane user the socket is the
+	// group's, 0660, since a shim running as that user connects to it and the socket the kernel
+	// made belongs to the daemon's own group alone.
+	if network == "unix" {
+		if err := opts.Modes.Apply(address, opts.Modes.Socket()); err != nil {
+			ln.Close()
+			return nil, fmt.Errorf("worker stream %s: %w", addr, err)
+		}
 	}
 	log := opts.Log
 	if log == nil {

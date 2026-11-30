@@ -79,6 +79,25 @@ func TestReadBootTokenRefusesAnUnreadableOrBlankFile(t *testing.T) {
 	}
 }
 
+// Under a pane user the daemon writes the pane's boot token 0640, owned by itself and readable
+// by the group the pane user is in (the table of decision D14); the shim, which runs as that
+// user, reads it as it reads an owner-only one, since it holds no file to a mode (decision
+// D20).
+func TestReadBootTokenReadsAGroupReadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legion-omp-legion-42-tester")
+	if err := os.WriteFile(path, []byte("  the-token\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// The process umask clears bits of the mode os.WriteFile is given, as it does for every
+	// writer, so the mode the daemon applies is applied here too.
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := shim.ReadBootToken(path); err != nil || token != "the-token" {
+		t.Fatalf("ReadBootToken of a 0640 file = %q, %v; want the trimmed token", token, err)
+	}
+}
+
 // --provider-env-dir exactly as shipped (worker-shim.ts:578-620): every regular file becomes
 // NAME=trimmed contents for the child, a NAME whose NAME_FILE pointer the shim's environment
 // already carries is left to its file's reader, and a NAME that is already a variable of the

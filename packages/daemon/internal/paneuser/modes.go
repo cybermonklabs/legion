@@ -1,6 +1,10 @@
 package paneuser
 
-import "io/fs"
+import (
+	"fmt"
+	"io/fs"
+	"os"
+)
 
 // Modes is what every writer of a file or a directory that a pane reads gives it: its mode and
 // its group. The zero Modes is no pane user — the modes Legion has always written, owner-only,
@@ -70,4 +74,78 @@ func (m Modes) SharedDir() fs.FileMode {
 		return 0o700
 	}
 	return 0o770 | fs.ModeSetgid
+}
+
+// Root is the mode of the state directory itself: 0710 under a pane user and 0700 without one.
+// The group passes through it to the directories it is told — its own state directory, the
+// secret files it is pointed at, the worker stream socket, its workspace — and does not list it,
+// which would show it the daemon's own directories (departure P6 of the plan of
+// dispatch://INFRA-3930).
+func (m Modes) Root() fs.FileMode {
+	if !m.paneUser {
+		return 0o700
+	}
+	return 0o710
+}
+
+// Program is the mode of a script a pane runs: 0750 under a pane user, whose group runs it, and
+// 0700 without one. It is the launcher directory's own scripts (internal/runtime/workerbin),
+// which a pane's PATH leads with, and the one mode here that File would get wrong: a pane that
+// cannot execute its legion, gh, git and jj wrappers runs the host's own programs instead.
+func (m Modes) Program() fs.FileMode {
+	if !m.paneUser {
+		return 0o700
+	}
+	return 0o750
+}
+
+// Socket is the mode of the worker stream's unix socket, which every pane's shim dials: 0660
+// under a pane user, so the group connects, and 0600 without one. Without a pane user nothing
+// applies it (Apply), and the socket keeps the mode the kernel made it under the daemon's own
+// umask, which is what it has always had.
+func (m Modes) Socket() fs.FileMode {
+	if !m.paneUser {
+		return 0o600
+	}
+	return 0o660
+}
+
+// Apply gives path the group every file and directory a pane reads belongs to and the mode its
+// caller read off this value, and is how every writer of such a path applies the two: the group
+// first, because a chown can clear the setgid bit a chmod has just set, and the mode after it,
+// which is also the order that never widens a path before it belongs to the group.
+//
+// Without a pane user it does nothing at all. Every mode Legion writes without one is the mode
+// the writer itself gave the path — os.MkdirAll's, os.CreateTemp's 0600, the kernel's for a
+// socket — so a deployment that names no pane user keeps exactly the modes it had, and no path
+// an operator widened on purpose is narrowed behind their back.
+func (m Modes) Apply(path string, mode fs.FileMode) error {
+	if !m.paneUser {
+		return nil
+	}
+	if err := os.Chown(path, -1, m.group); err != nil {
+		return fmt.Errorf("give %s to group %d: %w", path, m.group, err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		return fmt.Errorf("set the mode of %s to %04o: %w", path, mode, err)
+	}
+	return nil
+}
+
+// ApplyTo is Apply on an open file: the temporary file a writer renames over the path it is
+// replacing, which takes its mode and its group here, before the rename, so that no reader ever
+// opens it at os.CreateTemp's 0600. A file under a directory the pane user can write — the gh
+// bundle's, the Claude Code configuration — must be changed through the open file and not
+// through its path, since that user can swap the path for one of its own between any two calls.
+func (m Modes) ApplyTo(file *os.File, mode fs.FileMode) error {
+	if !m.paneUser {
+		return nil
+	}
+	if err := file.Chown(-1, m.group); err != nil {
+		return fmt.Errorf("give %s to group %d: %w", file.Name(), m.group, err)
+	}
+	if err := file.Chmod(mode); err != nil {
+		return fmt.Errorf("set the mode of %s to %04o: %w", file.Name(), mode, err)
+	}
+	return nil
 }

@@ -1,5 +1,3 @@
-//go:build infra3930pending
-
 package tmux
 
 import (
@@ -16,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -71,8 +70,12 @@ var paneUserEntries = []struct {
 	{"secrets", fs.ModeSetgid | 0o750},
 	{"secrets/provider-env", fs.ModeSetgid | 0o750},
 	{"secrets/provider-env/*", 0o640},
-	// A claim's gh bundle: the owner directories under it, and each owner's gh files.
+	// A claim's gh bundle: the pairs file the root holds, which the pane's `legion gh` and
+	// `legion git-credential` read (ghconfig.PairsFile), the owner directories beside it, and
+	// each owner's gh files. The pairs file stands before the owner directories' pattern, which
+	// would otherwise match it and hold a file to a directory's mode.
 	{"secrets/*-gh", fs.ModeSetgid | 0o750},
+	{"secrets/*-gh/" + ghconfig.PairsFile, 0o640},
 	{"secrets/*-gh/*", fs.ModeSetgid | 0o750},
 	{"secrets/*-gh/*/*", 0o640},
 	// The boot token, the launch secrets, the system prompt and the Dispatch token.

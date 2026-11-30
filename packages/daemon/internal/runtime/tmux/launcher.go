@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -29,10 +30,13 @@ type Launcher interface {
 	SessionsDir(spec runtime.SpawnSpec, host Host, env map[string]string, workDir string) (string, error)
 }
 
-// Host is what a launch's command names of the daemon's host: its state directory and the `legion`
-// binary every pane runs.
+// Host is what a launch's command names of the daemon's host: its state directory, the `legion`
+// binary every pane runs, and the mode and group every file and directory a pane reads is
+// written with, which is the zero Modes where the deployment names no pane user
+// (paneuser.ModesFor).
 type Host struct {
 	StateDir, Legion string
+	Modes            paneuser.Modes
 }
 
 // NewOmpLauncher is Oh My Pi's launch: the configured omp_launch_prefix and the invocation boot

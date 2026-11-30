@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
@@ -24,7 +25,7 @@ func TestRoleConfigFilesReachEitherRuntime(t *testing.T) {
 		claim.RoleController:  {"/etc/legion-operator/fallback.yml", "/etc/legion-operator/controller.yml"},
 	}
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, RoleConfigFiles: files}
-	if got := tmuxOptions(cfg, "test", nil, "", "", nil, quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
+	if got := tmuxOptions(cfg, "test", nil, "", "", nil, paneuser.Account{}, quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
 		t.Errorf("tmux RoleConfigFiles = %v, want %v", got, files)
 	}
 	k := kubernetesConfig(t, "https://127.0.0.1:1")

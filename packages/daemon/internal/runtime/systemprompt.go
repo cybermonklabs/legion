@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -77,13 +78,14 @@ func (e *PromptTooLarge) Error() string {
 
 // WriteSystemPrompt writes text, a composed system prompt, to `<state_dir>/secrets/<owner>-system-prompt.md`
 // as every secret file under stateDir is written (WriteSecretFile: 0600 in the 0700 secrets
-// directory, replaced whole), and returns that path, the one the caller hands the agent. A tmux
+// directory, replaced whole, and under a pane user the group's instead), and returns that path,
+// the one the caller hands the agent. A tmux
 // launch names the file for its claim token, so the daemon prunes it with the claim's other files
 // (SecretsDir) and every launch of the claim rewrites it once its previous process is gone;
 // `legion controller start` names it for its run (controllerStart), since two runs of it may
 // overlap. It is written before the command that names it runs: Oh My Pi reads a value with no
 // newline as a file once, at startup, and takes one it cannot open as the prompt's text itself,
 // saying nothing.
-func WriteSystemPrompt(stateDir, owner, text string) (string, error) {
-	return WriteSecretFile(stateDir, owner+"-"+SystemPromptFile, "system prompt", text)
+func WriteSystemPrompt(stateDir, owner, text string, modes paneuser.Modes) (string, error) {
+	return WriteSecretFile(stateDir, owner+"-"+SystemPromptFile, "system prompt", text, modes)
 }

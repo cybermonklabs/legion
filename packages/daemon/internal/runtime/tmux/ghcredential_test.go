@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -444,11 +445,11 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	root := func(token claim.Token) string { return runtime.GHConfigDir(r.stateDir, token) }
 	staleBundle, _ := staticCredential(ctx, claim.RoleTester, ghrepo.MustParse("acme/widgets"))
 	staleBundle.Dirs["sjawhar"] = ghconfig.Render("ghs_stale_lease", string(appauth.Review), staticCredentialExpiry)
-	if _, err := ghconfig.WriteBundle(root(stale), staleBundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root(stale), staleBundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	currentBundle, _ := staticCredential(ctx, claim.RoleImplementer, ghrepo.MustParse("sjawhar/widgets"))
-	if _, err := ghconfig.WriteBundle(root(current), currentBundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root(current), currentBundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-time.Hour)
@@ -605,7 +606,7 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 	// The pane's user rewrote its bundle to name sjawhar its default, with sjawhar's directory
 	// holding a write token: the bundle such a default would mint.
 	tampered, _ := staticCredential(ctx, claim.RoleTester, ghrepo.MustParse("sjawhar/widgets"))
-	if _, err := ghconfig.WriteBundle(root(tester), tampered); err != nil {
+	if _, err := ghconfig.WriteBundle(root(tester), tampered, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root(tester), ".default"), []byte("sjawhar"), 0o600); err != nil {
@@ -677,7 +678,7 @@ func TestAControllerPaneIsRefreshedForTheOwnerItsLaunchRecorded(t *testing.T) {
 	root := runtime.GHConfigDir(r.stateDir, controller)
 	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "sjawhar", Dirs: map[string]ghconfig.Rendered{
 		"sjawhar": ghconfig.Render("read-sjawhar-first-lease", app, staticCredentialExpiry),
-	}}); err != nil {
+	}}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 

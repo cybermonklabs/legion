@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -275,7 +276,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, err
 	}
 
-	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret); err != nil {
+	// The zero Modes at every write this command makes: it keeps a state directory of its own,
+	// which under a pane user must not be the daemon's (docs/deployment.md), and the controller
+	// it starts runs as the operator who ran it. No file written here is a pane's to read, so
+	// each keeps the owner-only mode it has always had.
+	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret, paneuser.Modes{}); err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
 	stopGitHubRefresh, defaultOwner, reach, err := controllerStartGitHubCredential(ctx, cfg.DaemonURL, answer.Secret, stateDir, stderr)
@@ -300,7 +305,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	// The controller inherits the operator's PATH (controllerEnvironment), so Install reads its
 	// first git there to decide whether the launcher directory holds a git wrapper.
-	if err := workerbin.Install(stateDir, executable, os.Getenv("PATH")); err != nil {
+	if err := workerbin.Install(stateDir, executable, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
 		return 0, err
 	}
 	instructionsFile := ""
@@ -347,7 +352,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// capability revokes the old), and a file both runs shared would be removed by the earlier
 	// run's exit, maybe before the later run's Oh My Pi had read it, which would then start with
 	// the path as its prompt and say nothing.
-	promptFile, err := runtime.WriteSystemPrompt(stateDir, token+"-"+rand.Text(), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(stateDir, token+"-"+rand.Text(), prompt, paneuser.Modes{})
 	if err != nil {
 		return 0, err
 	}

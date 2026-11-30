@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -78,7 +79,7 @@ func TestNewSessionIDIsAVersion4UUID(t *testing.T) {
 // The MCP configuration names the one server, on bun, with its plugin data in the claim's directory.
 func TestWriteClaudeMCPConfig(t *testing.T) {
 	dir := t.TempDir()
-	path, err := writeClaudeMCPConfig(dir, testClaude)
+	path, err := writeClaudeMCPConfig(dir, testClaude, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +157,7 @@ func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 			}
 			answered := make(chan answer, 1)
 			go func() {
-				path, err := writeClaudeMCPConfig(dir, testClaude)
+				path, err := writeClaudeMCPConfig(dir, testClaude, paneuser.Modes{})
 				answered <- answer{path, err}
 			}()
 			got := testwait.Receive(t, "writeClaudeMCPConfig over "+path, answered)

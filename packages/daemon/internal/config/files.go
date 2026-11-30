@@ -11,6 +11,8 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/fileerr"
+
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // DeploymentInstructionsFile is the copy of the operator's instructions every pane's prompt reads,
@@ -219,7 +221,9 @@ func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) err
 	}
 	target := DeploymentInstructionsCopy(stateDir)
 	body := fmt.Sprintf("# Deployment instructions (%s)\n\n%s", legionID, contents)
-	if err := writeAtomically(target, body); err != nil {
+	// The copy is the daemon's own: it composes every system prompt from it and no pane reads
+	// it, so it takes the zero Modes even under a pane user.
+	if err := writeAtomically(target, body, paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the deployment instructions' copy in the state directory", err)
 	}
 	return nil
@@ -378,7 +382,8 @@ func WriteVariantInstructions(contents []byte, stateDir, legionID, experiment st
 	if variant.MemoryBlock {
 		header = fmt.Sprintf("# Memory instructions (%s)", legionID)
 	}
-	if err := writeAtomically(target, header+"\n\n"+string(contents)); err != nil {
+	// The copy is the daemon's own, as the deployment's is (WriteDeploymentInstructions).
+	if err := writeAtomically(target, header+"\n\n"+string(contents), paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the instructions' copy of "+variantCopyNamed(experiment, variant), err)
 	}
 	return nil

@@ -180,11 +180,17 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 // workspaceDir is where spec's agent works, under the daemon's state directory: the issue's jj
 // workspace the daemon provisioned (WorkspaceDir), which must exist; for a configuration with no
 // repository, `<state_dir>/workspaces/<issue>`, made here; and for the controller, which works no
-// checkout, `<state_dir>/controller`, made here.
+// checkout, `<state_dir>/controller`, made here. The two it makes are the pane's own working
+// directory, so under a pane user each is 02770 of that user's group (the table of decision
+// D14); the issue's workspace is the workspace helper's to make as that user, and this only
+// reads it.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", fmt.Errorf("the workspace: %w", err)
+		}
+		if err := r.paneModes.Apply(dir, r.paneModes.SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
 		}
 		return dir, nil
@@ -195,6 +201,9 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	}
 	if spec.Repository.IsZero() {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", fmt.Errorf("the workspace: %w", err)
+		}
+		if err := r.paneModes.Apply(dir, r.paneModes.SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
 		}
 		return dir, nil
@@ -698,10 +707,10 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, err
 	}
 	files := secretFiles(r.stateDir, spec)
-	if err := runtime.WriteSecretFiles(r.stateDir, files); err != nil {
+	if err := runtime.WriteSecretFiles(r.stateDir, files, r.paneModes); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, r.paneModes)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -721,7 +730,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if spec.Env["PATH"] != "" {
 		path = spec.Env["PATH"]
 	}
-	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion}, promptFile)
+	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.paneModes}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -813,14 +822,14 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 		// directory, which GH_CONFIG_DIR still names so no gh configuration elsewhere is read in
 		// its place, is left an empty 0700 directory (ghconfig.EmptyBundle), so no token an
 		// earlier launch wrote outlives this one.
-		if err := ghconfig.EmptyBundle(credential.root); err != nil {
+		if err := ghconfig.EmptyBundle(credential.root, r.paneModes); err != nil {
 			return "", fmt.Errorf("spawn %s: empty the github credential: %w", spec.Claim, err)
 		}
 		r.log.Info("tmux runtime: no GitHub owner to act for; the controller's gh acts as nobody", "claim", spec.Claim)
 		return "", nil
 	}
 	bundle := credential.bundle
-	if _, err := ghconfig.WriteBundle(credential.root, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(credential.root, bundle, r.paneModes); err != nil {
 		return "", fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
 	written := bundle.Dirs[bundle.Default]

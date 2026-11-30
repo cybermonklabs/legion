@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // writePromptFiles writes each name's text under dir and returns the paths, in the order given.
@@ -66,7 +68,7 @@ func TestComposePrompt(t *testing.T) {
 // claim's other files, and it is written as every secret file there is (WriteSecretFile).
 func TestWriteSystemPromptWritesTheClaimsOwnFile(t *testing.T) {
 	state := t.TempDir()
-	path, err := WriteSystemPrompt(state, "legion-legion-legion-42-tester", "the prompt")
+	path, err := WriteSystemPrompt(state, "legion-legion-legion-42-tester", "the prompt", paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}

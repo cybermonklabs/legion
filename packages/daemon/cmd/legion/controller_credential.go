@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -179,13 +180,13 @@ func controllerStartGitHubCredential(ctx context.Context, daemonURL, secret, sta
 		default:
 			return noop, "", nil, err
 		}
-		if err := ghconfig.EmptyBundle(ghDir); err != nil {
+		if err := ghconfig.EmptyBundle(ghDir, paneuser.Modes{}); err != nil {
 			return noop, "", nil, fmt.Errorf("empty %s: %w", ghDir, err)
 		}
 		fmt.Fprintln(stderr, line)
 		return noop, "", nil, nil
 	}
-	if _, err := ghconfig.WriteBundle(ghDir, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(ghDir, bundle, paneuser.Modes{}); err != nil {
 		return noop, "", nil, fmt.Errorf("write the controller's gh files: %w", err)
 	}
 	written := bundle.Dirs[bundle.Default]
@@ -260,7 +261,7 @@ func refreshControllerGitHubCredential(ctx context.Context, daemonURL, secret, d
 			fmt.Sprintf("the credential's default owner %s is not the controller's %s", bundle.Default, defaultOwner))
 		return true
 	}
-	changed, err := ghconfig.WriteBundle(dir, bundle)
+	changed, err := ghconfig.WriteBundle(dir, bundle, paneuser.Modes{})
 	if err != nil {
 		log.Warn("controller: github credential refresh failed", "error", err.Error())
 		return true

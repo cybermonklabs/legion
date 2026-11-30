@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -44,11 +45,13 @@ func ProviderEnvDir(stateDir string) string {
 //
 // Every key is resolved before any file is written, so a boot that refuses writes nothing. Each
 // file is written atomically (a temporary file renamed into place), the directory is 0700 and
-// each file 0600, and a file for a variable no longer configured is removed: the directory holds
-// exactly the configured variables. Every refusal and log line names the entry by its variable,
-// or by its place where the variable holds a token's run (providerEntryNamed), and its file for a
-// file: entry, never its secretsd key's name (keyNameShown) or its value.
-func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []string, log *slog.Logger) (string, error) {
+// each file 0600 — under a pane user, 02750 and 0640 of that user's group, which modes carries
+// and the zero Modes does not — and a file for a variable no longer configured is removed: the
+// directory holds exactly the configured variables. Every refusal and log line names the entry
+// by its variable, or by its place where the variable holds a token's run
+// (providerEntryNamed), and its file for a file: entry, never its secretsd key's name
+// (keyNameShown) or its value.
+func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []string, modes paneuser.Modes, log *slog.Logger) (string, error) {
 	dir := ProviderEnvDir(stateDir)
 	if len(keys) == 0 {
 		if err := os.RemoveAll(dir); err != nil {
@@ -81,8 +84,11 @@ func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []stri
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return "", fmt.Errorf("provider_keys: %w", err)
 	}
+	if err := modes.Apply(dir, modes.Dir()); err != nil {
+		return "", fmt.Errorf("provider_keys: %w", err)
+	}
 	for i, key := range keys {
-		if err := writeAtomically(filepath.Join(dir, key.Env), values[key.Env]); err != nil {
+		if err := writeAtomically(filepath.Join(dir, key.Env), values[key.Env], modes); err != nil {
 			return "", fmt.Errorf("%s: write its file: %w", providerEntryNamed(key.Env, i+1), nameWithheld(err, key.Env))
 		}
 	}
@@ -255,14 +261,20 @@ func pathValue(env []string) string {
 
 // writeAtomically replaces path with a 0600 file holding value: a temporary file beside it, synced
 // and renamed into place, so a reader of path never sees half of it — a shim reading a provider
-// key's directory, or a launch composing its prompt from an instructions copy.
-func writeAtomically(path, value string) error {
+// key's directory, or a launch composing its prompt from an instructions copy. Under a pane user
+// modes gives the temporary file that user's group and 0640 before the rename, so the shim reads
+// the key; the instructions copies, which no pane reads, pass the zero Modes.
+func writeAtomically(path, value string, modes paneuser.Modes) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
 	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := modes.ApplyTo(tmp, modes.File()); err != nil {
 		tmp.Close()
 		return err
 	}

@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -2002,7 +2003,7 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 		"SECRETSD_CONFIG=/home/legion/.config/secretsd/config.toml",
 	)
 	dir, err := config.MaterializeProviderKeys([]config.ProviderKey{{Env: "LEGION_TEST_PROVIDER_ENV", Secret: "LEGION_TEST_PROVIDER_SECRET"}}, r.stateDir, daemonEnviron,
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		paneuser.Modes{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -2067,7 +2068,7 @@ func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
 	ctx := testwait.Context(t)
 	token := "dispatch-" + randomHex(t, 8)
 	r := newRig(t, func(o *Options) {
-		file, err := runtime.WriteDispatchTokenFile(o.StateDir, token)
+		file, err := runtime.WriteDispatchTokenFile(o.StateDir, token, paneuser.Modes{})
 		if err != nil {
 			t.Fatalf("WriteDispatchTokenFile: %v", err)
 		}
@@ -2181,7 +2182,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 		o.GH = realGH
 		o.Environ = append(slices.Clone(o.Environ), leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+config)
 	})
-	if err := workerbin.Install(r.stateDir, r.legion, os.Getenv("PATH")); err != nil {
+	if err := workerbin.Install(r.stateDir, r.legion, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
 		t.Fatalf("workerbin.Install: %v", err)
 	}
 	decoy := t.TempDir()
@@ -2248,7 +2249,7 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	git := fixturegit.CompiledGit(t)
 	spec := r.spec("LEGION-11", "LEGION-11", claim.RoleArchitect)
 	spec.Env["PATH"] = filepath.Join(r.stateDir, "bin") + ":" + filepath.Dir(git) + ":" + os.Getenv("PATH")
-	if err := workerbin.Install(r.stateDir, r.legion, spec.Env["PATH"]); err != nil {
+	if err := workerbin.Install(r.stateDir, r.legion, spec.Env["PATH"], paneuser.Modes{}); err != nil {
 		t.Fatalf("workerbin.Install: %v", err)
 	}
 	loc, err := r.rt.Spawn(ctx, spec)

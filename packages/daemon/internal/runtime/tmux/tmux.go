@@ -167,6 +167,17 @@ type Options struct {
 	// Conns is the directory of agent connections (the worker stream listener): a stop's graceful
 	// half and AdoptWorkingCopy go through it.
 	Conns runtime.Conns
+	// PaneUser is the Unix user this deployment's panes run as, as boot looked it up
+	// (paneuser.Lookup), and the zero Account where it names none. Every file and directory a
+	// pane reads is written with that user's group and the modes of the table of decision D14
+	// (paneuser.ModesFor), so a pane reads its own secrets, its gh bundle and the scripts its
+	// PATH leads with while no other user on the host does.
+	PaneUser paneuser.Account
+	// PaneSwitch is how an act the daemon may no longer make in its own process under a pane
+	// user is made as that user: one `legion worker-shim host` run through the operator's sudo
+	// rule (paneuser.NewSwitch). It is nil for a deployment that names no pane user, where
+	// every such act stays in this process.
+	PaneSwitch paneuser.Switch
 	// Environ is the daemon's own environment, in os.Environ() form; os.Environ() when nil. A
 	// pane gets it less the names Legion owns (PaneEnvironment).
 	Environ []string
@@ -212,6 +223,14 @@ type Runtime struct {
 	conns                runtime.Conns
 	paneEnv              map[string]string
 	environ              []string
+	// paneUser is the Unix user this deployment's panes run as (Options.PaneUser), paneModes the
+	// mode and group every file and directory a pane reads is written with under it
+	// (paneuser.ModesFor), and paneSwitch how an act the daemon may not make itself runs as that
+	// user (Options.PaneSwitch). The zero Account, the zero Modes and a nil switch are a
+	// deployment whose panes run as the daemon's own user.
+	paneUser   paneuser.Account
+	paneModes  paneuser.Modes
+	paneSwitch paneuser.Switch
 	// ownEnviron is the daemon's own environment, as Options.Environ gave it and before
 	// PaneEnvironment made a pane's out of it: what a launch resolves the machine's shared public
 	// leak check in (resolveLeakCheck). environ above is the pane environment, which carries no
@@ -380,6 +399,9 @@ func New(opts Options) (*Runtime, error) {
 		commandTimeout:          opts.CommandTimeout,
 		conns:                   opts.Conns,
 		paneEnv:                 paneEnv,
+		paneUser:                opts.PaneUser,
+		paneModes:               paneuser.ModesFor(opts.PaneUser),
+		paneSwitch:              opts.PaneSwitch,
 		ownEnviron:              environ,
 		tmuxPath:                tmuxPath,
 		legion:                  legion,

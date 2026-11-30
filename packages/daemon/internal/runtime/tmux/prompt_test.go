@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -19,7 +20,7 @@ func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(host.StateDir, string(spec.Claim), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(host.StateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}

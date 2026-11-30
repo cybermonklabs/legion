@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
@@ -252,7 +253,7 @@ func (b Bundle) Validate() error {
 // directory reached through a link, or be a link itself, so it is resolved once
 // (filepath.EvalSymlinks) before the cleaning reads it, and RemoveTree, which refuses a parent
 // that is a link, takes the directory that link names.
-func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
+func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []string, err error) {
 	if err := bundle.Validate(); err != nil {
 		return nil, err
 	}
@@ -262,9 +263,12 @@ func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
 	if err := os.Chmod(root, 0o700); err != nil {
 		return nil, err
 	}
+	if err := modes.Apply(root, modes.Dir()); err != nil {
+		return nil, err
+	}
 	// Sorted, so the directories a log line names come in one order.
 	for _, name := range bundle.DirNames() {
-		dirChanged, err := Write(Dir(root, name), bundle.Dirs[name])
+		dirChanged, err := Write(Dir(root, name), bundle.Dirs[name], modes)
 		if err != nil {
 			return nil, fmt.Errorf("write %s's gh files: %w", name, err)
 		}
@@ -276,7 +280,7 @@ func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
 	// by: the two wrappers read what a configured rename moved from here and from nowhere else,
 	// and an empty file says that nothing is routed, where a missing one says only that nothing
 	// wrote it.
-	if _, err := replaceFile(filepath.Join(root, PairsFile), RenderPairs(bundle.Pairs)); err != nil {
+	if _, err := replaceFile(filepath.Join(root, PairsFile), RenderPairs(bundle.Pairs), modes); err != nil {
 		return nil, fmt.Errorf("write the gh bundle's %s: %w", PairsFile, err)
 	}
 	resolved, err := filepath.EvalSymlinks(root)
@@ -325,11 +329,14 @@ func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
 // may sit under a state directory reached through a link or be a link itself, is resolved once
 // (filepath.EvalSymlinks) first, so RemoveTree, which refuses a parent that is a link, takes the
 // directory that link names. Each error names the path it failed on.
-func EmptyBundle(root string) error {
+func EmptyBundle(root string, modes paneuser.Modes) error {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
 	if err := os.Chmod(root, 0o700); err != nil {
+		return err
+	}
+	if err := modes.Apply(root, modes.Dir()); err != nil {
 		return err
 	}
 	resolved, err := filepath.EvalSymlinks(root)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -79,7 +80,7 @@ func TestAProjectThatNamesOverlaysHandsThemToTheTmuxRuntimeAtEveryMode(t *testin
 		{"no block", config.Memory{}, fileless},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tmuxOptions(memoryConfig(tc.memory), "test", nil, "", "", nil, quietLogger()).ExperimentVariants
+			got := tmuxOptions(memoryConfig(tc.memory), "test", nil, "", "", nil, paneuser.Account{}, quietLogger()).ExperimentVariants
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("tmux ExperimentVariants = %v, want %v", got, tc.want)
 			}

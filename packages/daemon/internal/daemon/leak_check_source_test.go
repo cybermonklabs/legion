@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
@@ -404,7 +405,7 @@ func TestADaemonWithNoAppsOrNoLeakCheckSettingHasNoLeakCheckSource(t *testing.T)
 func TestTheLeakCheckSettingReachesEitherRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, LeakCheck: leakCheckSetting}
-	if got := tmuxOptions(cfg, "test", nil, "", "", nil, quietLogger()).LeakCheckManifestSHA256; got != leakCheckSetting.ManifestSHA256 {
+	if got := tmuxOptions(cfg, "test", nil, "", "", nil, paneuser.Account{}, quietLogger()).LeakCheckManifestSHA256; got != leakCheckSetting.ManifestSHA256 {
 		t.Errorf("tmux LeakCheckManifestSHA256 = %q, want the deployment's manifest digest %q", got, leakCheckSetting.ManifestSHA256)
 	}
 	k := kubernetesConfig(t, "https://127.0.0.1:1")

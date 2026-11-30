@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -283,7 +284,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(req.StateDir, string(token), text)
+	promptFile, err := runtime.WriteSystemPrompt(req.StateDir, string(token), text, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,12 +298,12 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 		files = append(files, runtime.SecretFile{Variable: name, Value: spec.Secrets[name],
 			Path: filepath.Join(runtime.SecretsDir(req.StateDir), string(token)+"-"+strings.ToLower(name))})
 	}
-	if err := runtime.WriteSecretFiles(req.StateDir, files[1:]); err != nil {
+	if err := runtime.WriteSecretFiles(req.StateDir, files[1:], paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	ghRoot := runtime.GHConfigDir(req.StateDir, token)
 	bundle := ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: ghconfig.Render(req.GHToken, "", time.Time{})}}
-	if _, err := ghconfig.WriteBundle(ghRoot, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(ghRoot, bundle, paneuser.Modes{}); err != nil {
 		t.Fatalf("write the claim's gh files: %v", err)
 	}
 	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL,

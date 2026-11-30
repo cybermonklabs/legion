@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -255,6 +256,13 @@ type overrides struct {
 	// proof over localRuntime, through its daemonOverrides) names the legion it built
 	// (buildProofLegion).
 	paneLegion string
+	// paneAccount is the Unix user this boot's panes run as, in place of the account readTmux
+	// looked up from runtime.tmux.pane_user (paneuser.Lookup). The zero Account, in production,
+	// is that account. A test host has one user, and Lookup refuses the daemon's own and every
+	// name it has no account for, so a test whose boot must write what it writes under a pane
+	// user names an account of its own, whose group is the test process's: a process may give a
+	// file away only to a group it is itself in.
+	paneAccount paneuser.Account
 	// streamListen takes the worker stream's listener for the address the stream binds
 	// (stream.Options.Listen); nil, in production, binds it. A test whose two daemons must listen
 	// on one worker_stream_port hands over a socket it holds across both, so the port is never free
@@ -698,7 +706,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		// The panes inherit this daemon's PATH (tmux.PaneEnvironment), so Install reads its first
 		// git there to decide whether the launcher directory holds a git wrapper.
-		if err := workerbin.Install(cfg.StateDir, executable, os.Getenv("PATH")); err != nil {
+		if err := workerbin.Install(cfg.StateDir, executable, os.Getenv("PATH"), plan.paneModes); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
@@ -1533,6 +1541,12 @@ type plan struct {
 	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each read of
 	// an agent's totals (workflowRuntime.readTotals).
 	totalsClock supervise.Clock
+	// paneModes is the mode and the group every file and directory a pane reads is written with
+	// (paneuser.ModesFor of runtime.tmux.pane_user): what the launcher directory's scripts, the
+	// worker stream socket, the launch secrets, the provider keys and the gh bundles are given.
+	// The zero Modes is a deployment with no pane user, under which every writer keeps the
+	// owner-only modes it has always written, and it is what a Kubernetes daemon carries.
+	paneModes paneuser.Modes
 }
 
 // appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
@@ -1636,7 +1650,15 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if reads.privateNameRules != nil {
 		logPrivateNameRules(log, cfg.PrivateNameRulesFile, reads.privateNameRules)
 	}
-	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+	// The pane user's modes, which every writer of a file or a directory a pane reads is handed
+	// (paneuser.Modes): the zero Modes where the deployment names none, under which each writes
+	// exactly the owner-only modes it always has. This is the boot's one maker of the
+	// directories the table of decision D14 names.
+	if o.paneAccount != (paneuser.Account{}) {
+		reads.tmux.paneUser = o.paneAccount
+	}
+	paneModes := paneuser.ModesFor(reads.tmux.paneUser)
+	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
 	composer, err := prompts.New(cfg.StateDir)
@@ -1685,7 +1707,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
-		totalsClock: totalsClock,
+		totalsClock: totalsClock, paneModes: paneModes,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
@@ -1722,13 +1744,13 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 	dispatchTokenFile := ""
 	if dispatchToken != "" {
 		var err error
-		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, dispatchToken); err != nil {
+		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, dispatchToken, p.paneModes); err != nil {
 			return fmt.Errorf("write the pane Dispatch token file: %w", err)
 		}
 	}
 	// Last of the refusals: resolving a human-tier key may cost a YubiKey tap, which a
 	// configuration refused a line earlier should never have asked for.
-	providerEnvDir, err := config.MaterializeProviderKeys(cfg.ProviderKeys, cfg.StateDir, o.environment(), log)
+	providerEnvDir, err := config.MaterializeProviderKeys(cfg.ProviderKeys, cfg.StateDir, o.environment(), p.paneModes, log)
 	if err != nil {
 		return err
 	}
@@ -1766,7 +1788,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], o.environment(), p.repositories.servesRepository, p.installed, p.left, log)
+		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], o.environment(), reads.paneUser, p.repositories.servesRepository, p.installed, p.left, log)
 	}
 	return nil
 }
@@ -1870,10 +1892,10 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // holds its write token for; a daemon with no GitHub Apps hands the runtime none, and its panes
 // hold no gh files. The private server's environment is scrubbed before anything is launched on
 // it.
-func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, environ []string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut, log *slog.Logger) runtimeFactory {
+func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, environ []string, account paneuser.Account, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut, log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, environ, log)
+		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, environ, account, log)
 		opts.StreamAddress, opts.Conns = streamAddress, listener
 		if tokens != nil {
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
@@ -1928,13 +1950,16 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 // stream and the GitHub credential function, which boot hands the factory: the `runtime.tmux`
 // block's pane variables, Oh My Pi overlays and take_over among them, each role's own overlays
 // (role_config_files), every declared experiment's arms (experiment.DeclaredVariants), and the
-// checker of the deployment's shared leak check (leak_check), which every pane is told.
+// checker of the deployment's shared leak check (leak_check), which every pane is told. account
+// is the Unix user the panes run as where the deployment names one (paneuser.Lookup) and the
+// zero Account where it names none, which is what every file a launch writes is given the group
+// and the modes of (paneuser.ModesFor).
 //
 // environ is the daemon's own environment as boot read it (overrides.environment()), which every
 // pane inherits less the names Legion owns (tmux.PaneEnvironment) and which the runtime resolves
 // its tmux on (LEGION_TMUX_PATH, else PATH): the runtime reads the environment readBoot checked,
 // never this process's own, so a test and a daemon are told the same thing.
-func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, environ []string, log *slog.Logger) tmux.Options {
+func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, environ []string, account paneuser.Account, log *slog.Logger) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,
 		StateDir:                cfg.StateDir,
@@ -1950,6 +1975,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
+		PaneUser:                account,
 		Environ:                 environ,
 		Log:                     log,
 	}
@@ -2343,7 +2369,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
 	if err != nil {
 		cancel()
 		endDrain()
