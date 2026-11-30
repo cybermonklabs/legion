@@ -1028,7 +1028,8 @@ export default function legionExtension(pi: PiApi): void {
       await modelFallback.turnSettled(event, context);
       return;
     }
-    // The host took no rung, so settle the turn that `session_stop` left open. Run the model
+    // Settle the turn if the host took no rung or if the rung started no run
+    // (`session/agent-session.ts:7281-7282, 7310-7327, 7401-7439` at `67d92bb6`). Run the model
     // fallback independently so it does not wait on the daemon's answer to the activity report.
     await Promise.all([modelFallback.turnSettled(event, context), settleTurn(refused, context)]);
   });

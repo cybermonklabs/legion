@@ -31,16 +31,18 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * 4. `weaker-model`: the request sent again on the first model below the session's own in its
  *    `retry.fallbackChains` whose family is the session model's own. No rung changes family.
  *
- * Only when the last rung is refused too, or the host takes no continuation for the turn, does
- * the turn settle, so the refusal reaches the daemon with its `cyber_policy` code, as the prompt's
+ * The turn settles when the last rung is refused, the host takes no continuation, or the taken
+ * continuation starts no run (`session/agent-session.ts:7281-7282, 7310-7327, 7401-7439` at
+ * `67d92bb6`). The refusal reaches the daemon with its `cyber_policy` code, as the prompt's
  * result and as the turn's outcome, and the daemon holds the agent as before.
  *
  * Why this runs inside the turn. The daemon reads a prompt's outcome from Oh My Pi's
  * `prompt_result`, which the host writes at the first `agent_end` it marks `yielded`
  * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261130-161159). A `session_stop`
  * handler that answers a continuation the host takes makes it end the run with `willContinue`,
- * which it marks as not yielded (`session/agent-session.ts:7281-7282, 7232-7238`). This keeps the
- * prompt open across every rung and makes its result the last rung's. The host stops waiting for a
+ * which it marks as not yielded (`session/agent-session.ts:7281-7282, 7232-7238` at `67d92bb6`).
+ * The prompt stays open until the last rung's end or the terminal republication if that rung
+ * starts no run (`session/agent-session.ts:7310-7327` at `67d92bb6`). The host stops waiting for a
  * `session_stop` handler at 30 s without aborting it (`extensibility/extensions/runner.ts:152,
  * 1992-1997, 2039`), so each wait is at most `LONGEST_RUNG_WAIT_MS`, and once `SETTLE_BUDGET_MS`
  * from the handler's start has passed a rung starts no model switch and sends nothing; a switch
@@ -74,10 +76,10 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * cost cap (`session/agent-session.ts:4735-4740`), the usage-aware preflight (`:3294-3307`) or an
  * abort just after the hook (`agent/src/agent-loop.ts:1507-1532`). The hold is then ended with no
  * request sent; the old pin ended it earlier still, when the plugin answered the rung. The
- * compaction is asked for with the same origin (`session/agent-session.ts:9695-9699`). A rung the
- * host does not take sends no such request, so the hold stays on, as at the old pin. The rung's
- * hidden turn runs the host's pre-prompt compaction before that request
- * (`session/agent-session.ts:11699-11710`), under the hold: the host holds each request of that
+ * compaction is asked for with the same origin (`session/agent-session.ts:9695-9699` at `67d92bb6`).
+ * The hold stays on if the host takes no rung or if the rung starts no run
+ * (`:7401-7422, 11536-11539`). A hidden turn that runs has its pre-prompt compaction before that
+ * request (`:11699-11710`), under the hold: the host holds each request of that
  * compaction to an OpenAI route, which would carry the refused turn to OpenAI again. A held method
  * fails and the host tries the next one
  * (`session/session-maintenance.ts:6418-6437`); a local method (snapcompact, shake) or an armed
@@ -111,15 +113,15 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * messages of the end it published yielded. A job's result that wakes the session starts a run of
  * its own, which ends on a reply of its own, so that run's pass can climb.
  *
- * On a route that refuses a continuation (`STOP_CONTINUATION`, `session/agent-session.ts:886-897`
- * at the pinned tag), and where the host's cap on continuations is reached (`:7415-7418`), the
- * host runs this handler and then takes no continuation (`:7400-7404`); the event does not say
- * which route it is, so a rung is answered all the same. The host then publishes the run's end
- * with no `willContinue` and the same reply object (`:7239, 7279-7282`), and that end tells the
- * ladder that its rung was not taken: the pass ends, and the extension sends the turn's activity
- * report there (`runEnded`). The rung acted before the host decided in one way only: a
- * weaker-model step on such a route stays until the model fallback returns the session to its
- * model. Its hold is never ended, because no continuation request of it comes (above).
+ * At `67d92bb6`, the host can run this handler but take no continuation on some routes or at its
+ * continuation cap (`session/agent-session.ts:886-897, 7389-7404, 7415-7422`). The stop event does
+ * not identify the route, so the ladder can answer with a rung. The host publishes a terminal end
+ * with the same reply (`:7232-7239, 7281-7282`). If the host takes the rung, it first publishes
+ * `willContinue` and saves the messages (`:7281-7282, 7425-7439`). If the hidden prompt starts no
+ * run, the host publishes the saved end as terminal, without another stop pass
+ * (`:12701-12716, 7310-7327`). In either terminal case `runEnded` closes the pass and the extension
+ * reports the turn's activity. No rung request is sent, so the hold stays on. If the rung switched
+ * to a weaker model, it stays there until the model fallback returns the session to its model.
  */
 
 /** The four rungs, in the order the ladder climbs them. */
@@ -275,8 +277,10 @@ export interface CyberPolicyLadder<Context extends CyberPolicyLadderContext> {
   readonly turnEnded: (message: AgentEndMessage | undefined) => void;
   /** `agent_end`: an end the host published yielded while it waits on a background job keeps its
    * last assistant reply, the reply that run's deferred `session_stop` pass carries; any other end
-   * forgets it. If the host took no continuation for a rung, this closes the pass and returns
-   * the refused reply so the caller can finish settling the turn. */
+   * forgets it. If the host took no rung or republishes the taken rung's end after its hidden
+   * prompt starts no run, this closes the pass and returns the refusal for turn settlement
+   * (`session/agent-session.ts:7281-7282, 7310-7327, 7425-7439` at `67d92bb6`).
+   * Neither end sends outside input to release the hold (`:12972`). */
   readonly runEnded: (event: AgentEndEvent) => AgentEndMessage | undefined;
   /** The pane moved to another session: whatever pass ran was the old session's, and a compaction
    * it started answers nothing of the new one's, nor does the reply of a run that yielded there. */
@@ -335,6 +339,9 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
   /** The reply the ladder answered with a rung. The host's end carries this object, so an end
    * from another run cannot decide whether this rung was taken. */
   let rungReply: unknown;
+  /** The last message of a taken rung's end, saved for the next end
+   * (`session/agent-session.ts:7310-7327, 7425-7426` at `67d92bb6`). */
+  let takenRungLast: AgentEndMessage | undefined;
   /** The text of the continuation the ladder answered with a rung, while the host has not sent
    * that continuation's first request: that request ends the host's hold (`request`). */
   let pendingContinuation: string | undefined;
@@ -366,11 +373,13 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
     }
   };
 
-  /** Ends the pass: every rung from the first again, no compaction due, and no hold to end. */
+  /** Resets the pass to the first rung and drops its pending request and saved end. It sends no
+   * outside input to release the host's hold (`session/agent-session.ts:12972` at `67d92bb6`). */
   const closePass = (): void => {
     next = 0;
     compactDue = false;
     rungReply = undefined;
+    takenRungLast = undefined;
     pendingContinuation = undefined;
     pass += 1;
   };
@@ -581,16 +590,28 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
       }
     },
     runEnded: (event) => {
-      const last =
-        event.awaitingAsyncWork === true || rungReply !== undefined
+      const dropped =
+        takenRungLast !== undefined &&
+        event.willContinue !== true &&
+        event.messages?.at(-1) === takenRungLast;
+      takenRungLast = undefined;
+      const reply =
+        dropped || event.awaitingAsyncWork === true || rungReply !== undefined
           ? event.messages?.findLast((message) => message.role === "assistant")
           : undefined;
-      yieldedReply = event.awaitingAsyncWork === true ? last : undefined;
-      if (last === undefined || last !== rungReply) return undefined;
+      yieldedReply = event.awaitingAsyncWork === true ? reply : undefined;
+      if (dropped) {
+        endPass("the rung's continuation started no run");
+        return reply;
+      }
+      if (reply === undefined || reply !== rungReply) return undefined;
       rungReply = undefined;
-      if (event.willContinue === true) return undefined;
+      if (event.willContinue === true) {
+        takenRungLast = event.messages?.at(-1);
+        return undefined;
+      }
       endPass("the host took no continuation for the rung");
-      return last;
+      return reply;
     },
     reset: () => {
       spent = false;

@@ -2312,6 +2312,30 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       }
     });
 
+    test("reports one activity and refusal when the host republishes a taken ladder rung", async () => {
+      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+
+      const stop = refusedBy(CYBER_POLICY_REFUSAL);
+      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
+        continue: true,
+        additionalContext: CYBER_POLICY_CONTINUE,
+      });
+      const messages = [stop.last_assistant_message];
+      await worker.ends({ messages, willContinue: true });
+      expect(activityReports(worker)).toHaveLength(0);
+
+      await worker.ends({ messages: [...messages] });
+      const outcomes = daemonRequests(worker.requests)
+        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
+        .map((request) => request.body);
+      expect(activityReports(worker)).toHaveLength(1);
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "refused", code: "cyber_policy" });
+    });
+
     // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
     // rung's text, and runs that turn's pre-prompt compaction before its first request
     // (`session/agent-session.ts:11665-11667, 11699-11708` at the pinned tag). The summary of

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    Under Oh My Pi `18.18.6-sami.20261130-161159`, a role's turn whose `session_stop` continuation
+    the host took, and whose hidden continuation turn then started no run because the cost cap or
+    the usage preflight refused it, sends one turn-end activity report and one turn outcome at the
+    terminal `agent_end` the host now publishes for it. Where the continuation was a rung of the
+    cyber_policy ladder, the outcome is the refusal, with its `cyber_policy` code, and Oh My Pi's
+    cyber_policy hold stays on, since no request of that rung was sent. Where it was the phase
+    reminder, the turn keeps the one activity report and the one outcome it sent before the
+    continuation. Under `18.18.6-sami.20261128-225428` such a turn never ended, and the role sent
+    no outcome and no turn-end activity report for it.
+time: 2026-11-30T18:54:26Z
+custom:
+    Issue: INFRA-6895

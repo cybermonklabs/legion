@@ -306,6 +306,38 @@ test("a republished clean continuation end closes the prompt without spending a 
   ]);
 });
 
+// Oh My Pi saves a taken hook's end and publishes it again without another pass if its hidden
+// prompt starts no run (`session/agent-session.ts:7281-7282, 7310-7327, 7425-7439` at `67d92bb6`).
+test("a clean hook continuation counts once if dropped and twice if its run replies", async () => {
+  const outcomes = [];
+  for (const startsHiddenRun of [false, true]) {
+    const { report, runStarted, stopPassed, posted } = rig();
+    const reply = { role: "assistant", stopReason: "stop" };
+    const messages = [reply];
+    runStarted(SESSION);
+    stopPassed(SESSION, reply);
+    await report(SESSION, { messages, willContinue: true });
+    expect(posted.map((body) => body.outcome)).toEqual(["clean"]);
+
+    if (startsHiddenRun) {
+      const next = { ...reply };
+      runStarted(SESSION);
+      stopPassed(SESSION, next);
+      await report(SESSION, { messages: [...messages, { role: "custom" }, next] });
+    } else {
+      await report(SESSION, { messages: [...messages] });
+    }
+    outcomes.push(posted.map((body) => [body.sequence, body.outcome]));
+  }
+  expect(outcomes).toEqual([
+    [[1, "clean"]],
+    [
+      [1, "clean"],
+      [2, "clean"],
+    ],
+  ]);
+});
+
 // The cost cap or an expired deadline can stop a run before the model call without appending a
 // message. Its end shares the previous end's last message, but a run started between them.
 test("a run stopped before appending a message posts its own outcome", async () => {
@@ -687,6 +719,26 @@ test("a refused turn the host classes as OpenAI's cyber-policy refusal is report
   expect(posted[1]).not.toHaveProperty("httpStatus");
   // The classifier is handed the assistant message that ended the turn, as the host hands it.
   expect(classified).toEqual([cyberRefused(503).messages?.[0], cyberRefused().messages?.[0]]);
+});
+
+test("a dropped hook continuation reports the original refusal and status once", async () => {
+  const { report, runStarted, stopPassed, posted } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
+  const { messages = [] } = cyberRefused(503);
+  runStarted(SESSION);
+  stopPassed(SESSION, messages[0]);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted).toEqual([]);
+
+  await report(SESSION, { messages: [...messages] });
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toMatchObject({
+    sequence: 1,
+    outcome: "refused",
+    httpStatus: 503,
+    code: "cyber_policy",
+  });
 });
 
 // The host publishes the end of a run that appended no reply with the whole context, so its last
