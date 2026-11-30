@@ -580,21 +580,25 @@ html:has([data-issue-page]) {
    height its own classes give it. There each button also takes back the display its own classes
    give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's chip is hidden at
    760 px and below until the box holds the caret (`pageComposer.chip`). A menu or a dialog the
-   box opens, and the reference picker's list, keep the floor, as every box's do. */
-html:has([data-issue-page]) [data-issue-composer]
+   box opens, and the reference picker's list, keep the floor, as every box's do. The box is drawn
+   inside the new page's outermost element (`slots/foot.tsx` under `IssueOutlinePage.tsx`'s
+   `[data-issue-page]`), so the rules take that element as an ancestor and no `html:has()` scope:
+   under one, each element a commit added or removed re-matched every button of the page. */
+[data-issue-page]
+  [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
   min-height: 24px;
 }
 
 @media (max-width: 1279px) {
-  html:has([data-issue-page])
+  [data-issue-page]
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+  [data-issue-page] [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -939,14 +943,15 @@ html:has([data-issue-page]) [data-issue-composer]
 }
 
 /* A control inside a block that takes typing keeps the cursor it had, since it takes none: the
-   text cursor above would reach it by inheritance. The rule is in the base layer, under
-   Tailwind's utilities, so a control's own cursor class (`cursor-pointer`) still wins. */
+   text cursor above would reach it by inheritance. A document's editor marks its section with
+   whether the document takes typing (`ProofDocument.tsx`'s `data-doc-read-only`, the value its
+   article's `data-read-only` carries), and that section is the editor box's child, so the rule
+   reads the mark there: a `:has()` in its place re-matched every control of the page at each
+   element a commit added or removed. The rule is in the base layer, under Tailwind's utilities,
+   so a control's own cursor class (`cursor-pointer`) still wins. */
 @layer base {
   [data-issue-page]
-    :is(
-      [data-node-row][data-editable],
-      .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"])
-    )
+    :is([data-node-row][data-editable], .dispatch-edit-cue > [data-doc-read-only="false"])
     :is(button, select, summary, [role="button"]) {
     cursor: auto;
   }
@@ -1213,13 +1218,12 @@ html:has([data-issue-page]) [data-issue-composer]
 
 /* A node's ties stand at the end of its words, on their line (the prototype's `.trail` inside
    its `.body`, ruling 5): the words' own box, and the last paragraph of a drawn text, flow
-   inline, so the trail follows the last word (`NodeRow.tsx`). */
-[data-node-words]:has(> [data-node-trail]) > [data-author-text],
-[data-node-words]:has(> [data-node-trail]) > [data-author-text] > .dispatch-markdown,
-[data-node-words]:has(> [data-node-trail])
-  > [data-author-text]
-  > .dispatch-markdown
-  > p:last-child {
+   inline, so the trail follows the last word. The row marks a words box that holds its trail as
+   a direct child (`data-trail-in-words`, `NodeRow.tsx`, `SpecFilterBody.tsx`): a `:has()` there
+   re-matched the words of every row of the page at each row a commit added or removed. */
+[data-node-words][data-trail-in-words] > [data-author-text],
+[data-node-words][data-trail-in-words] > [data-author-text] > .dispatch-markdown,
+[data-node-words][data-trail-in-words] > [data-author-text] > .dispatch-markdown > p:last-child {
   display: inline;
 }
 

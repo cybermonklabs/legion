@@ -1773,6 +1773,7 @@ test("a gap the mark does not say is drawn after the statement's words, and no c
     expect(rows[0]?.querySelector("[data-node-more]")).toBeNull();
     expect(rows[1]?.querySelectorAll("[data-gap-kind]")).toHaveLength(0);
     expect(rows[1]?.querySelector("[data-node-trail]")).toBeNull();
+    expect(rows[1]?.querySelector("[data-node-words]")).not.toHaveAttribute("data-trail-in-words");
     expect(rows[1]?.getAttribute("data-spec-mark")).toBe("no_check");
   } finally {
     view.unmount();
@@ -2298,6 +2299,7 @@ test("Enter on a statement puts the caret in its words through the outline's edi
     const original = "The page draws r1.";
     expect(words?.textContent).toContain(original);
     expect(words?.querySelector("[data-node-trail]")).not.toBeNull();
+    expect(words).toHaveAttribute("data-trail-in-words");
     expect(row).toHaveAttribute("data-editable");
     act(() => row.focus());
     await user.keyboard("{Enter}");
@@ -2308,6 +2310,7 @@ test("Enter on a statement puts the caret in its words through the outline's edi
     expect(editor).toBeInTheDocument();
     expect(words?.textContent).not.toContain(original);
     expect(words?.querySelector("[data-node-trail]")).toBeNull();
+    expect(words).not.toHaveAttribute("data-trail-in-words");
     expect(row.querySelector("[data-node-trail]")).toBeInTheDocument();
     expect(rowOf(view, "spec#b-r2").textContent).toContain("The page draws r2.");
 
@@ -2316,6 +2319,7 @@ test("Enter on a statement puts the caret in its words through the outline's edi
     expect(document.activeElement).toBe(row);
     expect(editor).not.toBeInTheDocument();
     expect(words?.textContent).toContain(original);
+    expect(words).toHaveAttribute("data-trail-in-words");
     expect(onEditing.mock.calls.at(-1)?.[0]).toBeUndefined();
   } finally {
     view.unmount();

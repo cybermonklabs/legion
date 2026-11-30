@@ -635,6 +635,10 @@ test("ProofDocument names a reload once a read-only admission's issue is open ag
     await waitFor(() => expect(editors).toHaveLength(1));
     expect(editors[0]?.access).toBe("comment");
     expect(within(view.container).getByRole("article")).toHaveAttribute("data-read-only", "true");
+    expect(within(view.container).getByRole("region", { name: "Document editor" })).toHaveAttribute(
+      "data-doc-read-only",
+      "true"
+    );
     expect(closedLine()).toBeInTheDocument();
     expect(reloadLine()).not.toBeInTheDocument();
 
@@ -659,6 +663,10 @@ test("ProofDocument names a reload once a read-only admission's issue is open ag
     act(() => admit(false));
     expect(editors[0]?.access).toBe("edit");
     expect(within(view.container).getByRole("article")).toHaveAttribute("data-read-only", "false");
+    expect(within(view.container).getByRole("region", { name: "Document editor" })).toHaveAttribute(
+      "data-doc-read-only",
+      "false"
+    );
     expect(closedLine()).not.toBeInTheDocument();
     expect(reloadLine()).not.toBeInTheDocument();
 

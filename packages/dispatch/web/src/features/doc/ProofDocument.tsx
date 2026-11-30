@@ -1260,8 +1260,9 @@ export function ProofDocument({
     }
   }, [highlightTerm, page]);
 
+  const readOnly = isClosed || schemaReadOnly;
   return (
-    <section aria-label="Document editor" className="space-y-4">
+    <section aria-label="Document editor" className="space-y-4" data-doc-read-only={readOnly}>
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
@@ -1425,7 +1426,7 @@ export function ProofDocument({
       <article
         aria-label="Document"
         className="dispatch-doc relative"
-        data-read-only={isClosed || schemaReadOnly}
+        data-read-only={readOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}
       >
