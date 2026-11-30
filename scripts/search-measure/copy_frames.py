@@ -412,7 +412,12 @@ def follow(namespace, label, container, raw_log_path, logging_project, *, kubect
             failed = status.get("phase") == "Failed" or (terminated and terminated.get("exitCode"))
             if failed and (followed or terminated is None):
                 reason = status.get("reason") or (terminated or {}).get("reason") or "Failed"
-                raise FollowError(f"pod {pod_name} ended without END: {reason}")
+                # The command deletes the Job, and its pod with it, so keep the pod's status for a
+                # reader: it holds the reason and the exit codes. The spec stays out of the file.
+                status_path = f"{path}.pod-status.json"
+                with open(status_path, "w", encoding="utf-8", opener=_open_private) as saved:
+                    json.dump({"name": pod_name, "status": status}, saved)
+                raise FollowError(f"pod {pod_name} ended without END: {reason}; its status is in {status_path}")
             if followed and (terminated is not None or status.get("phase") == "Succeeded"):
                 raise MissingEndError(len(reader.checksums) + 1, "pod ended without END")
             if "running" in state or terminated is not None or status.get("phase") == "Succeeded":

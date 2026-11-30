@@ -40,7 +40,7 @@ RECORDS = [{"kind": "result", "value": n} for n in range(3)]
 
 
 def encode(*records):
-    # F2 replaces generated lines in the kubelet tests when the probe capture exists.
+    # Generated frames for the follower's state tests; F2, the real capture, has its own test.
     stream = io.StringIO()
     writer = FrameWriter(stream)
     for record in records:
@@ -206,6 +206,22 @@ class FrameTest(unittest.TestCase):
             with self.assertRaisesRegex(ChecksumError, "line 2:"):
                 check_log(path)
 
+    def test_the_probe_jobs_log_through_the_kubelet_reads_whole(self):
+        # F2: the probe Job's container log as the kubelet gave it under gVisor (copy_run.py run
+        # --spec runs/probe.json). It holds a record larger than a frame, joined from chunks.
+        records = check_log(TESTDATA / "copy_frames_probe.txt")
+        self.assertEqual([record["kind"] for record in records], [
+            "start", "versions", "resources", "probe_chunk", "resources", "probe_env", "resources",
+            "probe_metadata", "resources"])
+        chunk = next(record for record in records if record["kind"] == "probe_chunk")
+        self.assertEqual(len(base64.b64decode(chunk["data"])), 50_000)
+        # One environment variable of 100,000 characters reached a child whole.
+        self.assertIn({"kind": "probe_env", "sent_length": 100_000, "read_length": 100_000, "whole": True},
+                      records)
+
+
+TESTDATA = Path(__file__).resolve().parent / "testdata"
+
 
 POD_NAME = "example-job-abcd"
 LABEL = "batch.kubernetes.io/job-name=example-job"
@@ -220,7 +236,7 @@ def completed(args, payload):
 
 
 def log_entry(index, line):
-    # F9 replaces the entries:list stand-ins when the probe capture exists.
+    # A stand-in entry for the state tests; F9, the real capture, has its own test.
     return {"timestamp": TIMESTAMPS[index], "textPayload": line.removesuffix("\n"),
             "resource": {"type": "k8s_container", "labels": {
                 "namespace_name": "example-ns", "pod_name": POD_NAME, "container_name": "runner",
@@ -326,6 +342,9 @@ class FollowTest(unittest.TestCase):
             self.follow()
         self.assertEqual(self.path.read_text(), self.frames[0])
         self.assertEqual(self.requests, [])
+        # The pod's status outlives the deleted Job beside the raw log, without the pod's spec.
+        saved = json.loads(Path(f"{self.path}.pod-status.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved, {"name": POD_NAME, "status": {"phase": "Failed", **status}})
 
     def test_pod_failed_without_end_names_oomkilled(self):
         self.assert_failed({"containerStatuses": [
@@ -353,6 +372,16 @@ class FollowTest(unittest.TestCase):
                      f'resource.labels.pod_name="{POD_NAME}"', 'timestamp>="2026-01-01T00:00:00Z"'):
             self.assertIn(term, request["filter"])
         self.assertEqual(self.path.read_text(), self.frames[0])
+
+    def test_the_captured_cloud_logging_page_rebuilds_the_probe_run(self):
+        # F9: entries:list for the probe Job's pod, one page as Cloud Logging answered it, with
+        # the deployment's names replaced. The pod is gone, so the follower reads it alone.
+        page = json.loads((TESTDATA / "cloud-logging-entries.json").read_text(encoding="utf-8"))
+        self.pod_lists = [[]]
+        self.pages = [{"entries": page["entries"][-1:]}, page]
+        records = self.follow(job_finished=lambda: True)
+        self.assertEqual(records, check_log(TESTDATA / "copy_frames_probe.txt"))
+        self.assertEqual(self.path.read_text(), (TESTDATA / "copy_frames_probe.txt").read_text())
 
     def test_pod_gone_can_finish_from_multiple_cloud_pages(self):
         self.states = [None]
