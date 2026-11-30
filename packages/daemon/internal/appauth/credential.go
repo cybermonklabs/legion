@@ -30,19 +30,20 @@ var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App i
 // its expiry so a log can say whose token it wrote. A directory is an owner account and nothing
 // smaller, because a lease is: every token this package mints reaches every repository its
 // installation holds and names no repository at all (INFRA-2543), so the installation is the
-// whole of what a role reaches and the bundle holds one directory per owner the role's App is
-// installed on.
+// whole of what a role reaches and the bundle holds at most one directory per owner the role's App
+// is installed on (mintBundle leaves out one whose lease GitHub definitively refuses, but the
+// default's).
 //
-// Every one of those directories holds the lease of the owner it is named for, minted at the
+// Every one of those directories holds the lease of the owner it is named for, asked for at the
 // role's own permissions — the implement App's write set, the review App's review set
-// (writePermissions, Tokens.Token) — and no directory holds a narrower one. A role's token is
-// its App's installation lease on one account: the account chose what that installation reaches
-// when it installed the App, the daemon asks GitHub to narrow it no further, and there is
-// therefore nothing narrower for a bundle to hold. So a role pushes to, opens a pull request in
-// and reviews a pull request of every repository its App reaches, whichever owner's it is, and
-// which repository its own issue names decides the bundle's default directory and nothing else
-// (INFRA-2543 R2). A reading lease in another owner's directory, which this bundle held until
-// that ruling, refused a role the work its App is installed for.
+// (writePermissions, Tokens.Token) — and cut to what that installation is granted
+// (narrowToGranted), so a directory holds a narrower one only where its installation grants less.
+// A role's token is its App's installation lease on one account: the account chose the
+// repositories that installation reaches when it installed the App, and the daemon narrows them
+// no further. So a role's bundle reaches every repository its directories' installations hold, at
+// what each grants, and which repository its own issue names decides the bundle's default
+// directory and nothing else (INFRA-2543 R2). A reading lease in another owner's directory, which
+// this bundle held until that ruling, refused a role the work its App is installed for.
 //
 // The one directory whose lease is minted on another account is the one a configured rename puts
 // in the bundle — an owner the App is installed on none of, which a resolving pair moved a

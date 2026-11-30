@@ -169,8 +169,9 @@ type ProvisionTokens interface {
 // Store is the durable state the runtime reads: the daemon's store (store.Store), or a test's
 // fake.
 type Store interface {
-	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the
-	// tree's issue Sandboxes are then its cleanup's alone, never the orphan sweep's.
+	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the orphan
+	// sweep then deletes none of the tree's issue Sandboxes; its cleanup, an issue's close or release and a
+	// replacing launch (replaceSupersededSandbox) do.
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	// IssueRunsElsewhere names a stored claim of issue whose tree is not tree and that may hold a
 	// process now, a locator or a state with one (token:state), or "" when none does: a Sandbox

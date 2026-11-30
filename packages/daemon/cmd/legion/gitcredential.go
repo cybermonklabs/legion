@@ -35,7 +35,7 @@ var gitCredentialStdin io.Reader = os.Stdin
 // shared clone sets): its first two segments are that repository, and the directory is the one
 // the bundle under LEGION_GH_OWNERS_DIR holds for it (ghroute.DirFor), or, for a fork of a
 // served repository, the one below; it is never a directory outside the bundle. A role's
-// bundle holds one directory per owner the role's App is installed on, and the lease in it
+// bundle holds at most one directory per owner the role's App is installed on, and the lease in it
 // reaches every repository that installation holds, so the owner's own directory answers for
 // every repository of that owner but one a configured rename moved to another owner: that one is
 // answered from the directory of the owner it moved to, which the bundle's pairs file names, and

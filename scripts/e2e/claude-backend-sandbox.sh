@@ -180,7 +180,7 @@
 # session, not a Legion pane, with no personal GH_TOKEN in its environment.
 #
 # Everything the run creates in the namespace carries its own project label (legion.dev/project,
-# the run's Dispatch project lowercased, which is the daemon's own claim token for it), and
+# the run's Dispatch project lowercased, which is the daemon's own project token for it), and
 # lib/namespace-rig.sh owns it: the teardown deletes everything labelled with that exact label —
 # never by label existence — and namespace-clean compares the run's own objects with the snapshot
 # taken before it, so another system's objects in the shared namespace cannot fail it. The bridge's
@@ -208,7 +208,7 @@ exec 7>&1
 ok=
 check=setup
 # The run's Dispatch project, and from it the namespace label every object of the run carries: the
-# daemon's own claim token for the project (claim.ProjectToken), which for a key of [A-Z][A-Z0-9]*
+# daemon's own project token for the project (claim.ProjectToken), which for a key of [A-Z][A-Z0-9]*
 # is the key lowercased.
 project="CCS$(( ($$ + $(date +%s)) % 10000000 ))"
 project=${project:0:10}
@@ -271,8 +271,9 @@ daemon_image=mirror.gcr.io/library/busybox:1.37@sha256:bdf57e528e45e4433820e045b
 # written, so cleanup removes whatever part of it a run left. Empty under aws-private-ip.
 app_tokens_dir=
 # How long a planner the driver has told to plan gets to finish, as Stage 4b's plan_seconds: before
-# its handoff it runs its two model-backed plan checks, the gap analyst and up to three plan-review
-# rounds (each a subagent call), so planning takes a whole loop of its own (wait_for_phase). The
+# its handoff it runs its two model-backed plan checks, the gap analyst and as many plan-review
+# rounds as its plan needs (each a subagent call), so planning takes a whole loop of its own
+# (wait_for_phase). The
 # route is the operator route's own, so the planner runs the models production runs.
 plan_seconds=2700
 # host is the name the pods dial the run's six services by, and bind_host the address those
