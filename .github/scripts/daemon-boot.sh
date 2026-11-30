@@ -164,11 +164,15 @@ result_in_place() {
       return 2
     fi
     if ! about=$(gh_read gh api "repos/$repository/actions/runs/$run" \
-      --jq '[.path, .head_branch, .repository.full_name] | @tsv' < /dev/null); then
+      --jq '[.path, .head_branch, .repository.full_name, .head_repository.full_name, .event] | @tsv' < /dev/null); then
       in_place_why="gh could not read run $run"
       return 2
     fi
-    [ "$about" = "$RELEASE_WORKFLOW"$'\t'main$'\t'"$repository" ] || continue
+    case "$about" in
+      "$RELEASE_WORKFLOW"$'\t'main$'\t'"$repository"$'\t'"$repository"$'\t'push | \
+      "$RELEASE_WORKFLOW"$'\t'main$'\t'"$repository"$'\t'"$repository"$'\t'workflow_dispatch) ;;
+      *) continue ;;
+    esac
     if ! jobs=$(gh_read gh api "repos/$repository/actions/runs/$run/jobs?filter=all&per_page=100" \
       --jq "(if .total_count > 100 then error(\"more than 100 jobs\") else empty end),
             (.jobs[] | select(.name == \"$BOOT_JOB\" and .conclusion == \"success\") | [.started_at, .completed_at] | @tsv)" \

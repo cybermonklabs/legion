@@ -572,4 +572,4 @@ The push trigger names each file of the recipe that its other paths leave out
 under packages/daemon/** and packages/envoy/**), so a change to the recipe alone starts this
 workflow and daemon_boot boots the newest release's image under the new recipe. Such a run builds
 a worker image of its own commit too, as a run for any other path of the trigger does, and no
-release names that image. .github/scripts/daemon-boot.test.sh holds the trigger to the recipe list.
+release names that image.

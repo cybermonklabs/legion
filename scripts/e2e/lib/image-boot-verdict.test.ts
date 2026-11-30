@@ -37,9 +37,9 @@ function healthy(): Record<string, unknown> {
       platform: "linux/amd64",
     },
     process: { starts: 1, restartCount: 0, running: true, exitCode: null, exitError: "" },
-    seed: { heldRows: 6, issues: 6 },
+    seed: { heldRows: 6, issues: 6, project: "BOOTX" },
     obstruction: { kind: "none", installed: false, evidence: 0, blockedQuery: "" },
-    ready: { readyz: 200, operatorAuthorized: 200, operatorStranger: 403, project: "BOOTX" },
+    ready: { readyz: 200, operatorAuthorized: 200, operatorStranger: 403, stateStatus: 200, project: "BOOTX", schemaVersion: 80 },
     restoration: { gateInstalled: false, gateReads: 0, placed: 4, released: 2, stillHeldUnplaced: 0 },
     task: {
       claim: "bootx-controller",
@@ -166,6 +166,13 @@ describe("image boot verdict", () => {
     expect(verdict).toMatchObject({ verdict: "fail", stage: "auth" });
   });
 
+  test("Ready does not compensate for an unreadable authenticated state response", () => {
+    for (const [field, value] of [["stateStatus", 503], ["project", "OTHER"], ["schemaVersion", null]] as const) {
+      expect(judge(withPath(healthy(), ["ready", field], value)))
+        .toMatchObject({ verdict: "fail", stage: "auth", held: false });
+    }
+  });
+
   test("an empty seeded store fails restoration: nothing was there to restore", () => {
     let run = withPath(healthy(), ["seed", "heldRows"], 0);
     run = withPath(run, ["restoration", "placed"], 0);
@@ -180,6 +187,11 @@ describe("image boot verdict", () => {
     run = withPath(run, ["restoration", "stillHeldUnplaced"], 6);
     const verdict = judge(run);
     expect(verdict).toMatchObject({ verdict: "fail", stage: "restoration" });
+  });
+
+  test("partial restoration cannot count as observing every seeded row", () => {
+    expect(judge(withPath(healthy(), ["restoration", "placed"], 3)))
+      .toMatchObject({ verdict: "fail", stage: "restoration", held: false });
   });
 
   test("an installed read gate that saw fewer held rows than were seeded fails restoration", () => {
@@ -277,6 +289,10 @@ describe("image boot verdict", () => {
     run = withPath(run, ["task", "confirmed"], false);
     run = withPath(run, ["task", "retired"], false);
     expect(judge(run)).toMatchObject({ stage: "task", held: true });
+    for (const [field, value] of [["delivered", false], ["agentDeliveryId", "d-other"]] as const) {
+      expect(judge(withPath(run, ["task", field], value))).toMatchObject({ stage: "task", held: false });
+    }
+    expect(judge(withPath(run, ["fixture", "driverExit"], 1))).toMatchObject({ stage: "task", held: false });
     run = withPath(run, ["ready", "readyz"], 503);
     expect(judge(run)).toMatchObject({ stage: "boot", held: false });
   });

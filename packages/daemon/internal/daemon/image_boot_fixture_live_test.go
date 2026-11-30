@@ -34,6 +34,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -118,8 +119,8 @@ type imageBootFixture struct {
 	// bootStarted is when the script started the qualifying process: the scripted agent's lines
 	// from before it are the setup process's, and say nothing of the qualifying task.
 	bootStarted time.Time
-	keys    []string
-	lock    *pgx.Conn
+	keys        []string
+	lock        *pgx.Conn
 }
 
 func TestImageBootFixture(t *testing.T) {
@@ -587,6 +588,7 @@ func (f *imageBootFixture) seed() {
 	}
 	f.writeJSON("seeded.json", map[string]any{
 		"heldRows": heldBefore, "issues": len(f.keys), "heldIds": f.heldIDs, "keys": f.keys,
+		"project":     f.project,
 		"obstruction": map[string]any{"kind": obstruction, "installed": obstruction != "none"},
 	})
 }
@@ -594,8 +596,9 @@ func (f *imageBootFixture) seed() {
 // imageBootState is what the observer reads of GET /legion/v1/state.
 type imageBootState struct {
 	Daemon struct {
-		Project string `json:"project"`
-		Boots   int    `json:"boots"`
+		Project       string `json:"project"`
+		Boots         int    `json:"boots"`
+		SchemaVersion int    `json:"schemaVersion"`
 	} `json:"daemon"`
 	WakesWaiting []struct {
 		Claim string    `json:"claim"`
@@ -679,15 +682,35 @@ func (f *imageBootFixture) observeServing(ctx context.Context, admin *pgx.Conn, 
 	ready["operatorStranger"] = f.operatorStatus("")
 	var state imageBootState
 	client := http.Client{Timeout: 10 * time.Second}
-	if response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/legion/v1/state", imageBootDaemonPort)); err == nil {
-		body, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		_ = os.WriteFile(f.path("out", "state.json"), body, 0o644)
-		if err := json.Unmarshal(body, &state); err != nil {
-			t.Errorf("decode the subject's state: %v", err)
-		}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/legion/v1/state", imageBootDaemonPort), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	ready["project"], ready["boots"] = state.Daemon.Project, state.Daemon.Boots
+	request.Header.Set("Authorization", "Bearer "+f.operatorToken)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("read the subject's state: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("read the subject's state body: %v", err)
+	}
+	if err := os.WriteFile(f.path("out", "state.json"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("read the subject's state: HTTP %d", response.StatusCode)
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the subject's state: %v", err)
+	}
+	if state.Daemon.Project != f.project || state.Daemon.SchemaVersion <= 0 {
+		t.Fatalf("state describes project %q at schema %d, want %q with its schema version",
+			state.Daemon.Project, state.Daemon.SchemaVersion, f.project)
+	}
+	ready["stateStatus"], ready["project"] = response.StatusCode, state.Daemon.Project
+	ready["boots"], ready["schemaVersion"] = state.Daemon.Boots, state.Daemon.SchemaVersion
 
 	// Restoration: each seeded held row is let out (no longer held) or holds a place the state
 	// names with the pacer's estimate; a held row with neither was never restored.
@@ -701,10 +724,13 @@ func (f *imageBootFixture) observeServing(ctx context.Context, admin *pgx.Conn, 
 	released, stillHeld, placedCount := 0, 0, 0
 	for i, id := range f.heldIDs {
 		var nextAt time.Time
-		if err := admin.QueryRow(ctx, `select next_at from outbox where id = $1`, id).Scan(&nextAt); err != nil {
-			// A row gone after the boot was run and finished; it counts as let out.
+		err := admin.QueryRow(ctx, `select next_at from outbox where id = $1`, id).Scan(&nextAt)
+		if errors.Is(err, pgx.ErrNoRows) {
 			released++
 			continue
+		}
+		if err != nil {
+			t.Fatalf("read held outbox row %d: %v", id, err)
 		}
 		switch {
 		case !record.CatchUpIsHeld(nextAt.UTC()):
@@ -739,11 +765,12 @@ func (f *imageBootFixture) observeTask(ctx context.Context, admin *pgx.Conn) map
 	}
 	token := string(claim.ControllerToken(project))
 	task := map[string]any{"claim": token, "delivered": false, "confirmed": false, "retired": false}
-	var delivery string
+	var delivery, boundDelivery string
 	var delivered, confirmed *time.Time
 	read := func() bool {
 		err := admin.QueryRow(ctx, `select delivery_id, delivered_at, confirmed_at from pending_task_deliveries
-			where claim_token = $1 and position($2 in task) > 0`, token, ControllerStartMessage).Scan(&delivery, &delivered, &confirmed)
+			where claim_token = $1 and position($2 in task) > 0
+			and ($3::text = '' or delivery_id = $3)`, token, ControllerStartMessage, boundDelivery).Scan(&delivery, &delivered, &confirmed)
 		return err == nil
 	}
 	until := func(bound time.Duration, done func() bool) bool {
@@ -760,6 +787,7 @@ func (f *imageBootFixture) observeTask(ctx context.Context, admin *pgx.Conn) map
 		task["claimState"] = f.claimState(ctx, admin, token)
 		return task
 	}
+	boundDelivery = delivery
 	task["deliveryId"], task["readMark"] = delivery, delivered != nil
 	if until(time.Minute, func() bool { return read() && confirmed != nil }) {
 		task["confirmed"] = true
@@ -808,8 +836,8 @@ func (f *imageBootFixture) agentDelivery(delivery string) (string, bool) {
 		var line struct {
 			At         float64 `json:"at"`
 			Event      string  `json:"event"`
-			ID         string `json:"id"`
-			DeliveryID string `json:"deliveryId"`
+			ID         string  `json:"id"`
+			DeliveryID string  `json:"deliveryId"`
 			Frame      struct {
 				Type    string `json:"type"`
 				ID      string `json:"id"`

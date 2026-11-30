@@ -12,6 +12,9 @@ on:
 # why: .github/ci-notes/daemon-boot.md#why-each-job-holds-contents-read-alone
 permissions: {}
 
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
 jobs:
   # why: .github/ci-notes/daemon-boot.md#what-select-chooses
   select:

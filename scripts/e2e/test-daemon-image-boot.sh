@@ -296,7 +296,7 @@ jq -n \
               seedRevision: $seedRevision,
               platform: "\($i.Os)/\($i.Architecture)"},
       process: {starts: $starts, restartCount: $c.RestartCount, running: ($running == "true"), exitCode: $exitCode, exitError: $exitError},
-      seed: {heldRows: $s.heldRows, issues: $s.issues},
+      seed: {heldRows: $s.heldRows, issues: $s.issues, project: $s.project},
       obstruction: ($s.obstruction + ($o.obstruction // {}) + {evidence: (if $s.obstruction.kind == "admission-insert-delay" then $admissionDelays
                                                                           elif ($s.obstruction.kind | startswith("held-read")) then $gateReads else 0 end)}),
       ready: $o.ready,

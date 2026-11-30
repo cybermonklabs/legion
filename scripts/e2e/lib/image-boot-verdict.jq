@@ -83,7 +83,13 @@ def missing($stage; $what): why($stage; "\($what) not observed");
     (if ($ready | observed | not) then missing("auth"; "the operator route")
      else
        (if $ready.operatorAuthorized != 200 then why("auth"; "the operator route answered the operator \($ready.operatorAuthorized // "nothing"), not 200") else empty end),
-       (if ([401, 403] | index($ready.operatorStranger)) == null then why("auth"; "the operator route answered a caller with no bearer \($ready.operatorStranger // "nothing"), not 401 or 403") else empty end)
+       (if ([401, 403] | index($ready.operatorStranger)) == null then why("auth"; "the operator route answered a caller with no bearer \($ready.operatorStranger // "nothing"), not 401 or 403") else empty end),
+       (if $ready.stateStatus != 200 then why("auth"; "the authenticated state read answered \($ready.stateStatus // "nothing"), not 200")
+          elif ($seed.project // "") == "" or $ready.project != $seed.project
+          then why("auth"; "state does not identify the seeded project")
+          elif ($ready.schemaVersion | type) != "number" or $ready.schemaVersion <= 0
+          then missing("auth"; "the database schema version")
+          else empty end)
      end),
     # restoration
     (if ($seed | observed | not) then missing("restoration"; "the seed")
@@ -91,6 +97,8 @@ def missing($stage; $what): why($stage; "\($what) not observed");
      else
        (if ($seed.heldRows // 0) < 1 then why("restoration"; "the store held no held catch-up to restore") else empty end),
        (if (($restoration.placed // 0) + ($restoration.released // 0)) < 1 then why("restoration"; "no held catch-up was given a place or let out") else empty end),
+       (if (($restoration.placed // 0) + ($restoration.released // 0) + ($restoration.stillHeldUnplaced // 0)) != $seed.heldRows
+        then why("restoration"; "the placed, released, and unplaced counts do not cover all seeded rows") else empty end),
        (if ($restoration.stillHeldUnplaced // null) == null then missing("restoration"; "the held rows left without a place")
         elif $restoration.stillHeldUnplaced > 0 then why("restoration"; "\($restoration.stillHeldUnplaced) held catch-ups stand with no place in the pacing") else empty end),
        (if ($restoration.gateInstalled // false) and (($restoration.gateReads // 0) < ($seed.heldRows // 0) or ($seed.heldRows // 0) < 1)
@@ -118,12 +126,17 @@ def missing($stage; $what): why($stage; "\($what) not observed");
   ] as $failures
 | (if ($failures | length) == 0 then null else $failures[0].stage end) as $stage
 | (($o.expect // "pass") | tostring) as $expected
+| (any($failures[]; .stage == "fixture") | not) as $fixtureValid
 | (if $expected == "pass" then $stage == null
    elif ($expected | startswith("fail:boot:")) then
-     $stage == "boot" and $bootStage == ($expected | ltrimstr("fail:boot:"))
+     $fixtureValid and $stage == "boot" and $bootStage == ($expected | ltrimstr("fail:boot:"))
      and ($obstruction.installed // false) and (($obstruction.evidence // 0) >= 1)
      and ($bootStage != "held-restore" or (($obstruction.blockedQuery // "") != ""))
-   elif ($expected | startswith("fail:")) then $stage == ($expected | ltrimstr("fail:"))
+   elif $expected == "fail:task" then
+     $fixtureValid and $stage == "task" and ($task.deliveryId // "") != "" and $task.delivered == true
+     and $task.agentDeliveryId == $task.deliveryId and $task.confirmed == false and $task.retired == false
+   elif $expected == "fail:restoration" then
+     $fixtureValid and $stage == "restoration" and $seed.heldRows == 0
    else false end) as $held
 | {
     verdict: (if $stage == null then "pass" else "fail" end),

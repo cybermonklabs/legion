@@ -180,10 +180,10 @@ result_file() {
       workflow_run: {id: $run, head_branch: $branch}}]}' > "$state/artifacts/$1.json"
 }
 
-# run_file <id> <path> <conclusion>: the run route's and its jobs route's answers: a run of
-# <path> on main whose daemon_boot / boot job ran from 12:00 to 12:10 and concluded <conclusion>.
+# run_file <id> <path> <conclusion> [event] [head repository]
 run_file() {
-  jq -n --arg path "$2" '{path: $path, head_branch: "main", repository: {full_name: "acme/widgets"}}' \
+  jq -n --arg path "$2" --arg event "${4:-push}" --arg head "${5:-$repo}" --arg repo "$repo" \
+    '{path: $path, head_branch: "main", event: $event, repository: {full_name: $repo}, head_repository: {full_name: $head}}' \
     > "$state/runs/$1.json"
   jq -n --arg conclusion "$3" '{total_count: 2, jobs: [
       {name: "daemon_boot / select", conclusion: "success", started_at: "2026-11-30T11:58:00Z", completed_at: "2026-11-30T11:59:00Z"},
@@ -264,6 +264,12 @@ result_file "$name_new" 101 2026-11-30T12:05:00Z
 run_file 101 .github/workflows/other.yaml success
 select_at "$unrelated_commit"
 check "a result of another workflow's run: qualifies" "$(is "$rc|$(value_of qualify)" "0|true")"
+run_file 101 .github/workflows/release.yaml success pull_request
+select_at "$unrelated_commit"
+check "a successful pull-request run does not qualify a release" "$(is "$rc|$(value_of qualify)" "0|true")"
+run_file 101 .github/workflows/release.yaml success push example/other
+select_at "$unrelated_commit"
+check "a run from a different head repository does not qualify a release" "$(is "$rc|$(value_of qualify)" "0|true")"
 run_file 101 .github/workflows/release.yaml failure
 select_at "$unrelated_commit"
 check "a result whose boot job failed: qualifies" "$(is "$rc|$(value_of qualify)" "0|true")"
@@ -342,9 +348,9 @@ observations() { # observations [jq update]: the positive observations of the se
     image: {ref: $ref, digest: $digest, repoDigests: [$ref], imageId: $digest, containerImageId: $digest,
             revision: $source, seedRevision: $source, platform: "linux/amd64"},
     process: {starts: 1, restartCount: 0, running: true, exitCode: null, exitError: ""},
-    seed: {heldRows: 6, issues: 6},
+    seed: {heldRows: 6, issues: 6, project: "IB1"},
     obstruction: {installed: false, kind: "none", blockedQuery: "", blockedWaitEvent: "", evidence: 0},
-    ready: {boots: 2, operatorAuthorized: 200, operatorStranger: 403, project: "IB1", readyz: 200},
+    ready: {boots: 2, operatorAuthorized: 200, operatorStranger: 403, stateStatus: 200, project: "IB1", schemaVersion: 80, readyz: 200},
     restoration: {gateInstalled: false, placed: 5, released: 1, stillHeldUnplaced: 0, gateReads: 0},
     task: {agentAcknowledged: true, agentDeliveryId: "D1", claim: "legion-ib1-controller", claimState: "idle",
            confirmed: true, delivered: true, deliveryId: "D1", readMark: false, retired: true},

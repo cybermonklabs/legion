@@ -15,7 +15,7 @@ artifact, which needs no scope. Neither writes to the repository, a registry, a 
 run, so neither holds a write scope or a secret. The repository is public, and GitHub answers the
 artifact, run and job routes of a public repository without actions: read; that was not measured
 with a job's own token, and where one of those reads is refused, select reads it as UNKNOWN and
-boots (below), so a refusal costs a boot and never writes a result.
+boots again. The boot still must pass before a result is written.
 
 Each job ends with the release workflows' tripwire, `release-push.sh no-credential`, as each of
 release.yaml's build jobs does: boot runs the candidate image and a driver built from its source,
@@ -43,14 +43,12 @@ holds for every run that starts it:
 - A run after one GitHub replaced while it waited (run 46411453508 was cancelled so, with no job),
   or after a boot that failed: no result is in place under the recipe in force, so it boots. A
   diff of the run's own push would miss a recipe change the replaced push carried.
-- A re-run of a run whose boot succeeded: that result is in place, so the re-run boots nothing,
-  and its upload never meets a name the run holds already.
+- A re-run of a run whose boot succeeded: if the successful result is readable, the re-run skips boot.
 
-A result is in place when an unexpired artifact of its name belongs to a run of release.yaml on
-main whose "daemon_boot / boot" job succeeded and was running when the artifact was made, which is
-the test a reader makes too (below). A release read that fails is UNKNOWN and fails select, since
-no image can then be named. A result read that fails is UNKNOWN as well, and the image boots: a
-second result costs one runner, and a missing one holds every pin back.
+Select skips a boot when an unexpired artifact of its name belongs to a push or manual run of
+release.yaml on this repository's main and the artifact was made during its successful boot job.
+If select cannot read a release, it cannot name the image and stops. If it cannot read the result
+list, it boots the image again rather than assuming a usable result exists.
 
 A newest release whose body names no worker image yet, because worker_image_release failed,
 qualifies nothing, as the pin mover waits for it; a re-run of the failed jobs re-runs daemon_boot
@@ -117,9 +115,9 @@ wrote. result.json, of schema legion-daemon-boot-result/v1:
 | environment | the runner image, and the versions of go and of the docker server |
 | limits | what the boot does not prove |
 
-GitHub's answers about the run bind a result without its zip, as measured on 2026-11-30 against
-this repository's release run 46403222574, which succeeded, and 46411453508, which GitHub
-replaced:
+The producer uses GitHub's run metadata to skip work. A pin mover must also read and validate
+the artifact archive before promotion. These reads were measured against release runs
+46403222574 and 46411453508:
 
 - The metadata needs no credential. A request with no token got 200 from the run, its attempt's
   jobs, its artifacts, and the artifacts of one name: the run's path, head_branch, head_sha, event,
@@ -132,8 +130,7 @@ replaced:
 - The zip needs a credential. Its route answered 401 to a request with no token. An installation
   token of a GitHub App installed on another organization, not on this repository, was redirected
   and downloaded artifact 15370434099 (pi-legion-tarball). A pin mover's own job token was not
-  measured. Until it is, a reader binds a result by the metadata, which names the image, the source,
-  the recipe and the attempt, and reads result.json where its token can.
+  measured. If the mover cannot read the archive, it does not move a pin.
 
 ## What the boot does not prove
 
