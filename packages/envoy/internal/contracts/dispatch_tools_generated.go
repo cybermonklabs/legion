@@ -1540,6 +1540,18 @@ var DispatchTools = []DispatchTool{
 		},
 	},
 	{
+		Name:        "dispatch_list_agent_documents",
+		Label:       ToolLabel{Kind: "read", Verb: "list", Present: "Listing the documents of the agent session {session}", Past: "Listed the documents of the agent session {session}", Count: "document"},
+		Description: "List the newest 100 files and pictures a person or the session uploaded to an agent session's conversation, newest first, each with its slug, name, kind and versions, as dispatch read-agent-document reads one; [] for a conversation that holds none. An older file is not listed, and dispatch read-agent-document still reads it by its slug. dispatch doc-read reads one of its versions by the reference dispatch://agent/<session id>/artifact/<slug>@v<N>.",
+		Arguments: []ToolField{
+			{Name: "session", Kind: ToolFieldString, Required: true, Description: "The agent session's id."},
+		},
+		Example: json.RawMessage("{\"session\":\"session-0123456789abcdef\"}"),
+		Routes: []ToolRoute{
+			{Method: "GET", Pattern: "/api/v1/agents/{session_id}/artifacts", Path: map[string]string{"session_id": "session"}},
+		},
+	},
+	{
 		Name:        "dispatch_read_agent_document",
 		Label:       ToolLabel{Kind: "read", Verb: "read", Present: "Reading the document {document} of the agent session {session}", Past: "Read the document {document} of the agent session {session}"},
 		Description: "Read the record of one file or picture a person or the session uploaded to an agent session's conversation, by its slug: its name, kind and versions. dispatch doc-read reads a version's content, by the reference dispatch://agent/<session id>/artifact/<slug>@v<N>.",
@@ -1550,6 +1562,18 @@ var DispatchTools = []DispatchTool{
 		Example: json.RawMessage("{\"session\":\"session-0123456789abcdef\",\"document\":\"screenshot-png\"}"),
 		Routes: []ToolRoute{
 			{Method: "GET", Pattern: "/api/v1/agents/{session_id}/artifacts/{slug}", Path: map[string]string{"session_id": "session", "slug": "document"}},
+		},
+	},
+	{
+		Name:        "dispatch_read_known_sessions",
+		Label:       ToolLabel{Kind: "read", Verb: "read", Present: "Reading which agent sessions Dispatch holds a record of", Past: "Read which agent sessions Dispatch holds a record of", Count: "session"},
+		Description: "Read which of the given agent session ids Dispatch holds any record of, an ended session's included: {sessions: [{session_id, title}]}, in the order asked, each once, and no row for an id with no record. Use it to tell whether a dispatch://agent/<session id> reference names a session that existed. A record is the stored copy of the agent list that names the session, whatever its age, an event the session wrote, a message to it, a delivery to it, a file or picture of its conversation, or an ask it follows; title is that stored copy's, null where it names the session with none or does not name it.",
+		Arguments: []ToolField{
+			{Name: "id", Kind: ToolFieldArray, Required: true, Description: "The agent session ids to ask about, in order: 1 to 100.", Min: new(float64(1)), Max: new(float64(100)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
+		},
+		Example: json.RawMessage("{\"id\":[\"session-0123456789abcdef\"]}"),
+		Routes: []ToolRoute{
+			{Method: "GET", Pattern: "/api/v1/agents/known", Query: []string{"id"}},
 		},
 	},
 	{

@@ -165,6 +165,11 @@ const MaxBroadcastRecipients = 100
 // cannot drift apart.
 const KnownSessionsMax = 100
 
+// AgentArtifactsListMax is the most files and images one GET /api/v1/agents/{session_id}/artifacts
+// lists. Generated from AGENT_ARTIFACTS_LIST_MAX in packages/contracts so the server's bound and
+// the tool that describes it are one number.
+const AgentArtifactsListMax = 100
+
 // ReferenceTargetsMax is the most references one GET /api/v1/reference-targets may name. Generated
 // from REFERENCE_TARGETS_MAX in packages/contracts so the server's refusal and the dashboard's
 // batches are one number.

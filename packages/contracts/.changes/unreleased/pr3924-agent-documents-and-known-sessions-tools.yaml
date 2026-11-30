@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The `dispatch_list_agent_documents` spec lists the newest `AGENT_ARTIFACTS_LIST_MAX` (100) files
+  and pictures of an agent session's conversation (`session`), each with its versions, through
+  `GET /api/v1/agents/{session_id}/artifacts`. The `dispatch_read_known_sessions` spec reads which
+  of 1 to `KNOWN_SESSIONS_MAX` session ids (`id`, each sent as an `id` parameter of its own)
+  Dispatch holds any record of, each with its title, through `GET /api/v1/agents/known`. Each
+  binds its route, so the `dispatch` command serves them as `dispatch list-agent-documents` and
+  `dispatch read-known-sessions`, and the command bar offers both.
+  `AGENT_ARTIFACTS_LIST_MAX` is generated into Go as `contracts.AgentArtifactsListMax`, the bound
+  the route's server keeps, so the route and the spec that describes it name one number.

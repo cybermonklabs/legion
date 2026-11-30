@@ -1,5 +1,5 @@
 {
-  "commands": 146,
+  "commands": 148,
   "refusals": 34,
   "runs": [
     {
@@ -1971,6 +1971,29 @@
       ]
     },
     {
+      "tool": "dispatch_list_agent_documents",
+      "call": "valid",
+      "args": {
+        "session": "session-0123456789abcdef"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/agents/session-0123456789abcdef/artifacts",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/agents/{session_id}/artifacts\"}"
+      ]
+    },
+    {
       "tool": "dispatch_list_agent_messages",
       "call": "valid",
       "args": {
@@ -3579,6 +3602,31 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/issues/{key}/summary\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_known_sessions",
+      "call": "valid",
+      "args": {
+        "id": [
+          "session-0123456789abcdef"
+        ]
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/agents/known?id=session-0123456789abcdef",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/agents/known\"}"
       ]
     },
     {

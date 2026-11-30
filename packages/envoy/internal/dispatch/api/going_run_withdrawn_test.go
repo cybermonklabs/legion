@@ -879,9 +879,11 @@ const (
 // goingPostlessReads is, by "<METHOD> <pattern>", every other read row of goingReadTools, with why
 // its answer carries no post's words.
 var goingPostlessReads = map[string]goingPostlessRead{
-	"GET /api/v1":        {reason: "the route table: methods, paths and descriptions"},
-	"GET /api/v1/agents": {reason: "the roster of agent sessions: ids, titles, states and roles"},
+	"GET /api/v1":                                                        {reason: "the route table: methods, paths and descriptions"},
+	"GET /api/v1/agents":                                                 {reason: "the roster of agent sessions: ids, titles, states and roles"},
+	"GET /api/v1/agents/known":                                           {reason: "which agent sessions Dispatch holds a record of: their ids and titles"},
 	"GET /api/v1/agents/{session_id}/answers":                            {reason: "the calling session's asks' answers, which an ask holds and which are no comment or message"},
+	"GET /api/v1/agents/{session_id}/artifacts":                          {reason: goingSessionFiles},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   {reason: goingSessionFiles},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {reason: goingSessionFiles},
 	"GET /api/v1/artifacts/{id}/asks":                                    {reason: goingNoCallPicks},

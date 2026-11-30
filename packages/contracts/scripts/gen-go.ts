@@ -3,6 +3,7 @@ import { dirname, relative, resolve } from "node:path";
 
 import { AGENT_STREAM_SUBJECT_PREFIX } from "../src/agent-stream";
 import {
+  AGENT_ARTIFACTS_LIST_MAX,
   BROKER_REQUEST_REASON_MAX,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
@@ -457,6 +458,11 @@ const MaxBroadcastRecipients = ${MAX_BROADCAST_RECIPIENTS}
 // KNOWN_SESSIONS_MAX in packages/contracts so the server's refusal and the dashboard's batches
 // cannot drift apart.
 const KnownSessionsMax = ${KNOWN_SESSIONS_MAX}
+
+// AgentArtifactsListMax is the most files and images one GET /api/v1/agents/{session_id}/artifacts
+// lists. Generated from AGENT_ARTIFACTS_LIST_MAX in packages/contracts so the server's bound and
+// the tool that describes it are one number.
+const AgentArtifactsListMax = ${AGENT_ARTIFACTS_LIST_MAX}
 
 // ReferenceTargetsMax is the most references one GET /api/v1/reference-targets may name. Generated
 // from REFERENCE_TARGETS_MAX in packages/contracts so the server's refusal and the dashboard's

@@ -1,6 +1,8 @@
 import {
+  AGENT_ARTIFACTS_LIST_MAX,
   DELIVERY_CAPABILITIES,
   ISSUE_TITLE_MAX,
+  KNOWN_SESSIONS_MAX,
   MAX_BROADCAST_RECIPIENTS,
   REFERENCE_TARGETS_MAX,
 } from "./dispatch-api-limits";
@@ -1537,6 +1539,21 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/agents/{session_id}/messages", { params: { session_id: "session" } }),
   },
   {
+    name: "dispatch_list_agent_documents",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the documents of the agent session {session}",
+      past: "Listed the documents of the agent session {session}",
+      count: "document",
+    },
+    example: { session: "session-0123456789abcdef" },
+    description: `List the newest ${AGENT_ARTIFACTS_LIST_MAX} files and pictures a person or the session uploaded to an agent session's conversation, newest first, each with its slug, name, kind and versions, as dispatch read-agent-document reads one; [] for a conversation that holds none. An older file is not listed, and dispatch read-agent-document still reads it by its slug. dispatch doc-read reads one of its versions by the reference dispatch://agent/<session id>/artifact/<slug>@v<N>.`,
+    arguments: (z) => ({ session: z.string().describe(SESSION_ID) }),
+    strict: true,
+    routes: get("/api/v1/agents/{session_id}/artifacts", { params: { session_id: "session" } }),
+  },
+  {
     name: "dispatch_read_agent_document",
     label: {
       kind: "read",
@@ -1555,6 +1572,26 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/agents/{session_id}/artifacts/{slug}", {
       params: { session_id: "session", slug: "document" },
     }),
+  },
+  {
+    name: "dispatch_read_known_sessions",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading which agent sessions Dispatch holds a record of",
+      past: "Read which agent sessions Dispatch holds a record of",
+      count: "session",
+    },
+    example: { id: ["session-0123456789abcdef"] },
+    description:
+      "Read which of the given agent session ids Dispatch holds any record of, an ended session's included: {sessions: [{session_id, title}]}, in the order asked, each once, and no row for an id with no record. Use it to tell whether a dispatch://agent/<session id> reference names a session that existed. A record is the stored copy of the agent list that names the session, whatever its age, an event the session wrote, a message to it, a delivery to it, a file or picture of its conversation, or an ask it follows; title is that stored copy's, null where it names the session with none or does not name it.",
+    arguments: (z) => ({
+      id: z
+        .array(z.string({ min: 1 }), { min: 1, max: KNOWN_SESSIONS_MAX })
+        .describe(`The agent session ids to ask about, in order: 1 to ${KNOWN_SESSIONS_MAX}.`),
+    }),
+    strict: true,
+    routes: get("/api/v1/agents/known", { query: ["id"] }),
   },
   {
     name: "dispatch_broadcast",
