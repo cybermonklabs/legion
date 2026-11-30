@@ -228,11 +228,12 @@ the child: where the project opens a production check, it follows the close in t
 session and on the pull request, and asks nothing of you. A tester completion that rejects the
 implementer's results goes back to the implementer, or to the earlier step its completion names;
 a worker that reports
-no surface reaches the changed path gets the surface built in this tree
+no surface reaches the changed path gets the surface built in its own small pull request from
+`main`, under the issue, and in a child only when the surface needs another repository
 (`skill://legion-architect`, wake routing,
 `phase-finished`), and waits, with its phase and its task kept, until you tell it to continue
-(`envoy_publish` to its role topic, which wakes it when its idle pod was released): once that
-child closes.
+(`envoy_publish` to its role topic, which wakes it when its idle pod was released): once the
+surface's pull request merges.
 
 A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
