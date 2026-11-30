@@ -306,6 +306,20 @@ func (r *privateRig) createBucket(t *testing.T) natsgo.KeyValue {
 	return testnats.CreateKeyValueOn(t, r.admin, privatebucket.KeyValueConfig(1))
 }
 
+// openOrCreateBucket is the hub's own user's handle on the bucket, which it creates, empty, as
+// createBucket does, when the hub holds none.
+func (r *privateRig) openOrCreateBucket(t *testing.T) natsgo.KeyValue {
+	t.Helper()
+	kv, err := r.adminJS.KeyValue(privatebucket.Bucket)
+	if errors.Is(err, natsgo.ErrBucketNotFound) {
+		return r.createBucket(t)
+	}
+	if err != nil {
+		t.Fatalf("open the bucket %s as the hub's own user: %v", privatebucket.Bucket, err)
+	}
+	return kv
+}
+
 // bucket is the hub's own user's handle on the bucket, which must exist.
 func (r *privateRig) bucket(t *testing.T) natsgo.KeyValue {
 	t.Helper()

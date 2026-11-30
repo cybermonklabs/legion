@@ -151,10 +151,11 @@ func TestAWatchStillStartingAtEndsDeadlineIsAnError(t *testing.T) {
 }
 
 // failingStopKV is heldWatchKV whose watcher's Stop stops the real watcher, so the test leaves no
-// consumer behind, and then answers stopErr: nats.go's ErrConnectionDraining, as its Unsubscribe
-// answers once the connection's drain has begun (nats.go v1.55.0, nats.go:5492-5494), or its
-// ErrDisconnected, as a consumer delete answers when a token renewal's ForceReconnect cuts the
-// request (nats.go v1.55.0, nats.go:2667, context.go:68-74).
+// consumer behind, and then answers stopErr, the error each test gives the stop: among them
+// nats.go's ErrConnectionDraining, as its Unsubscribe answers once the connection's drain has begun
+// (nats.go v1.55.0, nats.go:5492-5494), and its ErrDisconnected, as a consumer delete answers when
+// a token renewal's ForceReconnect cuts the request (nats.go v1.55.0, nats.go:2667,
+// context.go:68-74).
 type failingStopKV struct {
 	*heldWatchKV
 	stopErr error

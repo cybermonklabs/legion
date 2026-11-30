@@ -147,7 +147,13 @@ func gateEvent(n int) string {
 //     and is current, and a publish of PRIV is 200 and stored in PRIV's form;
 //   - empty_bucket_lost_reads_missing: a bucket the view holds no key of that the hub loses reads
 //     as one that does not exist (D6): the view is current, and a publish of PUB is 200 and stored
-//     in the public form.
+//     in the public form;
+//   - recreated_empty_keeps_the_lost_keys: the hub loses the bucket while the view holds PRIV's
+//     key, and the bucket is created again empty, as Dispatch's reconcile creates it before it puts
+//     each key: once the view has read the new bucket whole it serves again, and it keeps PRIV's
+//     key from the lost bucket, so a publish of PRIV is 200 and stored in PRIV's form alone; one
+//     privatebucket.ReconcileEvery later on the view's clock, with still no key of PRIV, it reads
+//     PRIV as public.
 //
 // The messages of PRIV the sessions follow are issue events, which Dispatch's outbox, not a
 // listener route, stores (storeEvent); the publish route's answers are read on a Legion notice of
@@ -568,13 +574,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 	})
 
 	t.Run("empty_bucket_lost_reads_missing", func(t *testing.T) {
-		kv, err := rig.adminJS.KeyValue(privatebucket.Bucket)
-		if errors.Is(err, natsgo.ErrBucketNotFound) {
-			kv, err = rig.createBucket(t), nil
-		}
-		if err != nil {
-			t.Fatalf("open the bucket: %v", err)
-		}
+		kv := rig.openOrCreateBucket(t)
 		keys, err := kv.Keys()
 		if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
 			t.Fatalf("list the bucket's keys: %v", err)
@@ -582,7 +582,14 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		for _, key := range keys {
 			rig.deleteKey(t, key)
 		}
+		// The key of PRIV that bucket_lost_fails_closed's lost bucket held is carried for one
+		// privatebucket.ReconcileEvery after the view found the new bucket: the view's clock moves
+		// past it, so the view holds no key.
+		rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
 		testwait.Eventually(t, "the view to watch the bucket, current and holding no key", func() bool {
+			if rig.view.anyPrivate() {
+				return false
+			}
 			rig.view.mu.Lock()
 			defer rig.view.mu.Unlock()
 			return rig.view.watcher != nil && rig.view.values.Len() == 0 && rig.view.currentLocked()
@@ -599,6 +606,34 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		before := rig.lastSeq(t)
 		event := publish(t, notice, "a publish of PUB with no bucket")
 		requireTopicStoredOnce(t, rig, before, "a publish of PUB with no bucket", event, notice, notice)
+	})
+
+	t.Run("recreated_empty_keeps_the_lost_keys", func(t *testing.T) {
+		const notice = "notifications.legion.priv.PRIV-31"
+		rig.openOrCreateBucket(t)
+		rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember}))
+		testwait.Eventually(t, "the view to watch the bucket, current, with PRIV's key", func() bool {
+			return rig.viewState() == privateProjectsWatched && rig.view.current() && rig.view.private(gatePrivate)
+		})
+		if err := rig.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
+			t.Fatalf("delete the bucket: %v", err)
+		}
+		testwait.Eventually(t, "the view to lose the deleted bucket", func() bool { return rig.viewState() == privateProjectsLost })
+
+		// The bucket is created again with no key, as the reconcile creates it before its puts.
+		rig.createBucket(t)
+		testwait.Eventually(t, "the view to read the recreated bucket whole and serve again", func() bool {
+			return rig.viewState() == privateProjectsWatched && rig.view.current()
+		})
+		before := rig.lastSeq(t)
+		event := publish(t, notice, "a publish of PRIV once the view has read the recreated bucket, before any put of PRIV")
+		requireTopicStoredOnce(t, rig, before, "a publish of PRIV before any put of PRIV in the recreated bucket", event, contracts.PrivateSubject(gatePrivate, notice), notice)
+
+		rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
+		testwait.Eventually(t, "the view to read PRIV as public one reconcile period after it found the new bucket", func() bool { return !rig.view.private(gatePrivate) })
+		before = rig.lastSeq(t)
+		event = publish(t, notice, "a publish of PRIV once the carry of the lost bucket's keys has ended")
+		requireTopicStoredOnce(t, rig, before, "a publish of PRIV once the carry has ended", event, notice, notice)
 	})
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -42,7 +42,8 @@ func (p *countedPool) awaitRunsAfter(t *testing.T, from, n int64) {
 	testwait.Eventually(t, fmt.Sprintf("%d runs of the reconcile past run %d", n, from), func() bool { return p.begins.Load() >= from+n })
 }
 
-// countedBucket is a bucket written through client, whose reconcile runs the row counts.
+// countedBucket is a bucket written through the client connect answers, whose reconcile runs the
+// row counts.
 func (r *bucketRig) countedBucket(connect func(context.Context) (BusClient, error)) (*Bucket, *countedPool) {
 	pool := &countedPool{pool: r.database.Pool}
 	return NewBucket(connect, 1, pool), pool
@@ -108,46 +109,15 @@ func (r *bucketRig) makePRIVPublic(what string) {
 	}
 }
 
-// loggedLines is every line the default logger takes while a row runs.
-type loggedLines struct {
-	mu    sync.Mutex
-	lines []slog.Record
-}
-
-func (l *loggedLines) Enabled(context.Context, slog.Level) bool { return true }
-
-func (l *loggedLines) Handle(_ context.Context, record slog.Record) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.lines = append(l.lines, record)
-	return nil
-}
-
-func (l *loggedLines) WithAttrs([]slog.Attr) slog.Handler { return l }
-
-func (l *loggedLines) WithGroup(string) slog.Handler { return l }
-
-// count is how many lines at level begin with prefix.
-func (l *loggedLines) count(level slog.Level, prefix string) int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+// logged is how many of the records lines kept are at level and begin with prefix.
+func logged(lines *logtest.Recorder, level slog.Level, prefix string) int {
 	n := 0
-	for _, line := range l.lines {
-		if line.Level == level && strings.HasPrefix(line.Message, prefix) {
+	for _, record := range lines.Records() {
+		if record.Level == level && strings.HasPrefix(record.Message, prefix) {
 			n++
 		}
 	}
 	return n
-}
-
-// captureLogs has the default logger write to the lines it returns until the row ends.
-func captureLogs(t *testing.T) *loggedLines {
-	t.Helper()
-	lines := &loggedLines{}
-	previous := slog.Default()
-	slog.SetDefault(slog.New(lines))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	return lines
 }
 
 // TestDispatchRecreatesALostBucket: Dispatch makes the bucket envoy_private_projects equal to its
@@ -211,7 +181,8 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 
 	t.Run("failures_logged_once", func(t *testing.T) {
 		r := hub.rig(t)
-		lines := captureLogs(t)
+		lines := &logtest.Recorder{}
+		logtest.SetDefault(t, lines)
 		var refused atomic.Bool
 		refused.Store(true)
 		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) {
@@ -223,14 +194,14 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 		const failed, succeeded = "dispatch: reconcile the bucket", "dispatch: the reconcile made the bucket"
 		runReconcile(t, bucket)
 		pool.awaitRunsAfter(t, 0, 4)
-		if errs, infos := lines.count(slog.LevelError, failed), lines.count(slog.LevelInfo, succeeded); errs != 1 || infos != 0 {
+		if errs, infos := logged(lines, slog.LevelError, failed), logged(lines, slog.LevelInfo, succeeded); errs != 1 || infos != 0 {
 			t.Fatalf("three runs the hub refused logged %d ERROR and %d INFO lines, want one ERROR", errs, infos)
 		}
 
 		refused.Store(false)
 		pool.awaitRunsAfter(t, pool.begins.Load(), 3)
 		r.requireValue("once the hub takes the reconcile", "PRIV", priv)
-		if errs, infos := lines.count(slog.LevelError, failed), lines.count(slog.LevelInfo, succeeded); errs != 1 || infos != 1 {
+		if errs, infos := logged(lines, slog.LevelError, failed), logged(lines, slog.LevelInfo, succeeded); errs != 1 || infos != 1 {
 			t.Fatalf("after runs the hub took, the reconcile has logged %d ERROR and %d INFO lines, want one of each", errs, infos)
 		}
 	})

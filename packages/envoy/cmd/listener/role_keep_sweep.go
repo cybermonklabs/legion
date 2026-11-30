@@ -128,17 +128,17 @@ func newKeptRoleSweep() *keptRoleSweep {
 // copy at or after the copy sweep's walk starts at that its cursor has not finished, and every role
 // a takeover record that is not finished names (bus.TakeoverRecords). It settles where its walk
 // starts (keptRoleSweep.begin), walks the kept copies from there to the stream's end in both forms
-// of the kept lanes, the public one and a private project's (walkKeptCopies), one stream read for
-// each copy and one more past the last in each form, and reads every takeover record, in both forms
-// too; a role the walk read a copy of costs the read of its lane head (readKeptLaneHead: the lane
-// and its cursor, each in both forms), and a lane with copies left a handover of its own. A role
-// with a takeover record that is not finished is handed over whatever its lane head says, its
-// record's passes first (handOverTakenRole), since a pass can put copies on a lane that held none:
-// a release of the role, the reaper's delete of its claim and a claim no read answers leave the
-// record where it is, so none of them ends a copy. The sweep reads no claim record: whether the
-// role has a live holder, and whether it has any, is the handover's own resolution to make, and a
-// role with no live holder is walked all the same, with no holder, so its copies end at the end of
-// their hour.
+// of the kept lanes, the public one and a private project's, one stream read for each copy and one
+// more that finds nothing for each walk of a form, which the walk repeats until a walk reads nothing
+// (walkKeptCopies), and reads every takeover record, in both forms too; a role the walk read a copy
+// of costs the read of its lane head (readKeptLaneHead: the lane and its cursor, each in both
+// forms), and a lane with copies left a handover of its own. A role with a takeover record that is
+// not finished is handed over whatever its lane head says, its record's passes first
+// (handOverTakenRole), since a pass can put copies on a lane that held none: a release of the role,
+// the reaper's delete of its claim and a claim no read answers leave the record where it is, so
+// none of them ends a copy. The sweep reads no claim record: whether the role has a live holder,
+// and whether it has any, is the handover's own resolution to make, and a role with no live holder
+// is walked all the same, with no holder, so its copies end at the end of their hour.
 //
 // The walk is what keeps the pass off the stream's 72 hours: only the stream's leader answers a
 // stored-message read, and each loads the file-store block that holds the message it answers, so a
@@ -263,10 +263,7 @@ type keptCopyWalk struct {
 func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64) (keptCopyWalk, error) {
 	walk := keptCopyWalk{lanes: map[string][]walkedKeptCopy{}}
 	forms := bus.InEitherForm(bus.KeptRoleSubject(">"))
-	next := make([]uint64, len(forms))
-	for form := range next {
-		next[form] = from
-	}
+	next := slices.Repeat([]uint64{from}, len(forms))
 	var err error
 	for walks, idle := 0, 0; walks < len(forms) || idle < len(forms)-1; walks++ {
 		form := walks % len(forms)
