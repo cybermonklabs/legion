@@ -293,7 +293,9 @@ func (s *Store) listing(title string, item Item, opts secretstore.ReadOptions) s
 
 // deletedListing is the Listing of o, an archived item, under title, from its List overview alone,
 // since no read of an archived item is answered: it carries no tags and no current value, and its
-// Deleted and LastChanged are o's UpdatedAt, the time it was archived, as far as the List says.
+// Deleted and LastChanged are o's UpdatedAt. 1Password answers no time of the archive itself, and
+// archiving an item does not move its UpdatedAt (measured against the test vault), so Deleted is the
+// item's last change before it was archived.
 func (s *Store) deletedListing(title string, o Overview, opts secretstore.ReadOptions) secretstore.Listing {
 	ls := secretstore.Listing{
 		ID: title, Source: Source(s.vault, o.ID), Tags: map[string]string{}, OnKey: onKey,
