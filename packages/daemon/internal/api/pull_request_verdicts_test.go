@@ -295,14 +295,14 @@ func (rig *sideRig) sideRows() (reviewers []store.SideReviewer, verdicts []store
 		}); err != nil {
 			return err
 		}
-		rows, err = tx.Query(context.Background(), `select repository, number, head, issue, verdict, session from verdicts order by id`)
+		rows, err = tx.Query(context.Background(), `select repository, number, head, verdict, session from verdicts order by id`)
 		if err != nil {
 			return err
 		}
 		verdicts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.Verdict, error) {
 			var v store.Verdict
 			var repository, word string
-			err := row.Scan(&repository, &v.Number, &v.Head, &v.Issue, &word, &v.Session)
+			err := row.Scan(&repository, &v.Number, &v.Head, &word, &v.Session)
 			v.Repository, v.Verdict = ghrepo.MustParse(repository), store.VerdictWord(word)
 			return v, err
 		})
@@ -370,8 +370,8 @@ func TestPullRequestVerdictTakesOnlyTheNamedReviewer(t *testing.T) {
 		t.Fatalf("ses_s's verdict = %d: %s", recorder.Code, recorder.Body)
 	}
 	if _, verdicts := rig.sideRows(); len(verdicts) != 1 || verdicts[0] != (store.Verdict{Repository: widgets, Number: 7, Head: sideHead,
-		Issue: "", Verdict: store.VerdictApprove, Session: "ses_s"}) {
-		t.Fatalf("verdicts after ses_s's = %+v, want its approve at %s, of no issue, alone", verdicts, sideHead)
+		Verdict: store.VerdictApprove, Session: "ses_s"}) {
+		t.Fatalf("verdicts after ses_s's = %+v, want its approve at %s alone", verdicts, sideHead)
 	}
 	if got, want := rig.written(), []string{"acme/widgets#7@" + sideHead}; !slices.Equal(got, want) {
 		t.Fatalf("writes of legion-verdict after ses_s's verdict = %v, want %v", got, want)

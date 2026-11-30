@@ -215,7 +215,7 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if verdict, ok, err := VerdictTx(ctx, tx, widgets, outside, outsideHead); err != nil {
 			return err
-		} else if !ok || verdict.Session != "ses-side" || verdict.Issue != "" {
+		} else if !ok || verdict.Session != "ses-side" {
 			t.Errorf("the side verdict on %s#%d at %s reads back as %+v (found %t)", repo, outside, outsideHead, verdict, ok)
 		}
 		if pr, ok, err := OutsidePullRequestTx(ctx, tx, widgets, outside); err != nil {

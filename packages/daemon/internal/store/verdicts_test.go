@@ -86,9 +86,6 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 		State: "changes_requested", RecordedAt: minute(2)}
 	firstNamed := SideReviewer{Repository: widgets, Number: 42, Head: "h2", Session: "ses-first", RecordedAt: minute(6)}
 	namedAgain := SideReviewer{Repository: widgets, Number: 42, Head: "h2", Session: "ses-second", RecordedAt: minute(5)}
-	// LEGION-7's verdict at h5, of a Legion issue's head: the store keeps the issue it names.
-	legionVerdict := Verdict{Repository: widgets, Number: 7, Head: "h5", Issue: "LEGION-7", Verdict: VerdictApprove,
-		Session: "ses-reviewer", RecordedAt: minute(7)}
 	sideApproval := Verdict{Repository: widgets, Number: 42, Head: "h2", Verdict: VerdictApprove, Session: "ses-second",
 		RecordedAt: minute(9)}
 	sideRefusal := Verdict{Repository: widgets, Number: 42, Head: "h2", Verdict: VerdictChanges, Session: "ses-second",
@@ -112,7 +109,6 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 		ciRefusal.ID = written(RecordVerdictReviewTx(ctx, tx, ciRefusal))
 		firstNamed.ID = written(RecordSideReviewerTx(ctx, tx, firstNamed))
 		namedAgain.ID = written(RecordSideReviewerTx(ctx, tx, namedAgain))
-		legionVerdict.ID = written(RecordVerdictTx(ctx, tx, legionVerdict))
 		sideApproval.ID = written(RecordVerdictTx(ctx, tx, sideApproval))
 		sideRefusal.ID = written(RecordVerdictTx(ctx, tx, sideRefusal))
 		ownRun.ID = written(RecordVerdictWriteTx(ctx, tx, ownRun))
@@ -208,9 +204,8 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 			t.Errorf("the side reviewer of %s#42 at h2 reads %+v (found %v), want the later of its two namings, %+v", spelledOtherwise, named, ok, namedAgain)
 		}
 
-		// The newest verdict at a head is its newest row: the side reviewer's later refusal at h2, and
-		// LEGION-7's at h5 with the issue it names.
-		for _, want := range []Verdict{legionVerdict, sideRefusal} {
+		// The newest verdict at a head is its newest row: the side reviewer's later refusal at h2.
+		for _, want := range []Verdict{sideRefusal} {
 			got, ok, err := VerdictTx(ctx, tx, spelledOtherwise, want.Number, want.Head)
 			if err != nil {
 				return err

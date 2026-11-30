@@ -309,7 +309,7 @@ func legionInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepository
 
 // outsideInputs is what the daemon records of head of an outside pull request: its reviews, and,
 // where entry takes side reviews, the verdict the controller relayed from its side reviewer at the
-// head (a store.Verdict of no issue).
+// head (store.Verdict).
 func outsideInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepository, repository ghrepo.Repository, number int, head string) (verdict.Inputs, error) {
 	in := verdict.Inputs{Head: head, CIReviewer: entry.CIReviewer, SideReviews: entry.SideReviews}
 	if entry.SideReviews {
@@ -323,7 +323,7 @@ func outsideInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepositor
 		if err != nil {
 			return verdict.Inputs{}, err
 		}
-		if found && given.Issue == "" && current && named.Session == given.Session {
+		if found && current && named.Session == given.Session {
 			in.Side = given.Verdict
 		}
 	}

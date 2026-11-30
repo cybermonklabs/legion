@@ -104,10 +104,7 @@ type Verdict struct {
 	Repository ghrepo.Repository
 	Number     int
 	Head       string
-	// Issue is the Legion issue whose head it is, empty for a pull request no Legion issue owns:
-	// the writer reads a side reviewer's verdict only from a row of no issue.
-	Issue   string
-	Verdict VerdictWord
+	Verdict    VerdictWord
 	// Session is the side reviewer's session that gave the verdict.
 	Session string
 	// RecordedAt is when the daemon recorded the verdict.
@@ -310,18 +307,18 @@ func RecordVerdictTx(ctx context.Context, tx pgx.Tx, v Verdict) (int64, error) {
 	if v.Session == "" {
 		return 0, fmt.Errorf("%s needs the session that gave it", what)
 	}
-	return insertID(ctx, tx, what, `insert into verdicts (repository, number, head, issue, verdict, session, recorded_at)
-		values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-		v.Repository.String(), v.Number, v.Head, v.Issue, string(v.Verdict), v.Session, v.RecordedAt)
+	return insertID(ctx, tx, what, `insert into verdicts (repository, number, head, verdict, session, recorded_at)
+		values ($1, $2, $3, $4, $5, $6) returning id`,
+		v.Repository.String(), v.Number, v.Head, string(v.Verdict), v.Session, v.RecordedAt)
 }
 
 // VerdictTx is the newest verdict on a pull request at a head, and whether any row records one.
 func VerdictTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int, head string) (Verdict, bool, error) {
 	var v Verdict
 	var stored, word string
-	err := tx.QueryRow(ctx, `select id, repository, number, head, issue, verdict, session, recorded_at
+	err := tx.QueryRow(ctx, `select id, repository, number, head, verdict, session, recorded_at
 		from verdicts where lower(repository) = lower($1) and number = $2 and head = $3 order by id desc limit 1`,
-		repository.String(), number, head).Scan(&v.ID, &stored, &v.Number, &v.Head, &v.Issue, &word, &v.Session, &v.RecordedAt)
+		repository.String(), number, head).Scan(&v.ID, &stored, &v.Number, &v.Head, &word, &v.Session, &v.RecordedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Verdict{}, false, nil
 	}

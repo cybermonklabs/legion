@@ -14,8 +14,7 @@
 -- head it read, its author, whether GitHub gives the author write access, its state, and when
 -- GitHub says it was submitted (null when the event did not say). side_reviewers records each
 -- naming of a reviewer session for a pull request at a head. verdicts records each verdict,
--- approve or changes, with the session that gave it; issue is the Legion issue whose head it is,
--- empty for a pull request no Legion issue owns. verdict_writes records each check run (kind
+-- approve or changes, with the session that gave it. verdict_writes records each check run (kind
 -- check_run) and commit status (kind status) the daemon wrote on a head: GitHub's id of it, the
 -- global node id GitHub gives a status (node_id, empty for a check run), which is all GitHub's
 -- GraphQL API names a status by, its conclusion, the id of the run or status of another writer it
@@ -74,7 +73,6 @@ create table verdicts (
   repository text not null default '',
   number integer not null default 0,
   head text not null default '',
-  issue text not null default '',
   verdict text not null default '',
   session text not null default '',
   recorded_at timestamptz not null default now());
