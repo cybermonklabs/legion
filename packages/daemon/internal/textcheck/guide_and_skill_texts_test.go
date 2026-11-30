@@ -5,10 +5,11 @@ import (
 	"testing"
 )
 
-// The operator texts say what the runtime does. A role's bundle, its Secret, holds a token for
-// every owner its App is installed on, and an issue pod projects only the directories every role of
-// the pod holds (runtime/sandbox's ghDirsShared), so the reach of the whole bundle is said of the
-// Secret and not of a role in an issue pod. The worker image carries Claude Code's pin and the
+// The operator texts say what the runtime does. A role's bundle, its Secret, holds at most one
+// token for each owner its App is installed on, cut to that owner's installation grant, and an
+// issue pod projects only the directories every role of the pod holds (runtime/sandbox's
+// ghDirsShared), so the reach of the whole bundle is said of the Secret and not of a role in an
+// issue pod. The worker image carries Claude Code's pin and the
 // claude-envoy plugin, never Claude Code, which a pod installs at each launch of a Claude role
 // (runtime/sandbox's claudeCodeBlock). And an issue runs in one pod: a role that dies is started
 // again inside it as its next generation, through its launcher, after any earlier generation of it
@@ -24,7 +25,7 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 		{
 			path: "docs/kubernetes.md",
 			want: []string{
-				"A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches.",
+				"A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches on an owner whose directory the bundle holds, as far as that owner's installation grants",
 				"In an issue pod a role sees only the directories every role of the pod holds, as the projection below says.",
 				"A graceful stop of a role sends that role's launcher a stop frame for the recorded generation, with the runtime's stop grace",
 				"It ends that role's process alone: the issue's other roles run on in the pod, which stays.",
@@ -53,10 +54,10 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 		{
 			path: "docs/site/src/content/docs/legion/concepts.md",
 			want: []string{
-				"No directory holds a read-only token, so the role's whole bundle can write in every repository its App reaches, whichever owner holds it.",
+				"The role's whole bundle reaches every repository its App reaches, whichever owner holds it",
 				"and a worker in an issue pod sees only the owners both role Apps are installed on",
 			},
-			gone: []string{"so a role writes in every repository its App reaches", "Every worker holds a gh bundle of its role's GitHub App"},
+			gone: []string{"so a role writes in every repository its App reaches", "Every worker holds a gh bundle of its role's GitHub App", "No directory holds a read-only token"},
 		},
 		{
 			path: "deploy/kubernetes/daemon/legion.yaml.example",
