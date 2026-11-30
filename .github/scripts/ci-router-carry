@@ -22,16 +22,19 @@ writes the result and stages it when it merged cleanly. A conflict that is left 
 unmerged: an edit of the branch's and one of main's to the same lines, for the branch's author to
 resolve as both meant.
 
-The TAG_RUNS entries move as the branch left them. Each entry the branch added, its changed ones
-among them, is written into the gate file of its filter, into the list that file binds, or as
-`TAG_RUNS = [...]` at the end of the file; an entry whose gate file it cannot find is printed for a
-hand move. Then main's copy of each entry of the merge base that the branch changed or removed is
-taken out of the gate file that holds it, found as the merge base wrote it (whitespace aside) on
-lines of its own, so an entry the branch changed stays under main's comment above the list; a list
-left empty goes with its assignment and that comment. An entry no gate file holds so (main changed
-it too, or wrote it beside other code) is printed for a hand. Every gate file it writes is staged.
-An entry the branch added to SHARED_FILE is dropped: the job's `.github/workflows/ci.yaml#uses:`
-already names the file, and the script prints it.
+The TAG_RUNS entries the branch added or changed move as the branch wrote them. Each entry the
+branch added, its changed ones among them, is written into the gate file of its filter, into the
+list that file binds, or as `TAG_RUNS = [...]` at the end of the file; an entry whose gate file it
+cannot find is printed for a hand move. Then main's copy of each entry of the merge base that the
+branch changed or removed is taken out of the gate file that holds it, found as the merge base
+wrote it (whitespace aside) on lines of its own, so an entry the branch changed stays under main's
+comment above the list; a list left empty goes with its assignment and that comment. An entry no
+gate file holds so (main changed it too, or wrote it beside other code) is printed for a hand. An
+entry whose code the branch left as the merge base wrote it, but whose comment lines above it the
+branch changed, is printed for a hand too: its code is main's copy, which this script leaves as it
+is, so the comment would otherwise go out with the old list in silence. Every gate file it writes is
+staged. An entry the branch added to SHARED_FILE is dropped: the job's
+`.github/workflows/ci.yaml#uses:` already names the file, and the script prints it.
 
 It refuses to run while a rebase is in progress: a rebase's index stages hold the two sides the
 other way round from a merge's, main at stage 2 and the branch's commit at stage 3. Merge main
@@ -277,6 +280,23 @@ def carry(path, strip, top, report):
     return True, ours, base
 
 
+def report_comment_edits(base_runs, ours_runs, report):
+    """Print each entry whose code (its key) the branch left as the merge base wrote it and whose
+    comment lines above it the branch changed, whitespace aside; True when there is none. Such an
+    entry is neither added nor gone, so nothing else carries the comment."""
+    base_bodies = {key: body for key, body in base_runs}
+    found_none = True
+    for key, body in ours_runs:
+        if key in base_bodies and re.sub(r"\s+", "", body) != re.sub(r"\s+", "", base_bodies[key]):
+            name = tag_run_filter(body)
+            where = (gate_file_of(name) if name else None) or "the gate file of its tag step's filter"
+            report.append(f"LEFT: the branch changed only the comment above a TAG_RUNS entry, whose code is the "
+                          f"merge base's and so main's copy, which this script leaves as it is: in {where}, write "
+                          f"the branch's comment above main's copy by hand. The branch's form:\n{body}")
+            found_none = False
+    return found_none
+
+
 def main():
     found = git("rev-parse", "--show-toplevel", check=False)
     if found.returncode:
@@ -304,6 +324,7 @@ def main():
         gone = [(key, body) for key, body in base_runs if key not in ours_keys]
         if gone:
             clean &= take_out_tag_runs(gone, report)
+        clean &= report_comment_edits(base_runs, ours_runs, report)
         known_shared = {key for key, _ in entries(base, "SHARED_FILE")}
         for key, body in entries(ours, "SHARED_FILE"):
             if key not in known_shared:

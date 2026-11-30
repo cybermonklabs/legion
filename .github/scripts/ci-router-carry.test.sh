@@ -11,18 +11,22 @@
 #     off the merged ci.yaml, and check-ci-filters.sh passes on the merged tree;
 #   - the control: the same two additions over a base that still carries the old env lists, each
 #     appending its entry to CI_OK_SELECTED_BY as the old recipe did, conflict;
-#   - a branch made over the old layout, which adds a job to the env lists, a TAG_RUNS entry and a
-#     SHARED_FILE entry to ci_job_reads.py, edits one TAG_RUNS entry and removes another, merges
-#     main and stops in conflict in both files; ci-router-carry resolves both, writes the added
-#     entry into its gate file, writes the edited one into its gate file as the branch wrote it and
-#     takes main's copy of it out under main's comment, takes the removed one out with the list it
-#     leaves empty and the comment above that, drops the rest, stages every file and leaves nothing
+#   - a branch made over the old layout, which adds a job to the env lists, two TAG_RUNS entries and
+#     a SHARED_FILE entry to ci_job_reads.py, edits one TAG_RUNS entry and removes another, merges
+#     main and stops in conflict in both files; ci-router-carry resolves both, writes one added
+#     entry into the list of its gate file and the other, whose gate file binds no TAG_RUNS, as a
+#     list of its own, writes the edited one into its gate file as the branch wrote it and takes
+#     main's copy of it out under main's comment, takes the removed one out with the list it leaves
+#     empty and the comment above that, drops the rest, stages every file and leaves nothing
 #     unmerged, and a second run from below the root finds nothing to carry;
 #   - a branch that rewords the comment above an old env list: the carry takes the comment out with
 #     the list, and the merge is clean;
 #   - a branch that edits a TAG_RUNS entry main changed too, and one that removes an entry main
 #     wrote beside other code: the carry finds no copy of main's to take out on lines of its own,
 #     says so, names the gate file, and exits 1;
+#   - a branch that adds an entry whose gate file is not found, one that deletes a file main
+#     changed, and one that changes only the comment above an entry: the carry says so for each,
+#     names the entry or the file, and exits 1;
 #   - a conflict the carry leaves: it names the command that stages the file once it is resolved,
 #     and that command runs from below the root;
 #   - a rebase onto main: the carry refuses it, says to merge main instead, and writes nothing.
@@ -317,7 +321,12 @@ text = text.replace(shared, shared + '    "carry-one": "conflicts-script",\n', 1
 added = ('    # The branch\'s own pairing, which the carry moves into the gate file of its filter.\n'
          '    TagRun("dispatch_multiprocess", "dispatch-multiprocess", DISPATCH_MP_STEP, "envoy_go", "envoy-go",\n'
          '           "the branch\'s note: envoy-go runs ./cmd/dispatch untagged",\n'
-         '           job_file("dispatch-multiprocess")),\n')
+         '           job_file("dispatch-multiprocess")),\n'
+         '    # A pairing of a filter whose gate file binds no TAG_RUNS yet, which the carry writes as a list\n'
+         '    # of its own there.\n'
+         '    TagRun("daemon_go_tests", "daemon-go", "Test a tag of the daemon", "daemon_go_tests", "daemon-go",\n'
+         '           "the branch\'s new list: daemon-go runs ./internal/daemon untagged",\n'
+         '           job_file("daemon-go")),\n')
 edited = "the branch's edit\",\n           job_file(\"broker-multiprocess\")),\n"
 assert edited in text, "the old module has no edited broker-multiprocess entry to add the pairing after"
 text = text.replace(edited, edited + added, 1)
@@ -342,6 +351,10 @@ check "  ci_job_reads.py binds neither table" \
 check "  the branch's TAG_RUNS entry is in its filter's gate file" \
   "$(is "$(grep -c "the branch's note" "$root/.github/ci-gates/dispatch-multiprocess.py")" 1)"
 check "  and staged" "$(is "$(git -C "$root" diff --name-only -- .github/ci-gates/dispatch-multiprocess.py)" "")"
+git -C "$root" show landed:.github/ci-gates/daemon-go.py > "$work/landed-daemon-go.py"
+check "  an entry it added whose filter's gate file binds no TAG_RUNS is written there as a list of its own (control: main's binds none)" \
+  "$(is "$(tag_runs_of "$work/landed-daemon-go.py") $(tag_runs_of "$root/.github/ci-gates/daemon-go.py") $(grep -c "the branch's new list" "$root/.github/ci-gates/daemon-go.py")" "0 1 1")"
+check "  and staged" "$(is "$(git -C "$root" diff --name-only -- .github/ci-gates/daemon-go.py)" "")"
 check "  the entry the branch edited is in its gate file once, as the branch wrote it" \
   "$(is "$(tag_runs_of "$root/.github/ci-gates/broker-multiprocess.py") $(grep -c "the branch's edit" "$root/.github/ci-gates/broker-multiprocess.py")" "1 1")"
 git -C "$root" show landed:.github/ci-gates/broker-multiprocess.py > "$work/landed-broker-multiprocess.py"
@@ -411,6 +424,82 @@ carry "$root"
 check "ci-router-carry exits 1" "$(is "$carry_status" 1)"
 check "  naming the entry no gate file holds on lines of its own" \
   "$(contains "$carried" "^LEFT: the branch changed or removed a TAG_RUNS entry that no gate file holds as the merge base wrote it, on lines of its own")"
+check "  and leaves that gate file as main wrote it" \
+  "$(is "$(git -C "$root" diff landed -- .github/ci-gates/envoy-infra-go.py)" "")"
+
+# old_tag_runs <root> <text> [<before>]: <text> written into the old module's TAG_RUNS, right
+# before its entry whose filter is <before>, or before the list closes when none is given.
+old_tag_runs() {
+  python3 - "$1/.github/scripts/ci_job_reads.py" "$2" "${3:-}" <<'PY'
+import ast, sys
+from pathlib import Path
+path, added, before = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+text = path.read_text()
+node = next((n for n in ast.parse(text).body
+             if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "TAG_RUNS"), None)
+assert node is not None, "the old module binds no TAG_RUNS to write into"
+if before:
+    at = next((e.lineno for e in node.value.elts if ast.literal_eval(e.args[0]) == before), None)
+    assert at is not None, f"the old module's TAG_RUNS has no entry of filter {before}"
+else:
+    at = node.end_lineno
+lines = text.splitlines(keepends=True)
+lines.insert(at - 1, added)
+path.write_text("".join(lines))
+PY
+}
+
+echo "case: an entry the branch added whose gate file is not found is left for a hand"
+root=$(tree carry-unplaced .github)
+old_layout "$root"
+git -C "$root" checkout -q -b mine old
+old_tag_runs "$root" '    TagRun("no_such_filter", "no-such-job", "Test a tag", "envoy_go", "envoy-go",
+           "the branch'"'"'s note for a filter no gate file declares", job_file("no-such-job")),
+'
+commit "$root" "the branch adds an entry of a filter no gate file declares" -a
+merge_landed "$root"
+check "the merge of main stops (control)" "$(is "$stopped" 1)"
+carry "$root"
+check "ci-router-carry exits 1" "$(is "$carry_status" 1)"
+check "  naming the entry it could not place" \
+  "$(contains "$carried" "^LEFT: a TAG_RUNS entry the branch added, whose gate file was not found")"
+check "  and writing it into no gate file" "$(is "$(git -C "$root" diff landed --name-only -- .github/ci-gates)" "")"
+
+echo "case: a file the branch deleted and main changed is left for a hand"
+# The merge leaves such a file unmerged with no stage of the branch's, so there is no branch text
+# to take the old lists out of.
+root=$(tree carry-deleted .github)
+old_layout "$root"
+git -C "$root" checkout -q -b mine old
+git -C "$root" rm -q .github/workflows/ci.yaml
+commit "$root" "the branch deletes the router"
+merge_landed "$root"
+check "the merge of main stops (control)" "$(is "$stopped" 1)"
+carry "$root"
+check "ci-router-carry exits 1" "$(is "$carry_status" 1)"
+check "  naming the file" \
+  "$(contains "$carried" "^LEFT: \.github/workflows/ci\.yaml was added or deleted on one side; resolve it by hand")"
+check "  and leaving it unmerged" "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" .github/workflows/ci.yaml)"
+
+echo "case: a branch that changed only the comment above a TAG_RUNS entry is left for a hand"
+# The entry's key is its code, which the comment above it is no part of: the code is the merge
+# base's, so the entry is neither added nor gone, and the comment would be taken out with the
+# old list in silence.
+root=$(tree carry-entry-comment .github)
+old_layout "$root"
+git -C "$root" checkout -q -b mine old
+old_tag_runs "$root" "    # The branch's comment above envoy-infra-go's entry.
+" envoy_infra_go
+commit "$root" "the branch comments an entry" -a
+merge_landed "$root"
+check "the merge of main stops (control)" "$(is "$stopped" 1)"
+carry "$root"
+check "ci-router-carry exits 1" "$(is "$carry_status" 1)"
+check "  naming the entry whose comment the branch changed" \
+  "$(contains "$carried" "^LEFT: the branch changed only the comment above a TAG_RUNS entry")"
+check "  and the gate file to write it in by hand" \
+  "$(contains "$carried" "in \.github/ci-gates/envoy-infra-go\.py, write the branch's comment above main's copy")"
+check "  and its text" "$(contains "$carried" "The branch's comment above envoy-infra-go's entry")"
 check "  and leaves that gate file as main wrote it" \
   "$(is "$(git -C "$root" diff landed -- .github/ci-gates/envoy-infra-go.py)" "")"
 
