@@ -545,4 +545,35 @@ for (const [page, where] of PAGES) {
       view.unmount();
     }
   });
+
+  test(`an item that leaves after the focus went from it to a control outside the list, then to nothing, moves no focus, ${where}`, async () => {
+    const store = questions(3);
+    const { client, user, view } = draw(store, page);
+    try {
+      await expectDrawn(["q-2", "q-1", "q-0"]);
+      const outside = await screen.findByRole("button", {
+        name: new RegExp(`^${DASHBOARD_WORDS.tiles.met}`),
+      });
+      // The focus goes into the last item, then by Tab out of the list to the tile's button, then
+      // by a click on blank space to nothing.
+      await user.click(answerBox(item("q-0")));
+      await tabTo(user, outside);
+      await user.click(document.body);
+      expect(document.activeElement, "the click on blank space left the focus somewhere").toBe(
+        document.body
+      );
+      // Another party answers the question, and the asks are read again.
+      store.asks = store.asks.filter((ask) => ask.id !== "q-0");
+      act(() => {
+        void client.invalidateQueries({ queryKey: ["asks", KEY] });
+      });
+      await expectGone("q-0");
+      await settled(client);
+      expect(document.activeElement, "the item's going pulled the focus back into the list").toBe(
+        document.body
+      );
+    } finally {
+      view.unmount();
+    }
+  });
 }

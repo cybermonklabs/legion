@@ -60,6 +60,10 @@ function settle(): void {
  *  kind and its id. */
 const ITEM_PREFIX = "dashboard-item-";
 
+/** Every item of the list, by its mark: the selector this walk and Dashboard's own hand-on of the
+ *  focus (`dashboard/waiting-focus.ts`) find items by. */
+export const WAITING_ITEM = `[data-testid^="${ITEM_PREFIX}"]`;
+
 /** The item the walk last stood on, and the order of the list when it did. */
 interface Stood {
   readonly key: string;
@@ -94,7 +98,7 @@ function nextWaiting(
 /** The item `key` as the list draws it, or null while the list draws none. */
 function itemOf(box: HTMLElement | null, key: string): HTMLElement | null {
   const wanted = `${ITEM_PREFIX}${key}`;
-  for (const item of box?.querySelectorAll<HTMLElement>(`[data-testid^="${ITEM_PREFIX}"]`) ?? []) {
+  for (const item of box?.querySelectorAll<HTMLElement>(WAITING_ITEM) ?? []) {
     if (item.dataset.testid === wanted) return item;
   }
   return null;
@@ -180,9 +184,7 @@ export function useWaitingWalk({
     // inside one. Tab and Shift+Tab move the focus and press nothing, so they leave the walk be.
     const choose = (event: MouseEvent) => {
       const item =
-        event.target instanceof Element
-          ? event.target.closest<HTMLElement>(`[data-testid^="${ITEM_PREFIX}"]`)
-          : null;
+        event.target instanceof Element ? event.target.closest<HTMLElement>(WAITING_ITEM) : null;
       const key = item?.dataset.testid?.slice(ITEM_PREFIX.length);
       if (key !== undefined) stood.current = { key, order: latest.current.keys };
     };

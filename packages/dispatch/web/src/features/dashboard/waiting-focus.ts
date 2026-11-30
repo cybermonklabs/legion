@@ -1,6 +1,14 @@
-import { type FocusEvent, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import {
+  type FocusEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
-import { firstFocusableIn } from "../../components/focus-place";
+import { firstFocusableIn, focusLost } from "../../components/focus-place";
+import { WAITING_ITEM } from "../issue-page/waiting";
 
 /**
  * Where the focus goes when the item of Dashboard's list of what waits that holds it leaves the
@@ -22,10 +30,6 @@ import { firstFocusableIn } from "../../components/focus-place";
  * draw the list (`WaitingList.tsx`).
  */
 
-/** The mark every item of the list carries (`WaitingList.tsx`, `dashboard-item-<kind>-<id>`),
- *  by which the new page's walk finds items too (`issue-page/waiting.ts`). */
-const ITEM = '[data-testid^="dashboard-item-"]';
-
 /** The item that holds the focus, as it took it. */
 interface Held {
   /** The element the list's handlers are on, which draws the items. */
@@ -40,23 +44,21 @@ interface Held {
 
 /** The items `list` draws, in their order. */
 function itemsOf(list: HTMLElement): HTMLElement[] {
-  return [...list.querySelectorAll<HTMLElement>(ITEM)];
+  return [...list.querySelectorAll<HTMLElement>(WAITING_ITEM)];
 }
 
-/** Hands the focus `held` noted on: its item's place is how many of the items drawn before it
- *  are drawn still. */
-function handOn(held: Held, heading: HTMLElement | null): void {
+/** Hands the focus `held` noted on, and answers the element it focused: its item's place is how
+ *  many of the items drawn before it are drawn still. */
+function handOn(held: Held, heading: HTMLElement | null): HTMLElement | null {
   const items = itemsOf(held.list);
   const drawn = new Set(items.map((item) => item.dataset.testid));
   const place = held.order
     .slice(0, held.order.indexOf(held.item))
     .filter((item) => drawn.has(item)).length;
   const target = items[place] ?? items[place - 1];
-  if (target === undefined) {
-    heading?.focus();
-    return;
-  }
-  (firstFocusableIn(target, () => true) ?? target).focus();
+  const control = target === undefined ? heading : (firstFocusableIn(target, () => true) ?? target);
+  control?.focus();
+  return control;
 }
 
 /** The handlers the list puts on its root, which every focus inside it bubbles to, and the
@@ -67,10 +69,12 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
   readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
 } {
   const held = useRef<Held | undefined>(undefined);
+  // The control the last hand-on focused, until the same commit's passive effects have run.
+  const handed = useRef<HTMLElement | undefined>(undefined);
   const onFocus = useCallback((event: FocusEvent<HTMLElement>) => {
     const list = event.currentTarget;
     const element = event.target;
-    const item = element instanceof Element ? element.closest<HTMLElement>(ITEM) : null;
+    const item = element instanceof Element ? element.closest<HTMLElement>(WAITING_ITEM) : null;
     const id = item !== null && list.contains(item) ? item.dataset.testid : undefined;
     held.current =
       id === undefined
@@ -82,11 +86,17 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
             order: itemsOf(list).map((one) => one.dataset.testid ?? ""),
           };
   }, []);
-  // A focus that goes to nothing while the element that held it stays in the page is the reader
-  // moving it off, so what it held is forgotten. An element that a commit takes out of the page
-  // loses the focus the same way, and is read once the commit is done: it keeps what it held.
+  // A focus that leaves the list, for a control outside it or for nothing while the element that
+  // held it stays in the page, is the reader moving it off, so what it held is forgotten: an item
+  // that leaves after that moves no focus, wherever the focus goes next. A move inside the list
+  // is noted by `onFocus`. An element that a commit takes out of the page loses the focus to
+  // nothing too, and is read once the commit is done: it keeps what it held.
   const onBlur = useCallback((event: FocusEvent<HTMLElement>) => {
-    if (event.relatedTarget !== null) return;
+    const to = event.relatedTarget;
+    if (to !== null) {
+      if (!(to instanceof Node) || !event.currentTarget.contains(to)) held.current = undefined;
+      return;
+    }
     const lost = event.target;
     queueMicrotask(() => {
       if (lost.isConnected && held.current?.element === lost) held.current = undefined;
@@ -104,7 +114,7 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
     const active = document.activeElement;
     // The focus went to nothing: the browser puts it on the body when the element that held it
     // leaves the page.
-    const lost = active === null || active === document.body || !active.isConnected;
+    const lost = focusLost();
     if (item !== undefined) {
       if (active !== null && item.contains(active)) {
         // The focus is in the item still, on what holds it now, at the item's place now.
@@ -124,7 +134,19 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
     // A focus made here, after React has written the commit's changes, reaches `onFocus`, which
     // notes the control the hand-on focused and its item before this effect returns: a second act
     // on that control, with no focus between, hands the focus on again.
-    if (lost) handOn(now, heading.current);
+    if (lost) handed.current = handOn(now, heading.current) ?? undefined;
+  });
+  // A part that leaves with the item can give the focus away again in its own passive cleanup,
+  // which React runs after this commit's layout effects and before its passive ones: the ask's
+  // Decline dialog, closed in the same commit, gives the focus back to its trigger, which has
+  // gone, and so to the page's body (`useDialog`). Nothing orders the commit that closes the
+  // dialog before the one the asks read again lands in, so the two can be one commit whatever
+  // Dashboard renders for. A focus the hand-on made and lost so is made again; a focus on any
+  // element stays where it is.
+  useEffect(() => {
+    const control = handed.current;
+    handed.current = undefined;
+    if (control?.isConnected === true && focusLost()) control.focus();
   });
   return { onBlur, onFocus };
 }
