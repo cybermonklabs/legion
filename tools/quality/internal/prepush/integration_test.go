@@ -1,0 +1,214 @@
+package prepush
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+)
+
+// TestIntegrationExecutedCIParity holds the command to CI on one pull request head: it clones the
+// repository at the head the CI run QUALITY_PARITY_RUN checked, runs prepush on the same merge (the
+// target commit that run's checkout merged into), and requires every check to have run where CI
+// ran it with CI's verdict (CompareParity), with QUALITY_PARITY_FULL_RUN, when set, the full run
+// of the same head that runs what CI holds back on the pull request. Then, select-only, its two
+// post-selector controls: the same comparison must fail once a reusable workflow's input is
+// dropped from its call, and once one check's condition is flipped. QUALITY_PARITY_OUT, when set,
+// keeps the local result and CI's records as evidence.
+func TestIntegrationExecutedCIParity(t *testing.T) {
+	if os.Getenv("QUALITY_REQUIRE_TOOLS") != "1" {
+		t.Skip("runs prepush against a CI run's record; set QUALITY_REQUIRE_TOOLS=1 and QUALITY_PARITY_RUN")
+	}
+	id, err := strconv.ParseInt(os.Getenv("QUALITY_PARITY_RUN"), 10, 64)
+	if err != nil {
+		t.Fatalf("QUALITY_PARITY_RUN names no run id: %v", err)
+	}
+	repo := os.Getenv("QUALITY_PARITY_REPO")
+	if repo == "" {
+		repo = "cybermonklabs/legion"
+	}
+	gh, err := exec.LookPath("gh")
+	if err != nil {
+		t.Fatal("no gh on PATH reads CI's record")
+	}
+	ctx := context.Background()
+	var meta struct {
+		Event      string `json:"event"`
+		HeadSHA    string `json:"head_sha"`
+		HeadBranch string `json:"head_branch"`
+		Pulls      []struct {
+			Base struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+		} `json:"pull_requests"`
+	}
+	if err := ghJSON(ctx, gh, "repos/"+repo+"/actions/runs/"+strconv.FormatInt(id, 10), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Event != "pull_request" {
+		t.Fatalf("run %d is a %s run; the driver compares a pull request's", id, meta.Event)
+	}
+	base := "main"
+	if len(meta.Pulls) > 0 {
+		base = meta.Pulls[0].Base.Ref
+	}
+	jobs, err := ReadRunJobs(ctx, gh, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, target, err := ReadMergeTarget(ctx, gh, repo, jobs, "changes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != meta.HeadSHA {
+		t.Fatalf("run %d's checkout merged %s, and the run names head %s", id, head, meta.HeadSHA)
+	}
+	var full []CIJob
+	if raw := os.Getenv("QUALITY_PARITY_FULL_RUN"); raw != "" {
+		fid, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			t.Fatalf("QUALITY_PARITY_FULL_RUN: %v", err)
+		}
+		if full, err = ReadRunJobs(ctx, gh, repo, fid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A clone at the run's head, on its branch, borrowing this repository's objects.
+	dir := filepath.Join(t.TempDir(), "legion")
+	common := testgit.Git(t, repoRoot(t), "rev-parse", "--path-format=absolute", "--git-common-dir")
+	testgit.Git(t, filepath.Dir(dir), "clone", "-q", "--no-checkout", "--reference-if-able", common, "https://github.com/"+repo, dir)
+	testgit.Git(t, dir, "fetch", "-q", "origin", head)
+	testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, head)
+
+	runAt := func(selectOnly bool, mutate func(*run.CIPlan) error) run.CIResult {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		res, err := Run(ctx, Options{Repo: dir, Target: base, TargetCommit: target, GH: gh, SelectOnly: selectOnly, mutate: mutate}, &stdout, &stderr)
+		if err != nil {
+			t.Fatalf("prepush: %v\n%s", err, stderr.String())
+		}
+		if res.Selection.Head != head || res.Selection.Target != target {
+			t.Fatalf("the local run checked %s into %s, and CI %s into %s: a different input", res.Selection.Head, res.Selection.Target, head, target)
+		}
+		return res
+	}
+	res := runAt(false, nil)
+	findings := CompareParity(res, jobs, full)
+	if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
+		if err := os.MkdirAll(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.MarshalIndent(res, "", "  ")
+		writes := map[string][]byte{"local.json": raw, "ci-jobs.json": evidence(id, jobs), "findings.txt": []byte(strings.Join(findings, "\n") + "\n")}
+		for name, data := range writes {
+			if err := os.WriteFile(filepath.Join(out, name), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, f := range findings {
+		t.Errorf("parity: %s", f)
+	}
+	t.Logf("run %d (head %s into %s %s): %d checks compared, %d findings", id, head, base, target, countCompared(res), len(findings))
+
+	// The post-selector controls, select-only: each must add a finding the unchanged definitions
+	// do not have.
+	baseline := runAt(true, nil)
+	before := CompareParity(baseline, jobs, full)
+	plan, err := Load(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, call, input, ok := pickCallInput(plan, baseline)
+	if !ok {
+		t.Fatal("UNKNOWN: no reusable workflow call passes an input a decided check reads, so the dropped-input control has nothing to drop")
+	}
+	dropped := CompareParity(runAt(true, func(p *run.CIPlan) error { return DropCallInput(p, file, call, input) }), jobs, full)
+	if added := newFindings(before, dropped); len(added) == 0 {
+		t.Errorf("control: with %s dropped from the call %s, the comparison found nothing new", input, call)
+	} else {
+		t.Logf("control: dropping %s from %s adds %d findings, the first %s", input, call, len(added), added[0])
+	}
+	identity, ok := pickFlip(baseline)
+	if !ok {
+		t.Fatal("UNKNOWN: no decided check of the run has a condition to flip")
+	}
+	flipped := CompareParity(runAt(true, func(p *run.CIPlan) error { return FlipCondition(p, identity) }), jobs, full)
+	if added := newFindings(before, flipped); len(added) == 0 {
+		t.Errorf("control: with %s's condition flipped, the comparison found nothing new", identity)
+	} else {
+		t.Logf("control: flipping %s adds %d findings, the first %s", identity, len(added), added[0])
+	}
+}
+
+func countCompared(res run.CIResult) int {
+	n := 0
+	for _, r := range res.Steps {
+		if r.Index >= 0 && (r.Class == string(run.ClassCheck) || r.Class == string(run.ClassCompletion)) {
+			n++
+		}
+	}
+	return n
+}
+
+func newFindings(before, after []string) []string {
+	var out []string
+	for _, f := range after {
+		if !slices.Contains(before, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// planIdentity is the definition's identity of a job step's result: the part after the last `>`.
+func planIdentity(r run.StepResult) string {
+	return r.Identity[strings.LastIndex(r.Identity, ">")+1:]
+}
+
+// pickCallInput is a reusable workflow call of the run and one input it passes that a decided
+// check of the called workflow reads in its condition.
+func pickCallInput(plan run.CIPlan, res run.CIResult) (file, call, input string, ok bool) {
+	decided := map[string]bool{}
+	for _, r := range res.Steps {
+		if r.Index >= 0 && (r.Status == run.StepSelected || r.Status == run.StepNotApplicable) {
+			decided[planIdentity(r)] = true
+		}
+	}
+	for _, wf := range plan.Roots {
+		for _, j := range wf.Jobs {
+			if j.Called == nil {
+				continue
+			}
+			for _, k := range slices.Sorted(maps.Keys(j.With)) {
+				for _, s := range plan.Steps {
+					if s.Marker.Class == run.ClassCheck && s.File == j.Called.Path && decided[s.Identity] && strings.Contains(s.If, "inputs."+k) {
+						return wf.Path, j.ID, k, true
+					}
+				}
+			}
+		}
+	}
+	return "", "", "", false
+}
+
+// pickFlip is a decided check of a job of the run, by its definition's identity.
+func pickFlip(res run.CIResult) (string, bool) {
+	for _, r := range res.Steps {
+		if r.Index >= 0 && r.Class == string(run.ClassCheck) && (r.Status == run.StepSelected || r.Status == run.StepNotApplicable) {
+			return planIdentity(r), true
+		}
+	}
+	return "", false
+}
