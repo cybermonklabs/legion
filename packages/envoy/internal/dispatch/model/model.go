@@ -1282,7 +1282,7 @@ type SearchResponse struct {
 	// search applied (api's searchReading, api.searchAppliedFilters).
 	Query   SearchQueryReading `json:"query"`
 	Filters SearchFilters      `json:"filters"`
-	// SearchID is the id of the search's record (INFRA-5536), made when the route took the search
+	// SearchID is the id of the search's record, made when the route took the search
 	// and before it ran, so the command bar can name the search a person opened a hit of. It is
 	// optional and additive: a client built before it ignores it, and an answer of a build before
 	// it carries none. Set by the search routes alone (api's searchAnswer).

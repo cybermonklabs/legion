@@ -2396,9 +2396,9 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
 });
 
 // The bar reports each hit a person opens from it, so the record of the search names the hit the
-// person went on to read (dispatch://INFRA-5536/spec#b-ra2-2-opened): the record id of the answer
-// the list shows, the hit, and its rank in that answer - its 1-based place in the answer's
-// results plus the answer's offset, never its place on screen, which the groups by owner reorder.
+// person went on to read: the record id of the answer the list shows, the hit, and its rank in
+// that answer - its 1-based place in the answer's results plus the answer's offset, never its
+// place on screen, which the groups by owner reorder.
 // Each answer below is read at offset 3, so a hit's rank is its place in the answer plus 3.
 
 /** The three hits of `results` as the answer lists them: the document, the issue and then the

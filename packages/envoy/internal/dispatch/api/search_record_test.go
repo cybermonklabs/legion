@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -502,7 +503,7 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 	}
 }
 
-// The worst record of RA2-1 fits 9,000 bytes, its index entries left out, as pg_column_size of
+// The worst search record fits 9,000 bytes, its index entries left out, as pg_column_size of
 // the whole row counts it: a search through GET /api/v2/search-results whose words are 1,000
 // UTF-16 units, 999 random characters of three UTF-8 bytes each, which do not compress, and the
 // space between its two words (one word of 2,997 bytes passes the 2,047 PostgreSQL indexes and
@@ -603,13 +604,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 }
 
-// Each field of RA2-1 a search sends is stored as the request sent it: the words, the filters,
-// keyword-only, the page, the source, the caller's kind and id as the access log names them, the
-// client (the User-Agent), and the time, between the request's start and its answer. One row for
-// each kind of caller - a person at the browser, a personal token, the deployment's shared agent
-// token and a broker token - each with its own User-Agent; a keyword-only search with every filter
-// /api/v1 takes and a full one; one at a cut; and one through GET /api/v2/search-results naming 12
-// projects, which keeps the first 10 and the count.
+// Each field of a search's record that the search sends is stored as the request sent it: the
+// words, the filters, keyword-only, the page, the source, the caller's kind and id as the access
+// log names them, the client (the User-Agent), and the time, between the request's start and its
+// answer. One row for each kind of caller - a person at the browser, a personal token, the
+// deployment's shared agent token and a broker token - each with its own User-Agent; a keyword-only
+// search with every filter /api/v1 takes and a full one; one at a cut; and one through GET
+// /api/v2/search-results naming 12 projects, which keeps the first 10 and the count.
 func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -858,6 +859,36 @@ func TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText(t *testing.T) 
 			}
 		}
 	}
+}
+
+// A route takes any offset a 64-bit integer holds, and so do the record's page_offset and an
+// opened hit's rank, which is that offset plus the hit's place: alice's search at offset 2^31
+// answers 200 and stores its record with page_offset 2^31. With that record's results set to one
+// real hit (no corpus holds 2^31 hits), her report of that hit at rank 2^31 + 1 is 201 and stores
+// that rank.
+func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createSixIssuesNaming(t, handler, "FAR", "Quillbeacon")
+	_, hits := searchPage(t, handler, "/api/v1/search?q=quillbeacon&limit=1", 1)
+	const offset = 1 << 31
+	response := serveSearch(handler, searchAs(fmt.Sprintf("/api/v1/search?q=quillbeacon&offset=%d", offset), "alice", ""))
+	if response.Code != http.StatusOK {
+		t.Fatalf("the search at offset 2^31 answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	id := searchIDOf(t, "the search at offset 2^31", response)
+	served.detached.wait()
+	if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Offset != offset {
+		t.Fatalf("the record's page_offset is %d, want %d", record.Offset, offset)
+	}
+	if _, err := database.Pool.Exec(context.Background(),
+		`update search_records set result_kinds = array[$2], result_ids = array[$3] where id = $1::uuid`, id, hits[0].Kind, hits[0].ID); err != nil {
+		t.Fatalf("give the record one result: %v", err)
+	}
+	if opened := openHit(t, handler, "/api/v1", id, "alice", uuid.NewString(), openedHitOf(hits[0], offset+1)); opened.Code != http.StatusCreated {
+		t.Fatalf("the hit at rank 2^31 + 1 answered %d %s, want 201", opened.Code, opened.Body.String())
+	}
+	requireOpenedHits(t, database, "the hit at rank 2^31 + 1", id, storedOpenedHit{Rank: offset + 1, Kind: hits[0].Kind, ItemID: hits[0].ID})
 }
 
 // A search's record names why its meaning half fell back to keywords, with one reason, whatever
@@ -1212,9 +1243,11 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 // A route search's record names the handler's whole time and the status it wrote, a failure after
 // runSearch answered included: an answered search (ok, 200); one whose ask states could not be
 // read once runSearch answered, through a hook only tests set (failed, 500), whose steps of
-// runSearch and its display all fit in its total time; a statement its bound ended, as
-// endSearchStatementsAt makes it end (timed_out, 503 SEARCH_TIMEOUT); and a search whose client
-// went away while its statement waited (canceled, 499, the access log's status for it).
+// runSearch and its display all fit in its total time; the same failure landing as its client goes
+// away, which the request's line names 500, since the failure is not the client's cancel, and so
+// does the record (canceled, 500); a statement its bound ended, as endSearchStatementsAt makes it
+// end (timed_out, 503 SEARCH_TIMEOUT); and a search whose client went away while its statement
+// waited (canceled, 499, the access log's status for it).
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1224,7 +1257,11 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		served.detached.wait()
 		record := oneSearchRecord(t, database, "words = $1", words)
 		if record.Status != status || record.HTTPStatus == nil || *record.HTTPStatus != httpStatus {
-			t.Errorf("the search of %q records %s, %v, want %s, %d", words, record.Status, record.HTTPStatus, status, httpStatus)
+			stored := "no HTTP status"
+			if record.HTTPStatus != nil {
+				stored = fmt.Sprint(*record.HTTPStatus)
+			}
+			t.Errorf("the search of %q records %s, %s, want %s, %d", words, record.Status, stored, status, httpStatus)
 		}
 		requireStepsWithinTotal(t, words, record)
 		return record
@@ -1252,6 +1289,20 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		if display := record.Steps[len(record.Steps)-1]; display.Outcome != searchOutcomeFailed {
 			t.Errorf("the display step ended %s, want failed", display.Outcome)
 		}
+	})
+
+	t.Run("a failure that lands as its client goes away", func(t *testing.T) {
+		ctx, closeClient := context.WithCancel(context.Background())
+		defer closeClient()
+		served.beforeSearchAskStates = func(context.Context) error {
+			closeClient()
+			return errors.New("the ask states could not be read")
+		}
+		defer func() { served.beforeSearchAskStates = nil }()
+		if failed := serveSearch(handler, searchAs(keywords("roster"), "alice", "").WithContext(ctx)); failed.Code != http.StatusInternalServerError {
+			t.Fatalf("the search whose ask states failed as its client went away answered %d %s, want 500", failed.Code, failed.Body.String())
+		}
+		requireRecord(t, "roster", searchOutcomeCanceled, http.StatusInternalServerError)
 	})
 
 	t.Run("a statement its bound ended", func(t *testing.T) {

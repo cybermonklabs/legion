@@ -210,7 +210,13 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 // own cancel and the client ended the request: its line then reads 499 and one debug line stands
 // for it. Any other failure that reaches a request its client also ended - a dependency's answer
 // that landed with the close - keeps the status its handler writes, and no debug line.
+// MarkedClosedByClient reads that same mark off the request's context, so a reader beside the
+// line (a search's record) names the line's status: false before the mark, and after it exactly
+// what the line says; false too for a context no request made and one Detached masks.
 func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+	if MarkedClosedByClient(context.Background()) {
+		t.Error("MarkedClosedByClient of a context no request made = true, want false")
+	}
 	for _, test := range []struct {
 		name   string
 		err    error
@@ -224,10 +230,12 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			ended, closeClient := context.WithCancel(context.Background())
 			closeClient()
-			closed := false
+			closed, before, after, detached := false, false, false, false
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				before = MarkedClosedByClient(r.Context())
 				closed = ClosedByClient(w, test.err)
 				w.WriteHeader(http.StatusBadGateway)
+				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
 			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
 			want, debug := "status=502 ", 0
 			if test.closed {
@@ -235,6 +243,10 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 			}
 			if closed != test.closed {
 				t.Errorf("ClosedByClient = %v, want %v", closed, test.closed)
+			}
+			if before || after != test.closed || detached {
+				t.Errorf("MarkedClosedByClient before the mark, after it and on a detached context = %v, %v, %v, want false, %v, false",
+					before, after, detached, test.closed)
 			}
 			carries(t, line(t, logged), " "+want)
 			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {

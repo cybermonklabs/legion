@@ -715,6 +715,22 @@ func (k searchKinds) exclusion() string {
 	return "kind in (" + strings.Join(left, ", ") + ")"
 }
 
+// ranked is the names of the kinds this set ranks, in searchIndexedKinds' order, and nil for the
+// zero set: it leaves out nothing, which is what a search that named no kind means, so it names
+// none (a search's record leaves its kinds filter out).
+func (k searchKinds) ranked() []string {
+	if k == 0 {
+		return nil
+	}
+	var kinds []string
+	for index, kind := range searchIndexedKinds {
+		if k&(1<<index) == 0 {
+			kinds = append(kinds, kind)
+		}
+	}
+	return kinds
+}
+
 // searchStatements is one set's statements: searchQuery's text and each of the three
 // searchQueryMeaning texts, every one of them over that set's kinds alone, and beside them the
 // forms /api/v2's search runs over the same kinds: over several projects (searchQuerySeveral and
@@ -1781,9 +1797,10 @@ func (s *server) readSearchDisplay(ctx context.Context, results []model.SearchRe
 //
 // origin is where the search came from (searchorigin.FromRoute, searchorigin.ForAnswerRun), a
 // parameter of its own so a call that names none does not build. The zero origin names no source
-// and is refused (errSearchWithoutOrigin) before any statement, storing no record. Every search
-// it takes is one record of search_records (search_record.go): it adds each step it runs, the
-// shape it chose, why its meaning half fell back, the vector set it read and what it answered to
+// (searchorigin.Origin) and is refused (errSearchWithoutOrigin) before any statement, storing no
+// record. Every search it takes is one record of search_records (search_record.go): it adds each
+// step it runs, the shape it chose, why its meaning half fell back, the vector set it read and
+// what it answered to
 // the trace its context carries, which the route that serves it made at its handler's entry
 // (startSearchRecord) and stores once it has answered. Where ctx carries none, as for the
 // answerer's searches (goingSearch), it makes its own and stores the record when it returns, with
@@ -1833,11 +1850,6 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			return model.SearchResponse{Results: []model.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 		}
 	}
-	// statement times the statement run is running, the query as typed and then a broadened run's.
-	// The meaning run's keyword fallback ends it itself, where the meaning statement's bound ended
-	// it, and times its own read after it (runMeaningSearchWithFallback), leaving statement a clock
-	// that records nothing (searchStepClock.handOff).
-	var statement searchStepClock
 	run := s.runKeywordOnlyDegraded
 	switch {
 	case parameters.keywordsOnly:
@@ -1852,18 +1864,25 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		} else {
 			trace.noteVectorSet(s.deps.Embedder.Identity())
 			run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
-				return s.runMeaningSearchWithFallback(ctx, parameters, vector, &statement)
+				return s.runMeaningSearchWithFallback(ctx, parameters, vector)
 			}
 		}
 	}
-	started := time.Now()
-	statement = trace.start(searchStepStatement)
-	response, err = run(ctx, parameters)
-	if err != nil {
-		err = searchFailed(ctx, err)
+	// statementStep runs one statement - the query as typed, and then a broadened run's - as the
+	// step name: the trace holds the step open while run runs (searchTrace.startStatement), and
+	// ends it once run returns, unless the meaning run's keyword fallback ended it already
+	// (searchTrace.handOffStatement).
+	statementStep := func(name string, parameters searchParameters) (model.SearchResponse, error) {
+		trace.startStatement(name)
+		response, err := run(ctx, parameters)
+		if err != nil {
+			err = searchFailed(ctx, err)
+		}
+		trace.endStatement(ctx, err)
+		return response, err
 	}
-	statement.endWith(ctx, err)
-	if err != nil {
+	started := time.Now()
+	if response, err = statementStep(searchStepStatement, parameters); err != nil {
 		return model.SearchResponse{}, err
 	}
 	if response.Total == 0 && parameters.versions == nil {
@@ -1876,13 +1895,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if len(words) > 0 {
 			parameters.broaden = words
 			parameters.excluded = parameters.queryReading().excludedWords()
-			statement = trace.start(searchStepBroadenedStatement)
-			response, err = run(ctx, parameters)
-			if err != nil {
-				err = searchFailed(ctx, err)
-			}
-			statement.endWith(ctx, err)
-			if err != nil {
+			if response, err = statementStep(searchStepBroadenedStatement, parameters); err != nil {
 				return model.SearchResponse{}, err
 			}
 			response.Query.Broadened = true
@@ -1904,15 +1917,16 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // a meaning statement while the caller still waits. It returns the original error
 // if the fallback cannot return a nonempty page.
 //
-// statement is the step runSearch times the meaning statement as. Once the keyword read is to run,
-// the statement's step ends there, timed out, and the read is a step of its own after it,
-// keyword_fallback, with the read's own outcome (searchKeywordFallbackOutcome). Once it has run,
-// whatever it found, the search's record names the fallback reason meaning_timeout and no vector
-// set, since no vector answered it (noteMeaningTimeout): its hits, or the 503 SEARCH_TIMEOUT where
-// it found none. A meaning statement that answered or failed otherwise, and one that ended with
-// under a millisecond left for the read, which then runs none, leave statement for runSearch to
+// runSearch holds the meaning statement's step open on the search's trace while this runs
+// (searchTrace.startStatement). Once the keyword read is to run, the statement's step ends there,
+// timed out, and the read is a step of its own after it, keyword_fallback, with the read's own
+// outcome (searchTrace.handOffStatement, searchKeywordFallbackOutcome). Once it has run, whatever
+// it found, the search's record names the fallback reason meaning_timeout and no vector set, since
+// no vector answered it (noteMeaningTimeout): its hits, or the 503 SEARCH_TIMEOUT where it found
+// none. A meaning statement that answered or failed otherwise, and one that ended with under a
+// millisecond left for the read, which then runs none, leave the statement's step for runSearch to
 // end and the record a meaning search's.
-func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32, statement *searchStepClock) (model.SearchResponse, error) {
+func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	started := time.Now()
 	response, err := s.runMeaningSearch(ctx, parameters, vector)
 	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) {
@@ -1934,10 +1948,11 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	if parameters.logKey != "" {
 		accesslog.NoteSearchFallback(ctx, searchShapeKeyword)
 	}
-	fallback := statement.handOff(searchOutcomeTimedOut, searchStepKeywordFallback)
+	trace := searchTraceOf(ctx)
+	fallback := trace.handOffStatement(searchOutcomeTimedOut, searchStepKeywordFallback)
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
 	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
-	searchTraceOf(ctx).noteMeaningTimeout()
+	trace.noteMeaningTimeout()
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}

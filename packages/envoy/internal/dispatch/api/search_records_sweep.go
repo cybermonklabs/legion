@@ -8,12 +8,13 @@ import (
 )
 
 // searchRecordRetention is how long a search's record is kept: 90 days after the search
-// (searched_at), its opened hits with it (RA2-3 of dispatch://INFRA-5536/spec).
+// (searched_at), its opened hits with it.
 const searchRecordRetention = 90 * 24 * time.Hour
 
 // searchRecordSweepLimit is the most records one pass of the sweep deletes, so no statement on the
 // table runs long: at one pass a minute (MaintenanceSweepInterval) the sweep deletes up to 1.44
-// million records a day, above the 435,192 a day of the spec's high end of searches.
+// million records a day, above 435,192, a day of 24 hours each as busy as the busiest hour the
+// request log has held (18,133 searches).
 const searchRecordSweepLimit = 1000
 
 // sweepSearchRecords deletes, in one statement, the searchRecordSweepLimit oldest records whose

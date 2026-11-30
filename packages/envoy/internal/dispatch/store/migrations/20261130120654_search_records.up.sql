@@ -1,9 +1,9 @@
 -- 20261130120654_search_records.up.sql
 --
 -- A record of each search Dispatch answers, from every caller, and of each hit a person opens
--- from a search in the command bar (INFRA-5536). The request log holds no query text
--- (accesslog's package comment), so until these tables nothing held what a search asked, who
--- asked it, which client sent it, why it fell back to keywords or how long each step took.
+-- from a search in the command bar. The request log holds no query text (accesslog's package
+-- comment), so these tables are where what a search asked, who asked it, which client sent it,
+-- why it fell back to keywords and how long each step took are kept.
 --
 --   search_records
 --                      one row per search runSearch handles: GET /api/v1/search, GET
@@ -43,7 +43,8 @@ create table search_records (
     source text not null check (source in ('/api/v1/search', '/api/v1/search/results', '/api/v2/search-results', 'answerer')),
     -- The caller as the request's access-log line names it, the id and the client (the request's
     -- User-Agent; for an answerer search, the asking request's) cut to 256 bytes as the line cuts
-    -- them, each byte this column cannot store (not UTF-8, or U+0000) replaced by U+FFFD first.
+    -- them, each run of bytes that are not UTF-8, and each U+0000, replaced by U+FFFD first, since
+    -- this column cannot store them.
     caller_kind text not null,
     caller_id text not null,
     client text not null,
@@ -54,7 +55,8 @@ create table search_records (
     filters jsonb not null,
     keywords_only boolean not null,
     page_limit integer not null,
-    page_offset integer not null,
+    -- A route takes any offset a 64-bit integer holds, so the column is bigint.
+    page_offset bigint not null,
     -- Null where the search failed.
     total integer,
     broadened boolean not null,
@@ -78,8 +80,8 @@ create table search_records (
     total_us bigint not null,
     embed_us bigint,
     status text not null check (status in ('ok', 'failed', 'timed_out', 'canceled')),
-    -- The status the route's handler wrote, 499 where its client went away; null for an
-    -- answerer search.
+    -- The status the route's handler wrote, 499 where the request's access-log line names 499
+    -- (its client's own close); null for an answerer search.
     http_status integer,
     pipeline_version text not null
 );
@@ -91,7 +93,8 @@ create index search_records_searched_at on search_records (searched_at, id);
 create table search_opened_hits (
     id uuid primary key default gen_random_uuid(),
     search_id uuid not null references search_records(id) on delete cascade,
-    rank integer not null check (rank > 0),
+    -- The record's page_offset plus the hit's place, so bigint as page_offset is.
+    rank bigint not null check (rank > 0),
     kind text not null,
     item_id text not null,
     opened_at timestamptz not null default now()

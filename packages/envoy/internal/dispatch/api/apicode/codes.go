@@ -450,8 +450,9 @@ var (
 	// new Idempotency-Key.
 	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound)
 	// SearchRecordNotYours refuses a hit of a search another caller made: the record's caller kind
-	// and id are not the caller's, compared as both are stored, cut as the request's access-log
-	// line cuts them.
+	// and id are not the caller's, compared as both are stored: cut as the request's access-log
+	// line cuts them, and, where the id holds text a column cannot store, with each run of bytes
+	// that are not UTF-8, and each U+0000, replaced by U+FFFD before the cut.
 	SearchRecordNotYours = both("SEARCH_RECORD_NOT_YOURS", http.StatusForbidden)
 	// OpenedHitNotAtRank refuses a hit the search's record does not hold at its rank: no result of
 	// the hit's kind and id at its place in the answer's results plus the answer's offset.

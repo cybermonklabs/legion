@@ -634,15 +634,15 @@ type TargetNode struct {
 // deleted, or its kind is one this build cannot address - or one who may not see, which each kind's
 // loader leaves out as it leaves out a node that does not exist (visibility.go). A deleted post's
 // node stands, with the empty body its delete left, so it has an entry, named "" beside its
-// delete's time. byRefKey says how targets name an artifact: by its ref_key, as the to side of an
-// edge does (TargetNames), or by its uuid, as a search's hit of a document does (api's search
-// record). Each kind is read in one statement whatever the number of targets, so a batch costs a
-// statement per kind, not per target.
+// delete's time. A target names an artifact by its uuid, as a search's hit of a document does
+// (api's search record), where TargetNames takes its ref_key, as the to side of an edge does. Each
+// kind is read in one statement whatever the number of targets, so a batch costs a statement per
+// kind, not per target.
 //
 // It applies the node rule alone: whether who may see the project a node belongs to is the
 // project rule's (access), which a caller that reads across projects asks beside it.
-func TargetNodes(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
-	nodes, err := resolveTargets(ctx, q, who, byRefKey, targets)
+func TargetNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
+	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {
 		return nil, err
 	}

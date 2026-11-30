@@ -751,8 +751,7 @@ func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string)
 // embedded, version 1. A search's record names it beside the embedder's identity as the vector set
 // that answered (api's search record), and it is an input of the search's pipeline version
 // (api's searchPipelineInputs), so a change of the embedded text changes the version a record
-// names. dispatch://INFRA-5538 replaces this constant with the current embedder's
-// DISPATCH_EMBED_TEXT_VERSION, 1 where that is unset.
+// names.
 const EmbeddedTextVersion = 1
 
 // WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's

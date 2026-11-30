@@ -24,8 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, " +
 			"null where none ran), less_embed_us (total_us less embed_us), status (ok, failed, timed_out or " +
-			"canceled), http_status (the status the route answered, 499 where its client went away, null for an " +
-			"answerer search), pipeline_version, real_caller, its results by rank (each result's 1-based place " +
+			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +
+			"499, a failure that was its client's own close, null for an answerer search), pipeline_version, " +
+			"real_caller, its results by rank (each result's 1-based place " +
 			"in the answer's results plus its offset), and the hits a person opened from it, oldest first, each " +
 			"with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for " +
 			"the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), " +
@@ -41,7 +42,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"no after is given; with neither, the records come oldest first. An after or a before that is no " +
 			"time and id, and an after above the newest record, are 400 POSITION_INVALID naming the parameter " +
 			"and searched_at,id (400 INVALID_QUERY at /api/v1). limit 1 to 500 (default 100) and offset; total " +
-			"the exact count of the records the window and the filters keep, whatever the position.",
+			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
+			"is when the search began, and its record is stored once it has answered, up to " +
+			searchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
+			"should end that window at least the search's own time plus that long before now.",
 		Handler:  s.listSearchRecords,
 		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},

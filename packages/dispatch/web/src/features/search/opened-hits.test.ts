@@ -7,8 +7,8 @@ import { ApiError, NetworkError, type WriteBounds } from "../../api/client";
 import { keyMintedAt } from "../../lib/send-key";
 import { OPENED_HIT_RETRY_MS, type OpenedHit, reportOpenedHit } from "./opened-hits";
 
-// One row of the sender's state table a test (dispatch://INFRA-5536's plan, "RA2-2, the bar"):
-// idle, the first request out, waiting out the retry's 1,000 ms, and the second request out.
+// One row of the sender's state table a test: idle, the first request out, waiting out the retry's
+// 1,000 ms, and the second request out.
 // Every row holds the clock, so the retry's wait is the row's to move through and no load moves
 // it; the preload forgets a retry a row leaves waiting (`resetOpenedHits`).
 beforeEach(() => {

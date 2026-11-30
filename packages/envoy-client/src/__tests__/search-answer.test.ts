@@ -387,7 +387,7 @@ describe("searchAnswer: an edited post's hit", () => {
 });
 
 describe("searchAnswer: the id of the search's record", () => {
-  // Dispatch answers a search with the id of its record (search_id, INFRA-5536), which the command
+  // Dispatch answers a search with the id of its record (search_id), which the command
   // bar reports an opened hit under. This client reads the members it knows by name and names no
   // opened hit, so an answer that carries the id reads exactly as one without it, as an answer of
   // a Dispatch built before the record does.

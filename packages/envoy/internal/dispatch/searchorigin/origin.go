@@ -5,15 +5,15 @@
 // (accesslog.Caller); and the client, the User-Agent the request sent. The caller id and the
 // client are text the caller wrote, which HTTP lets hold bytes that are not UTF-8 (Latin-1's é,
 // 0xE9), and a record's text column refuses such bytes, and U+0000, failing its whole insert. So
-// an Origin keeps each as text a column stores, each such byte replaced by U+FFFD
-// (text.StorableReplacement), cut to the line's bound as the line cuts text (accesslog.Clip): at
-// most 256 bytes, and, for text a column already stores, the very cut the line keeps, so the
-// record and the line name one caller and one client.
+// an Origin keeps each as text a column stores, each run of bytes that are not UTF-8, and each
+// U+0000, replaced by U+FFFD (text.StorableReplacement), cut to the line's bound as the line cuts
+// text (accesslog.Clip): at most 256 bytes, and, for text a column already stores, the very cut
+// the line keeps, so the record and the line name one caller and one client.
 //
 // An Origin's fields are unexported, so api makes one only through FromRoute or ForAnswerRun, and
 // api's runSearch takes one as a parameter of its own, so a call that names no origin does not
-// build. Go still lets any package write Origin{}, the zero Origin, which names no source: it is
-// not Valid, and runSearch refuses it at run time and stores no record.
+// build. The zero Origin names no source: it is not Valid, and runSearch refuses it at run time
+// and stores no record (Origin).
 package searchorigin
 
 import (
@@ -25,8 +25,9 @@ import (
 )
 
 // AnswererSource is the source of a search the answerer runs for an answer run (ForAnswerRun):
-// the searches api's goingSearch runs, and those a run's tool makes in process (WithAnswerer).
-// With the three routes' paths it is one of the four sources a search's record may hold.
+// the searches api's goingSearch runs, and a search a route serves on a context that carries such
+// an origin (WithAnswerer). With the three routes' paths it is one of the four sources a search's
+// record may hold.
 const AnswererSource = "answerer"
 
 // Route is one of the three routes a search is called through, whose path is the source its
@@ -64,12 +65,11 @@ type Origin struct {
 type answererKey struct{}
 
 // FromRoute is the origin of a search that route serves on r. Where r's context carries an
-// origin (WithAnswerer), it is that origin: the call is a run's tool reaching the route in process,
-// as the run's user and with no User-Agent, and its search is the answerer's, for the client that
-// asked for the run. A zero Origin carried there is answered as it is, so runSearch refuses the
-// search rather than file it under the route the call reached. Otherwise the source is route's
-// path, the caller is the one the authentication layer noted on r (accesslog.Caller), and the
-// client is r's User-Agent, each kept as valid UTF-8 cut as the request's line cuts it (keep).
+// origin (WithAnswerer), it is that origin, whatever route the call reached. A zero Origin carried
+// there is answered as it is, so runSearch refuses the search rather than file it under the route
+// the call reached. Otherwise the source is route's path, the caller is the one the authentication
+// layer noted on r (accesslog.Caller), and the client is r's User-Agent, each kept as an origin
+// keeps text a caller wrote (keep).
 func FromRoute(r *http.Request, route Route) Origin {
 	if carried, ok := answererOn(r.Context()); ok {
 		return carried
@@ -94,28 +94,28 @@ func of(r *http.Request, source string) Origin {
 
 // Caller is the caller of the request ctx serves as a search's origin names it, and so as the
 // search's record names it: the kind the authentication layer noted on the request's line
-// (accesslog.Caller), and the id kept as an origin keeps it (keep), valid UTF-8 cut as that line
-// cuts it. A reader that compares its caller with a record's, as api's opened-hit route does,
-// reads it here, so the two are kept alike, an id that is not UTF-8 included.
+// (accesslog.Caller), and the id kept as an origin keeps it (keep). A reader that compares its
+// caller with a record's, as api's opened-hit route does, reads it here, so the two are kept
+// alike, an id that is not UTF-8 included.
 func Caller(ctx context.Context) (kind, id string) {
 	kind, id = accesslog.Caller(ctx)
 	return kind, keep(id)
 }
 
-// keep is text a caller wrote as an origin stores it: each byte a text column refuses, a byte that
-// is not UTF-8 or U+0000, replaced by U+FFFD (text.StorableReplacement), then cut to the line's
-// bound as the line cuts it (accesslog.Clip), which drops a rune the cut splits, so it is storable
-// UTF-8 of at most 256 bytes. For text a column already stores it is Clip's cut alone, byte for
-// byte what the line names. accesslog itself keeps such bytes as they came, since its line escapes
-// them when it writes the field.
+// keep is text a caller wrote as an origin stores it: each run of bytes that are not UTF-8, and
+// each U+0000, which a text column refuses, replaced by U+FFFD (text.StorableReplacement), then
+// cut to the line's bound as the line cuts it (accesslog.Clip), which drops a rune the cut splits,
+// so it is storable UTF-8 of at most 256 bytes. For text a column already stores it is Clip's cut
+// alone, byte for byte what the line names. accesslog itself keeps such bytes as they came, since
+// its line escapes them when it writes the field.
 func keep(written string) string {
 	return accesslog.Clip(text.StorableReplacement(written))
 }
 
 // WithAnswerer is ctx carrying origin, which FromRoute then answers for a search a route serves on
-// ctx. It is the hook a run's tool uses: its in-process call of a search route carries the run's
-// answerer origin, so that search is recorded as the answerer's for the client that asked for the
-// run, not as the route's for the run's user with no client.
+// ctx. It is for a caller that reaches a search route in process for an answer run: with the run's
+// answerer origin on its context, that search is recorded as the answerer's for the client that
+// asked for the run, not as the route's for the run's user with no client.
 func WithAnswerer(ctx context.Context, origin Origin) context.Context {
 	return context.WithValue(ctx, answererKey{}, origin)
 }
@@ -134,16 +134,16 @@ func (o Origin) Source() string { return o.source }
 // KindToken, KindAnonymous and the rest), as the request's line names it.
 func (o Origin) CallerKind() string { return o.callerKind }
 
-// CallerID is the search's caller as the request's line names it, kept as valid UTF-8 cut to the
-// line's bound (keep); "" for the shared token, an anonymous caller and the zero Origin.
+// CallerID is the search's caller as the request's line names it, kept as an origin keeps text a
+// caller wrote (keep); "" for the shared token, an anonymous caller and the zero Origin.
 func (o Origin) CallerID() string { return o.callerID }
 
 // Client is the User-Agent of the request the search came from (for an answer run's, the request
-// that asked for the run), kept as valid UTF-8 cut as the request's line cuts it (keep); "" where
-// it sent none.
+// that asked for the run), kept as an origin keeps text a caller wrote (keep); "" where it sent
+// none.
 func (o Origin) Client() string { return o.client }
 
 // Valid reports whether o names a source, which every origin FromRoute makes of one of the three
 // routes and every origin ForAnswerRun makes does, whatever its caller and client. The zero
-// Origin names none, so it is not valid: runSearch refuses it, since Go lets any package write one.
+// Origin names none, so it is not valid, and runSearch refuses it (Origin).
 func (o Origin) Valid() bool { return o.source != "" }

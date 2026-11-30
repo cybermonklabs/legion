@@ -16,7 +16,9 @@
 // of one search apart from other searches and gives a reader no way back to the text. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
 // proxy forwarded and the user agent - is each clipped to fieldBytes (Clip). A search's record
-// names the caller the line names (Caller), and keeps the same cut of the text it shares with it.
+// names the caller the line names (Caller), and keeps the same cut of the text it shares with it
+// where a database column can store that text; where it cannot, the record replaces first and
+// then cuts (searchorigin).
 package accesslog
 
 import (
@@ -322,6 +324,16 @@ func Caller(ctx context.Context) (kind, id string) {
 	return rec.kind, rec.id
 }
 
+// MarkedClosedByClient reports whether ctx's request was marked closed by its client
+// (MarkClosedByClient, which ClosedByClient calls), so its line names StatusClientClosed. A
+// search's record reads it, so the record of a search and the line of its request name one
+// status. A context no request made and one Detached masks answer false. Call it on the
+// handler's goroutine, once the handler has written its answer, as the mark is set there.
+func MarkedClosedByClient(ctx context.Context) bool {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	return rec != nil && rec.closedByClient
+}
+
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
 // one on the line. A connection that resolves its caller again on every heartbeat
 // (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
@@ -497,7 +509,7 @@ func peerAddress(r *http.Request) string {
 // Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
 // cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
 // search's record: its caller id and its client) keeps what the line names: byte for byte for text
-// a database column can store, and with each byte it cannot (one that is not UTF-8, or U+0000)
+// a database column can store, and with each run of bytes that are not UTF-8, and each U+0000,
 // replaced before the cut (searchorigin).
 func Clip(text string) string {
 	if len(text) <= fieldBytes {

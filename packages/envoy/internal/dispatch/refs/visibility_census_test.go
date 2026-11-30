@@ -348,15 +348,12 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 			_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
 			return err
 		})
-		// TargetNodes names an artifact by its uuid where api's read of the search records
-		// resolves a hit (byRefKey false), and by its ref_key as TargetNames does (true). The
-		// artifact loader's statement differs between the two, so each kind is read both ways.
-		for _, byRefKey := range []bool{false, true} {
-			record("TargetNodes", fmt.Sprintf("TargetNodes of kind %s (by ref key %t)", kind, byRefKey), func() error {
-				_, err := TargetNodes(ctx, recorder, who, byRefKey, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
-				return err
-			})
-		}
+		// TargetNodes names an artifact by its uuid, where TargetNames reads its ref_key, so the
+		// artifact loader's statement differs between the two and each is recorded.
+		record("TargetNodes", "TargetNodes of kind "+kind, func() error {
+			_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
+			return err
+		})
 		record("Node", "Node of kind "+kind, func() error {
 			_, _, err := Node(ctx, recorder, who, kind, "no-such-node", true)
 			return err

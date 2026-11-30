@@ -20,16 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The read of the search records (INFRA-5536): GET /api/v1/search-records and its /api/v2 path list
-// the records search_record.go stores, one a search, with the hits a person opened from each
-// (search_opened_hits.go), a window of searched_at a page at a time from a position, as the
-// readers of RA2-3 and RA2-6 read a whole UTC day: the siblings of dispatch://INFRA-4896's tree,
-// which read a day before and a day after a change to ranking, and the command that writes a
-// person's searches as candidates for the set's part (c). Every name an item carries is theirs to
-// read, so each is the record's own column's where it has one.
+// The read of the search records: GET /api/v1/search-records and its /api/v2 path list the records
+// search_record.go stores, one a search, with the hits a person opened from each
+// (search_opened_hits.go), a window of searched_at a page at a time from a position, as a reader
+// of a whole UTC day reads it: one that compares a day before a change to ranking with a day
+// after it, or one that takes a person's searches as candidates for a set of graded queries.
+// Every name an item carries is theirs to read, so each is the record's own column's where it has
+// one.
 //
-// Every signed-in caller reads each record's words, filters, caller and client
-// (dispatch://INFRA-4896/spec, Decisions). A record's results and opened hits are each a kind and
+// Every signed-in caller reads each record's words, filters, caller and client, as every
+// signed-in caller reads every other record. A record's results and opened hits are each a kind and
 // an id, which the read resolves for the caller as the reference graph resolves a node for its
 // reader (refs.TargetNodes) and holds to the projects the caller sees (access.Resolve): an item is
 // named only where both admit it, and every other, a deleted post's among them, is listed by its
@@ -40,12 +40,12 @@ import (
 // item's real_caller read.
 
 // realCallerClientPrefixes are the clients an agent session searches with, each the start of a
-// record's client (its User-Agent): the dispatch command's own since cybermonklabs/legion#4274,
-// dispatch/<version> (<package>), Bun/<version> before it, which Bun's own fetch sends and which a
-// session on an earlier release still sends, and the plugins' own Dispatch clients, pi-envoy,
-// claude-envoy and codex-envoy (the spec's decision 2, RA2-6). Every other client is no agent
-// session's: dispatch-client/, which the client library's tests and tools send, the search quality
-// probe's dispatch-search-quality/, and the Go and Python defaults the test clients send. It is the
+// record's client (its User-Agent): the dispatch command's own, dispatch/<version> (<package>),
+// Bun/<version> before it, which Bun's own fetch sends and which a session on an earlier release
+// still sends, and the plugins' own Dispatch clients, pi-envoy, claude-envoy and codex-envoy.
+// Every other client is no agent session's: dispatch-client/, which the client library's tests and
+// tools send, the search quality probe's dispatch-search-quality/, and the Go and Python defaults
+// the test clients send. It is the
 // one list of them: realCallerSQL renders the rule from it, and the route's description names it.
 var realCallerClientPrefixes = []string{"dispatch/", "pi-envoy/", "claude-envoy/", "codex-envoy/", "Bun/"}
 
@@ -68,12 +68,13 @@ func realCallerSQL(alias string) string {
 }
 
 // searchRecordsList is the read's page: 100 records where a request names no limit, and 500 at
-// most, so a day of the spec's low end, about 30,000 searches, is some sixty pages.
+// most, so a day of about 30,000 searches, the real callers' and one busy hour of test clients',
+// is some sixty pages.
 var searchRecordsList = listBounds{Default: 100, Max: 500}
 
-// searchedAtPosition is the read's position (R5 of dispatch://INFRA-4071/spec): a record's
-// searched_at, and its id to break a tie between two searches of one instant, as the index on the
-// two orders them.
+// searchedAtPosition is the read's position, as every log route has one: a record's searched_at,
+// and its id to break a tie between two searches of one instant, as the index on the two orders
+// them.
 var searchedAtPosition = positionField{Field: "searched_at,id", Type: positionTimeAndID}
 
 // searchRecordsQuery is the query of GET /api/v1/search-records and its /api/v2 path: the window
@@ -184,8 +185,8 @@ type searchedPosition struct {
 // readSearchedPosition reads the position the parameter name gives, raw, `<RFC3339 time>,<id>`:
 // the searched_at and id of a record, as an item names them, the id in any spelling uuid.Parse
 // reads; nil where the parameter gives none. One that is no position is refused naming the
-// parameter and the two fields (R5): 400 POSITION_INVALID, and at /api/v1, which answers no such
-// code, 400 INVALID_QUERY (positionRefusalCode).
+// parameter and the two fields, as every log route refuses one: 400 POSITION_INVALID, and at
+// /api/v1, which answers no such code, 400 INVALID_QUERY (positionRefusalCode).
 func readSearchedPosition(r *http.Request, name string, raw *string) (*searchedPosition, error) {
 	if raw == nil {
 		return nil, nil
@@ -222,7 +223,7 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 // records the window and the filters keep, by position (pageOfSearchRecords), each with its results
 // and opened hits as the caller may see them (readSearchRecordItems), and the exact total of the
 // records the window and the filters keep, whatever the position. An after above the newest record
-// is refused, as every log refuses one above the last position it has written (R5).
+// is refused, as every log refuses one above the last position it has written.
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -259,7 +260,7 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 }
 
 // searchRecordsReach refuses an after above the newest record, which names no record the store
-// holds at or after it (R5), naming after and the position's field: the code positionRefusalCode
+// holds at or after it, naming after and the position's field: the code positionRefusalCode
 // names on r's version. Every record counts, whatever the window and the filters keep, as the
 // dismissed threads' after counts every dismissal (dismissedAfterWritten).
 func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition) error {
@@ -324,7 +325,7 @@ var (
 // pageOfSearchRecords reads one page of the records query keeps, past after and before, and the
 // count of every record its window and filters keep. The page comes oldest first, as a reader of a
 // day pages it forward from the last item it read (after), and newest first from a before that
-// comes alone, whose page ends at it (R5).
+// comes alone, whose page ends at it.
 func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQuery, after, before *searchedPosition) ([]searchRecordRead, int, error) {
 	statement := searchRecordsOldestFirst
 	if before != nil && after == nil {
@@ -503,7 +504,7 @@ func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor
 	if len(targets) == 0 {
 		return searchRecordReading{}, nil
 	}
-	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, caller.Recorded(), false, targets, s.deps.Origins)
+	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, caller.Recorded(), targets, s.deps.Origins)
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
 	}

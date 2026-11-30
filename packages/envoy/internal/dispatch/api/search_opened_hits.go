@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
-// The opened hit (INFRA-5536): one row of search_opened_hits for each hit a person opens from a
+// The opened hit: one row of search_opened_hits for each hit a person opens from a
 // search's answer in the command bar, beside the search's own record (search_record.go), so a
 // reader of the records can tell which of a search's results the person went on to read. The bar
 // sends the search's id, which the answer carried as search_id, the hit's kind and id, and its
@@ -77,8 +77,9 @@ func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 // input's rank (OPENED_HIT_NOT_AT_RANK).
 //
 // The caller is the one the authentication layer noted on the request's access-log line, as the
-// search's origin names its own and so as its record keeps it (searchorigin.Caller): its id made
-// valid UTF-8 and cut as the line cuts it, so the two compare as they are. The rank is read
+// search's origin names its own and so as its record keeps it (searchorigin.Caller): its id with
+// each run of bytes that are not UTF-8, and each U+0000, replaced by U+FFFD, then cut as the line
+// cuts it, so the two compare as they are. The rank is read
 // against the record's page: the hit at rank r is the record's result r - page_offset, counted
 // from 1.
 //

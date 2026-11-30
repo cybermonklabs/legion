@@ -29,8 +29,8 @@ let generation = 0;
 
 /**
  * Reports a hit a person opened from the command bar (`POST /api/v1/search-records/{id}/opened-
- * hits`), so Dispatch's record of the search names the hit the person went on to read
- * (dispatch://INFRA-5536/spec#b-ra2-2-opened). It goes at once, under a key of its own.
+ * hits`), so Dispatch's record of the search names the hit the person went on to read. It goes at
+ * once, under a key of its own.
  *
  * The sender lives at module level, as long as the page, and not in the bar: opening a hit closes
  * the bar, whose dialog unmounts as it closes, and a send that belonged to the dialog - its retry

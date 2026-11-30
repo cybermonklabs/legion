@@ -880,7 +880,7 @@ var (
 // the DPoP proof's replay row, a personal token's last_used_at, the caches Dispatch rebuilds
 // (text_trees, route_roster) and a search's record (search_records), which a search at a cut
 // stores at the present, outside the cut (storeSearchRecord), since each search runSearch handles
-// stores one (INFRA-5536's RA2-1). Every read spends a proof, so a trace that holds no insert into
+// stores one. Every read spends a proof, so a trace that holds no insert into
 // dpop_proofs did not see the read, and says so.
 func asOfReadWrites(statements []string) []string {
 	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}

@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The search record (INFRA-5536): one row of search_records for each search runSearch handles,
+// The search record: one row of search_records for each search runSearch handles,
 // so a reader can tell, for 90 days, what each search asked, where it came from (its source, its
 // caller and its client), why its meaning half fell back to keywords, which vector set answered
 // it, how long each of its steps took and what it answered, rank by rank. The request log holds
@@ -96,8 +96,8 @@ const (
 
 // searchRecordProjectKeys is how many of the projects a search names its record keeps, beside the
 // number it names (searchRecordFilters): GET /api/v2/search-results takes any number of project
-// keys, and with 32 the worst row passes the 9,000 bytes a record may take (the spec's decision
-// 4), where 10 keep it under (TestTheWorstSearchRecordRowFitsNineThousandBytes).
+// keys, and with 32 the worst row passes the 9,000 bytes a record may take, where 10 keep it under
+// (TestTheWorstSearchRecordRowFitsNineThousandBytes).
 const searchRecordProjectKeys = 10
 
 // searchRecordStoreTimeout bounds the store of one record, which runs detached from the search
@@ -130,9 +130,8 @@ func registerSearchRecordFailures(registry *metrics.Registry) *metrics.Counter {
 const searchRecordWriteNote = "Writes nothing itself. Each search the route serves stores its record, one insert into search_records, on the server's own context once the handler has written its answer (storeSearchRecord), whatever the credential, a read-only token's included. The record changes nothing the route answers."
 
 // errSearchWithoutOrigin is runSearch's refusal of the zero searchorigin.Origin, which names no
-// source: Go lets any package write one, so the type alone cannot keep it out, and a search that
-// ran under it would store a record of nobody's search. It is refused before any statement, and
-// stores no record.
+// source (searchorigin.Origin), so a search that ran under it would store a record of nobody's
+// search. It is refused before any statement, and stores no record.
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
 // searchStep is one step of a search as its record lists it: its name (searchStepKeys and the
@@ -177,13 +176,7 @@ func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
 	if parameters.until != nil {
 		filters.Until = parameters.until.UTC().Format(time.RFC3339Nano)
 	}
-	if parameters.kinds != 0 {
-		for index, kind := range searchIndexedKinds {
-			if parameters.kinds&(1<<index) == 0 {
-				filters.Kinds = append(filters.Kinds, kind)
-			}
-		}
-	}
+	filters.Kinds = parameters.kinds.ranked()
 	if parameters.versions != nil {
 		filters.AsOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
@@ -210,8 +203,11 @@ type searchTrace struct {
 	limit        int
 	offset       int
 	steps        []searchStep
-	shape        string
-	fallback     string
+	// statement is the statement step runSearch holds open while a statement runs
+	// (startStatement), the zero clock where none is open.
+	statement searchStepClock
+	shape     string
+	fallback  string
 	// embedder and textVersion are the vector set a meaning statement read, empty and 0 for a
 	// search that ran none, and for one whose meaning statement its bound ended, after which its
 	// one keyword read ran (noteMeaningTimeout).
@@ -271,12 +267,16 @@ func (t *searchTrace) recordID() string {
 // words never do, since the API's input layer refuses such a query parameter, 400 INVALID_UTF8 or
 // its U+0000 refusal, before the handler runs (storable_text.go), but the answerer's words reach
 // runSearch through no such layer (goingSearch). So the trace keeps the words as text a column
-// stores (text.StorableReplacement: each such byte replaced by U+FFFD), as the origin keeps its
-// caller id and client (searchorigin), and such a search, whatever it answers, stores its record.
+// stores (text.StorableReplacement: each run of bytes that are not UTF-8, and each U+0000,
+// replaced by U+FFFD), as the origin keeps its caller id and client (searchorigin), and such a
+// search, whatever it answers, stores its record.
 // The filters need nothing of the kind: the record stores them as JSON, json.Marshal makes bytes
 // that are not UTF-8 U+FFFD itself, and each filter's text is a value the search's own parsing has
 // held to a pattern or a set of values (a project key, an issue status, an actor id).
 func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParameters) {
+	if t == nil {
+		return
+	}
 	t.origin = origin
 	t.words, t.filters = text.StorableReplacement(parameters.text), searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
@@ -308,16 +308,33 @@ func (c searchStepClock) endWith(ctx context.Context, err error) {
 	c.end(searchOutcome(ctx, err))
 }
 
-// handOff records the step c times as ended now with outcome, and starts next now in its place,
-// answering next's clock for the caller to end; c then records nothing, so the caller that started
-// c and ends it once the work it timed returns adds no second step. The meaning statement is such a
-// step: runSearch times it and ends it when the run returns, and where its bound ended it,
-// runMeaningSearchWithFallback ends it there, timed out, and times its keyword read after it.
-func (c *searchStepClock) handOff(outcome, next string) searchStepClock {
-	c.end(outcome)
-	trace := c.trace
-	c.trace = nil
-	return trace.start(next)
+// startStatement starts the statement step name now and holds it open on the trace until
+// endStatement ends it, or handOffStatement first where the meaning run's keyword fallback takes
+// over from the statement (runMeaningSearchWithFallback).
+func (t *searchTrace) startStatement(name string) {
+	if t != nil {
+		t.statement = t.start(name)
+	}
+}
+
+// endStatement ends the open statement step now with the outcome of err on ctx, and records
+// nothing where no statement step is open, as after handOffStatement.
+func (t *searchTrace) endStatement(ctx context.Context, err error) {
+	if t != nil && t.statement.trace != nil {
+		t.statement.endWith(ctx, err)
+		t.statement = searchStepClock{}
+	}
+}
+
+// handOffStatement ends the open statement step now with outcome, and starts next now in its
+// place, answering next's clock for the caller to end; the statement step is then closed, so the
+// endStatement that runSearch makes once the run returns adds no second step.
+func (t *searchTrace) handOffStatement(outcome, next string) searchStepClock {
+	if t != nil && t.statement.trace != nil {
+		t.statement.end(outcome)
+		t.statement = searchStepClock{}
+	}
+	return t.start(next)
 }
 
 // endEmbedding records the query's embedding, which embedQuery timed, as ended now: its step,
@@ -374,6 +391,9 @@ func (t *searchTrace) noteMeaningTimeout() {
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
 // kind and id, the total and whether it broadened.
 func (t *searchTrace) settle(ctx context.Context, response model.SearchResponse, err error) {
+	if t == nil {
+		return
+	}
 	t.status = searchOutcome(ctx, err)
 	if err == nil {
 		total := response.Total
@@ -555,10 +575,11 @@ func (s *server) startSearchRecord(w http.ResponseWriter, r *http.Request) *sear
 
 // finish stores the record of a search the handler has answered, with the handler's whole time
 // and the status it wrote: 200 for a handler that wrote a body and no status, and
-// accesslog.StatusClientClosed where the search was canceled by its client going away, which is
-// the status the request's line names (closedByClient). A request refused before runSearch took
-// it (a 400 of its parameters, 409 AS_OF_SEARCH_NOT_FILLED at a cut, a zero origin) stores
-// nothing (storeSearchRecord).
+// accesslog.StatusClientClosed where the request's line names it, which is where the handler's
+// failure was the client's own close (accesslog.MarkedClosedByClient, which reads the mark
+// writeHandlerError sets through accesslog.ClosedByClient), so the record and the line name one
+// status. A request refused before runSearch took it (a 400 of its parameters, 409
+// AS_OF_SEARCH_NOT_FILLED at a cut, a zero origin) stores nothing (storeSearchRecord).
 func (rec *searchRouteRecord) finish() {
 	trace := rec.trace
 	trace.totalUS = time.Since(trace.started).Microseconds()
@@ -566,7 +587,7 @@ func (rec *searchRouteRecord) finish() {
 	if status == 0 {
 		status = http.StatusOK
 	}
-	if trace.status == searchOutcomeCanceled && errors.Is(rec.request.Context().Err(), context.Canceled) {
+	if accesslog.MarkedClosedByClient(rec.request.Context()) {
 		status = accesslog.StatusClientClosed
 	}
 	trace.httpStatus = &status

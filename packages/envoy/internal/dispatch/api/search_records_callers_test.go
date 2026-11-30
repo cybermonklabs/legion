@@ -20,23 +20,23 @@ import (
 // and each record's real_caller reads the same predicate.
 
 // The filter keeps the answerer, people and agent sessions, and leaves out every other caller,
-// over one UTC day of searches, each a full search and a keyword-only one, as ca2-callers names
-// them: the answerer's; a person's at the browser; a personal token's and the shared token's with
-// Bun/1.3.0, the client Bun's own fetch sends, which agents on a release before #4274 send; a
+// over one UTC day of searches, each a full search and a keyword-only one: the answerer's; a
+// person's at the browser; a personal token's and the shared token's with Bun/1.3.0, the client
+// Bun's own fetch sends, which agents on an earlier release of the dispatch command send; a
 // personal token's with the dispatch command's client (dispatchCommandUserAgent in
 // packages/envoy-client/src/dispatch-cli.ts) and the shared token's with the client the command
 // sends from its source; the shared token's with each plugin's own client (pi-envoy, claude-envoy
 // and codex-envoy); and the shared token's with dispatch-client/1.4.0 (DISPATCH_CLIENT_USER_AGENT
-// in packages/envoy-client/src/dispatch-http.ts), dispatch-search-quality/1 (INFRA-6680's SC4) and
-// the Go and Python defaults. The day read with the filter lists the answerer's, the person's and
-// the seven agent clients' searches and no other, each real_caller true and each with the status,
-// the fallback reason, the time less the query embedding and that embedding's time its record
-// holds; read without it, the day lists every search, the last four clients' real_caller false.
+// in packages/envoy-client/src/dispatch-http.ts), the search quality probe's
+// dispatch-search-quality/1 and the Go and Python defaults. The day read with the filter lists the
+// answerer's, the person's and the seven agent clients' searches and no other, each real_caller
+// true and each with the status, the fallback reason, the time less the query embedding and that
+// embedding's time its record holds; read without it, the day lists every search, the last four
+// clients' real_caller false.
 //
 // The answerer's full search is a question's (goingSearch), asked by alice with Go's client, and
 // its keyword-only search is runSearch's under the origin of an answer run whose question names no
-// caller and was sent with Python's client, which on main only #3924's goingNamedHit makes: either
-// is kept by its source alone.
+// caller and was sent with Python's client: either is kept by its source alone.
 func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T) {
 	t.Parallel()
 	const question = "when is the lighthouse lit?"
