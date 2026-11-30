@@ -1058,11 +1058,12 @@ type ReviewDismissed struct {
 
 func (ReviewDismissed) namedIssue() (string, bool) { return "", false }
 
-// OutsidePullRequest is one sighting of a pull request on a branch that is no issue's
-// (claim.BranchIssue) at its head: opened, reopened, or moved by a push (decodePullRequest). It is
-// a fact only on a repository the daemon writes legion-verdict on (ConsumerSpec.VerdictRepositories);
-// the consumer acknowledges it with no transaction on every other repository. The daemon records
-// the pull request with its head, since pull_requests holds only a Legion issue's. UpdatedAt is
+// OutsidePullRequest is one sighting of a pull request on a branch that is no issue's own
+// (claim.BranchIssue), a task's branch among them, at its head: opened, reopened, or moved by a
+// push (decodePullRequest). It is a fact only on a repository the daemon writes legion-verdict on
+// (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no transaction on every
+// other repository. The daemon records the pull request with its head, since pull_requests holds
+// only a Legion issue's, unless its branch is a task's (claim.LegionBranchIssue). UpdatedAt is
 // GitHub's clock of the pull request's last change as the event carries it, zero where it carries
 // none, by which a sighting delivered late is ordered among the others.
 type OutsidePullRequest struct {

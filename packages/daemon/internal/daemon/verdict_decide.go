@@ -203,7 +203,7 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 	if pull.State != "open" {
 		return verdictDecision{head: head, kind: headOutside}, nil
 	}
-	if key, issueBranch := claim.BranchIssue(pull.Head.Ref); issueBranch {
+	if key, issueBranch := claim.LegionBranchIssue(pull.Head.Ref); issueBranch {
 		if !claim.KeyOfProject(w.dispatchProject, key) {
 			return w.otherProjectsHead(repository, number, key, head), nil
 		}
@@ -285,7 +285,7 @@ func (w *workflowRuntime) decideListed(ctx context.Context, entry config.Verdict
 		return decided, err
 	}
 	kind := headOutside
-	if _, issueBranch := claim.BranchIssue(pull.HeadRefName); issueBranch {
+	if _, issueBranch := claim.LegionBranchIssue(pull.HeadRefName); issueBranch {
 		kind = headLegion
 	}
 	return verdictDecision{head: pull.HeadRefOid, kind: kind}, nil

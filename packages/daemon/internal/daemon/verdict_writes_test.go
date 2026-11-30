@@ -831,6 +831,33 @@ func TestALegionHeadGetsNoSuccessBeforeTheStepVerdicts(t *testing.T) {
 	})
 }
 
+// A pull request on a task's branch of a Legion issue, legion/<KEY>.<slug>, is a Legion head for
+// legion-verdict, though intake delivers its opening as an outside pull request's sighting, as it
+// does on every daemon (claim.BranchIssue answers the issue's own branch alone). So its sighting is
+// not recorded as an outside pull request's, and a person's approval of its head writes nothing:
+// no approval passes a Legion head.
+func TestLegionVerdictATaskBranchIsALegionHead(t *testing.T) {
+	t.Parallel()
+	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview)
+	rig.github.mu.Lock()
+	rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1.d","sha":"task-1","repo":{"full_name":"acme/widgets"}}}`
+	rig.github.mu.Unlock()
+	rig.apply(t, intake.OutsidePullRequest{Repo: "acme/widgets", Number: 95, Branch: "legion/CAPTURE-1.d", HeadSHA: "task-1"})
+	approval := outsideReview(1, "a-writer", "approved")
+	approval.Number, approval.CommitID, approval.HeadSHA = 95, "task-1", "task-1"
+	rig.review(t, approval)
+	rig.written(t)
+	if writes := rig.github.recorded(); len(writes) != 0 {
+		t.Fatalf("writes = %+v, want none: no approval passes a task's head", writes)
+	}
+	inStore(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if pr, found, err := store.OutsidePullRequestTx(ctx, tx, widgets, 95); err != nil || found {
+			t.Errorf("the outside pull request 95 reads %+v (found %v, %v), want none: a task's branch is a Legion head's", pr, found, err)
+		}
+		return nil
+	})
+}
+
 // R4: a refusal at a head beats every approval at that head, and a check run belongs to a commit,
 // so two open pull requests at one commit share one legion-verdict. Outside pull requests 90 and
 // 93 stand at out-1: the CI reviewer's approval of 90 writes success, and a person's request for

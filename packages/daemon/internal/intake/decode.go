@@ -893,13 +893,14 @@ type unnamedGroup struct {
 }
 
 // decodePullRequest decodes a pull request's lifecycle event. On an issue's branch
-// (claim.BranchIssue: its own, or a task's) it is the fact of that action. On any other branch it
-// is the sighting of an outside pull request at its head (OutsidePullRequest) when it opens,
-// reopens or moves, and no fact for every other action: the daemon records such a pull request
-// only to write legion-verdict on it. The consumer acknowledges that sighting with no transaction
-// on every repository but a verdict repository (ConsumerSpec.VerdictRepositories), so a repository
-// the daemon hears whose other pull requests open and move many times a minute costs the daemon no
-// transaction under the fact lock (ApplyFact) for them. Every action carries head_ref.
+// (claim.BranchIssue) it is the fact of that action. On any other branch, a task's branch among
+// them, it is the sighting of an outside pull request at its head (OutsidePullRequest) when it
+// opens, reopens or moves, and no fact for every other action: the daemon records such a pull
+// request only to write legion-verdict on it, which reads a task's head as a Legion one by its
+// branch. The consumer acknowledges that sighting with no transaction on every repository but a
+// verdict repository (ConsumerSpec.VerdictRepositories), so a repository the daemon hears whose
+// other pull requests open and move many times a minute costs the daemon no transaction under the
+// fact lock (ApplyFact) for them. Every action carries head_ref.
 func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, error) {
 	branch, _ := rawString(raw, "head_ref")
 	number, action, ok := githubIdentity(raw)

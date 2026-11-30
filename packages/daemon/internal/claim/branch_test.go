@@ -38,11 +38,13 @@ func TestIssueBranchAndBranchIssueAreOneRule(t *testing.T) {
 
 // A task of an issue's plan works on a branch of its own: the issue's branch, a dot and the task's
 // slug, and for a later task of one generation that takes the same slug that branch, a dot and the
-// give's number, 2 or more. Each form is the issue's, so a pull request or a push there is the
-// issue's as one on legion/<KEY> is, and BranchTask answers the task's part after the key. A branch
-// whose part after the key is none of the forms is no task's and no issue's: an empty slug, a
-// capital letter, a leading hyphen, a slash, a slug past 40 characters, a second word, a number
-// below 2 or with a leading zero, and the words no slug may be (notSlugs).
+// give's number, 2 or more. LegionBranchIssue names the issue of each form, as of the issue's own
+// branch, and branchTask the task's part after the key; BranchIssue, which the workflow and intake
+// read on every daemon, names the issue of its own branch alone, so a pull request or a push on a
+// task's branch is never the issue's pull request or push. A branch whose part after the key is none
+// of the forms is no task's and no issue's: an empty slug, a capital letter, a leading hyphen, a
+// slash, a slug past 40 characters, a second word, a number below 2 or with a leading zero, and the
+// words no slug may be (notSlugs).
 func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
 	longest := strings.Repeat("d", 40)
 	for _, c := range []struct {
@@ -75,11 +77,15 @@ func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
 		{"legion/.d", "", "", false},
 		{"release/legion/ACME-1.d", "", "", false},
 	} {
-		if issue, part, ok := BranchTask(c.branch); issue != c.issue || part != c.part || ok != c.ok {
-			t.Errorf("BranchTask(%q) = %q, %q, %t; want %q, %q, %t", c.branch, issue, part, ok, c.issue, c.part, c.ok)
+		if issue, part, ok := branchTask(c.branch); issue != c.issue || part != c.part || ok != c.ok {
+			t.Errorf("branchTask(%q) = %q, %q, %t; want %q, %q, %t", c.branch, issue, part, ok, c.issue, c.part, c.ok)
 		}
-		if issue, ok := BranchIssue(c.branch); issue != c.issue || ok != c.ok {
-			t.Errorf("BranchIssue(%q) = %q, %t; want %q, %t", c.branch, issue, ok, c.issue, c.ok)
+		if issue, ok := LegionBranchIssue(c.branch); issue != c.issue || ok != c.ok {
+			t.Errorf("LegionBranchIssue(%q) = %q, %t; want %q, %t", c.branch, issue, ok, c.issue, c.ok)
+		}
+		own := c.ok && c.part == ""
+		if issue, ok := BranchIssue(c.branch); ok != own || own && issue != c.issue {
+			t.Errorf("BranchIssue(%q) = %q, %t; want %t: only the issue's own branch is the issue's on every daemon", c.branch, issue, ok, own)
 		}
 	}
 }

@@ -46,9 +46,11 @@ func (h verdictFacts) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 // recordOutsidePullRequest records the sighting of an outside pull request of a verdict repository
 // at its head, with GitHub's clock of the pull request the event carries, so a sighting delivered
 // late takes no head back (store.OutsidePullRequestTx). A new head has no verdict, so nothing is
-// written.
+// written. A pull request on a task's branch arrives as such a sighting too, since the workflow
+// records a pull request on the issue's own branch alone (claim.BranchIssue); its head is a Legion
+// one (claim.LegionBranchIssue), so it is recorded as no outside pull request's.
 func (w *workflowRuntime) recordOutsidePullRequest(ctx context.Context, tx pgx.Tx, fact intake.OutsidePullRequest) error {
-	if !w.namesVerdictRepository(fact.Repo) {
+	if _, legion := claim.LegionBranchIssue(fact.Branch); legion || !w.namesVerdictRepository(fact.Repo) {
 		return nil
 	}
 	repository, err := ghrepo.Parse("the repository of an outside pull request", fact.Repo)
@@ -166,7 +168,7 @@ func (w *workflowRuntime) recordReview(ctx context.Context, tx pgx.Tx, repo stri
 // noteIssueBranch logs, on the commit and once per pull request, a pull request of a verdict
 // repository whose head is another project's issue branch (noteOtherProject).
 func (w *workflowRuntime) noteIssueBranch(ctx context.Context, repo string, number int, branch string) {
-	key, issueBranch := claim.BranchIssue(branch)
+	key, issueBranch := claim.LegionBranchIssue(branch)
 	if !w.namesVerdictRepository(repo) || !issueBranch || claim.KeyOfProject(w.dispatchProject, key) {
 		return
 	}

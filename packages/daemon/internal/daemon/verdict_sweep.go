@@ -338,7 +338,7 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	var heads []string
 	atHead := map[string][]sweptPullRequest{}
 	for _, pull := range listed.pulls {
-		key, issueBranch := claim.BranchIssue(pull.HeadRefName)
+		key, issueBranch := claim.LegionBranchIssue(pull.HeadRefName)
 		switch {
 		case issueBranch && !claim.KeyOfProject(w.dispatchProject, key):
 			w.noteOtherProject(entry.Repository.String(), pull.Number, key)
