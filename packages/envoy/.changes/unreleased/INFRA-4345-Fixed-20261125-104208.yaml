@@ -17,20 +17,22 @@ body: |-
   `find` and `with` begin or end with the same space changes nothing beside its match, where a
   space beside a code span or a bold run was dropped before. A `find` reaches a space at a
   block's end that `doc-read` prints as `&#32;`, quoted with that entity or as a space. A row a
-  `doc-edit` insert adds to a table takes each column's alignment, so the editor draws it as the
-  stored markdown reads, and the insert is read back as every other write is. A whole-document
+  `doc-edit` insert adds to a table takes each column's alignment, and the insert is read back as
+  every other write is: a row that the stored markdown would read as another, such as one whose
+  cell holds a fused emphasis run, is refused `400 INVALID_OP`. A whole-document
   upload of a document that holds empty paragraphs keeps the block id, and so the kept decision,
   of every block it leaves unchanged after them. A `[^label]` that a `doc-edit` insert or replace
   writes is a footnote reference where the document, or any operation of the same batch, defines
   that label, so `doc-read` prints `[^1]` with no backslash; a `[^label]:` line inside a code block
   defines nothing; a write referring to a label that the batch's last tree no longer defines is
   refused, naming the write and the label; and one that no definition names is stored as before.
-  `dispatch edit-ask` takes an option sent back as its stored line, inline code included, as
-  unchanged, writes an option's or a question's inline code as code rather than as escaped
+  `dispatch edit-ask` takes an option sent back as its stored line, and a question sent back as
+  stored, inline code included, as unchanged, writes an option's or a question's inline code as code rather than as escaped
   backticks, and a `doc-edit` move of an option out of an open ask is refused `400 INVALID_OP`,
   naming the ask. In the browser editor, text typed after a mark's closing `**`, `*` or backtick is
   no longer under that mark, so typing `**Status quo is not an excuse.** Reject historical
-  mistakes.` stores exactly that.
+  mistakes.` stores exactly that, and the mark that names a person's own typing lands on the
+  characters they typed alone, not on the next paragraph's second character.
 time: 2026-11-25T10:42:08Z
 custom:
     Issue: INFRA-4345
