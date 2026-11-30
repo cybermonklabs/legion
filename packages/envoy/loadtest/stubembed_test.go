@@ -107,7 +107,7 @@ func norm(vector []float32) float64 {
 }
 
 // TestStubEmbedAnswersDispatchsOwnAzureClient: embed.AzureClient, over https it trusts only
-// through the PEM the stub wrote, gets one unit-length vector of embed.Dimension floats per text,
+// through the PEM the stub wrote, gets one unit-length vector of embed.DefaultDimension floats per text,
 // and the same text embeds to the same vector in a later call.
 func TestStubEmbedAnswersDispatchsOwnAzureClient(t *testing.T) {
 	endpoint, client, logged := startStubEmbed(t, "stub-key", 0)
@@ -121,8 +121,8 @@ func TestStubEmbedAnswersDispatchsOwnAzureClient(t *testing.T) {
 		t.Fatalf("%d vectors for %d texts", len(vectors), len(texts))
 	}
 	for i, vector := range vectors {
-		if len(vector) != embed.Dimension {
-			t.Fatalf("vector %d is %d wide, want %d", i, len(vector), embed.Dimension)
+		if len(vector) != embed.DefaultDimension {
+			t.Fatalf("vector %d is %d wide, want %d", i, len(vector), embed.DefaultDimension)
 		}
 		if length := norm(vector); math.Abs(length-1) > 1e-6 {
 			t.Errorf("vector %d has length %v, want 1", i, length)
@@ -202,7 +202,8 @@ func TestStubEmbedThrottlesEveryNthBatch(t *testing.T) {
 
 // postStubEmbed sends one request the way Dispatch's client does and returns the status and the
 // error code the body names. It is how the refusals that client never reaches are exercised: it
-// refuses a batch past 96 texts itself (boundBatch), and it always asks for embed.Dimension.
+// refuses a batch past 96 texts itself (boundBatch), and a client built with no size always asks
+// for embed.DefaultDimension.
 func postStubEmbed(t *testing.T, client *http.Client, endpoint, key string, body stubEmbedRequest) (int, string) {
 	t.Helper()
 	payload, err := json.Marshal(body)

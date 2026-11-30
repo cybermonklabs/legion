@@ -502,6 +502,21 @@ describe("A3", () => {
     expect(result.code).toBe(1);
   });
 
+  test.each([
+    ["vertex", "vertex:us-west1/gemini-embedding-001"],
+    ["vertex-endpoint", "vertex-endpoint:us-west1/1234567890123456789"],
+  ])("a %s place is read and printed", async (place, identity) => {
+    const result = await coverage(
+      [report(undefined, undefined, { identity, place, model: identity })],
+      ["--coverage", "--expect-model", identity]
+    );
+    expect(result.out[1]).toBe(
+      `A3 identity=match place=${place} items=10 current=10 lacking=0 oldest_lacking_s=none failed=0 reads=1 pass`
+    );
+    expect(result.out.join("\n")).not.toContain(identity);
+    expect(result.code).toBe(0);
+  });
+
   test("lacking on the first read and current on the second passes on two reads", async () => {
     const result = await coverage([report(counts(10, 9, 1, 0)), report(counts(10, 10, 0, 0))]);
     expect(result.out[1]).toEndWith("reads=2 pass");

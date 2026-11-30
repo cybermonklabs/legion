@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -805,6 +806,56 @@ func TestNoBedrockCallCarriesMoreThanItsByteBudget(t *testing.T) {
 	carried, distinct := requireCallsWithinBudget(t, fake.requests, budget)
 	if fmt.Sprint(sizes) != "[10 10 5]" || fmt.Sprint(carried) != "[320000 320000 160000]" || distinct != 25 {
 		t.Errorf("calls of %v texts and %v bytes carrying %d distinct texts, want [10 10 5] and [320000 320000 160000], all 25", sizes, carried, distinct)
+	}
+	if got := pendingCount(t, database); got != 0 {
+		t.Errorf("pending after the batch = %d, want 0", got)
+	}
+}
+
+// Azure sends one call for each group chunkForBudget makes (RC5 of dispatch://INFRA-5538, which
+// holds whatever model is chosen): 25 pending full texts, 800,000 bytes and the largest batch the
+// token ceiling of a 300,000 quota allows, go through ProcessBatch and the paced Azure client
+// cmd/dispatch builds, over HTTP to a stand-in deployment (azureFake), and chunkForBudget cuts them
+// at Azure's 320,000-byte budget into three groups. Exactly three calls reach the stand-in, each
+// holding one group whole and in order: the client splits no group into calls of its own and joins
+// no two groups into one. The pace's waits run on the queue's clock (Deps.Clock), which the row
+// moves through them (runOnQueueClock).
+func TestAzureSendsOneCallForEachChunkForBudgetGroup(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedManyIssues(t, database, "AZGR", 25, fullText)
+	fake := &azureFake{}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	client := callErrors{Embedder: azureClientFor(t, server), t: t}
+
+	queueClock := newQueueClock(t, database)
+	succeeded, failed, blocked, throttled, err := processBatchOnQueueClock(t, queueClock, nil, Deps{Store: database, Embedder: client, Clock: queueClock}.Paced())
+	if err != nil || succeeded != 25 || failed != 0 || blocked || throttled {
+		t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want all 25 committed", succeeded, failed, blocked, throttled, err)
+	}
+	calls, answers := fake.takeAnswered()
+	var batch []pendingRow
+	for _, call := range calls {
+		for _, text := range call {
+			batch = append(batch, pendingRow{kind: "issue", id: fmt.Sprint(len(batch)), text: text})
+		}
+	}
+	groups := chunkForBudget(batch, client.Limits())
+	if len(batch) != 25 || len(groups) != 3 {
+		t.Fatalf("the calls carried %d texts, which chunkForBudget cuts into %d groups; want 25 texts in three groups", len(batch), len(groups))
+	}
+	if len(calls) != len(groups) {
+		t.Fatalf("Azure saw %d calls of %v texts for chunkForBudget's %d groups; want one call for each group; Azure answered %v", len(calls), callSizes(calls), len(groups), answers)
+	}
+	for i, group := range groups {
+		texts := make([]string, len(group.rows))
+		for j, row := range group.rows {
+			texts[j] = row.text
+		}
+		if !slices.Equal(calls[i], texts) {
+			t.Errorf("call %d carried %d texts, want group %d's %d, whole and in order", i, len(calls[i]), i, len(texts))
+		}
 	}
 	if got := pendingCount(t, database); got != 0 {
 		t.Errorf("pending after the batch = %d, want 0", got)

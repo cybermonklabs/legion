@@ -520,7 +520,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 func mainVectorSets(t testing.TB, database *store.Store, embedder embed.Embedder) *vectorsets.Sets {
 	t.Helper()
 	sets, err := vectorsets.Register(context.Background(), database, vectorsets.Setup{Current: &vectorsets.Key{
-		Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.Dimension,
+		Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.DefaultDimension,
 		Embedder: embedder, Floor: vectorsets.DefaultFloor,
 	}})
 	if err != nil {

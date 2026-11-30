@@ -123,7 +123,7 @@ func (f *fakeEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).L
 // results, or two "unrelated" vectors would accidentally correlate with each other (never with
 // the query itself, which only ever compares against dimension 0).
 func angledVector(similarity float64, axis int) []float32 {
-	v := make([]float32, embed.Dimension)
+	v := make([]float32, embed.DefaultDimension)
 	v[0] = float32(similarity)
 	v[axis] = float32(math.Sqrt(1 - similarity*similarity))
 	return v

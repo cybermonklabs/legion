@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1718,7 +1719,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_TENANT_ID": ""})), "DISPATCH_AZURE_TENANT_ID missing")
 			refusedWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_TENANT_ID": ""}), "DISPATCH_AZURE_TENANT_ID missing")
-			refusedWith(t, map[string]string{"DISPATCH_AZURE_TENANT_ID": "tenant"}, "DISPATCH_AZURE_TENANT_ID set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure")
+			refusedWith(t, map[string]string{"DISPATCH_AZURE_TENANT_ID": "tenant"}, "DISPATCH_AZURE_TENANT_ID set, but none of DISPATCH_EMBEDDER, DISPATCH_NEXT_EMBEDDER and DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure")
+			// A next Azure embedder reads the three beside a Bedrock embedder.
+			if boot := resolveWith(t, withOverrides(nextAzureEmbedder, withOverrides(azureFederated, map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "}))); boot.NextEmbedder == nil || boot.NextEmbedder.AzureTenantID != "tenant" {
+				t.Errorf("a next Azure embedder beside a Bedrock one: NextEmbedder = %+v, want the tenant", boot.NextEmbedder)
+			}
 			if embedder := azureEmbedderFor(t, azureKeyless); embedder.Identity() != "azure:embed.example/embed-v-4-0" {
 				t.Errorf("keyless: Identity() = %q", embedder.Identity())
 			}
@@ -1731,7 +1736,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("the answerer's ClientID = %q", boot.Answerer.ClientID)
 			}
 			refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": ""})), "DISPATCH_AZURE_CLIENT_ID missing")
-			refusedWith(t, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client"}, "DISPATCH_AZURE_CLIENT_ID set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure")
+			refusedWith(t, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client"}, "DISPATCH_AZURE_CLIENT_ID set, but none of DISPATCH_EMBEDDER, DISPATCH_NEXT_EMBEDDER and DISPATCH_ANSWERER is azure")
 		},
 		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": func(t *testing.T) {
 			// A path, read at each exchange, not at boot: a file that is not there yet boots.
@@ -1743,7 +1748,143 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("the answerer's FederatedToken = %q, want %q", boot.Answerer.FederatedToken, missing)
 			}
 			refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing")
-			refusedWith(t, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": missing}, "DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure")
+			refusedWith(t, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": missing}, "DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but none of DISPATCH_EMBEDDER, DISPATCH_NEXT_EMBEDDER and DISPATCH_ANSWERER is azure")
+		},
+		"DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT": func(t *testing.T) {
+			if boot := resolveWith(t, azureEmbedEnvironment(nil)); boot.Embedder.AzureQueryDeployment != "" {
+				t.Errorf("unset: AzureQueryDeployment = %q, want none, so queries use the deployment", boot.Embedder.AzureQueryDeployment)
+			}
+			if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT": " embed-v-5-fast "})); boot.Embedder.AzureQueryDeployment != "embed-v-5-fast" {
+				t.Errorf("AzureQueryDeployment = %q, want the trimmed deployment", boot.Embedder.AzureQueryDeployment)
+			}
+			// The identity stays the passage deployment's; what each query is sent to is embed's
+			// TestAQueryDeploymentEmbedsQueriesUnderThePassageIdentity.
+			if embedder := azureEmbedderFor(t, map[string]string{"DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT": "embed-v-5-fast"}); embedder.Identity() != "azure:embed.example/embed-v-4-0" {
+				t.Errorf("Identity() = %q, want the passage deployment's", embedder.Identity())
+			}
+			refusedWith(t, map[string]string{"DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT": "embed-v-5-fast"}, "DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT set, but DISPATCH_EMBEDDER is unset")
+		},
+		"DISPATCH_EMBED_SIZE": func(t *testing.T) {
+			if boot := resolveWith(t, nil); boot.Embedder.Size != 1536 {
+				t.Errorf("unset: Size = %d, want 1536", boot.Embedder.Size)
+			}
+			boot := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_EMBED_SIZE": " 1024 "}))
+			embedder := azureEmbedderFor(t, map[string]string{"DISPATCH_EMBED_SIZE": "1024"})
+			if key := vectorSetKey(boot.Embedder, embedder); key.Dimension != 1024 {
+				t.Errorf("the vector set key's Dimension = %d, want 1024", key.Dimension)
+			}
+			// The dev embedder hashes into vectors of the size too.
+			dev, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_EMBED_SIZE": "768"}))
+			if err != nil {
+				t.Fatalf("resolveBootConfig under dev sign-in: %v", err)
+			}
+			client, err := newEmbedder(context.Background(), dev.Embedder)
+			if err != nil {
+				t.Fatalf("newEmbedder: %v", err)
+			}
+			if vectors, err := client.Embed(context.Background(), []string{"a window"}, embed.InputDocument); err != nil || len(vectors) != 1 || len(vectors[0]) != 768 {
+				t.Errorf("the dev embedder at DISPATCH_EMBED_SIZE=768 answered %d vectors, %v; want one 768 wide", len(vectors), err)
+			}
+			for _, size := range []string{"0", "2001", "-1", "1.5", "large"} {
+				refusedWith(t, map[string]string{"DISPATCH_EMBED_SIZE": size}, `DISPATCH_EMBED_SIZE="`+size+`" (expected an integer from 1 to 2000, the size of the embedder's vectors)`)
+			}
+		},
+		"DISPATCH_EMBED_TEXT_VERSION": func(t *testing.T) {
+			if boot := resolveWith(t, nil); boot.Embedder.TextVersion != itemblocks.TextOne {
+				t.Errorf("unset: TextVersion = %d, want 1", boot.Embedder.TextVersion.Number())
+			}
+			if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_EMBED_TEXT_VERSION": "2"})); boot.Embedder.TextVersion != itemblocks.TextTwo {
+				t.Errorf("TextVersion = %d, want 2", boot.Embedder.TextVersion.Number())
+			}
+			// Each other value is TestATextVersionOtherThanOneOrTwoIsRefused's.
+			refusedWith(t, map[string]string{"DISPATCH_EMBED_TEXT_VERSION": "3"}, `DISPATCH_EMBED_TEXT_VERSION="3"`)
+		},
+		"DISPATCH_EMBED_FLOOR": func(t *testing.T) {
+			if boot := resolveWith(t, nil); boot.Embedder.Floor != 0.25 {
+				t.Errorf("unset: Floor = %v, want 0.25", boot.Embedder.Floor)
+			}
+			boot := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_EMBED_FLOOR": " 0.31 "}))
+			if key := vectorSetKey(boot.Embedder, azureEmbedderFor(t, nil)); key.Floor != 0.31 {
+				t.Errorf("the vector set key's Floor = %v, want 0.31", key.Floor)
+			}
+			for _, floor := range []string{"1.5", "-0.1", "NaN", "low"} {
+				refusedWith(t, map[string]string{"DISPATCH_EMBED_FLOOR": floor}, `DISPATCH_EMBED_FLOOR="`+floor+`" (expected a number from 0 to 1, the lowest cosine similarity a meaning row is ranked at)`)
+			}
+		},
+		"DISPATCH_NEXT_EMBEDDER": func(t *testing.T) {
+			if boot := resolveWith(t, azureEmbedEnvironment(nil)); boot.NextEmbedder != nil {
+				t.Errorf("unset: NextEmbedder = %+v, want none", boot.NextEmbedder)
+			}
+			if boot := resolveWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBEDDER": " azure "})); boot.NextEmbedder == nil || boot.NextEmbedder.Place != embed.PlaceAzure {
+				t.Errorf("azure: NextEmbedder = %+v, want an Azure embedder", boot.NextEmbedder)
+			}
+			if _, ok := nextEmbedderFor(t, nil).(*embed.AzureClient); !ok {
+				t.Error("DISPATCH_NEXT_EMBEDDER=azure built no Azure client")
+			}
+			refusedWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBEDDER": "bedrock"}), `DISPATCH_NEXT_EMBEDDER="bedrock" (expected azure)`)
+		},
+		"DISPATCH_NEXT_AZURE_EMBED_ENDPOINT": func(t *testing.T) {
+			if boot := resolveWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_AZURE_EMBED_ENDPOINT": " https://Next.Example/models "})); boot.NextEmbedder.AzureEndpoint != "https://Next.Example/models" {
+				t.Errorf("AzureEndpoint = %q, want the trimmed URL", boot.NextEmbedder.AzureEndpoint)
+			}
+			if embedder := nextEmbedderFor(t, map[string]string{"DISPATCH_NEXT_AZURE_EMBED_ENDPOINT": "https://Next.Example/models"}); embedder.Identity() != "azure:next.example/embed-v-5-pro" {
+				t.Errorf("Identity() = %q, want the endpoint's host", embedder.Identity())
+			}
+			refusedWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_AZURE_EMBED_ENDPOINT": ""}), "DISPATCH_NEXT_AZURE_EMBED_ENDPOINT is required when DISPATCH_NEXT_EMBEDDER is azure")
+			refusedWith(t, map[string]string{"DISPATCH_NEXT_AZURE_EMBED_ENDPOINT": "https://next.example/models"}, "DISPATCH_NEXT_AZURE_EMBED_ENDPOINT set, but DISPATCH_NEXT_EMBEDDER is unset")
+		},
+		"DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT": func(t *testing.T) {
+			if embedder := nextEmbedderFor(t, map[string]string{"DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT": " embed-v-5-large "}); embedder.Identity() != "azure:next-embed.example/embed-v-5-large" {
+				t.Errorf("Identity() = %q, want the trimmed deployment", embedder.Identity())
+			}
+			refusedWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT": ""}), "DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT is required when DISPATCH_NEXT_EMBEDDER is azure")
+		},
+		"DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT": func(t *testing.T) {
+			if boot := resolveWith(t, nextAzureEmbedEnvironment(nil)); boot.NextEmbedder.AzureQueryDeployment != "" {
+				t.Errorf("unset: AzureQueryDeployment = %q, want none", boot.NextEmbedder.AzureQueryDeployment)
+			}
+			if boot := resolveWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT": " embed-v-5-fast "})); boot.NextEmbedder.AzureQueryDeployment != "embed-v-5-fast" {
+				t.Errorf("AzureQueryDeployment = %q, want the trimmed deployment", boot.NextEmbedder.AzureQueryDeployment)
+			}
+			if embedder := nextEmbedderFor(t, map[string]string{"DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT": "embed-v-5-fast"}); embedder.Identity() != "azure:next-embed.example/embed-v-5-pro" {
+				t.Errorf("Identity() = %q, want the passage deployment's", embedder.Identity())
+			}
+		},
+		"DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE": func(t *testing.T) {
+			if embedder := nextEmbedderFor(t, map[string]string{"DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE": " 90000 "}); embedder.Limits().BackgroundTokensPerMinute != 60_000 {
+				t.Errorf("BackgroundTokensPerMinute = %d, want two thirds of 90,000", embedder.Limits().BackgroundTokensPerMinute)
+			}
+			refusedWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE": ""}), "DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_NEXT_EMBEDDER is azure")
+			refusedWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE": "0"}), `DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE="0"`)
+		},
+		"DISPATCH_NEXT_EMBED_SIZE": func(t *testing.T) {
+			if boot := resolveWith(t, nextAzureEmbedEnvironment(nil)); boot.NextEmbedder.Size != 1536 {
+				t.Errorf("unset: Size = %d, want 1536", boot.NextEmbedder.Size)
+			}
+			boot := resolveWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBED_SIZE": "768"}))
+			if key := vectorSetKey(*boot.NextEmbedder, nextEmbedderFor(t, nil)); key.Dimension != 768 || boot.Embedder.Size != 1536 {
+				t.Errorf("the next key's Dimension = %d and the current embedder's Size %d, want 768 and 1536", key.Dimension, boot.Embedder.Size)
+			}
+			refusedWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBED_SIZE": "0"}), `DISPATCH_NEXT_EMBED_SIZE="0" (expected an integer from 1 to 2000`)
+		},
+		"DISPATCH_NEXT_EMBED_TEXT_VERSION": func(t *testing.T) {
+			if boot := resolveWith(t, nextAzureEmbedEnvironment(nil)); boot.NextEmbedder.TextVersion != itemblocks.TextOne {
+				t.Errorf("unset: TextVersion = %d, want 1", boot.NextEmbedder.TextVersion.Number())
+			}
+			if boot := resolveWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBED_TEXT_VERSION": "2"})); boot.NextEmbedder.TextVersion != itemblocks.TextTwo || boot.Embedder.TextVersion != itemblocks.TextOne {
+				t.Errorf("TextVersion = %d, the current embedder's %d; want 2 and 1", boot.NextEmbedder.TextVersion.Number(), boot.Embedder.TextVersion.Number())
+			}
+			refusedWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBED_TEXT_VERSION": "3"}), `DISPATCH_NEXT_EMBED_TEXT_VERSION="3"`)
+		},
+		"DISPATCH_NEXT_EMBED_FLOOR": func(t *testing.T) {
+			if boot := resolveWith(t, nextAzureEmbedEnvironment(nil)); boot.NextEmbedder.Floor != 0.25 {
+				t.Errorf("unset: Floor = %v, want 0.25", boot.NextEmbedder.Floor)
+			}
+			boot := resolveWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBED_FLOOR": "0.29"}))
+			if key := vectorSetKey(*boot.NextEmbedder, nextEmbedderFor(t, nil)); key.Floor != 0.29 || boot.Embedder.Floor != 0.25 {
+				t.Errorf("the next key's Floor = %v and the current embedder's %v, want 0.29 and 0.25", key.Floor, boot.Embedder.Floor)
+			}
+			refusedWith(t, nextAzureEmbedEnvironment(map[string]string{"DISPATCH_NEXT_EMBED_FLOOR": "2"}), `DISPATCH_NEXT_EMBED_FLOOR="2" (expected a number from 0 to 1`)
 		},
 		"DISPATCH_ANSWERER": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.Answerer.Place != "" {
@@ -1962,7 +2103,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Fatalf("DISPATCH_DEV_EMBEDDER=1 under dev sign-in: %v", err)
 			}
 			embedder, err := newEmbedder(context.Background(), boot.Embedder)
-			if err != nil || embedder == nil || embedder.Identity() != embed.NewDev().Identity() {
+			if err != nil || embedder == nil || embedder.Identity() != embed.NewDev(embed.DefaultDimension).Identity() {
 				t.Fatalf("newEmbedder = %v, %v, want the dev embedder", embedder, err)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}, "DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1")

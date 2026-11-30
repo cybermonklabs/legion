@@ -78,7 +78,7 @@ func (f *fakeEmbedder) Embed(_ context.Context, texts []string, _ embed.InputTyp
 }
 
 func oneVector() []float32 {
-	v := make([]float32, embed.Dimension)
+	v := make([]float32, embed.DefaultDimension)
 	for i := range v {
 		v[i] = 1
 	}

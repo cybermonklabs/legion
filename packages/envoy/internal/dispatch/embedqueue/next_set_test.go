@@ -32,7 +32,7 @@ import (
 const nextIdentity = "azure:example.services.ai.azure.com/embed-v-5-0"
 
 // nextDimension is a next set's size here: another size than the embeddings store's 1,536
-// (embed.Dimension), so a vector of the other set's size fails the set's commit.
+// (embed.DefaultDimension), so a vector of the other set's size fails the set's commit.
 const nextDimension = 1024
 
 // setKey is one configured embedder as vectorsets.Register reads it.
@@ -143,7 +143,7 @@ func newStoreRowsAndMarks(t *testing.T, database *store.Store) (rows, marks int)
 func TestWithNoNextSetALiveWriteChangesOnlyTheCurrentSetsRows(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
+	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
 	mustExec(t, database.Pool, `update embedding_sets set dropped_at = now() where id = $1`, state.Next.ID)
 
 	seeded := seedEveryKind(t, database.Pool, "NONX")
@@ -187,11 +187,11 @@ func TestALiveWriteIsEmbeddedByBothSets(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
+	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
 	current, next := *state.Current, *state.Next
 	const corpus = 10
 	seedManyIssues(t, database, "BOTH", corpus, func(i int) string { return fmt.Sprintf("Corpus issue %d", i+1) })
-	currentEmbedder := newSizedEmbedder(configuredIdentity, embed.Dimension)
+	currentEmbedder := newSizedEmbedder(configuredIdentity, embed.DefaultDimension)
 	nextEmbedder := newSizedEmbedder(nextIdentity, nextDimension)
 	nextEmbedder.limits.MaxBatchTexts = corpus / 2
 	currentDeps := Deps{Store: database, Embedder: currentEmbedder, Set: current}
@@ -307,7 +307,7 @@ func issuesFilled(t *testing.T, database *store.Store, set vectorsets.Set) bool 
 func TestARecheckAddsAnIssueTheTriggerDidNotSendToTheNextSet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
+	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
 	next := *state.Next
 	seedIssue(t, database, "MISS", "MISS-1", "Sent by its trigger")
 	writeUnseen := func(number int, title string) {
@@ -385,7 +385,7 @@ func TestWithNoNextEmbedderEveryQueuedTextIsMains(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), nil)
+	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), nil)
 	if state.Next != nil || state.Current.Store != vectorsets.EmbeddingsStore {
 		t.Fatalf("registered %+v, want the embeddings store's set alone", state)
 	}
@@ -618,7 +618,7 @@ func TestTwoPassesOnOneDeploymentStayInsideTheBackgroundShare(t *testing.T) {
 	ctx := context.Background()
 	fake := newQueueClock(t, database)
 	passes, emptied := quotaPasses(t, database, fake,
-		setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), setKey(configuredIdentity, itemblocks.TextTwo, nextDimension), configuredIdentity)
+		setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), setKey(configuredIdentity, itemblocks.TextTwo, nextDimension), configuredIdentity)
 	started := fake.Now()
 	elapsed := runQuotaPasses(t, database, fake, started, emptied, passes)
 
@@ -656,7 +656,7 @@ func TestPassesOnTwoDeploymentsEachKeepTheirShare(t *testing.T) {
 	database := storetest.Open(t)
 	fake := newQueueClock(t, database)
 	passes, emptied := quotaPasses(t, database, fake,
-		setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension), nextIdentity)
+		setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension), nextIdentity)
 	started := fake.Now()
 	elapsed := runQuotaPasses(t, database, fake, started, emptied, passes)
 
@@ -697,11 +697,11 @@ type moveRig struct {
 func newMoveRig(t *testing.T, project string) *moveRig {
 	t.Helper()
 	database := storetest.Open(t)
-	sets := registeredSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
+	sets := registeredSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
 	state := sets.State()
 	rig := &moveRig{
 		database: database, sets: sets, current: *state.Current, next: *state.Next, project: project,
-		currentDeps: Deps{Store: database, Embedder: newSizedEmbedder(configuredIdentity, embed.Dimension), Set: *state.Current},
+		currentDeps: Deps{Store: database, Embedder: newSizedEmbedder(configuredIdentity, embed.DefaultDimension), Set: *state.Current},
 		nextDeps:    Deps{Store: database, Embedder: newSizedEmbedder(nextIdentity, nextDimension), Set: *state.Next},
 	}
 	seedManyIssues(t, database, project, moveCorpus, func(i int) string { return fmt.Sprintf("Moved issue %d", i+1) })
@@ -1321,11 +1321,11 @@ func TestTheOldStoreIsTruncatedOnlyAfterARecordedMove(t *testing.T) {
 
 	seedIssue(t, rig.database, rig.project, rig.issue(moveCorpus+1), "Written after the drop")
 	mustExec(t, rig.database.Pool, `select embeddings_enqueue_window('comment_block', $1, $2, $3)`, moveWindow, moveWindowText, []string{"b1"})
-	again := registeredSets(t, rig.database, setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), nil).State().Current
+	again := registeredSets(t, rig.database, setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), nil).State().Current
 	if again.Store != vectorsets.SetRowsStore {
 		t.Errorf("main's current embedder registered after the drop takes %s, want a set of the new store", again)
 	}
-	cover(t, Deps{Store: rig.database, Embedder: newSizedEmbedder(configuredIdentity, embed.Dimension), Set: *again})
+	cover(t, Deps{Store: rig.database, Embedder: newSizedEmbedder(configuredIdentity, embed.DefaultDimension), Set: *again})
 	if rows, _ := embeddingsStoreRows(t, rig.database); rows != 0 {
 		t.Errorf("after the drop an issue's trigger, the window enqueue and a coverage pass left %d rows in embeddings, want none", rows)
 	}
@@ -1375,9 +1375,9 @@ func TestANextSetRemovedFromTheSetupBeforeAMoveIsDroppedAtTheRecheck(t *testing.
 	rig.ready(t)
 	mustExec(t, rig.database.Pool, `insert into embedding_windows_owed (set_id, kind, owner_key) values ($1, 'comment_block', $2)`, rig.next.ID, "comment/"+strings.Split(moveWindow, "#")[0])
 	stored, _ := embeddingsStoreRows(t, rig.database)
-	restarted := registeredSets(t, rig.database, setKey(configuredIdentity, itemblocks.TextOne, embed.Dimension), nil)
+	restarted := registeredSets(t, rig.database, setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), nil)
 	ageNamed(t, rig.database, rig.next.ID)
-	recheck(t, Deps{Store: rig.database, Embedder: newSizedEmbedder(configuredIdentity, embed.Dimension), Set: *restarted.State().Current, Sets: restarted})
+	recheck(t, Deps{Store: rig.database, Embedder: newSizedEmbedder(configuredIdentity, embed.DefaultDimension), Set: *restarted.State().Current, Sets: restarted})
 
 	if dropped, cataloged := setDropped(t, rig.database, rig.next); !dropped || !cataloged {
 		t.Fatalf("the recheck left the next set dropped %t, its catalog row kept %t; want both", dropped, cataloged)

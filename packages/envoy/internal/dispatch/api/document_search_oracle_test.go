@@ -575,16 +575,16 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 	return fixture
 }
 
-// pairVectorSQL is a vector of embed.Dimension as SQL, built as angledVector builds one in Go: a
-// unit vector holding similarity at the 1-based position axis and the rest of its length at the
-// position other, above axis, so that its cosine with the unit vector of axis is similarity. Each
+// pairVectorSQL is a vector of embed.DefaultDimension as SQL, built as angledVector builds one in
+// Go: a unit vector holding similarity at the 1-based position axis and the rest of its length at
+// the position other, above axis, so that its cosine with the unit vector of axis is similarity. Each
 // argument is an SQL expression, similarity a number between 0 and 1. A fixture writes a corpus's
 // vectors with it in one statement, where a vector built in Go would be a parameter of its own
 // per row.
 func pairVectorSQL(axis, other, similarity string) string {
 	return fmt.Sprintf(`('[' || repeat('0,', (%[1]s) - 1) || ((%[3]s)::float8)::text
 	        || ',' || repeat('0,', (%[2]s) - (%[1]s) - 1) || sqrt(1 - ((%[3]s)::float8) ^ 2)::text
-	        || repeat(',0', %[4]d - (%[2]s)) || ']')::vector`, axis, other, similarity, embed.Dimension)
+	        || repeat(',0', %[4]d - (%[2]s)) || ']')::vector`, axis, other, similarity, embed.DefaultDimension)
 }
 
 // meaningDocumentArmStatement is one meaning statement R2a runs over the date fixture: this

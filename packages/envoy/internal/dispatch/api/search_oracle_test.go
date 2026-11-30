@@ -2748,7 +2748,7 @@ const searchResultsItem = `
 // so no two windows of a corpus share a vector.
 func searchResultsVectorSQL(dimension, n string) string {
 	return pairVectorSQL("("+dimension+") + 1",
-		fmt.Sprintf("%d + (%d * (%s) + (%s)) %% %d", len(searchResultsKinds)+1, len(searchResultsKinds), n, dimension, embed.Dimension-len(searchResultsKinds)),
+		fmt.Sprintf("%d + (%d * (%s) + (%s)) %% %d", len(searchResultsKinds)+1, len(searchResultsKinds), n, dimension, embed.DefaultDimension-len(searchResultsKinds)),
 		"0.9 - 0.0002 * ("+n+")")
 }
 
@@ -2772,7 +2772,7 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	for dimension, kind := range searchResultsKinds {
-		vector := make([]float32, embed.Dimension)
+		vector := make([]float32, embed.DefaultDimension)
 		vector[dimension] = 1
 		embedder.vectors[kind.word] = vector
 	}

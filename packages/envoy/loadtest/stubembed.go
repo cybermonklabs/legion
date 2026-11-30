@@ -6,9 +6,10 @@ package main
 //
 // Dispatch's own client is the contract (internal/dispatch/embed/azure.go): the stub serves the
 // route and api-version that client posts to (azureEmbeddingsRoute, azureAPIVersion), answers one
-// vector per input text of embed.Dimension floats, and refuses what Azure refuses - a batch past
-// 96 texts or 320,000 bytes of input (azureMaxBatchTexts, azureMaxBatchBytes), a width other than
-// 1536, and a request whose api-key header is not the key the stub was given. Each vector is
+// vector per input text of embed.DefaultDimension floats, the size the client asks for when it is
+// configured with none, and refuses what Azure refuses - a batch past 96 texts or 320,000 bytes of
+// input (azureMaxBatchTexts, azureMaxBatchBytes), a width other than 1536, and a request whose
+// api-key header is not the key the stub was given. Each vector is
 // derived from its text alone (stubEmbedVectorOf), so the same text has the same vector in every
 // process and on every machine: a seed embedded twice ranks the same both times.
 //
@@ -57,8 +58,8 @@ import (
 // (internal/dispatch/embed/azure.go:22-23, azureEmbeddingsRoute and azureAPIVersion), the key
 // header it sets for the key form of credential (azure.go:211), the batch limits it is built
 // with (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes) and the width every
-// vector has (internal/dispatch/embed/embed.go:23, embed.Dimension, the width of
-// embeddings.embedding and its HNSW index).
+// vector has (embed.DefaultDimension in internal/dispatch/embed/embed.go, the size the client asks
+// for when it is configured with none, and the width of embeddings.embedding and its HNSW index).
 const (
 	stubEmbedRoute      = "/embeddings"
 	stubEmbedAPIVersion = "2024-05-01-preview"

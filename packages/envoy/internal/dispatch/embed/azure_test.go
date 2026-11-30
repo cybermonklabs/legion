@@ -20,10 +20,10 @@ import (
 
 const testAzureKey = "test-azure-key-never-in-errors"
 
-// azureVector is a Dimension-wide vector whose first component is mark, so a test can tell which
-// input it was answered for.
+// azureVector is a DefaultDimension-wide vector whose first component is mark, so a test can tell
+// which input it was answered for.
 func azureVector(mark float32) []float32 {
-	v := make([]float32, Dimension)
+	v := make([]float32, DefaultDimension)
 	v[0] = mark
 	return v
 }
@@ -125,6 +125,69 @@ func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 	}
 }
 
+// A client with a query deployment embeds each search query (InputQuery) through it and each
+// passage (InputDocument) through its deployment, both at the set's size (the request's
+// dimensions), and its identity is the passage deployment's alone: a query deployment serves a
+// model that shares the passage model's space, as Cohere Embed v5 Fast shares Embed v5 Pro's
+// (RC5 of dispatch://INFRA-5538), so its query vectors rank the vectors stored under that
+// identity. The control is the same client without a query deployment: its queries go to the
+// deployment, under the same identity.
+func TestAQueryDeploymentEmbedsQueriesUnderThePassageIdentity(t *testing.T) {
+	const size = 1024
+	type sent struct {
+		model      string
+		inputType  string
+		dimensions int
+	}
+	var requests []sent
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body azureEmbedRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		requests = append(requests, sent{model: body.Model, inputType: body.InputType, dimensions: body.Dimensions})
+		type item struct {
+			Index     int       `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		}
+		data := make([]item, len(body.Input))
+		for i := range data {
+			data[i] = item{Index: i, Embedding: make([]float32, body.Dimensions)}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	}))
+	defer server.Close()
+	identities := map[string]bool{}
+	for _, tc := range []struct {
+		name, queryDeployment, queriedModel string
+	}{
+		{"with a query deployment", "embed-v-5-fast", "embed-v-5-fast"},
+		{"without one", "", "embed-v-5-pro"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests = nil
+			client := testAzureClient(t, server, AzureConfig{Deployment: "embed-v-5-pro", QueryDeployment: tc.queryDeployment, Dimensions: size})
+			if place, model := IdentityPlace(client.Identity()); place != PlaceAzure || model != "embed-v-5-pro" {
+				t.Errorf("Identity() = %q, which names %s and %s; want Azure and the passage deployment embed-v-5-pro", client.Identity(), place, model)
+			}
+			identities[client.Identity()] = true
+			for _, inputType := range []InputType{InputDocument, InputQuery} {
+				vectors, err := client.Embed(context.Background(), []string{"a text"}, inputType)
+				if err != nil || len(vectors) != 1 || len(vectors[0]) != size {
+					t.Fatalf("Embed(%s) = %d vectors, %v; want one %d-wide vector", inputType, len(vectors), err, size)
+				}
+			}
+			want := []sent{{"embed-v-5-pro", "document", size}, {tc.queriedModel, "query", size}}
+			if !reflect.DeepEqual(requests, want) {
+				t.Errorf("requests %+v, want the passage to the deployment and the query to %s, each at %d dimensions: %+v", requests, tc.queriedModel, size, want)
+			}
+		})
+	}
+	if len(identities) != 1 {
+		t.Errorf("identities %v: a query deployment changed the client's identity, want the passage deployment's alone", identities)
+	}
+}
+
 // An endpoint that carries a made-up token as its user name, with nothing listening: the error is
 // the failure's class alone and holds no part of the token, though net/http's error quotes the
 // request URL with only a password masked. Boot refuses such a DISPATCH_AZURE_EMBED_ENDPOINT (and
@@ -212,7 +275,7 @@ func TestAzureEmbedPlacesVectorsByIndexNotByPosition(t *testing.T) {
 		t.Fatalf("Embed: %v", err)
 	}
 	for i, v := range vectors {
-		if len(v) != Dimension || v[0] != float32(i) {
+		if len(v) != DefaultDimension || v[0] != float32(i) {
 			t.Errorf("vectors[%d] is the vector Azure gave index %v, want index %d's", i, v[0], i)
 		}
 	}
@@ -322,13 +385,13 @@ func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string
 	}{
-		{"too few", `{"data":[{"index":0,"embedding":` + vectorJSON(Dimension) + `}]}`, "1 embeddings for 2 texts"},
-		{"too many", `{"data":[{"index":0,"embedding":` + vectorJSON(Dimension) + `},{"index":1,"embedding":` + vectorJSON(Dimension) + `},{"index":2,"embedding":` + vectorJSON(Dimension) + `}]}`, "3 embeddings for 2 texts"},
-		{"narrow", `{"data":[{"index":0,"embedding":` + vectorJSON(Dimension) + `},{"index":1,"embedding":` + vectorJSON(1024) + `}]}`, "1024-wide"},
-		{"wide", `{"data":[{"index":0,"embedding":` + vectorJSON(Dimension+1) + `},{"index":1,"embedding":` + vectorJSON(Dimension) + `}]}`, "1537-wide"},
-		{"duplicate index", `{"data":[{"index":1,"embedding":` + vectorJSON(Dimension) + `},{"index":1,"embedding":` + vectorJSON(Dimension) + `}]}`, "index 1 twice"},
-		{"out-of-range index", `{"data":[{"index":0,"embedding":` + vectorJSON(Dimension) + `},{"index":2,"embedding":` + vectorJSON(Dimension) + `}]}`, "index 2 for 2 texts"},
-		{"missing index", `{"data":[{"index":0,"embedding":` + vectorJSON(Dimension) + `},{"embedding":` + vectorJSON(Dimension) + `}]}`, "no index"},
+		{"too few", `{"data":[{"index":0,"embedding":` + vectorJSON(DefaultDimension) + `}]}`, "1 embeddings for 2 texts"},
+		{"too many", `{"data":[{"index":0,"embedding":` + vectorJSON(DefaultDimension) + `},{"index":1,"embedding":` + vectorJSON(DefaultDimension) + `},{"index":2,"embedding":` + vectorJSON(DefaultDimension) + `}]}`, "3 embeddings for 2 texts"},
+		{"narrow", `{"data":[{"index":0,"embedding":` + vectorJSON(DefaultDimension) + `},{"index":1,"embedding":` + vectorJSON(1024) + `}]}`, "1024-wide"},
+		{"wide", `{"data":[{"index":0,"embedding":` + vectorJSON(DefaultDimension+1) + `},{"index":1,"embedding":` + vectorJSON(DefaultDimension) + `}]}`, "1537-wide"},
+		{"duplicate index", `{"data":[{"index":1,"embedding":` + vectorJSON(DefaultDimension) + `},{"index":1,"embedding":` + vectorJSON(DefaultDimension) + `}]}`, "index 1 twice"},
+		{"out-of-range index", `{"data":[{"index":0,"embedding":` + vectorJSON(DefaultDimension) + `},{"index":2,"embedding":` + vectorJSON(DefaultDimension) + `}]}`, "index 2 for 2 texts"},
+		{"missing index", `{"data":[{"index":0,"embedding":` + vectorJSON(DefaultDimension) + `},{"embedding":` + vectorJSON(DefaultDimension) + `}]}`, "no index"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -456,6 +519,7 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 		{"no deployment", func(c *AzureConfig) { c.Deployment = "" }},
 		{"zero quota", func(c *AzureConfig) { c.TokensPerMinute = 0 }},
 		{"negative quota", func(c *AzureConfig) { c.TokensPerMinute = -1 }},
+		{"negative size", func(c *AzureConfig) { c.Dimensions = -1 }},
 		{"no credential", func(c *AzureConfig) { c.APIKey = "" }},
 		{"both credentials", func(c *AzureConfig) { c.Tokens = staticTokens{token: "t"} }},
 	} {

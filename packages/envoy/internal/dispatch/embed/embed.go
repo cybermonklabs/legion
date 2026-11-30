@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	// Dimension is the embedding width every embeddings.embedding column and HNSW index
-	// (0072_embeddings_core.up.sql) is sized for. Changing it means a new migration and a full
-	// re-embed; this package does not detect a Dispatch already carrying vectors at another width.
-	// Both places are asked for this width, so a vector from either fits the same column.
-	Dimension = 1536
+	// DefaultDimension is the size an embedder asks its model service for, and its vectors are
+	// stored at, when it is configured with none (DISPATCH_EMBED_SIZE, DISPATCH_NEXT_EMBED_SIZE
+	// unset, or a client built with a size of 0): Cohere Embed v4's 1,536, the width of the
+	// embeddings table's vector(1536) column and of its HNSW index (0072_embeddings_core.up.sql).
+	// Each client asks for the size it is built with, the size of the vector set it fills, so a
+	// vector from any of them fits its set (vectorsets.Key.Dimension).
+	DefaultDimension = 1536
 	// MaxInputRunes bounds one text's length before it is sent, by either client. The model's
 	// context is generous (128k tokens) but an unbounded document would pay to embed far more
 	// than a search result ever shows; this is a generous multiple of the 4,000-character snippet

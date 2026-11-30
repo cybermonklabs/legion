@@ -51,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -359,9 +358,14 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
-	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
-	// checked whole; newEmbedder builds its client.
+	// Embedder is the current embedder of meaning search, the one search reads (DISPATCH_EMBEDDER,
+	// DISPATCH_AZURE_*, and DISPATCH_EMBED_SIZE, DISPATCH_EMBED_TEXT_VERSION and
+	// DISPATCH_EMBED_FLOOR), checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
+	// NextEmbedder is the embedder whose vector set fills beside the current one's, which search
+	// moves to once it is whole (the DISPATCH_NEXT_* settings), checked whole; nil with none.
+	// newNextEmbedder builds its client.
+	NextEmbedder *embedderConfig
 	// Answerer is where the server generates text (DISPATCH_ANSWERER, and the DISPATCH_AZURE_CHAT_*
 	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
 	// model configured, which the server says at boot rather than refusing to start.
@@ -683,8 +687,10 @@ func main() {
 	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
 	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
 	// DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check, for a test process that
-	// does have the variables and no model service to spend them on.
-	var embedder embed.Embedder
+	// does have the variables and no model service to spend them on. nextEmbedder is the next
+	// embedder's client, nil with none, and nil too where there is no current embedder, since a
+	// next set is only ever the one search moves to from the current set.
+	var embedder, nextEmbedder embed.Embedder
 	if boot.EmbedderOff {
 		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
 	} else {
@@ -694,12 +700,23 @@ func main() {
 			os.Exit(1)
 		}
 		embedder = client
+		switch {
+		case boot.NextEmbedder == nil:
+		case embedder == nil:
+			slog.Warn("dispatch: a next embedder is configured beside no current embedder, so this process fills no vector set", "next", boot.NextEmbedder.Place)
+		default:
+			if nextEmbedder, err = newNextEmbedder(*boot.NextEmbedder); err != nil {
+				slog.Error("dispatch: build the next embedder", "error", err)
+				os.Exit(1)
+			}
+		}
 	}
 
-	// The vector sets this process's embedder fills and search reads (vectorsets.Register,
-	// migration 20261130135509): the current embedder, at main's text (text version 1), size
-	// (embed.Dimension) and floor (vectorsets.DefaultFloor), which registers the embeddings store's
-	// set, and none with no embedder. Search and the related-item check take one snapshot of these
+	// The vector sets this process's embedders fill and search reads (vectorsets.Register,
+	// migration 20261130135509): the current embedder's and the next embedder's, each at the text
+	// version, size and floor its settings give it (vectorSetKey); the current embedder at main's
+	// text, size and floor, the settings' defaults, registers the embeddings store's set; and none
+	// with no embedder. Search and the related-item check take one snapshot of these
 	// sets for each request (api.Deps.VectorSets): the set they read, the client that embeds their
 	// query, never wrapped for search, and its floor. A
 	// set of the new store that holds no counts, as a set restored from a night does, is recounted
@@ -711,10 +728,10 @@ func main() {
 	// through the deployment's owners.
 	var vectorSetup vectorsets.Setup
 	if embedder != nil {
-		vectorSetup.Current = &vectorsets.Key{
-			Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.Dimension,
-			Embedder: embedder, Floor: vectorsets.DefaultFloor,
-		}
+		vectorSetup.Current = vectorSetKey(boot.Embedder, embedder)
+	}
+	if nextEmbedder != nil {
+		vectorSetup.Next = vectorSetKey(*boot.NextEmbedder, nextEmbedder)
 	}
 	vectorSets, err := vectorsets.Register(ctx, database, vectorSetup)
 	if err != nil {
@@ -723,13 +740,16 @@ func main() {
 	}
 	// One embedding queue for each vector set this process registered, each filled by the embedder
 	// configured for that set, at that embedder's limits (embedqueue.Run, below): the current
-	// embedder's set alone, the one set a process registers while no next embedder is configured
-	// beside it, and none with no embedder. Each holds the process's sets, so the coverage loop of
+	// embedder's set, the next embedder's beside it where one is configured, and none with no
+	// embedder. Each holds the process's sets, so the coverage loop of
 	// the current set's queue keeps every set at each recheck: the indexes a set lacks, the owners a
 	// set has not marked, and the drop of each set no live process names.
 	var embeddingQueues []embedqueue.Deps
 	if current := vectorSets.State().Current; current != nil {
 		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: embedder, Set: *current, Sets: vectorSets})
+	}
+	if next := vectorSets.State().Next; next != nil {
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: nextEmbedder, Set: *next, Sets: vectorSets})
 	}
 	if err := vectorsets.RecountUncounted(ctx, database); err != nil {
 		slog.Error("dispatch: recount the vector sets that hold no counts", "error", err)
@@ -2133,11 +2153,12 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES")); err != nil {
 		return bootConfig{}, err
 	}
-	boot.Embedder, err = resolveEmbedder(env)
+	boot.Embedder, boot.NextEmbedder, err = resolveEmbedder(env)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
+	embedderOnAzure := boot.Embedder.Place == embed.PlaceAzure || (boot.NextEmbedder != nil && boot.NextEmbedder.Place == embed.PlaceAzure)
+	boot.Answerer, err = resolveAnswerer(env, embedderOnAzure)
 	if err != nil {
 		return bootConfig{}, err
 	}

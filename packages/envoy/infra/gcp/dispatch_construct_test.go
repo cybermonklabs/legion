@@ -478,20 +478,26 @@ func TestConstructRefusesAnAzureMisconfigurationBeforeRegistering(t *testing.T) 
 	require.Empty(t, m.Types())
 }
 
-// The endpoint, the deployment, the key's secret id, the tenant and the client are Inputs, read
+// The endpoints, the deployments, the key's secret id, the tenant and the client are Inputs, read
 // only once they resolve: a value holding an nkey seed is refused then, naming the input and never
-// the value, so no child is registered with it.
+// the value, so no child is registered with it. A row with next sets a next Azure embedder beside
+// the current one, the inputs it needs among them.
 func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	seed, _ := testnats.User(t)
 	lower := strings.ToLower(seed)
 	for _, row := range []struct {
 		name, form, input, value string
+		next                     bool
 	}{
-		{"a seed inside the Azure endpoint", "key", "azureEmbedEndpoint", "https://" + lower + ".services.ai.azure.com/models"},
-		{"a seed as the Azure deployment", "federation", "azureEmbedDeployment", seed},
-		{"a seed inside the Azure key secret id", "key", "azureEmbedKeySecret", "projects/example-project/secrets/" + seed},
-		{"a seed as the Azure tenant", "federation", "azureTenantId", seed},
-		{"a seed as the Azure client", "federation", "azureClientId", lower},
+		{"a seed inside the Azure endpoint", "key", "azureEmbedEndpoint", "https://" + lower + ".services.ai.azure.com/models", false},
+		{"a seed as the Azure deployment", "federation", "azureEmbedDeployment", seed, false},
+		{"a seed as the Azure query deployment", "federation", "azureEmbedQueryDeployment", seed, false},
+		{"a seed inside the Azure key secret id", "key", "azureEmbedKeySecret", "projects/example-project/secrets/" + seed, false},
+		{"a seed as the Azure tenant", "federation", "azureTenantId", seed, false},
+		{"a seed as the Azure client", "federation", "azureClientId", lower, false},
+		{"a seed inside the next Azure endpoint", "key", "nextAzureEmbedEndpoint", "https://" + lower + ".services.ai.azure.com/models", true},
+		{"a seed as the next Azure deployment", "key", "nextAzureEmbedDeployment", seed, true},
+		{"a seed as the next Azure query deployment", "key", "nextAzureEmbedQueryDeployment", seed, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
@@ -502,6 +508,11 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 						inputs[key] = property.New(value)
 					}
 				}
+			}
+			if row.next {
+				inputs["nextAzureEmbedEndpoint"] = property.New(nextAzureEmbedEndpoint)
+				inputs["nextAzureEmbedDeployment"] = property.New("example-next-embed-deployment")
+				inputs["nextEmbedTokensPerMinute"] = property.New(200000.0)
 			}
 			inputs[row.input] = property.New(row.value).WithDependencies([]resource.URN{upstream})
 			m, _, err := constructDispatch(t, inputs, false)

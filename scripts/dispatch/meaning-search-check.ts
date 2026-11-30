@@ -70,10 +70,12 @@ const CoverageCounts = z
   .refine((counts) => counts.items === counts.current + counts.lacking + counts.failed);
 type CoverageCounts = z.infer<typeof CoverageCounts>;
 
-/** The coverage report, `GET /api/v1/search/coverage`. Its kinds are whatever it lists. */
+/** The coverage report, `GET /api/v1/search/coverage`. Its kinds are whatever it lists. Its
+ * place is the one its embedder's identity names (`embed.IdentityPlace`): Bedrock, Azure, or
+ * Vertex AI, as a publisher model (`vertex`) or a Model Garden endpoint (`vertex-endpoint`). */
 const CoverageReport = z.looseObject({
   identity: z.string().nullable(),
-  place: z.enum(["bedrock", "azure"]).nullable(),
+  place: z.enum(["bedrock", "azure", "vertex", "vertex-endpoint"]).nullable(),
   total: CoverageCounts,
   kinds: z
     .record(z.string().regex(/^[a-z][a-z0-9_]{0,31}$/), CoverageCounts)

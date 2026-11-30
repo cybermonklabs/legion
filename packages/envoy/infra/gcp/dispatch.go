@@ -677,11 +677,42 @@ type DispatchArgs struct {
 	// and DISPATCH_AZURE_EMBED_ENDPOINT, the base URL the embeddings route is appended to (such as
 	// https://<resource>.services.ai.azure.com/models), which may be an Azure resource's output.
 	// AzureEmbedTokensPerMinute, the deployment's quota, comes with it, and AzureEmbedDeployment
-	// (DISPATCH_AZURE_EMBED_DEPLOYMENT, Dispatch's default when unset) may. Every other azureEmbed
-	// input needs the endpoint.
+	// (DISPATCH_AZURE_EMBED_DEPLOYMENT, Dispatch's default when unset) and
+	// AzureEmbedQueryDeployment (DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT, a deployment of the same
+	// endpoint that embeds each search query; unset, queries go to the deployment) may. Every
+	// other azureEmbed input needs the endpoint.
 	AzureEmbedEndpoint        pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
 	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
+	AzureEmbedQueryDeployment pulumi.StringInput `pulumi:"azureEmbedQueryDeployment,optional"`
 	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+
+	// EmbedSize, EmbedTextVersion and EmbedFloor are the current embedder's vector set, on Bedrock
+	// or on Azure alike: DISPATCH_EMBED_SIZE, the size of its vectors, 1 to 2,000;
+	// DISPATCH_EMBED_TEXT_VERSION, the text it embeds, 1 or 2; and DISPATCH_EMBED_FLOOR, the lowest
+	// cosine similarity, 0 to 1, a meaning row of the set must reach to be ranked. Each renders
+	// only when it is set, and unset Dispatch takes main's: 1,536, text version 1 and 0.25.
+	EmbedSize        *int     `pulumi:"embedSize,optional"`
+	EmbedTextVersion *int     `pulumi:"embedTextVersion,optional"`
+	EmbedFloor       *float64 `pulumi:"embedFloor,optional"`
+
+	// NextAzureEmbedEndpoint turns on a next embedder on Azure AI Foundry beside the current one,
+	// whose vector set Dispatch fills while search reads the current embedder's, and moves search
+	// to once it is whole: DISPATCH_NEXT_EMBEDDER=azure and DISPATCH_NEXT_AZURE_EMBED_ENDPOINT,
+	// which may be an Azure resource's output. NextAzureEmbedDeployment
+	// (DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT) and NextEmbedTokensPerMinute
+	// (DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE, the next deployment's quota) come with it;
+	// NextAzureEmbedQueryDeployment, NextEmbedSize, NextEmbedTextVersion and NextEmbedFloor
+	// (DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT, DISPATCH_NEXT_EMBED_SIZE,
+	// DISPATCH_NEXT_EMBED_TEXT_VERSION and DISPATCH_NEXT_EMBED_FLOOR) may, as the current
+	// embedder's do. It signs in with the current embedder's credential (below). Every other next
+	// input needs the endpoint.
+	NextAzureEmbedEndpoint        pulumi.StringInput `pulumi:"nextAzureEmbedEndpoint,optional"`
+	NextAzureEmbedDeployment      pulumi.StringInput `pulumi:"nextAzureEmbedDeployment,optional"`
+	NextAzureEmbedQueryDeployment pulumi.StringInput `pulumi:"nextAzureEmbedQueryDeployment,optional"`
+	NextEmbedTokensPerMinute      *int               `pulumi:"nextEmbedTokensPerMinute,optional"`
+	NextEmbedSize                 *int               `pulumi:"nextEmbedSize,optional"`
+	NextEmbedTextVersion          *int               `pulumi:"nextEmbedTextVersion,optional"`
+	NextEmbedFloor                *float64           `pulumi:"nextEmbedFloor,optional"`
 
 	// AzureChatEndpoint turns on the model Dispatch generates text with, a chat deployment of an
 	// Azure AI Foundry resource: DISPATCH_ANSWERER=azure and DISPATCH_AZURE_CHAT_ENDPOINT, the
@@ -712,13 +743,14 @@ type DispatchArgs struct {
 	ChatModel       *string            `pulumi:"chatModel,optional"`
 	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
-	// The embedder's endpoint takes exactly one credential. AzureEmbedKeySecret is the key form:
+	// The embedders' endpoints take exactly one credential, which a next embedder shares with the
+	// current one. AzureEmbedKeySecret is the key form:
 	// the Secret Manager secret's resource path (projects/<project>/secrets/<id>) holding the
 	// deployment's API key, mounted through the Secret Manager CSI driver as the file
 	// DISPATCH_AZURE_EMBED_KEY_FILE names, so the key never enters the component or its state.
 	// AzureTenantId and AzureClientId are the keyless form, set together (a managed identity's
-	// outputs), and they are shared: whichever of the embedder and the answerer is on Azure reads
-	// them, so either endpoint accepts them and a deployment that embeds on Bedrock and answers on
+	// outputs), and they are shared: whichever of the embedders and the answerer is on Azure reads
+	// them, so every endpoint accepts them and a deployment that embeds on Bedrock and answers on
 	// Azure sets them for the answerer. The pod's projected service-account token, for audience
 	// AzureFederationAudience (api://AzureADTokenExchange when unset), is the assertion Dispatch
 	// exchanges with Entra, through the federated credential the identity holds for this
@@ -1009,6 +1041,7 @@ type dispatchSettings struct {
 	preStopSeconds, graceSeconds                int
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
+	embedSet, nextEmbedSet                      dispatchEmbedSet
 	answerer                                    dispatchAnswerer
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
@@ -1059,30 +1092,33 @@ func (s dispatchSettings) serverURL() string {
 	return s.clusterURL()
 }
 
-// dispatchAzure is the Azure embedder's plain configuration together with the Azure sign-in the
-// embedder and the answerer share, the zero value when no input of either is set. embedder is
-// azureEmbedEndpoint set, which turns meaning search onto Azure and takes exactly one of key
-// (azureEmbedKeySecret) and keyless (azureTenantId with azureClientId); keyless is that shared
-// sign-in, which the azure answerer takes too, and audience is the token audience it asks for. So
-// keyless with embedder unset is a deployment that embeds on Bedrock and answers on Azure.
+// dispatchAzure is the Azure embedders' plain configuration together with the Azure sign-in the
+// embedders and the answerer share, the zero value when no input of any is set. embedder is
+// azureEmbedEndpoint set, which turns meaning search's current embedder onto Azure, and next is
+// nextAzureEmbedEndpoint set, which turns on a next embedder on Azure; either takes exactly one of
+// key (azureEmbedKeySecret) and keyless (azureTenantId with azureClientId), the same one for
+// both; keyless is that shared sign-in, which the azure answerer takes too, and audience is the
+// token audience it asks for. So keyless with neither embedder set is a deployment that embeds on
+// Bedrock and answers on Azure.
 type dispatchAzure struct {
-	embedder        bool
-	key, keyless    bool
-	tokensPerMinute int
-	audience        string
+	embedder, next                       bool
+	key, keyless                         bool
+	tokensPerMinute, nextTokensPerMinute int
+	audience                             string
 }
 
-// newDispatchAzure validates the Azure embedder's inputs and the shared sign-in's: the embed
-// endpoint turns the embedder on and needs the quota and exactly one credential form, and no other
-// azureEmbed input is taken without it. The shared sign-in is taken with either endpoint, since
-// whichever of the embedder and the answerer is on Azure reads it, and refused with neither, where
-// nothing would sign in. The Inputs are judged by being set alone, so a value unknown at preview
-// passes as it will at update.
+// newDispatchAzure validates the Azure embedders' inputs and the shared sign-in's: the embed
+// endpoint turns the current embedder on and needs the quota, the next embed endpoint turns the
+// next embedder on and needs its deployment and its quota, no other azureEmbed or next input is
+// taken without its endpoint, and either endpoint needs exactly one credential form. The shared
+// sign-in is taken with any endpoint, since whichever of the embedders and the answerer is on
+// Azure reads it, and refused with none, where nothing would sign in. The Inputs are judged by
+// being set alone, so a value unknown at preview passes as it will at update.
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
-	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
-	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil {
-		if err := refuseDispatchInputsWithout("azureEmbedEndpoint or azureChatEndpoint", "the Azure sign-in is shared, read by whichever of the embedder and the answerer is on Azure", []dispatchInput{
+	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, next: args.NextAzureEmbedEndpoint != nil, keyless: keyless}
+	if !azure.embedder && !azure.next && args.AzureChatEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureEmbedEndpoint, nextAzureEmbedEndpoint or azureChatEndpoint", "the Azure sign-in is shared, read by whichever of the embedders and the answerer is on Azure", []dispatchInput{
 			{"azureTenantId", args.AzureTenantId != nil},
 			{"azureClientId", args.AzureClientId != nil},
 			{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -1111,28 +1147,104 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	if !azure.embedder {
 		if err := refuseDispatchInputsWithout("azureEmbedEndpoint", "every azureEmbed input configures the Azure embedder, which the endpoint turns on", []dispatchInput{
 			{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+			{"azureEmbedQueryDeployment", args.AzureEmbedQueryDeployment != nil},
 			{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
+		}); err != nil {
+			return dispatchAzure{}, err
+		}
+	}
+	if !azure.next {
+		if err := refuseDispatchInputsWithout("nextAzureEmbedEndpoint", "every next embedder input configures the next embedder, which the endpoint turns on", []dispatchInput{
+			{"nextAzureEmbedDeployment", args.NextAzureEmbedDeployment != nil},
+			{"nextAzureEmbedQueryDeployment", args.NextAzureEmbedQueryDeployment != nil},
+			{"nextEmbedTokensPerMinute", args.NextEmbedTokensPerMinute != nil},
+			{"nextEmbedSize", args.NextEmbedSize != nil},
+			{"nextEmbedTextVersion", args.NextEmbedTextVersion != nil},
+			{"nextEmbedFloor", args.NextEmbedFloor != nil},
+		}); err != nil {
+			return dispatchAzure{}, err
+		}
+	}
+	if !azure.embedder && !azure.next {
+		if err := refuseDispatchInputsWithout("azureEmbedEndpoint or nextAzureEmbedEndpoint", "the key is the credential of an embedder on Azure, which an endpoint turns on", []dispatchInput{
 			{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		}); err != nil {
 			return dispatchAzure{}, err
 		}
 		return azure, nil
 	}
-	if args.AzureEmbedTokensPerMinute == nil {
-		return dispatchAzure{}, core.InputErrorf("azureEmbedTokensPerMinute", "azureEmbedTokensPerMinute is required when azureEmbedEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its embedding by")
+	if azure.embedder {
+		if args.AzureEmbedTokensPerMinute == nil {
+			return dispatchAzure{}, core.InputErrorf("azureEmbedTokensPerMinute", "azureEmbedTokensPerMinute is required when azureEmbedEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its embedding by")
+		}
+		if *args.AzureEmbedTokensPerMinute <= 0 {
+			return dispatchAzure{}, core.InputErrorf("azureEmbedTokensPerMinute", "azureEmbedTokensPerMinute %d must be a positive integer", *args.AzureEmbedTokensPerMinute)
+		}
+		azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
 	}
-	if *args.AzureEmbedTokensPerMinute <= 0 {
-		return dispatchAzure{}, core.InputErrorf("azureEmbedTokensPerMinute", "azureEmbedTokensPerMinute %d must be a positive integer", *args.AzureEmbedTokensPerMinute)
+	if azure.next {
+		if args.NextAzureEmbedDeployment == nil {
+			return dispatchAzure{}, core.InputErrorf("nextAzureEmbedDeployment", "nextAzureEmbedDeployment is required when nextAzureEmbedEndpoint is set: the next embedder's deployment, which its vectors' identity names")
+		}
+		if args.NextEmbedTokensPerMinute == nil {
+			return dispatchAzure{}, core.InputErrorf("nextEmbedTokensPerMinute", "nextEmbedTokensPerMinute is required when nextAzureEmbedEndpoint is set: the next deployment's tokens-per-minute quota, which Dispatch paces the next embedder's embedding by")
+		}
+		if *args.NextEmbedTokensPerMinute <= 0 {
+			return dispatchAzure{}, core.InputErrorf("nextEmbedTokensPerMinute", "nextEmbedTokensPerMinute %d must be a positive integer", *args.NextEmbedTokensPerMinute)
+		}
+		azure.nextTokensPerMinute = *args.NextEmbedTokensPerMinute
 	}
 	if args.AzureEmbedKeySecret != nil && keyless {
 		return dispatchAzure{}, core.InputErrorf("azureEmbedKeySecret", "azureEmbedKeySecret is set with azureTenantId or azureClientId: the key and keyless credential forms are exclusive, so set exactly one")
 	}
 	if args.AzureEmbedKeySecret == nil && !keyless {
-		return dispatchAzure{}, core.InputErrorf("azureEmbedEndpoint", "azureEmbedEndpoint needs one credential: azureEmbedKeySecret, or azureTenantId with azureClientId")
+		endpoint := "azureEmbedEndpoint"
+		if !azure.embedder {
+			endpoint = "nextAzureEmbedEndpoint"
+		}
+		return dispatchAzure{}, core.InputErrorf(endpoint, "%s needs one credential: azureEmbedKeySecret, or azureTenantId with azureClientId", endpoint)
 	}
 	azure.key = !keyless
-	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
 	return azure, nil
+}
+
+// maxDispatchEmbedSize is the most dimensions a vector set holds, the bound Dispatch keeps at boot
+// (DISPATCH_EMBED_SIZE): pgvector indexes a vector of at most 2,000.
+const maxDispatchEmbedSize = 2000
+
+// dispatchEmbedSet is one embedder's vector set as its inputs give it, each a setting Dispatch
+// reads: size and textVersion 0, and floor nil, where the input is unset, which renders no
+// setting and leaves Dispatch its default.
+type dispatchEmbedSet struct {
+	size, textVersion int
+	floor             *float64
+}
+
+// newDispatchEmbedSet validates the inputs of one embedder's vector set, named by inputs (the
+// size's, the text version's and the floor's), as Dispatch refuses their settings at boot: a size
+// from 1 to 2,000, a text version of 1 or 2, and a floor from 0 to 1.
+func newDispatchEmbedSet(size, textVersion *int, floor *float64, inputs [3]string) (dispatchEmbedSet, error) {
+	var set dispatchEmbedSet
+	if size != nil {
+		if *size < 1 || *size > maxDispatchEmbedSize {
+			return dispatchEmbedSet{}, core.InputErrorf(inputs[0], "%s %d must be an integer from 1 to %d, the size of the embedder's vectors", inputs[0], *size, maxDispatchEmbedSize)
+		}
+		set.size = *size
+	}
+	if textVersion != nil {
+		if *textVersion != 1 && *textVersion != 2 {
+			return dispatchEmbedSet{}, core.InputErrorf(inputs[1], "%s %d must be 1, the text of earlier releases, or 2, which names each passage's owner", inputs[1], *textVersion)
+		}
+		set.textVersion = *textVersion
+	}
+	if floor != nil {
+		if !(*floor >= 0 && *floor <= 1) {
+			return dispatchEmbedSet{}, core.InputErrorf(inputs[2], "%s %v must be a number from 0 to 1, the lowest cosine similarity a meaning row is ranked at", inputs[2], *floor)
+		}
+		value := *floor
+		set.floor = &value
+	}
+	return set, nil
 }
 
 // dispatchAnswerer is where Dispatch's server generates text, as newDispatchAnswerer checked it:
@@ -1406,7 +1518,18 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"allowedNamespaces", len(args.AllowedNamespaces) > 0},
 		{"azureEmbedEndpoint", args.AzureEmbedEndpoint != nil},
 		{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+		{"azureEmbedQueryDeployment", args.AzureEmbedQueryDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
+		{"embedSize", args.EmbedSize != nil},
+		{"embedTextVersion", args.EmbedTextVersion != nil},
+		{"embedFloor", args.EmbedFloor != nil},
+		{"nextAzureEmbedEndpoint", args.NextAzureEmbedEndpoint != nil},
+		{"nextAzureEmbedDeployment", args.NextAzureEmbedDeployment != nil},
+		{"nextAzureEmbedQueryDeployment", args.NextAzureEmbedQueryDeployment != nil},
+		{"nextEmbedTokensPerMinute", args.NextEmbedTokensPerMinute != nil},
+		{"nextEmbedSize", args.NextEmbedSize != nil},
+		{"nextEmbedTextVersion", args.NextEmbedTextVersion != nil},
+		{"nextEmbedFloor", args.NextEmbedFloor != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		{"azureTenantId", args.AzureTenantId != nil},
 		{"azureClientId", args.AzureClientId != nil},
@@ -2314,6 +2437,14 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
+	embedSet, err := newDispatchEmbedSet(args.EmbedSize, args.EmbedTextVersion, args.EmbedFloor, [3]string{"embedSize", "embedTextVersion", "embedFloor"})
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	nextEmbedSet, err := newDispatchEmbedSet(args.NextEmbedSize, args.NextEmbedTextVersion, args.NextEmbedFloor, [3]string{"nextEmbedSize", "nextEmbedTextVersion", "nextEmbedFloor"})
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	// The answerer is resolved after the embedder, since the Azure chat form signs in with the
 	// credential newDispatchAzure judged: the two features share it.
 	answerer, err := newDispatchAnswerer(args, azure.keyless)
@@ -2376,6 +2507,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		s.verdictAppID = *args.VerdictAppId
 	}
 	s.azure = azure
+	s.embedSet, s.nextEmbedSet = embedSet, nextEmbedSet
 	s.answerer = answerer
 	if args.DatabaseVersion != nil {
 		if *args.DatabaseVersion == "" {

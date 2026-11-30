@@ -215,6 +215,22 @@ func valueEnv(name, value string) corev1.EnvVarArgs {
 	return corev1.EnvVarArgs{Name: pulumi.String(name), Value: pulumi.String(value)}
 }
 
+// env is the set's settings, each named by its variable in names (the size's, the text
+// version's and the floor's), for each input that is set, in that order.
+func (set dispatchEmbedSet) env(names [3]string) corev1.EnvVarArray {
+	var env corev1.EnvVarArray
+	if set.size != 0 {
+		env = append(env, valueEnv(names[0], strconv.Itoa(set.size)))
+	}
+	if set.textVersion != 0 {
+		env = append(env, valueEnv(names[1], strconv.Itoa(set.textVersion)))
+	}
+	if set.floor != nil {
+		env = append(env, valueEnv(names[2], strconv.FormatFloat(*set.floor, 'f', -1, 64)))
+	}
+	return env
+}
+
 func secretEnv(name, secret, key string) corev1.EnvVarArgs {
 	return corev1.EnvVarArgs{
 		Name: pulumi.String(name),
@@ -351,7 +367,7 @@ func (secrets dispatchMountedSecrets) byVolume(volume string) (dispatchMountedSe
 
 // mountedSecrets lists the Secret Manager secrets the pods mount through the CSI driver, in the
 // order newDispatchKubernetes registers their SecretProviderClasses, one for each: natsSeedSecret
-// without natsAudience, which both pods mount; azureEmbedKeySecret with the Azure embedder's key
+// without natsAudience, which both pods mount; azureEmbedKeySecret with the Azure embedders' key
 // form; and chatTokenSecret with the endpoint answerer, both of which the app's pod mounts. It is
 // the one list of them: newDispatchKubernetes registers a class for each secret it lists and none
 // for any other, a pod mounts a secret's volume exactly while it lists that secret (byVolume),
@@ -945,14 +961,35 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 	}
 	if s.azure.embedder {
-		// Meaning search embeds on Azure AI Foundry. The endpoint, and the deployment when given,
-		// are Inputs, rendered once they resolve, with a seed refused then.
+		// Meaning search embeds on Azure AI Foundry. The endpoint, and the deployment and the
+		// query deployment when given, are Inputs, rendered once they resolve, with a seed refused
+		// then.
 		appEnv = append(appEnv, valueEnv("DISPATCH_EMBEDDER", "azure"),
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_ENDPOINT"), Value: refuseDispatchSeed(args.AzureEmbedEndpoint, dispatch, "azureEmbedEndpoint")},
 			valueEnv("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", strconv.Itoa(s.azure.tokensPerMinute)))
 		if args.AzureEmbedDeployment != nil {
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedDeployment, dispatch, "azureEmbedDeployment")})
 		}
+		if args.AzureEmbedQueryDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedQueryDeployment, dispatch, "azureEmbedQueryDeployment")})
+		}
+	}
+	// The current embedder's vector set, on Bedrock or on Azure alike, each setting only where its
+	// input is set, so a deployment that sets none renders the pod it always had.
+	appEnv = append(appEnv, s.embedSet.env([3]string{"DISPATCH_EMBED_SIZE", "DISPATCH_EMBED_TEXT_VERSION", "DISPATCH_EMBED_FLOOR"})...)
+	if s.azure.next {
+		// A next embedder on Azure AI Foundry beside the current one, whose vector set Dispatch
+		// fills and moves search to once it is whole. The endpoint and the deployments are Inputs,
+		// rendered once they resolve, with a seed refused then; it signs in with the current
+		// embedder's credential, the key or the shared keyless sign-in, rendered below.
+		appEnv = append(appEnv, valueEnv("DISPATCH_NEXT_EMBEDDER", "azure"),
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_NEXT_AZURE_EMBED_ENDPOINT"), Value: refuseDispatchSeed(args.NextAzureEmbedEndpoint, dispatch, "nextAzureEmbedEndpoint")},
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT"), Value: refuseDispatchSeed(args.NextAzureEmbedDeployment, dispatch, "nextAzureEmbedDeployment")},
+			valueEnv("DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE", strconv.Itoa(s.azure.nextTokensPerMinute)))
+		if args.NextAzureEmbedQueryDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT"), Value: refuseDispatchSeed(args.NextAzureEmbedQueryDeployment, dispatch, "nextAzureEmbedQueryDeployment")})
+		}
+		appEnv = append(appEnv, s.nextEmbedSet.env([3]string{"DISPATCH_NEXT_EMBED_SIZE", "DISPATCH_NEXT_EMBED_TEXT_VERSION", "DISPATCH_NEXT_EMBED_FLOOR"})...)
 	}
 	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {
 		// The key form: the key is read at run time from Secret Manager through its own
@@ -1000,9 +1037,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appGrants = append(appGrants, database.chatTokenAccessor)
 	}
 	if s.azure.keyless {
-		// The shared sign-in, rendered whenever either feature is on Azure: the embedder in its
-		// keyless form, the answerer in its only form. The kubelet projects a service-account token
-		// for the federation's audience into the pod and rotates it before its hour runs out;
+		// The shared sign-in, rendered whenever an embedder or the answerer is on Azure: the
+		// embedders in their keyless form, the answerer in its only form. The kubelet projects a
+		// service-account token for the federation's audience into the pod and rotates it before
+		// its hour runs out;
 		// Dispatch re-reads the file on every exchange with Entra, whose federated credential
 		// trusts the token's issuer and subject (the serviceAccountIssuer and
 		// serviceAccountSubject outputs).

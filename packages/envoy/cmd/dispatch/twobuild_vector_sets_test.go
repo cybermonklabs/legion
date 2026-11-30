@@ -27,9 +27,10 @@ import (
 )
 
 // twoBuildsNextSet is the next set the row makes live before either build serves: another
-// deployment's identity, at text version 2 and 1,024 dimensions. No setting names a next embedder
-// yet, so the row registers it as a Go value (vectorsets.Register), as a process configured with it
-// registers it at boot, and no process of either build fills it.
+// deployment's identity, at text version 2 and 1,024 dimensions. The build before this one reads
+// no DISPATCH_NEXT_* setting, so the row registers it as a Go value (vectorsets.Register), as a
+// process of this build configured with it registers it at boot, and no process of either build
+// fills it.
 var twoBuildsNextSet = vectorsets.Key{
 	Identity:    "azure:next.example.services.ai.azure.com/embed-next",
 	TextVersion: itemblocks.TextTwo,
@@ -62,7 +63,7 @@ func newAzureStandIn(t *testing.T) azureStandIn {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		dimension := cmp.Or(request.Dimensions, embed.Dimension)
+		dimension := cmp.Or(request.Dimensions, embed.DefaultDimension)
 		type datum struct {
 			Index     int       `json:"index"`
 			Embedding []float32 `json:"embedding"`
@@ -182,7 +183,7 @@ func TestTwoBuildsKeepEverySetWhileOneRolls(t *testing.T) {
 	standIn := newAzureStandIn(t)
 	env := standIn.env
 	sets, err := vectorsets.Register(ctx, builds.database, vectorsets.Setup{
-		Current: &vectorsets.Key{Identity: standIn.identity, TextVersion: itemblocks.TextOne, Dimension: embed.Dimension},
+		Current: &vectorsets.Key{Identity: standIn.identity, TextVersion: itemblocks.TextOne, Dimension: embed.DefaultDimension},
 		Next:    &twoBuildsNextSet,
 	})
 	if err != nil {

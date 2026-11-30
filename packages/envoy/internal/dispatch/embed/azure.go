@@ -47,9 +47,10 @@ const (
 	// azureErrorBodyLimit bounds how much of a failed response is read for its error code.
 	azureErrorBodyLimit = 64 << 10
 	// azureResponseBodyLimit bounds how much of a successful response Embed decodes. The largest
-	// answer is azureMaxBatchTexts vectors of Dimension floats: 96 x 1536 floats at up to about 25
-	// JSON bytes each is under 4 MB, so 16 MiB is generous for any answer Azure means, and a body
-	// past it is a fault the call refuses rather than reads without end.
+	// answer is azureMaxBatchTexts vectors of the client's size, at most the 2,000 dimensions a
+	// vector set holds: 96 x 2,000 floats at up to about 25 JSON bytes each is under 5 MB, so
+	// 16 MiB is generous for any answer Azure means, and a body past it is a fault the call
+	// refuses rather than reads without end.
 	azureResponseBodyLimit = 16 << 20
 )
 
@@ -63,8 +64,17 @@ type TokenSource interface {
 type AzureConfig struct {
 	// Endpoint is the absolute base URL the route is appended to.
 	Endpoint string
-	// Deployment is the Azure deployment's name, sent as the request's model.
+	// Deployment is the Azure deployment's name, sent as the model of each passage's request
+	// (InputDocument), and the one the client's identity names.
 	Deployment string
+	// QueryDeployment is the deployment of the same resource that each search query
+	// (InputQuery) is embedded through, sent as that request's model; "" sends queries to
+	// Deployment. It serves only a model that shares Deployment's space, as Cohere Embed v5 Fast
+	// shares Embed v5 Pro's, so the identity stays Deployment's.
+	QueryDeployment string
+	// Dimensions is the size each vector is asked at (the request's dimensions) and must come
+	// back at: the size of the vector set the client fills. 0 is DefaultDimension.
+	Dimensions int
 	// TokensPerMinute is the deployment's quota; background work gets two thirds of it.
 	TokensPerMinute int
 	// APIKey is the key form of credential, sent as the api-key header.
@@ -81,14 +91,16 @@ type AzureConfig struct {
 type AzureClient struct {
 	// endpoint is the configured endpoint, and url the route the client posts to; a transport
 	// failure is printed through redact.CauseAt over both.
-	endpoint   string
-	url        string
-	identity   string
-	deployment string
-	limits     Limits
-	apiKey     string
-	tokens     TokenSource
-	http       *http.Client
+	endpoint        string
+	url             string
+	identity        string
+	deployment      string
+	queryDeployment string
+	dimensions      int
+	limits          Limits
+	apiKey          string
+	tokens          TokenSource
+	http            *http.Client
 }
 
 // NewAzure checks cfg's shape and returns an AzureClient; it makes no call, so a model service
@@ -111,6 +123,9 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	if cfg.TokensPerMinute <= 0 {
 		return nil, errors.New("embed: azure needs a positive tokens-per-minute quota")
 	}
+	if cfg.Dimensions < 0 {
+		return nil, errors.New("embed: azure needs a positive size, or 0 for the default")
+	}
 	if (cfg.APIKey == "") == (cfg.Tokens == nil) {
 		return nil, errors.New("embed: azure needs exactly one credential: an API key or a token source")
 	}
@@ -120,10 +135,12 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	target.RawPath = ""
 	target.RawQuery = url.Values{"api-version": {azureAPIVersion}}.Encode()
 	return &AzureClient{
-		endpoint:   cfg.Endpoint,
-		url:        target.String(),
-		identity:   azureIdentityPrefix + strings.ToLower(endpoint.Host) + "/" + cfg.Deployment,
-		deployment: cfg.Deployment,
+		endpoint:        cfg.Endpoint,
+		url:             target.String(),
+		identity:        azureIdentityPrefix + strings.ToLower(endpoint.Host) + "/" + cfg.Deployment,
+		deployment:      cfg.Deployment,
+		queryDeployment: cfg.QueryDeployment,
+		dimensions:      cmp.Or(cfg.Dimensions, DefaultDimension),
 		limits: Limits{
 			MaxBatchTexts: azureMaxBatchTexts,
 			MaxBatchBytes: azureMaxBatchBytes,
@@ -142,6 +159,7 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 
 // Identity is "azure:<endpoint host>/<deployment>": the place belongs in the identity, so a
 // vector embedded by another resource or deployment is never compared with this one's queries.
+// It names the passage deployment alone: a query deployment embeds into that deployment's space.
 func (c *AzureClient) Identity() string { return c.identity }
 
 // Limits reports Azure's batch limits and two thirds of the configured quota.
@@ -181,7 +199,9 @@ func azureInputType(inputType InputType) (string, error) {
 }
 
 // Embed calls Azure once for up to azureMaxBatchTexts texts and places each vector by the index
-// Azure answers with, not by its position in the response. It sends whatever bytes it is given:
+// Azure answers with, not by its position in the response. A passage (InputDocument) goes to the
+// deployment and a query (InputQuery) to the query deployment where one is configured, each asked
+// for the client's size. It sends whatever bytes it is given:
 // embedqueue keeps each background call within Limits().MaxBatchBytes, which is what lets the call
 // finish inside azureRequestTimeout, and a search query is one short text. A 429 or 503 comes back
 // marked for IsThrottled, and a 408 or any other 5xx for IsOutage, as does a call that ran out of
@@ -206,11 +226,15 @@ func (c *AzureClient) embed(ctx context.Context, texts []string, inputType Input
 	if err != nil {
 		return nil, err
 	}
+	model := c.deployment
+	if inputType == InputQuery && c.queryDeployment != "" {
+		model = c.queryDeployment
+	}
 	body, err := json.Marshal(azureEmbedRequest{
-		Model:          c.deployment,
+		Model:          model,
 		Input:          bounded,
 		InputType:      azureType,
-		Dimensions:     Dimension,
+		Dimensions:     c.dimensions,
 		EncodingFormat: "float",
 	})
 	if err != nil {
@@ -257,7 +281,7 @@ func (c *AzureClient) embed(ctx context.Context, texts []string, inputType Input
 	if decodeErr != nil {
 		return nil, fmt.Errorf("embed: azure decode response: %w", decodeErr)
 	}
-	return placeAzureVectors(decoded, len(texts))
+	return placeAzureVectors(decoded, len(texts), c.dimensions)
 }
 
 // azureStatusError describes a non-2xx answer by its status and Azure's error code, and marks a
@@ -290,8 +314,8 @@ func azureThrottled(status int) bool {
 }
 
 // placeAzureVectors puts each vector at the index Azure gave it, refusing an answer that does not
-// carry exactly one vector of Dimension floats for each of the n texts.
-func placeAzureVectors(decoded azureEmbedResponse, n int) ([][]float32, error) {
+// carry exactly one vector of width floats, the size the client asked for, for each of the n texts.
+func placeAzureVectors(decoded azureEmbedResponse, n, width int) ([][]float32, error) {
 	if len(decoded.Data) != n {
 		return nil, fmt.Errorf("embed: azure returned %d embeddings for %d texts", len(decoded.Data), n)
 	}
@@ -307,8 +331,8 @@ func placeAzureVectors(decoded azureEmbedResponse, n int) ([][]float32, error) {
 		if vectors[i] != nil {
 			return nil, fmt.Errorf("embed: azure returned index %d twice", i)
 		}
-		if len(item.Embedding) != Dimension {
-			return nil, fmt.Errorf("embed: azure returned a %d-wide embedding at index %d, want %d", len(item.Embedding), i, Dimension)
+		if len(item.Embedding) != width {
+			return nil, fmt.Errorf("embed: azure returned a %d-wide embedding at index %d, want %d", len(item.Embedding), i, width)
 		}
 		vectors[i] = item.Embedding
 	}

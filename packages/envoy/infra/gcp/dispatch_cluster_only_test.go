@@ -233,6 +233,27 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"azureEmbedEndpoint", func(a *gcp.DispatchArgs) { a.AzureEmbedEndpoint = pulumi.String(azureEmbedEndpoint) }},
 		{"azureEmbedDeployment", func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }},
 		{"azureEmbedTokensPerMinute", func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }},
+		{"azureEmbedQueryDeployment", func(a *gcp.DispatchArgs) {
+			a.AzureEmbedQueryDeployment = pulumi.String("example-embed-query-deployment")
+		}},
+		{"embedSize", func(a *gcp.DispatchArgs) { a.EmbedSize = pulumi.IntRef(1536) }},
+		{"embedTextVersion", func(a *gcp.DispatchArgs) { a.EmbedTextVersion = pulumi.IntRef(1) }},
+		{"embedFloor", func(a *gcp.DispatchArgs) {
+			floor := 0.25
+			a.EmbedFloor = &floor
+		}},
+		{"nextAzureEmbedEndpoint", func(a *gcp.DispatchArgs) { a.NextAzureEmbedEndpoint = pulumi.String(nextAzureEmbedEndpoint) }},
+		{"nextAzureEmbedDeployment", func(a *gcp.DispatchArgs) { a.NextAzureEmbedDeployment = pulumi.String("example-next-embed-deployment") }},
+		{"nextAzureEmbedQueryDeployment", func(a *gcp.DispatchArgs) {
+			a.NextAzureEmbedQueryDeployment = pulumi.String("example-next-embed-query-deployment")
+		}},
+		{"nextEmbedTokensPerMinute", func(a *gcp.DispatchArgs) { a.NextEmbedTokensPerMinute = pulumi.IntRef(200000) }},
+		{"nextEmbedSize", func(a *gcp.DispatchArgs) { a.NextEmbedSize = pulumi.IntRef(1024) }},
+		{"nextEmbedTextVersion", func(a *gcp.DispatchArgs) { a.NextEmbedTextVersion = pulumi.IntRef(2) }},
+		{"nextEmbedFloor", func(a *gcp.DispatchArgs) {
+			floor := 0.31
+			a.NextEmbedFloor = &floor
+		}},
 		{"azureEmbedKeySecret", func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }},
 		{"azureTenantId", func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }},
 		{"azureClientId", func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }},

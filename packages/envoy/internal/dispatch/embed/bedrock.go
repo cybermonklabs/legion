@@ -1,6 +1,7 @@
 package embed
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,9 +30,10 @@ const (
 	// BedrockMaxBatchTexts is the most texts one Bedrock call sends: Cohere Embed v4's texts
 	// input accepts up to 96, on Bedrock as through Cohere's own API.
 	BedrockMaxBatchTexts = 96
-	// bedrockBackgroundTokensPerMinute is two thirds of the account's Cohere Embed v4 quota of
-	// 300,000 tokens a minute, left to background work; the other third is live search's.
-	bedrockBackgroundTokensPerMinute = 200_000
+	// BedrockBackgroundTokensPerMinute is two thirds of the account's Cohere Embed v4 quota of
+	// 300,000 tokens a minute, left to background work; the other third is live search's. It is
+	// a constant, where an Azure deployment's share is two thirds of its tokens-a-minute setting.
+	BedrockBackgroundTokensPerMinute = 200_000
 	// bedrockMaxBatchBytes is Limits().MaxBatchBytes: Azure's byte budget for the same model
 	// (azureMaxBatchBytes), because Bedrock's own rate is not measured. It keeps a group inside
 	// embedqueue's callBound, the only bound a Bedrock call has, only while Bedrock embeds at least
@@ -47,9 +49,10 @@ const (
 
 // BedrockClient calls Cohere Embed v4 on AWS Bedrock (InvokeModel).
 type BedrockClient struct {
-	bedrock  *bedrockruntime.Client
-	model    string
-	endpoint string
+	bedrock   *bedrockruntime.Client
+	model     string
+	endpoint  string
+	dimension int
 }
 
 // BedrockOption configures a BedrockClient beyond its AWS configuration.
@@ -67,6 +70,13 @@ func WithModel(model string) BedrockOption {
 // satisfy - nothing before Bedrock's own side verifies the signature).
 func WithBaseEndpoint(url string) BedrockOption {
 	return func(c *BedrockClient) { c.endpoint = url }
+}
+
+// WithDimension sets the size each vector is asked at (the request's output_dimension), the size
+// of the vector set the client fills; without it, or at 0, the client asks for DefaultDimension.
+// Cohere Embed v4 offers 256, 512, 1,024 and 1,536.
+func WithDimension(dimension int) BedrockOption {
+	return func(c *BedrockClient) { c.dimension = dimension }
 }
 
 // NewBedrock loads the AWS SDK's default configuration (the environment, the shared config files,
@@ -100,6 +110,7 @@ func NewBedrockWithConfig(cfg aws.Config, opts ...BedrockOption) *BedrockClient 
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.dimension = cmp.Or(c.dimension, DefaultDimension)
 	c.bedrock = bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
 		if c.endpoint != "" {
 			o.BaseEndpoint = aws.String(c.endpoint)
@@ -118,7 +129,7 @@ func (c *BedrockClient) Limits() Limits {
 	return Limits{
 		MaxBatchTexts:             BedrockMaxBatchTexts,
 		MaxBatchBytes:             bedrockMaxBatchBytes,
-		BackgroundTokensPerMinute: bedrockBackgroundTokensPerMinute,
+		BackgroundTokensPerMinute: BedrockBackgroundTokensPerMinute,
 	}
 }
 
@@ -154,7 +165,7 @@ func (c *BedrockClient) Embed(ctx context.Context, texts []string, inputType Inp
 		InputType:       inputType,
 		Texts:           bounded,
 		EmbeddingTypes:  []string{"float"},
-		OutputDimension: Dimension,
+		OutputDimension: c.dimension,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("embed: encode request: %w", err)

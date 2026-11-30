@@ -177,6 +177,21 @@ func setAzureFederation(a *gcp.DispatchArgs) {
 	setAzureSignIn(a)
 }
 
+// setNextAzureEmbedder sets a next Azure embedder beside the current one, every input of it: the
+// endpoint, the deployment and the quota that come with it, and the query deployment, the size,
+// the text version and the floor that may. It signs in with the current embedder's credential,
+// which it sets none of.
+func setNextAzureEmbedder(a *gcp.DispatchArgs) {
+	a.NextAzureEmbedEndpoint = pulumi.String(nextAzureEmbedEndpoint)
+	a.NextAzureEmbedDeployment = pulumi.String("example-next-embed-deployment")
+	a.NextAzureEmbedQueryDeployment = pulumi.String("example-next-embed-query-deployment")
+	a.NextEmbedTokensPerMinute = pulumi.IntRef(200000)
+	a.NextEmbedSize = pulumi.IntRef(1024)
+	a.NextEmbedTextVersion = pulumi.IntRef(2)
+	floor := 0.31
+	a.NextEmbedFloor = &floor
+}
+
 // setAzureChat sets the Azure answerer: the chat endpoint, the quota and the deployment that come
 // with it, the api-version and the scope that endpoint's inference family takes, and the shared
 // sign-in it takes no API key beside. It sets no embedder input, so meaning search stays on
@@ -700,11 +715,76 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a negative Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"azureEmbedTokensPerMinute -1", "positive integer"}},
 		{name: "an Azure deployment without the endpoint", input: "azureEmbedDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedDeployment is set"}},
 		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
-		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
-		// The sign-in is shared, so it takes either endpoint and is refused with neither.
-		{name: "an Azure tenant without either endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureTenantId is set", "whichever of the embedder and the answerer is on Azure"}},
-		{name: "an Azure client without either endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureClientId is set"}},
-		{name: "an Azure audience without either endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureFederationAudience is set"}},
+		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint or nextAzureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
+		// The sign-in is shared, so it takes any endpoint and is refused with none.
+		{name: "an Azure tenant without any endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint, nextAzureEmbedEndpoint or azureChatEndpoint is required when azureTenantId is set", "whichever of the embedders and the answerer is on Azure"}},
+		{name: "an Azure client without any endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureEmbedEndpoint, nextAzureEmbedEndpoint or azureChatEndpoint is required when azureClientId is set"}},
+		{name: "an Azure audience without any endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureEmbedEndpoint, nextAzureEmbedEndpoint or azureChatEndpoint is required when azureFederationAudience is set"}},
+		// The rows of the spec's table of settings (dispatch://INFRA-5538, RC5): each group set
+		// in part is refused with the input it lacks or the input it sets alone.
+		{name: "an Azure query deployment without the endpoint", input: "azureEmbedQueryDeployment", edit: func(a *gcp.DispatchArgs) {
+			a.AzureEmbedQueryDeployment = pulumi.String("example-embed-query-deployment")
+		}, err: []string{"azureEmbedEndpoint is required when azureEmbedQueryDeployment is set"}},
+		{name: "a next Azure deployment without its endpoint", input: "nextAzureEmbedDeployment", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			a.NextAzureEmbedDeployment = pulumi.String("example-next-embed-deployment")
+		}, err: []string{"nextAzureEmbedEndpoint is required when nextAzureEmbedDeployment is set"}},
+		{name: "a next Azure query deployment without its endpoint", input: "nextAzureEmbedQueryDeployment", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			a.NextAzureEmbedQueryDeployment = pulumi.String("example-next-embed-query-deployment")
+		}, err: []string{"nextAzureEmbedEndpoint is required when nextAzureEmbedQueryDeployment is set"}},
+		{name: "a next quota without its endpoint", input: "nextEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.NextEmbedTokensPerMinute = pulumi.IntRef(200000) }, err: []string{"nextAzureEmbedEndpoint is required when nextEmbedTokensPerMinute is set"}},
+		{name: "a next size without its endpoint", input: "nextEmbedSize", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.NextEmbedSize = pulumi.IntRef(1024) }, err: []string{"nextAzureEmbedEndpoint is required when nextEmbedSize is set"}},
+		{name: "a next text version without its endpoint", input: "nextEmbedTextVersion", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.NextEmbedTextVersion = pulumi.IntRef(2) }, err: []string{"nextAzureEmbedEndpoint is required when nextEmbedTextVersion is set"}},
+		{name: "a next floor without its endpoint", input: "nextEmbedFloor", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			floor := 0.31
+			a.NextEmbedFloor = &floor
+		}, err: []string{"nextAzureEmbedEndpoint is required when nextEmbedFloor is set"}},
+		{name: "a next Azure endpoint without its deployment", input: "nextAzureEmbedDeployment", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			setNextAzureEmbedder(a)
+			a.NextAzureEmbedDeployment = nil
+		}, err: []string{"nextAzureEmbedDeployment is required when nextAzureEmbedEndpoint is set"}},
+		{name: "a next Azure endpoint without its quota", input: "nextEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			setNextAzureEmbedder(a)
+			a.NextEmbedTokensPerMinute = nil
+		}, err: []string{"nextEmbedTokensPerMinute is required when nextAzureEmbedEndpoint is set"}},
+		{name: "a zero next quota", input: "nextEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			setNextAzureEmbedder(a)
+			a.NextEmbedTokensPerMinute = pulumi.IntRef(0)
+		}, err: []string{"nextEmbedTokensPerMinute 0", "positive integer"}},
+		{name: "a next Azure endpoint beside a Bedrock embedder without a credential", input: "nextAzureEmbedEndpoint", edit: setNextAzureEmbedder, err: []string{"nextAzureEmbedEndpoint needs one credential: azureEmbedKeySecret, or azureTenantId with azureClientId"}},
+		{name: "a next Azure endpoint with both credential forms", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) {
+			setNextAzureEmbedder(a)
+			setAzureSignIn(a)
+			a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
+		}, err: []string{"azureEmbedKeySecret is set with azureTenantId or azureClientId", "exactly one"}},
+		{name: "a size of 0", input: "embedSize", edit: func(a *gcp.DispatchArgs) { a.EmbedSize = pulumi.IntRef(0) }, err: []string{"embedSize 0 must be an integer from 1 to 2000"}},
+		{name: "a size past 2000", input: "embedSize", edit: func(a *gcp.DispatchArgs) { a.EmbedSize = pulumi.IntRef(2001) }, err: []string{"embedSize 2001 must be an integer from 1 to 2000"}},
+		{name: "a text version of 3", input: "embedTextVersion", edit: func(a *gcp.DispatchArgs) { a.EmbedTextVersion = pulumi.IntRef(3) }, err: []string{"embedTextVersion 3 must be 1", "or 2"}},
+		{name: "a floor above 1", input: "embedFloor", edit: func(a *gcp.DispatchArgs) {
+			floor := 1.5
+			a.EmbedFloor = &floor
+		}, err: []string{"embedFloor 1.5 must be a number from 0 to 1"}},
+		{name: "a next size past 2000", input: "nextEmbedSize", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			setNextAzureEmbedder(a)
+			a.NextEmbedSize = pulumi.IntRef(4096)
+		}, err: []string{"nextEmbedSize 4096 must be an integer from 1 to 2000"}},
+		{name: "a next text version of 0", input: "nextEmbedTextVersion", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			setNextAzureEmbedder(a)
+			a.NextEmbedTextVersion = pulumi.IntRef(0)
+		}, err: []string{"nextEmbedTextVersion 0 must be 1", "or 2"}},
+		{name: "a negative next floor", input: "nextEmbedFloor", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			setNextAzureEmbedder(a)
+			floor := -0.1
+			a.NextEmbedFloor = &floor
+		}, err: []string{"nextEmbedFloor -0.1 must be a number from 0 to 1"}},
 		{name: "both Azure credential forms", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
@@ -3028,6 +3108,19 @@ func TestDispatchPodWithAzureFederationMatchesGolden(t *testing.T) {
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-azure-federation.golden")
+}
+
+// A next Azure embedder beside the current one, every input of it set: after the current
+// embedder's settings the pod template gains DISPATCH_NEXT_EMBEDDER, the next endpoint, its
+// deployment, its quota, its query deployment, and its size, text version and floor, and the next
+// embedder signs in with the current embedder's keyless sign-in, which renders as without it.
+func TestDispatchPodWithNextEmbedderMatchesGolden(t *testing.T) {
+	args := dispatchArgs()
+	setAzureFederation(args)
+	setNextAzureEmbedder(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-next-embedder.golden")
 }
 
 // dispatchHasAVertexClient is cmd/dispatch's constant of the same name (settings_test.go): whether

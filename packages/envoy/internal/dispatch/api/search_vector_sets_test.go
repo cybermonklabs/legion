@@ -91,7 +91,7 @@ func searchKey(key vectorsets.Key, embedder embed.Embedder, floor float64) *vect
 
 // mainCurrentKey is the current embedder of these tests at main's text and size, whose set the
 // embeddings store holds.
-var mainCurrentKey = vectorsets.Key{Identity: embed.BedrockModel, TextVersion: itemblocks.TextOne, Dimension: embed.Dimension}
+var mainCurrentKey = vectorsets.Key{Identity: embed.BedrockModel, TextVersion: itemblocks.TextOne, Dimension: embed.DefaultDimension}
 
 // nextSetKey is the next embedder of these tests, at text version 2 and nextSetSize.
 var nextSetKey = vectorsets.Key{Identity: nextSetIdentity, TextVersion: itemblocks.TextTwo, Dimension: nextSetSize}

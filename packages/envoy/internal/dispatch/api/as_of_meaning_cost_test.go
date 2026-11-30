@@ -469,14 +469,14 @@ func asOfSyntheticEmbedder(queries []string) *fakeEmbedder {
 	return &fakeEmbedder{vectors: vectors}
 }
 
-// asOfSyntheticQueryVector is a random unit vector of embed.Dimension, the same for the same
-// query: its stream is seeded with the query's FNV-1a hash.
+// asOfSyntheticQueryVector is a random unit vector of embed.DefaultDimension, the same for the
+// same query: its stream is seeded with the query's FNV-1a hash.
 func asOfSyntheticQueryVector(query string) []float32 {
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(query))
-	components := make([]float64, embed.Dimension)
+	components := make([]float64, embed.DefaultDimension)
 	asOfSyntheticUnit(rand.New(rand.NewPCG(asOfSyntheticSeed, hash.Sum64())), components)
-	vector := make([]float32, embed.Dimension)
+	vector := make([]float32, embed.DefaultDimension)
 	for index, component := range components {
 		vector[index] = float32(component)
 	}
@@ -1486,9 +1486,9 @@ func (c *asOfSyntheticCorpus) loadEmbeddings(t *testing.T, database *store.Store
 func (c *asOfSyntheticCorpus) copyWindows(ctx context.Context, database *store.Store, kinds []asOfSyntheticWindowKind, from, to int) error {
 	source := rand.NewPCG(0, 0)
 	random := rand.New(source)
-	components := make([]float64, embed.Dimension)
-	vector := make([]byte, 4+4*embed.Dimension)
-	binary.BigEndian.PutUint16(vector, embed.Dimension)
+	components := make([]float64, embed.DefaultDimension)
+	vector := make([]byte, 4+4*embed.DefaultDimension)
+	binary.BigEndian.PutUint16(vector, embed.DefaultDimension)
 	identity := asOfSyntheticEmbedder(nil).Identity()
 	next := from
 	rows := pgx.CopyFromFunc(func() ([]any, error) {
