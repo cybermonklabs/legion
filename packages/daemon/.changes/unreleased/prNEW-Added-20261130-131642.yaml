@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A deployment defines roles of its own under `roles` in `legion.yaml`. Each holds its `type` and
+  `prompt_file`, and may hold its `model` and `github_app`. A role's name holds no run of 8 hex
+  digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits,
+  so a name such as `checker2025` or `codereviewer2` is refused. `role_types` adds types to
+  Legion's five.
+  `worker_backends` takes such a role, and `legion config check` prints one line for each.
+time: 2026-11-30T13:16:42Z
+custom:
+    Issue: prNEW

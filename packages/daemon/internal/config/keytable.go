@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -297,7 +298,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "github_apps", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `projects` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod's workspace is cloned with the implement App's token",
-			Description: "The implement App (the implementer's and merger's identity) and the review App (every other role's), each with its id and its private key, from which the daemon mints every agent's GitHub token, which carries that App's permissions over every repository its installation holds (INFRA-2543).",
+			Description: "The implement App (the implementer's and merger's identity) and the review App (every other role's), each with its id and exactly one credential: a private key, from which the daemon mints every agent's GitHub token, or a `token_command` that prints those tokens. Each token carries that App's permissions over every repository its installation holds (INFRA-2543).",
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
 		},
 		{
@@ -313,8 +314,18 @@ var topLevelKeys = func() []keyDescriptor {
 			},
 		},
 		{
+			Name: rolesKey, Default: "the deployment defines no role of its own", RequiredBy: "no",
+			Description: "The roles the deployment defines of its own, which the loader and `legion config check` judge, `worker_backends` takes and the state's settings show; nothing runs such a role yet. Each key is a role's name, a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, and none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`), each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
+			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
+		},
+		{
+			Name: roleTypesKey, Default: "a role's type is one of Legion's five: `design`, `planning`, `implementation`, `testing`, `review`", RequiredBy: "no",
+			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of the five and named once.",
+			Read:        reads(readRoleTypes, func(f *fileConfig, v []plan.Type) { f.RoleTypes = v }),
+		},
+		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`), each value `omp` or `claude`; the architect and the controller always run on Oh My Pi.",
+			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`, each value `omp` or `claude`; the architect and the controller always run on Oh My Pi.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -542,6 +553,16 @@ var nestedKeys = []memberGroup{
 			Description: "The words themselves, written in the file."},
 		{Name: "prompt_file", Default: "the words come from `prompt`", RequiredBy: "when the hook names no `prompt`: a hook carries the words it puts in front of its roles",
 			Description: "A file the words are read from at boot, resolved against the directory of the file that set it, as `instructions` is; a missing, unreadable or empty one refuses the boot."},
+	}},
+	{Path: rolesKey + ".<NAME>", Members: []member{
+		{Name: "type", Default: "none: a role that names no type is refused", RequiredBy: "yes",
+			Description: "The role's type: one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` names."},
+		{Name: "prompt_file", Default: "none: a role that names no prompt file is refused", RequiredBy: "yes",
+			Description: "The file of the deployment's own words for the role, resolved against the directory of the file that set it, as a hook's `prompt_file` is; the daemon's start and `legion config check` refuse one they cannot read."},
+		{Name: "model", Default: "the role names no model", RequiredBy: "no",
+			Description: "The name of the role's model, any non-empty string."},
+		{Name: "github_app", Default: "`review`", RequiredBy: "no",
+			Description: "The GitHub App the role names, `implement` or `review`; a role of the type `review` may name `review` alone."},
 	}},
 	{Path: "capabilities", Members: []member{
 		{Name: "decided", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
