@@ -110,73 +110,21 @@ func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskSc
 // the task stands (scopeStanding). merging lists the tasks that merge (record.StoredPlan.Merging).
 func scopeOfRow(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merging []string) TaskScope {
 	w := walkOfTask(issue.Key, stored, row, merging)
-	issue.Phase, issue.Hold = scopeStanding(issue, w, stored)
+	issue.Phase, issue.Hold = scopeStanding(issue, stored, row, w)
 	issue.ViewTask = row.Task
 	return TaskScope{issue: issue, walk: w, plan: stored}
 }
 
-// scopeStanding is where the copy of issue read for w's task, of stored, stands: the task's own
-// phase and hold (taskStanding), with three readings of the issue's own standing kept over it.
-//   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
-//     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
-//     alone beside its running task, which record.RunningOf reads as that step held; and in
-//     awaiting_children where the issue waits there holding the start of that phase of that task
-//     (heldStartOf), its task at the place of that start (awaitChildren). Where the tasks hold
-//     starts of their own, a running task that holds none stands at its own place while its issue
-//     waits on another task's start.
-//   - A root that waits on a person before its first step stands in awaiting_person over the
-//     admitted of a task at no act.
-//   - A task waiting at no act while no other task of the plan has started stands where the issue
-//     stands: plan rows written while the issue already stood in a step, before any move named a
-//     place (Walk.placeIn reads such a task so). A task that waits while another task has run,
-//     done among them, stands at admitted, so no step of it stands before its start: no run of it
-//     is opened (OpenUncountedRuns) or ended before its first step.
-//
-// A held or stopped task stands in its own hold (record.TaskStanding), whatever the issue's.
-func scopeStanding(issue record.Issue, w Walk, stored *record.StoredPlan) (phase.Phase, *record.Hold) {
-	at, hold := taskStanding(w)
-	switch {
-	case w.State == record.TaskRunning && issueStandsAt(issue, w, stored) == at:
-		return issue.Phase, issue.Hold
-	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
-		return issue.Phase, issue.Hold
-	case w.State == record.TaskWaiting && w.Place.Kind == "" && !otherTaskStarted(stored, w.Task):
-		return issue.Phase, issue.Hold
-	}
-	return at, hold
-}
-
-// issueStandsAt is the phase of the step issue stands at for w's task, of stored: where it is held,
-// the phase the hold is from (record.StandsAt), and where it waits in awaiting_children, the phase
-// of the start the wait holds of that task (heldStartOf), where the task stands (awaitChildren), ""
-// for a task whose start it holds none of.
-func issueStandsAt(issue record.Issue, w Walk, stored *record.StoredPlan) phase.Phase {
-	if issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil {
-		return heldStartOf(issue, w, stored)
-	}
-	return record.StandsAt(issue)
-}
-
-// heldStartOf is the phase of the start that issue's wait on its children holds of w's task, of
-// stored, the plan of issue's run, which the caller read: the task's own start (Walk.HeldStart),
-// "" for a task that holds none, where the plan's tasks hold starts of their own
-// (record.StoredPlan.HoldsStarts), which a parent of several tasks writes (waitsByTask); and the
-// issue's start (record.ChildrenWait.Start) where none does, which is the wait of a plan of one task
-// and a wait the release before wrote, read as before tasks held starts of their own. issue waits
-// in awaiting_children.
-func heldStartOf(issue record.Issue, w Walk, stored *record.StoredPlan) phase.Phase {
-	if stored.HoldsStarts() {
-		return w.HeldStart.Start
-	}
-	return issue.ChildrenWait.Start
-}
-
-// otherTaskStarted says whether a task of stored other than task has left its wait: running,
-// held, stopped, done or left.
-func otherTaskStarted(stored *record.StoredPlan, task string) bool {
-	return slices.ContainsFunc(stored.Tasks, func(row record.PlanTask) bool {
-		return row.Task != task && row.State != record.TaskWaiting
-	})
+// scopeStanding is where the copy of issue read for row's task, of stored, stands, w being that
+// task's walk: record.StandingOfTask on the line the task walks (Walk.Line), the one rule of where
+// a task stands, which starts from the task's own phase and hold (taskStanding) and keeps the
+// issue's own standing over it in three cases: a running task whose issue stands at that task's
+// phase, held by the release before or waiting in awaiting_children on that task's start; a root
+// waiting on a person over the admitted of a task at no act; and a task waiting at no act while no
+// other task of the plan has started. The completion route reads a task of a plan of several by
+// the same rule (api's handoffPosition).
+func scopeStanding(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, w Walk) (phase.Phase, *record.Hold) {
+	return record.StandingOfTask(issue, stored, row, w.Line)
 }
 
 // noPlanScope is the scope of a run with no plan rows: the issue itself, walking today's line as
@@ -729,6 +677,24 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 // none.
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	return e.store.PullRequestOfTask(ctx, tx, s.issue.Key, s.pullRequestTask())
+}
+
+// scopePullRequestRow is scopePullRequest's pull request as its row alone, among each task's rows
+// (record.Store.TaskPullRequestRows): none of what it remembers of its settled heads, and a record
+// PutPullRequest refuses. It is the read of a handler that writes the record back nowhere and reads
+// neither its SettledHeads nor its head run's Settled (handoff, backward and signOff), which read the
+// issue's row alone before tasks had pull requests of their own (record.Store.PullRequestRow).
+func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, s.issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	task := s.pullRequestTask()
+	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == task })
+	if at < 0 {
+		return nil, nil
+	}
+	return &prs[at], nil
 }
 
 // pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which

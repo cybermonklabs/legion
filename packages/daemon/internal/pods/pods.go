@@ -266,13 +266,6 @@ func StoppedColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
 }
 
-// ActsColumn is RunningColumn's read of every task of the run at an act, regardless of its state
-// or wait (record.Store.TaskActs): each task standing at a step its plan rows hold, at its retro
-// or at its merge, in task id order.
-func ActsColumn(key, generation string) string {
-	return stepsColumn(key, generation, `true`, `t.task`)
-}
-
 // AgentWaitersColumn is RunningColumn's read of the tasks of the run in the state running whose
 // step waits for its agent (plan_tasks.step_wait is agent) instead, the step that has waited
 // longest first: by the moment its wait began (plan_tasks.step_wait_since), then by task id

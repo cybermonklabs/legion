@@ -17,9 +17,8 @@ package api
 // record, and a `task` it names must be that one (`400 TASK_NOT_GRANTS`).
 //
 // This entry also records the completion changes of the same part: a completion's event key on
-// `POST /legion/v1/handoff/complete` names the completing task (and a completion key the release
-// before wrote without a task is still answered `409 HANDOFF_ALREADY_RECORDED` without moving
-// anything), and the wording of `HANDOFF_ALREADY_RECORDED` now names that task.
+// `POST /legion/v1/handoff/complete` names the completing task, and the wording of
+// `HANDOFF_ALREADY_RECORDED` now names that task.
 //
 // A request with no `task` is byte for byte the request of the release before (`omitempty`), so a
 // plugin built before this entry speaks to this daemon as it always has while at most one task

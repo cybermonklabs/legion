@@ -560,7 +560,9 @@ test("request_backward_move sends task when given, sends none when omitted, and 
       reason: "r",
       task: " ",
     }),
-  ).rejects.toThrow("request_backward_move's task is the id of a task of the issue's plan, as a is")
+  ).rejects.toThrow(
+    "request_backward_move's task must be the non-blank id of a task of the issue's plan",
+  )
   expect(requests).toHaveLength(before)
 })
 
