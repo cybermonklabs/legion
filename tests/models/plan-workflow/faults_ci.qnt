@@ -29,7 +29,7 @@ module faults_ci {
   // PLANS with each of its TEXTS (workflow.qnt, `planSetups`), and its SETUPS.
   pure def faultSetups(fault: str, fixture: str): List[Setup] = {
     val plans = [INFRA_1232_normal::PLAN].foldl([], (l, p) =>
-      l.concat([planSetup(p, "approved"), planSetup(p, "variant")]))
+      l.concat([planSetup(p, "approved"), planSetup(p, "variant"), planSetup(p, "variant2")]))
     val every = plans.concat(FIXTURES.concat(WITNESSES))
     val starts = if (fixture == "") every else FIXTURES.select(r => r.name == fixture)
     starts.foldl([], (l, r) => l.append(r.with("drop", fault)))
@@ -70,6 +70,9 @@ module faults_ci {
     faultSetups("v-notify-head", "early-variant"),
     faultSetups("v-adopt-head", "early-chain-variant"),
     faultSetups("v-targets-done", "after-attester-variant"),
+    faultSetups("v2-return-earlier", "stale-variant2"),
+    faultSetups("v2-retro-once", "independent-variant2"),
+    faultSetups("v2-ci-stop", "stopped-variant2"),
     faultSetups("refuse-cycle", "plain-cycle"),
     faultSetups("refuse-needs-part", "needs-part"),
     faultSetups("refuse-steps-and-owner", "owner-and-implementation"),
@@ -80,8 +83,8 @@ module faults_ci {
     faultSetups("action-subReport", "nested")
   ].foldl([], (l, s) => l.concat(s))
 
-  import workflow(PLANS = [], TEXTS = Set("approved", "variant"), SETUPS = FAULT_SETUPS, DROP = "",
-    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0,
+  import workflow(PLANS = [], TEXTS = Set("approved", "variant", "variant2"), SETUPS = FAULT_SETUPS,
+    DROP = "", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0,
     MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as wf from "./workflow"
 
   // Init picks a fault, each as often as another, then one of its setups that workflow.qnt's `init`
@@ -130,6 +133,9 @@ module faults_ci {
   val caught_v_notify_head = runs("v-notify-head") and not(wf::completionOnFixtures)
   val caught_v_adopt_head = runs("v-adopt-head") and not(wf::attestedMergeOnFixtures)
   val caught_v_targets_done = runs("v-targets-done") and not(wf::completionOnFixtures)
+  val caught_v2_return_earlier = runs("v2-return-earlier") and not(wf::onlyAllowedStartsOnFixtures)
+  val caught_v2_retro_once = runs("v2-retro-once") and not(wf::oneRetroPerMergeOnFixtures)
+  val caught_v2_ci_stop = runs("v2-ci-stop") and not(wf::completionOnFixtures)
   val caught_refuse_cycle = runs("refuse-cycle") and not(wf::completionOnFixtures)
   val caught_refuse_needs_part = runs("refuse-needs-part") and not(wf::completionOnFixtures)
   val caught_refuse_steps_and_owner = runs("refuse-steps-and-owner") and not(wf::completionOnFixtures)

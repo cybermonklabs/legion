@@ -1,0 +1,10 @@
+# v2-ci-stop (finding 6, INFRA-6542 R5, variant2): where no fix can start because the task has no implementation step, Legion stops the task and tells its owner. Dropping it breaks completionOnFixtures. Its runs start from the fixture stopped-variant2.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -6,4 +6,4 @@
+ module drop {
+-  pure val DROP = ""
+-  pure val FOCUS = ""
++  pure val DROP = "v2-ci-stop"
++  pure val FOCUS = "stopped-variant2"
+ }

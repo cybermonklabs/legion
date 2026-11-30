@@ -43,7 +43,7 @@ const DROP_LINES = ['  pure val DROP = ""', '  pure val FOCUS = ""'];
 interface Fault {
   /** The name of the rule, refusal or action, as workflow.qnt spells it. */
   name: string;
-  /** The requirements of the root spec that the rule states, or the variant's finding. */
+  /** The requirements of the root spec that the rule states, the variant's finding, or (variant2) the model's. */
   cites: string;
   /** What the rule requires; the fault drops it. */
   rule: string;
@@ -344,6 +344,27 @@ export const FAULTS: Fault[] = [
     rule: "an external attester's task finishes only after its targets are Done",
     breaks: "completionOnFixtures",
     fixture: "after-attester-variant",
+  },
+  {
+    name: "v2-return-earlier",
+    cites: "finding 1, INFRA-6542 R5, variant2",
+    rule: "a failed attestation returns its task to the last implementation step at or before the failed step, and where there is none returns nothing: the task goes on and a later attestation must pass",
+    breaks: "onlyAllowedStartsOnFixtures",
+    fixture: "stale-variant2",
+  },
+  {
+    name: "v2-retro-once",
+    cites: "finding 2, INFRA-6542 R5, variant2",
+    rule: "a task's retro starts once: a later pass of its last step, after GitHub refused the merge, starts the merger alone",
+    breaks: "oneRetroPerMergeOnFixtures",
+    fixture: "independent-variant2",
+  },
+  {
+    name: "v2-ci-stop",
+    cites: "finding 6, INFRA-6542 R5, variant2",
+    rule: "where no fix can start because the task has no implementation step, Legion stops the task and tells its owner",
+    breaks: "completionOnFixtures",
+    fixture: "stopped-variant2",
   },
   {
     name: "refuse-cycle",

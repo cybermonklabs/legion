@@ -129,7 +129,11 @@ module plan_form {
     released != events
   }
 
-  // R14; the variant changes only these pure admission predicates here.
+  // The texts with the variant's rules (workflow.qnt, `useVariant`): `variant`, and `variant2`, which states three
+  // more rules on top of them (workflow.qnt, `useVariant2`; README.md, "The three texts").
+  pure def isVariant(text: str): bool = Set("variant", "variant2").contains(text)
+
+  // R14; the variant changes only these pure admission predicates here, and variant2 refuses what the variant refuses.
   pure def refusals(p: Plan, text: str): Set[str] = {
     val ts = taskIds(p)
     val ss = stepIds(p)
@@ -145,17 +149,17 @@ module plan_form {
       ("unattested", impls.exists(t => attestersOf(p, t) == Set())),
       ("attester-keyed", impls.exists(t => {
         val watch = attestersOf(p, t)
-        if (text == "variant") watch.exists(s => keyed(t, s))
+        if (isVariant(text)) watch.exists(s => keyed(t, s))
         else watch != Set() and watch.forall(s => keyed(t, s))
       })),
       ("merge-wait", ts.exists(j => mergesBy(p, j) and attestersOf(p, j).exists(s =>
         ancestors(p, p.steps.get(s).task).intersect(ts).exists(u =>
           needsOf(p, u).contains(j) and not(taskAttests(p, u, j)))))),
-      ("joined-key", text != "variant" and ss.exists(s => {
+      ("joined-key", not(isVariant(text)) and ss.exists(s => {
         val d = p.steps.get(s)
         group(p, d.task, d.pos).exists(u => u != s and p.steps.get(u).agent == d.agent)
       })),
-      ("wait-cycle", text == "variant" and waitCycle(p))
+      ("wait-cycle", isVariant(text) and waitCycle(p))
     )
     checks.filter(c => c._2).map(c => c._1)
   }

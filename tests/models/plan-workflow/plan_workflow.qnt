@@ -1,4 +1,4 @@
-// The ci exhaustive check (tests/models/manifest.json, depth ci, TLC): both texts, every move of
+// The ci exhaustive check (tests/models/manifest.json, depth ci, TLC): the three texts, every move of
 // Legion to quiescence (REDUCE, with the scope `all`: REDUCE_ALL), the setups of examples.qnt
 // (FIXTURES and WITNESSES) with their own bounds, and the corpus plan INFRA-1232 normal with one
 // failed report per step and no other act of the environment or the owner. TLC runs each module
@@ -11,7 +11,7 @@ module plan_workflow {
   import examples.FIXTURES from "./examples"
   import examples.WITNESSES from "./examples"
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
-  import workflow(PLANS = [INFRA_1232_normal::PLAN], TEXTS = Set("approved", "variant"),
+  import workflow(PLANS = [INFRA_1232_normal::PLAN], TEXTS = Set("approved", "variant", "variant2"),
     SETUPS = FIXTURES.concat(WITNESSES), DROP = DROP, FOCUS = FOCUS, REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL,
     K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0,
     WITNESS_FLAGS = true) as wf from "./workflow"

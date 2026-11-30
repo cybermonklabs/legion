@@ -80,6 +80,19 @@ module faults_test {
   import fault_basis(POLICY = "variant", FAULT = "v-adopt-head", REDUCED = true, CI_FAILURES = 1) as vahr from "./faults"
   import fault_basis(POLICY = "variant", FAULT = "v-targets-done", REDUCED = false, CI_FAILURES = 1) as vt from "./faults"
   import fault_basis(POLICY = "variant", FAULT = "v-targets-done", REDUCED = true, CI_FAILURES = 1) as vtr from "./faults"
+  import fault_basis(POLICY = "variant2", FAULT = "v2-return-earlier", REDUCED = false, CI_FAILURES = 1) as ve from "./faults"
+  import fault_basis(POLICY = "variant2", FAULT = "v2-return-earlier", REDUCED = true, CI_FAILURES = 1) as ver from "./faults"
+  // v2-retro-once needs GitHub's refusal of a merge, which fault_basis does not forward: workflow.qnt bound as
+  // fault_basis binds it, unreduced and reduced.
+  import plan_form.REDUCE_ALL from "./plan_form"
+  import workflow(PLANS = examplePlans, TEXTS = Set("variant2"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
+    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vo from "./workflow"
+  import workflow(PLANS = examplePlans, TEXTS = Set("variant2"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
+    REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vor from "./workflow"
+  import fault_basis(POLICY = "variant2", FAULT = "v2-ci-stop", REDUCED = false, CI_FAILURES = 1) as vcs from "./faults"
+  import fault_basis(POLICY = "variant2", FAULT = "v2-ci-stop", REDUCED = true, CI_FAILURES = 1) as vcsr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-cycle", REDUCED = false, CI_FAILURES = 1) as rc from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-cycle", REDUCED = true, CI_FAILURES = 1) as rcr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-needs-part", REDUCED = false, CI_FAILURES = 1) as rp from "./faults"
@@ -413,6 +426,36 @@ module faults_test {
     .then(vtr::reportDefect(1)).then(vtr::ciReport(0, "fail")).then(vtr::startFix(0)).then(vtr::runFix(0))
     .then(vtr::endFix(0, true)).then(vtr::afterFix(0)).then(vtr::ciReport(0, "pass")).then(vtr::pass(2, false))
     .then(vtr::settle(2)).then(vtr::ciReport(2, "pass")).expect(not(vtr::completion))
+
+  // Finding 1 (README.md, "Findings"): the failed test before the implementation step returns the task to that
+  // later step.
+  run returnEarlierTest = ve::initPlan(stale).then(ve::startTask(0)).then(ve::acquire(0))
+    .then(ve::reportFailure(0, Set(0), -1)).then(ve::settle(0)).expect(ve::viol.contains("onlyAllowedStarts"))
+  run returnEarlierReducedTest = ver::initPlan(stale).then(ver::startTask(0)).then(ver::acquire(0))
+    .then(ver::reportFailure(0, Set(0), -1)).then(ver::settle(0)).expect(ver::viol.contains("onlyAllowedStarts"))
+
+  // Finding 2: GitHub refuses the merge, and the second pass of the last step starts a second retro.
+  run retroOnceTest = vo::initPlan(independent).then(vo::startTask(0)).then(vo::acquire(0))
+    .then(vo::pass(0, true)).then(vo::settle(0)).then(vo::acquire(1)).then(vo::pass(1, false)).then(vo::settle(0))
+    .then(vo::tellAttested(0)).then(vo::ciReport(0, "pass")).then(vo::lastDone(0)).then(vo::refuseMerge(0))
+    .then(vo::acquire(0)).then(vo::pass(0, true)).then(vo::settle(0)).then(vo::acquire(1)).then(vo::pass(1, false))
+    .then(vo::settle(0)).then(vo::tellAttested(0)).then(vo::ciReport(0, "pass")).then(vo::lastDone(0)).then(vo::merge(0))
+    .expect(vo::state.retros.get(0) == 2 and vo::viol.contains("oneRetroPerMerge"))
+  run retroOnceReducedTest = vor::initPlan(independent).then(vor::startTask(0)).then(vor::acquire(0))
+    .then(vor::pass(0, true)).then(vor::settle(0)).then(vor::acquire(1)).then(vor::pass(1, false)).then(vor::settle(0))
+    .then(vor::tellAttested(0)).then(vor::ciReport(0, "pass")).then(vor::lastDone(0)).then(vor::refuseMerge(0))
+    .then(vor::acquire(0)).then(vor::pass(0, true)).then(vor::settle(0)).then(vor::acquire(1)).then(vor::pass(1, false))
+    .then(vor::settle(0)).then(vor::tellAttested(0)).then(vor::ciReport(0, "pass")).then(vor::lastDone(0)).then(vor::merge(0))
+    .expect(vor::state.retros.get(0) == 2 and vor::viol.contains("oneRetroPerMerge"))
+
+  // Finding 6: after a failed CI result, the task with no implementation step waits for a CI pass that no step can
+  // make, once the owner's stop and later version are spent.
+  run ciStopTest = vcs::initPlan(stopped).then(vcs::startTask(0)).then(vcs::acquire(0)).then(vcs::stop(0))
+    .then(vcs::restart(0)).then(vcs::startTask(0)).then(vcs::acquire(0)).then(vcs::pass(0, false)).then(vcs::settle(0))
+    .then(vcs::ciReport(0, "fail")).then(vcs::ciNotice(0)).expect(not(vcs::completion))
+  run ciStopReducedTest = vcsr::initPlan(stopped).then(vcsr::startTask(0)).then(vcsr::acquire(0)).then(vcsr::stop(0))
+    .then(vcsr::restart(0)).then(vcsr::startTask(0)).then(vcsr::acquire(0)).then(vcsr::pass(0, false))
+    .then(vcsr::settle(0)).then(vcsr::ciReport(0, "fail")).then(vcsr::ciNotice(0)).expect(not(vcsr::completion))
 
   run refuseCycleTest = rc::initPlan(plainCycle).then(rc::stop(0)).then(rc::restart(0)).expect(not(rc::completion))
   run refuseCycleReducedTest = rcr::initPlan(plainCycle).then(rcr::stop(0)).then(rcr::restart(0)).expect(not(rcr::completion))

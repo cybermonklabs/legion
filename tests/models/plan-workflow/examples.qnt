@@ -199,6 +199,16 @@ module examples {
     // v-targets-done
     fixture("after-attester-variant", afterAttester, "variant",
       noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("completion")),
+    // Findings 1, 2 and 6 (README.md, "Findings") in variant2, each on the plan of the finding's test of
+    // workflow_test.qnt, and the faults of their candidate rules. v2-return-earlier: the failed test before the
+    // implementation step (the plan of the witness forward-return, with its bounds).
+    fixture("stale-variant2", stale, "variant2", noBounds.with("k", 1), Set("onlyAllowedStarts")),
+    // v2-retro-once: GitHub refuses the merge once.
+    fixture("independent-variant2", independent, "variant2", noBounds.with("mergeRefusals", 1),
+      Set("oneRetroPerMerge")),
+    // v2-ci-stop: a failed CI result on the task with no implementation step.
+    fixture("stopped-variant2", stopped, "variant2", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
+      Set("completion")),
     // refuse-cycle
     fixture("plain-cycle", plainCycle, "approved", noBounds, Set("completion")),
     // refuse-needs-part

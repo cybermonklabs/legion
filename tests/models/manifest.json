@@ -267,6 +267,21 @@
           "violates": "completionOnFixtures"
         },
         {
+          "name": "v2-return-earlier",
+          "patch": "tests/models/plan-workflow/faults/v2-return-earlier.patch",
+          "violates": "onlyAllowedStartsOnFixtures"
+        },
+        {
+          "name": "v2-retro-once",
+          "patch": "tests/models/plan-workflow/faults/v2-retro-once.patch",
+          "violates": "oneRetroPerMergeOnFixtures"
+        },
+        {
+          "name": "v2-ci-stop",
+          "patch": "tests/models/plan-workflow/faults/v2-ci-stop.patch",
+          "violates": "completionOnFixtures"
+        },
+        {
           "name": "refuse-cycle",
           "patch": "tests/models/plan-workflow/faults/refuse-cycle.patch",
           "violates": "completionOnFixtures"
@@ -323,7 +338,7 @@
           "exhaustive": {
             "workers": 4,
             "heap": "12G",
-            "timeout": "240s",
+            "timeout": "235s",
             "main": "deep.qnt",
             "module": "deep"
           }

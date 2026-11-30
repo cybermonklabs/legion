@@ -5,15 +5,16 @@
 
 A unit is the main module of a depth (`ci`: `plan_workflow.qnt`; `deep`: `deep.qnt`; `sim_deep`: `sim_deep.qnt`) or
 a corpus plan file name without `.qnt` (`INFRA-1232-normal`); with no unit given, `ci` and every corpus plan. Each
-unit runs once for each text, `approved` and `variant`: a main module with its plans and setups of that text, a corpus
-plan alone with one failed report for each step and no other act of the environment or the owner. For each run, TLC
-checks the hold invariants of the manifest entry (`measureDecreases` among them) together (each alone after a
-violation) and each violate invariant alone, each within the budget (default 1800 seconds). A corpus unit skips the
-`*OnFixtures` properties, which read only the fixture setups marked for them. Once a TLC check does not end within the
-budget, TLC checks nothing more of that run, and Quint's Rust simulator checks each invariant of the run that TLC
-neither proved nor broke (the hold invariants together), with seed 0x6542 and `--sim-samples` samples (default 500) of
-`--sim-steps` steps (default 200), within three times the budget. `sim_deep`, the deeper run's simulator, runs no TLC:
-the simulator checks each of its invariants with the seed, samples and steps of the manifest's `depths.deep.simulate`.
+unit runs once for each text, `approved`, `variant` and `variant2`: a main module with its plans and setups of that
+text, a corpus plan alone with one failed report for each step and no other act of the environment or the owner. For
+each run, TLC checks the hold invariants of the manifest entry (`measureDecreases` among them) together (each alone
+after a violation) and each violate invariant alone, each within the budget (default 1800 seconds). A corpus unit
+skips the `*OnFixtures` properties, which read only the fixture setups marked for them. Once a TLC check does not end
+within the budget, TLC checks nothing more of that run, and Quint's Rust simulator checks each invariant of the run
+that TLC neither proved nor broke (the hold invariants together), with seed 0x6542 and `--sim-samples` samples
+(default 500) of `--sim-steps` steps (default 200), within three times the budget. `sim_deep`, the deeper run's
+simulator, runs no TLC: the simulator checks each of its invariants with the seed, samples and steps of the manifest's
+`depths.deep.simulate`.
 Each counterexample, TLC's or the simulator's, is printed step by step: the paths of the state whose value changed,
 except `measured`, a function of the rest of the state. TLC runs only with MODELS_JAVA=1, in CI or in a build Job, as
 models.py says (tests/models/README.md)."""
@@ -31,7 +32,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE.parent))
 import models  # noqa: E402
 
-TEXTS = ('approved', 'variant')
+TEXTS = ('approved', 'variant', 'variant2')
 SEED = '--seed=0x6542'
 SAMPLES, STEPS = 500, 200
 # The main module of each depth, a unit of its own.

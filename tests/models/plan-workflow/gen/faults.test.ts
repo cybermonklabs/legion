@@ -35,8 +35,8 @@ test("every committed faults/*.patch and faults_ci.qnt is the output of gen/faul
 
 test("FAULTS has each rule of RULES, each refusal fault and only actions that workflow.qnt drops", async () => {
   const source = await readFile(join(MODEL_DIR, "workflow.qnt"), "utf8");
-  const rules = quotedNames(source, "RULES", /"([a-z-]+)"/g);
-  const refusals = quotedNames(source, "refusalFaults", /"([a-z-]+)" ->/g);
+  const rules = quotedNames(source, "RULES", /"([a-z0-9-]+)"/g);
+  const refusals = quotedNames(source, "refusalFaults", /"([a-z0-9-]+)" ->/g);
   expect(rules.length).toBeGreaterThan(0);
   expect(refusals.length).toBeGreaterThan(0);
   const names = FAULTS.map((f) => f.name);
@@ -53,7 +53,7 @@ test("each fault either breaks a property or says why none breaks", () => {
 
 test("each fault's fixture is a fixture of examples.qnt FIXTURES", async () => {
   const examples = await readFile(join(MODEL_DIR, "examples.qnt"), "utf8");
-  const fixtures = quotedNames(examples, "FIXTURES", /fixture\("([a-z-]+)"/g);
+  const fixtures = quotedNames(examples, "FIXTURES", /fixture\("([a-z0-9-]+)"/g);
   expect(new Set(fixtures).size).toBe(fixtures.length);
   for (const { name, fixture } of FAULTS) {
     if (fixture !== undefined) {

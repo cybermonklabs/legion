@@ -1,0 +1,10 @@
+# v2-return-earlier (finding 1, INFRA-6542 R5, variant2): a failed attestation returns its task to the last implementation step at or before the failed step, and where there is none returns nothing: the task goes on and a later attestation must pass. Dropping it breaks onlyAllowedStartsOnFixtures. Its runs start from the fixture stale-variant2.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -6,4 +6,4 @@
+ module drop {
+-  pure val DROP = ""
+-  pure val FOCUS = ""
++  pure val DROP = "v2-return-earlier"
++  pure val FOCUS = "stale-variant2"
+ }

@@ -46,6 +46,10 @@ module workflow_test {
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wc from "./workflow"
+  // Variant2: the variant's rules and the candidate rules for findings 1, 2 and 6 (README.md, "The three texts").
+  import workflow(PLANS = examplePlans, TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
+    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    DEFECTS = 1, WITNESS_FLAGS = true) as v2 from "./workflow"
 
   pure def accepts(p) = w::accepts(p, "approved")
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))
@@ -66,6 +70,9 @@ module workflow_test {
     accepts(mergeCycle), refusals(mergeCycle, "variant") == Set("wait-cycle"),
     refusals(attestation, "variant") == Set(), refusals(nested, "variant") == Set()
   })
+  // Variant2 refuses what the variant refuses.
+  pure val variant2RefusalsTest = assert(examplePlans.foldl(true, (ok, p) =>
+    ok and refusals(p, "variant2") == refusals(p, "variant")))
   pure val targetsTest = assert(and {
     targets(fiveTasks, 0) == Set(), targets(fiveTasks, 7) == Set(3), targets(fiveTasks, 8) == Set(3),
     targets(attestation, 2) == Set(0, 1), targets(mergeCycle, 2) == Set(0),
@@ -429,4 +436,27 @@ module workflow_test {
     .then(vr::tellAttested(0)).then(vr::takeHead(2)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0))
     .then(vr::ciReport(2, "pass")).then(vr::lastDone(2)).then(vr::merge(2))
     .expect(vr::state.head.get(1).contains(11) and not(vr::state.mainSet.contains(11)) and vr::viol == Set())
+
+  // Variant2's candidate rules (README.md, "The three texts"), each by the acts of its finding above.
+  // v2-return-earlier: the failed test before the implementation step returns nothing, and the task goes on to the
+  // implementation; the test runs again on it (`confirm`), and the task merges with that pass.
+  run variant2ReturnEarlierTest = v2::initPlan(stale).then(v2::startTask(0)).then(v2::acquire(0))
+    .then(v2::reportFailure(0, Set(0), -1)).then(v2::settle(0))
+    .expect(v2::onlyAllowedStarts and v2::state.sst.get(1) == v2::Ready and v2::state.passes == Set() and
+      v2::viol == Set())
+    .then(v2::acquire(1)).then(v2::pass(1, true)).then(v2::settle(0)).then(v2::confirm(0, 0)).then(v2::acquire(0))
+    .then(v2::pass(0, false)).then(v2::settle(0)).then(v2::tellAttested(0)).then(v2::ciReport(0, "pass"))
+    .then(v2::lastDone(0)).then(v2::merge(0)).expect(v2::didMerge and v2::viol == Set())
+  // v2-retro-once: after GitHub refused the merge, the second pass of the last step starts the merger alone.
+  run variant2RetroOnceTest = v2::initPlan(independent).then(v2::startTask(0)).then(v2::acquire(0))
+    .then(v2::pass(0, true)).then(v2::settle(0)).then(v2::acquire(1)).then(v2::pass(1, false)).then(v2::settle(0))
+    .then(v2::tellAttested(0)).then(v2::ciReport(0, "pass")).then(v2::lastDone(0)).then(v2::refuseMerge(0))
+    .then(v2::acquire(0)).then(v2::pass(0, true)).then(v2::settle(0)).then(v2::acquire(1)).then(v2::pass(1, false))
+    .then(v2::settle(0)).then(v2::tellAttested(0)).then(v2::ciReport(0, "pass")).then(v2::lastDone(0)).then(v2::merge(0))
+    .expect(v2::state.retros.get(0) == 1 and v2::oneRetroPerMerge and v2::viol == Set())
+  // v2-ci-stop: the failed CI result on the task with no implementation step stops it, and its owner is told.
+  run variant2CiStopTest = v2::initPlan(stopped).then(v2::startTask(0)).then(v2::acquire(0))
+    .then(v2::stop(0)).then(v2::restart(0)).then(v2::startTask(0)).then(v2::acquire(0)).then(v2::pass(0, false))
+    .then(v2::settle(0)).then(v2::ciReport(0, "fail")).then(v2::ciNotice(0))
+    .expect(v2::completion and v2::didStopNoReturn and v2::viol == Set())
 }

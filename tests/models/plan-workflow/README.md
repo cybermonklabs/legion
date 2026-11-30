@@ -4,8 +4,9 @@ A Quint model of the plan workflow of dispatch://INFRA-3570/spec at version 30, 
 (its text is version 28's): an owner's plan of tasks, their parts under sub-owners, the steps of each task and their
 agents, attestation, steps that run together, returns, the fix after a failed CI check, joins, merges, the retro, the
 issue's close, and the owner's stop and later version. The issue is dispatch://INFRA-6542 (requirements R1 to R7 of its
-spec). The model checks both the approved text and a variant, the rules the first model proposed
-(dispatch://INFRA-3570/comment/46a6d91d-47fc-4409-b633-b434af8a042b), and a corpus of fourteen real plans.
+spec). The model checks the approved text; a variant, the rules the first model proposed
+(dispatch://INFRA-3570/comment/46a6d91d-47fc-4409-b633-b434af8a042b); a second variant with a candidate rule for each
+of the three findings the first leaves (INFRA-6542 R5); and a corpus of fourteen real plans.
 
 It leaves out what Dispatch, GitHub, the deployment and an agent's text hold (see "Gaps" and the requirement map):
 the text of a task, roles' models and prompts, records and pages, conflicts of a join, more than one CI check per task,
@@ -31,7 +32,7 @@ The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` 
 
 | R4's depth | Manifest | Module | What it checks |
 | --- | --- | --- | --- |
-| CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | both texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Every move of Legion runs to quiescence (`REDUCE` with the scope `all`, see "Reductions"). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
+| CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | the three texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Every move of Legion runs to quiescence (`REDUCE` with the scope `all`, see "Reductions"). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
 | Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one refused merge for each task and one defect on INFRA-1232 normal, and only the daemon's one-transaction chains and the moves with no daemon code yet run to quiescence (the scope `chains+uncoded`, which the daemon's future code must keep, see "Reductions"); each TLC run within the manifest's `timeout` (see "Depths") |
 | Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (each with twelve tasks of steps and 24 steps, under sub-owners in up to three levels; a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups; seed and samples in the manifest |
 
@@ -98,7 +99,7 @@ the guards, so that a state where nothing can happen is visible to an invariant.
 | `stop`, `restart` | owner | The owner stops a task and its parts; a later version restarts a stopped task at its first step. | R16 |
 | `reportDefect`, `nextChange`, `close` | role, Legion | A defect seen after the last step passed waits and starts the next change; the issue closes when every task is done, CI passed and no defect waits. | R22, R23 |
 
-## The two texts
+## The three texts
 
 Each run is one plan under one text, chosen at init among the pairs the refusals accept.
 
@@ -112,6 +113,17 @@ Each run is one plan under one text, chosen at init among the pairs the refusals
   it before it is done (`v-notify-head`, `v-adopt-head`); an attesting task finishes only after its targets are done
   (`v-targets-done`); and the refusals change: any attester keyed to an implementation step of its target (F-B) and any
   cycle of waits among starts, reports, finishes and merges (F-D) are refused, two joined steps with one key are not.
+- `variant2`: the variant, with each of its rules and refusals (`useVariant` holds for both), and a candidate rule for
+  each of the three findings that the variant keeps (findings 1, 2 and 6 below), so that a person can decide the root's
+  rules on evidence (INFRA-6542 R5). Only `variant2` applies them (`useVariant2`):
+  - `v2-return-earlier` (finding 1): a failed attestation returns its task to the last implementation step at or before
+    the failed step (where an implementation step runs together with the failed step, to their group, R25). Where
+    there is none (a red test first, plan `stale`), the failure returns nothing: the task goes on to its next group,
+    the step loses its pass, and it runs again after the implementation (`confirm`), so a later attestation must pass.
+  - `v2-retro-once` (finding 2): a task's retro starts once; a later pass of its last step, after GitHub refused the
+    merge, starts the merger alone.
+  - `v2-ci-stop` (finding 6): where no fix can start because the task has no implementation step, Legion stops the task
+    and tells its owner, so the run ends with the task stopped and its owner told.
 
 ## Properties
 
@@ -145,7 +157,9 @@ from R2's words, not from the guards, so that a planted fault that removes a gua
 the four violate properties read only on the fixture setups marked for them, where the setup's text keeps them: each is
 `hold`, and a planted fault that breaks one of them shows a stuck run, a wrong start, a second retro or a merge without
 a current pass that the text itself does not give. The variant's setup of finding 7 marks `attestedMerge`, so its twin
-checks that the variant keeps it.
+checks that the variant keeps it. Variant2's setups of findings 1, 2 and 6 (`stale-variant2`, `independent-variant2`,
+`stopped-variant2`) mark `onlyAllowedStarts`, `oneRetroPerMerge` and `completion`, so their twins check that variant2
+keeps each on its finding's plan.
 
 `measureDecreases` checks the completion measure (`measure` in `workflow.qnt`): a list of naturals compared in order,
 first the budgets left (later versions, stops, refused merges, defects, failed CI results, failed reports), then the work
@@ -263,6 +277,9 @@ The per-fault patches stay for the `deep` depth, whose modules bind `DROP` and `
 | `v-notify-head` | F-A, variant | Variant: Legion tells every newly attested head. | `completionOnFixtures` |
 | `v-adopt-head` | F-A, variant | Variant: a task that started early takes each attested head of its inputs before it is done. | `attestedMergeOnFixtures` |
 | `v-targets-done` | the early-start arm, variant | Variant: an attesting task finishes only after its targets are done. | `completionOnFixtures` |
+| `v2-return-earlier` | finding 1, INFRA-6542 R5, variant2 | Variant2: a failed attestation returns its task to the last implementation step at or before the failed step; where there is none, it returns nothing, the task goes on and a later attestation must pass. | `onlyAllowedStartsOnFixtures` |
+| `v2-retro-once` | finding 2, INFRA-6542 R5, variant2 | Variant2: a task's retro starts once; after a refused merge, the merger starts alone. | `oneRetroPerMergeOnFixtures` |
+| `v2-ci-stop` | finding 6, INFRA-6542 R5, variant2 | Variant2: where no fix can start because the task has no implementation step, Legion stops the task and tells its owner. | `completionOnFixtures` |
 | `refuse-cycle` | R14 | A task that needs itself through other tasks is refused. | `completionOnFixtures` |
 | `refuse-needs-part` | R14 | A task that needs a part of another task is refused. | `completionOnFixtures` |
 | `refuse-steps-and-owner` | R14 | A task with both steps and a sub-owner is refused. | `completionOnFixtures` |
@@ -345,7 +362,7 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   last group keeps both choices, so the measure's verdict on that step stays too), and every R1 run is a run of the
   unreduced model, with the pass reported just before the step that sets it. `DROP = "reduction-r1"` turns R1 off.
   Witness: `gen/deadends.py` counts, with TLC, the states where no work can happen with R1 and R2 and without them, on
-  INFRA-1232 normal and on `plans/ci_shape_1232_sample.qnt`, both texts, with one failed report for each step and every
+  INFRA-1232 normal and on `plans/ci_shape_1232_sample.qnt`, each text, with one failed report for each step and every
   other bound 0, and exits 1 when a count differs or a TLC run gives no count; `report.md` gives its counts at the head it
   names.
 - **The witness-only flags behind `WITNESS_FLAGS` (R2).** `tookHead`, `joinedReturn` and `nextChanged` record the last
@@ -393,11 +410,11 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0).
 - **`deep`.** dispatch://INFRA-6551's runner refuses a manifest whose `deep` TLC bounds add up to more than 350 minutes:
   each Quint model counts its `timeout` once for each of its TLC runs. At `deep` this model's two stages run different
-  modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 71 TLC runs, and beside the
-  other models of the manifest this model's `timeout` at `deep` is 240 s. With the scope `chains+uncoded`, at
-  `f1a663d5`, the hold run of `deep.qnt` takes 70 s for the approved text (56,301 distinct states) and 82 s for the
-  variant (104,930), and each `violate` run 29 s to 91 s, each within its 240 s. The whole `models.py run
-  plan-workflow --depth deep` took 5,077 s at `f1a663d5` with 0 FAIL.
+  modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 74 TLC runs (the three
+  faults of variant2's rules made it 74), and beside the other models of the manifest this model's `timeout` at `deep`
+  is 235 s. With the scope `chains+uncoded`, at `f1a663d5`, the hold run of `deep.qnt` takes 70 s for the approved text
+  (56,301 distinct states) and 82 s for the variant (104,930), and each `violate` run 29 s to 91 s, each within its
+  235 s. The whole `models.py run plan-workflow --depth deep` took 5,077 s at `f1a663d5` with 0 FAIL.
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`).
   With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
@@ -417,13 +434,18 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
 The model finds these in the approved text; each has a fixed-action test in `workflow_test.qnt` and a counterexample in
 the exhaustive check (`report.md` has the traces).
 
-1. **A return to a later step** (`onlyAllowedStarts`; both texts). In a task whose testing step comes before its
-   implementation step (a red test first, plan `stale`), a failed test returns the task to its last implementation step
-   (R24), which is later than the failed step; R7 returns a task only to an earlier step. The implementation step then
-   starts though the step before it failed.
-2. **Two retros for one merge** (`oneRetroPerMerge`; both texts). The last step starts the merger and the retro together
-   (R13). When GitHub refuses the merge, the task returns, its last step passes again and starts a second retro; one
-   merge has two retros.
+1. **A return to a later step** (`onlyAllowedStarts`; approved text and variant; variant2 states a candidate rule,
+   `v2-return-earlier`). In a task whose testing step comes before its implementation step (a red test first, plan
+   `stale`), a failed test returns the task to its last implementation step (R24), which is later than the failed
+   step; R7 returns a task only to an earlier step. The implementation step then starts though the step before it
+   failed. Variant2's `v2-return-earlier` returns a failed attestation only to an implementation step at or before the
+   failed step, and where there is none lets the task go on with the failed step to run again after the
+   implementation (`variant2ReturnEarlierTest`).
+2. **Two retros for one merge** (`oneRetroPerMerge`; approved text and variant; variant2 states a candidate rule,
+   `v2-retro-once`). The last step starts the merger and the retro together (R13). When GitHub refuses the merge, the
+   task returns, its last step passes again and starts a second retro; one merge has two retros. Variant2's
+   `v2-retro-once` starts a task's retro once, so the second pass of the last step starts the merger alone
+   (`variant2RetroOnceTest`).
 3. **Waits in a circle** (`completion`; variant refuses it, F-D). Two tasks merge by themselves, and each is attested by
    a task that needs both (plan `merge-cycle`): an attester of one waits for the other's merge to start (R7), and each
    merge waits for its own attester (R13).
@@ -433,8 +455,10 @@ the exhaustive check (`report.md` has the traces).
 5. **An attester keyed to the implementer** (`completion`, `noSilentStuck`; variant refuses it, F-B, and substitutes a
    fresh agent). R14 admits a task whose tester has its implementer's key when a reviewer is independent; R26 bars the
    tester from passing, R7 needs both passes, and the task waits with nobody told.
-6. **A failed CI check on a task with no implementation step** (`completion`; both texts). R7a starts no fix there and
-   tells the owner; the task waits for a CI pass that no step can make.
+6. **A failed CI check on a task with no implementation step** (`completion`; approved text and variant; variant2
+   states a candidate rule, `v2-ci-stop`). R7a starts no fix there and tells the owner; the task waits for a CI pass
+   that no step can make. Variant2's `v2-ci-stop` stops the task there and tells its owner, so the run ends with the
+   task stopped and its owner told (`variant2CiStopTest`).
 7. **A done target failed again** (`attestedMerge`; approved text). An attester that fails a task that is already done
    returns nothing (R7: a done task does not return) and loses its pass on it (R24). Alone, its own task stops and its
    owner is told. Once the owner stops the attesting task and a later version starts it again (R16), it breaks
@@ -443,8 +467,11 @@ the exhaustive check (`report.md` has the traces).
    returns and passes again, and the tester's task merges task 0's work with no current pass. The variant records the
    failure as a defect of the issue and keeps the pass (F-C).
 
-The variant keeps 1, 2 and 6 and removes 3, 4, 5 and 7. Whether the root's architect takes it to the person is the
-architect's; `report.md` gives each property's result for each text at each depth.
+The variant keeps 1, 2 and 6 and removes 3, 4, 5 and 7. Variant2 states a candidate rule for each of 1, 2 and 6, on
+top of the variant's rules; each rule's test in `workflow_test.qnt` runs its finding's acts in variant2 and the
+finding's property holds at the end, and each rule is a planted fault whose twin its fixture checks. Whether the
+root's architect takes a variant to the person is the architect's; `report.md` gives each property's result for each
+text at each depth.
 
 ### Corpus plans that the deeper run's TLC stage does not hold
 
