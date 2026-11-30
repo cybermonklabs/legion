@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The issues of TestBaseMergedNotice: the root whose pull request merges (Y), a child of it (Z),
@@ -28,17 +29,19 @@ const (
 // bmBranch is the branch of Y's pull request, which the pull requests of X and Z are based on.
 const bmBranch = "legion/" + bmY
 
-// The merge of a pull request tells the architect of each open pull request of another issue the
-// record holds on the merged pull request's branch that its base merged, once for that merge, in
-// whatever phase the merged issue stands (merged, tellBaseMerged). Each case records a root Y with
-// its open pull request #12 on branch legion/LEGION-300 (base main); X, the root of another tree,
-// whose open pull request #34 is based on legion/LEGION-300; and W, the root of a third tree, whose
-// open pull request #56 is based on main. The merge of #12 is applied twice, under two delivery
-// ids, as GitHub's redelivery of a webhook does:
+// The merge of a pull request tells the architect of each open pull request the record holds on
+// the merged pull request's branch, whose issue it records on that repository, that its base
+// merged, once for that merge, in whatever phase the merged issue stands (merged, tellBaseMerged,
+// ownPullRequest). Each case records a root Y with its open pull request #12 on branch
+// legion/LEGION-300 (base main); X, the root of another tree, whose open pull request #34 is based
+// on legion/LEGION-300; and W, the root of a third tree, whose open pull request #56 is based on
+// main. The merge of #12 is applied twice, under two delivery ids, as GitHub's redelivery of a
+// webhook does:
 //
 //   - Y in merging with no other issue of its tree in the workflow: the merge closes Y.
-//   - Y in merging with its child Z still in the workflow, Z's open pull request #13 based on
-//     legion/LEGION-300: Y's close waits for Z and its architect is told so (the pr-merged notice).
+//   - Y in merging with its child Z still in the workflow, Z's architect claim working and Z's open
+//     pull request #13 based on legion/LEGION-300: Y's close waits for Z and Y's architect is told
+//     so (the pr-merged notice).
 //   - the same tree with Y in reviewing: the merge leaves Y in reviewing with its pr-merged notice.
 //
 // After the first merge the outbox holds exactly one base-merged notice on X's issue, and in the
@@ -52,9 +55,10 @@ const bmBranch = "legion/" + bmY
 // The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
 // base-merged notice starts at the issue itself, not at its parent
 // (record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) is false). The walk
-// read from the record (record.ReadOwnerWalk) gives X's notice to X, since every walk from a tree
-// root ends at the root, and Z's to Y: the record holds no architect claim of Z, so the walk passes
-// over Z's architect to Z's parent Y, the tree root (record.OwningIssue).
+// read from the record (record.ReadOwnerWalk) over the tree the issue's stored record names gives
+// X's notice to X, since every walk from a tree root ends at the root, and Z's to Z: with Z's own
+// architect claim working, the walk from Z (not from its parent Y, the tree root, where it would
+// end at Y) stops at Z (record.OwningIssue).
 func TestBaseMergedNotice(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -116,12 +120,11 @@ func TestBaseMergedNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// routes is, for each issue told, the root of its tree and the issue whose architect owns
-			// its notice.
-			type route struct{ issue, root, owner string }
-			routes := []route{{issue: bmX, root: bmX, owner: bmX}}
+			// routes is, for each issue told, the issue whose architect owns its notice.
+			type route struct{ issue, owner string }
+			routes := []route{{issue: bmX, owner: bmX}}
 			if tc.child {
-				routes = append(routes, route{issue: bmZ, root: bmY, owner: bmY})
+				routes = append(routes, route{issue: bmZ, owner: bmZ})
 			}
 			told := make([]record.Issue, len(routes))
 			for i, r := range routes {
@@ -129,8 +132,8 @@ func TestBaseMergedNotice(t *testing.T) {
 			}
 			owners := make([]string, len(routes))
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				for i, r := range routes {
-					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, r.root)
+				for i := range routes {
+					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, told[i].Tree)
 					if err != nil {
 						return err
 					}
@@ -187,7 +190,7 @@ func TestBaseMergedNotice(t *testing.T) {
 // root in at, with its open pull request #12 on bmBranch, based on main; X and W, running roots of
 // trees of their own in implementing, each holding an admission slot, X's open pull request #34
 // based on bmBranch and W's #56 on main; and, where child is set, Z, a child of Y in implementing
-// holding a slot, its open pull request #13 based on bmBranch.
+// holding a slot, its architect claim working, its open pull request #13 based on bmBranch.
 func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, child bool) {
 	t.Helper()
 	issue := func(key, tree string, parent *string, stands phase.Phase, rank string) record.Issue {
@@ -212,6 +215,7 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: bmZ, Index: 2})
 		})
+		seedArchitectClaimIn(t, pool, bmY, bmZ, 3, supervise.StateWorking, "")
 		seedPR(t, pool, pullRequest(bmZ, 13, bmBranch))
 	}
 }
