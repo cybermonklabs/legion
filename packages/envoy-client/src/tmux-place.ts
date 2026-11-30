@@ -53,7 +53,6 @@ const PLACE_FORMAT = [
  *  expanded it differently, and nothing in it can be trusted to be what it looks like. */
 const PLACE_FIELDS = 10;
 
-/** The variables a reading consults, over whatever else the environment holds. */
 type TmuxEnvironment = {
   readonly TMUX?: string;
   readonly TMUX_PANE?: string;

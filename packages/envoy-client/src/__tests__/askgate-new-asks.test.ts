@@ -465,7 +465,7 @@ describe("newAsks", () => {
 
   // The server cuts the matched item's own marker off a `with` its marker selected and parses
   // what is left (replacementMarkdown), so the gate scans that reading too: measured against this
-  // repository's server on 2026-11-11, a `with` of "- :::ask{#q urgency=\"med\"}\nShould we ship
+  // repository's server, a `with` of "-:::ask{#q urgency=\"med\"}\nShould we ship
   // it?\n:::" over the item `- a` selected by its marker is applied and opens the ask with the
   // question. Read as sent, the ask opens inside the list item and holds no text at all, so the
   // rules model would match on nothing.
@@ -480,7 +480,6 @@ describe("newAsks", () => {
     expect(asked).toEqual([
       { kind: "block", id: "q", text: "Should we ship it?", opening: "Should we ship it?" },
     ]);
-    // The markdown the server parses, through an `insert`, opens the very same ask.
     expect(asked).toEqual(
       newAsks("dispatch_doc_edit", {
         issue: "DSP-1",
@@ -491,7 +490,7 @@ describe("newAsks", () => {
   });
 
   // The server cuts a leading `[x] ` or `[ ] ` over a task item's text as well, so the box opens
-  // the same ask the markdown under it opens. Measured on 2026-11-11, a `with` of "[x] :::ask{#q
+  // the same ask the markdown under it opens. a `with` of "[x]:::ask{#q
   // urgency=\"med\"}\nQ?\n:::" over an unticked task item is refused (a task item whose first
   // paragraph is empty cannot hold another block after it), so this reading opens nothing there
   // and the gate over-reports it, which is the side it fails to.
@@ -642,7 +641,6 @@ describe("newAsks", () => {
 });
 
 describe("newAskCount", () => {
-  // Two questions whose first 60 code points match, so their `opening`s are the same.
   const shared = "Which deployment window should the billing service release take";
   const friday = `${shared}, the Friday one?`;
   const monday = `${shared}, the Monday one?`;
@@ -714,7 +712,6 @@ describe("newAskCount", () => {
 // of the run, which no count sees inside a regular expression. The scan is a loop now, and the
 // count is of the characters it reads, at two lengths of each run.
 describe("the closing fence a typed block's line is read for", () => {
-  /** The characters `fenceColons` read for one ask whose body is the line `body`. */
   function readsFor(body: string): number {
     const before = fenceColonsReads();
     const asks = askBlocks(`:::ask{#window}\n${body}\n:::`);

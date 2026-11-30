@@ -9,7 +9,6 @@ import { messageFor } from "./errors";
  */
 export const DISPATCH_FIRST_MARKER = "<dispatch-first-skill>";
 
-/** The skill's file under a plugin's staged `skills/` directory. */
 export function dispatchFirstSkillFile(skillsDirectory: string): string {
   return join(skillsDirectory, "dispatch-first", "SKILL.md");
 }

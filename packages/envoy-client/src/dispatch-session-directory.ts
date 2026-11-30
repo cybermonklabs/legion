@@ -36,7 +36,6 @@ export const SESSION_VARIABLES = [
   "CODEX_THREAD_ID",
 ] as const;
 
-/** `DISPATCH_STATE_DIR`, else `<XDG_STATE_HOME or ~/.local/state>/dispatch`. Empty counts as unset. */
 export function sessionStateRoot(env: Readonly<Record<string, string | undefined>>): string {
   // Bracket access, not a dot: claude-envoy type-checks this source under
   // noPropertyAccessFromIndexSignature, which refuses a dot on an index signature.
@@ -47,7 +46,6 @@ export function sessionStateRoot(env: Readonly<Record<string, string | undefined
   // biome-ignore-end lint/complexity/useLiteralKeys: see above
 }
 
-/** `<root>/sessions/<id>`; an id that is not one plain path segment is refused. */
 export function sessionDirectory(
   env: Readonly<Record<string, string | undefined>>,
   sessionId: string

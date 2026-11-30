@@ -58,13 +58,9 @@ export interface ActionsTokenRequest {
   readonly requestToken: string;
 }
 
-/** The stand-in, once it serves. */
 export interface FakeGitHubActions {
-  /** Its base URL, which is both the issuer and the API base. */
   readonly url: string;
-  /** The run's token endpoint, and the check run Dispatch reads for it. */
   addRun(run: ActionsRun): ActionsTokenRequest;
-  /** The files of `dir` at `sha`: the whole directory, by file name. */
   setFiles(
     repository: string,
     sha: string,
@@ -78,13 +74,11 @@ export interface FakeGitHubActions {
 
 /** What a caller may change about the stand-in. */
 export interface FakeGitHubActionsOptions {
-  /** The `iss` of each token it mints; its own URL by default. */
   readonly issuer?: string;
   /** The repositories the App is installed on, by `<owner>/<name>`, each with its installation. */
   readonly installations?: Readonly<Record<string, number>>;
 }
 
-/** A JWT signed with RS256 by `key`, whose header names KEY_ID. */
 function signJwt(key: KeyObject, claims: Readonly<Record<string, unknown>>): string {
   const input = [{ alg: "RS256", typ: "JWT", kid: KEY_ID }, claims]
     .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
@@ -97,7 +91,6 @@ function notFound(what: string): Response {
   return Response.json({ message: `Not Found: ${what}` }, { status: 404 });
 }
 
-/** Starts the stand-in on a loopback port the system picks; it serves once this returns. */
 export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): FakeGitHubActions {
   const published = generateKeyPairSync("rsa", { modulusLength: 2048 });
   // A key of the same kind and the same key id, which the key set never names: what it signs

@@ -6,7 +6,6 @@
 // the one copy lives here.
 import type { Spawn, Subprocess } from "bun";
 
-/** Kills every process of the group `pid` leads, if any is left. */
 export function killGroup(pid: number): void {
   try {
     process.kill(-pid, "SIGKILL");
@@ -44,13 +43,11 @@ export function groupWatchedBy(argv: readonly string[]): string[] {
   return ["/bin/sh", "-c", WATCH, ...argv];
 }
 
-/** `Bun.spawn`'s options for a watched command: all but the two `spawnWatched` sets itself. */
 export type WatchedSpawnOptions<Out extends Spawn.Readable, Err extends Spawn.Readable> = Omit<
   Spawn.SpawnOptions<"pipe", Out, Err>,
   "stdin" | "detached"
 >;
 
-/** A command `spawnWatched` started. */
 export interface WatchedCommand<Out extends Spawn.Readable, Err extends Spawn.Readable> {
   /** The command's own process: its pid leads the group, and `exited`, the exit status and a
    *  `killGroup(child.pid)` are the command's. Its stdin is the watch's pipe, not the command's. */

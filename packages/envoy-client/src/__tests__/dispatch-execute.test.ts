@@ -139,26 +139,16 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
-/** GET /api/v1/references for a node nothing cites and that cites nothing. */
 function emptyGraph(kind: string): { node: { kind: string; id: string }; edges: never[] } {
   return { node: { kind, id: "node" }, edges: [] };
 }
 
-/** A graph node as a fixture writes it: its kind and id, and whichever other fields the case
- *  reads. */
 type FixtureNode = Pick<GraphNode, "kind" | "id"> & Partial<GraphNode>;
 
-/**
- * One row of `links` or `linked_from` in an issue's references answer (dispatch://INFRA-4704),
- * the contract's `ReferenceLink`: the node at the other end of a link, as
- * `GET /api/v1/references` names a node, written as a fixture writes a graph node; the words the
- * graph read shows for it; the distinct kinds of its links; and its via, the issue's node at the
- * near end.
- */
 type ReferenceLinkRow = Omit<ReferenceLink, "node"> & { readonly node: FixtureNode };
 
 /** `GET /api/v1/issues/{key}/references` as a fixture answers it: `links` and `linked_from` are
- *  absent from the answer of a Dispatch from before INFRA-4704. */
+ *  absent from the answer of a Dispatch from before those fields. */
 interface ReferencesAnswer {
   readonly members:
     | readonly {
@@ -215,8 +205,6 @@ function executeAsk(args: Record<string, unknown>, fetchImpl: typeof fetch) {
 const architectureComponentsGuidance =
   'Project LEGION has an architecture model, but this issue is not linked to any of its current components. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
 
-/** A new issue's result as these fixtures' server answers it: the created line, then the
- *  not-made form a server that sends no related-item check result gets. */
 const createdIssueLines = [
   "Created LEGION-216: Architecture work → http://dispatch.test/issues/LEGION-216",
   "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'Architecture work'",
@@ -225,7 +213,6 @@ const createdIssueLines = [
 const architectureSourceUnavailableGuidance =
   'Could not check whether project LEGION has an architecture model: architecture source network error. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
 
-/** A project with no architecture source, as the list route answers it: `[]`. */
 function noSources(): Response {
   return new Response("[]", { headers: { "Content-Type": "application/json" } });
 }
@@ -265,7 +252,7 @@ function issueComponents(
 /**
  * How the server answers the architecture source read: a current server's list route, or (the
  * `older-` states) a server older than the list route, which answers it with no route and serves
- * the singular read instead: `200 null`, a pre-#1522 `404 SOURCE_NOT_FOUND`, or one source row.
+ * the singular read instead: `200 null`, a `404 SOURCE_NOT_FOUND`, or one source row.
  */
 type ArchitectureSourceState =
   | "one"
@@ -495,7 +482,6 @@ describe("executeDispatchTool", () => {
     );
     expect(read).not.toContain("<");
     expect(read).toEndWith("so a retry may succeed.");
-    // A read is never asked again: each route the read touched went once.
     expect(requests.every((request) => request.startsWith("GET "))).toBe(true);
     expect(new Set(requests).size).toBe(requests.length);
   });
@@ -722,8 +708,6 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  // A plain Dispatch URL prints whole, and every link is built on it; DISPATCH_PUBLIC_URL, where
-  // set, is the base links are built on.
   test("builds every link on a plain link base, the public URL where one is set", () => {
     expect(linkBaseOf("https://host.example")).toBe("https://host.example");
     expect(linkFor("/issues/LEGION-1/asks/ask-1", "https://host.example")).toBe(
@@ -733,7 +717,6 @@ describe("executeDispatchTool", () => {
     expect(linkFor("/projects/CORE/documents/handbook-md?ask=a1", undefined)).toBe(
       "dispatch://CORE/artifact/handbook-md/ask/a1"
     );
-    // A path no reference names prints as the server sent it, and names no configured value.
     expect(linkFor("/projects/CORE", undefined)).toBe("/projects/CORE");
   });
 
@@ -878,7 +861,6 @@ describe("executeDispatchTool", () => {
     const message = "dispatch://DSP-42/message/eeeeeeee-0000-4000-8000-000000000042";
     const documentAsk = `dispatch://CORE/artifact/runbook-md/ask/${askID}`;
 
-    // Each of these used to act on the owner alone: the comment landed outside the ask's thread.
     expect(await problemsOf("dispatch_comment", { ref: ask, body: "Shipped." })).toEqual([
       `ref ${ask} names an ask on DSP-42; dispatch comment would act on DSP-42 and drop the ask: reply under it with reply_to_ask ${askID} and issue DSP-42`,
     ]);
@@ -891,7 +873,6 @@ describe("executeDispatchTool", () => {
     expect(await problemsOf("dispatch_doc_read", { ref: documentAsk })).toEqual([
       `ref ${documentAsk} names an ask on CORE/runbook-md; dispatch doc-read would act on CORE/runbook-md and drop the ask: read it with dispatch read, or name CORE/runbook-md with project CORE and artifact runbook-md`,
     ]);
-    // suggest still requires an artifact, so an issue-owned link's hint names one.
     expect(
       await problemsOf("dispatch_suggest", {
         ref: ask,
@@ -975,7 +956,6 @@ describe("executeDispatchTool", () => {
     { id: "89abcdef-0000-4000-8000-000000000003", question: "A third release. When?" },
   ];
 
-  /** The issue read every reply_to_ask refusal below makes, and the comment POST a reply makes. */
   function replyToAskServer(requests: string[]): typeof fetch {
     return (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
@@ -1457,7 +1437,6 @@ describe("executeDispatchTool", () => {
       long,
       "Reply chain:",
       "message-43 · user sami",
-      // The block's text reads as its head, as every other quoted text on a read does.
       `Re: block b2: ${long.slice(0, 120)}…`,
       "Body: Sounds good.",
       "message-44 · user sami",
@@ -1592,8 +1571,6 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  // A queued attempt is with a session that is not running, so the line says it waits for that
-  // session and never that it reached it.
   test("send-to-agent says what each state of the first attempt means for the session", async () => {
     const said = async (attempt: Record<string, unknown>) =>
       (await sendToAgent({}, attempt)).result.text.replace(
@@ -2193,7 +2170,6 @@ describe("executeDispatchTool", () => {
           last_error: "tools.md: missing title",
           components: 0,
         }),
-        // Re-saved on another branch: no recorded commit, its earlier components still up.
         syncedSource({
           repo: "acme/docs",
           branch: "next",
@@ -2612,8 +2588,6 @@ describe("executeDispatchTool", () => {
     expect(result.details).toMatchObject({ count: 1 });
   });
 
-  // A project's list holds every open ask on its issues and documents, whoever authored them, as
-  // the help says, so its header names the project and no author, with asks and with none.
   test("dispatch_open_asks with a project says the asks are the project's, whoever authored them", async () => {
     const ask = {
       id: "ask-3",
@@ -2923,13 +2897,11 @@ describe("executeDispatchTool", () => {
     const claimed = await run({ issue: "DSP-1" });
     expect(calls[0]?.method).toBe("POST");
     expect(calls[0]?.pathname).toBe("/api/v1/issues/DSP-1/claim");
-    // The claimant is this session and nothing else names it.
     expect(calls[0]?.body).toEqual({
       actor: expect.objectContaining({ kind: "session", id: "session-one" }),
     });
     expect(claimed.text).toContain("DSP-1: claimed by you since 2026-09-24T06:00:00Z");
     expect(claimed.text).toContain("move it to in_progress");
-    // The claim itself delivers a person's answers, comments and messages on the issue.
     expect(claimed.text).toContain(
       "A person's answers, comments and messages on DSP-1 now reach you directly."
     );
@@ -3167,8 +3139,6 @@ describe("executeDispatchTool", () => {
         fetchImpl: serve(claim) as typeof fetch,
       });
 
-    // A session holds it: the live title wins over the one stamped on the claim, and a session
-    // the registry lists carries no marker.
     const claimed = await read(claimOf("session-one", "Stamped title"));
     expect(claimed.text).toContain("Claimed by: Live registry title since 2026-09-24T06:00:00Z\n");
     expect(claimed.text).not.toContain("Stamped title");
@@ -3182,7 +3152,6 @@ describe("executeDispatchTool", () => {
     );
     expect(agentCalls).toHaveLength(2);
 
-    // A registry that cannot be read says nothing about any session: neither running nor not.
     registryAnswers = false;
     const blind = await read(claimOf("session-one", "Stamped title"));
     expect(blind.text).toContain(
@@ -3191,7 +3160,6 @@ describe("executeDispatchTool", () => {
     expect(blind.text).not.toContain("not running");
     expect(agentCalls).toHaveLength(3);
 
-    // Nothing a session holds: no registry request at all, and a person's claim never lapses.
     const unclaimed = await read(null);
     expect(unclaimed.text).toContain("Claimed by: nobody");
     const human = await read({ actor: { kind: "user", id: "alice" }, at: "2026-09-24T06:00:00Z" });
@@ -3270,7 +3238,6 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target);
-      // A session holds ACME-1, so the rows are labelled from the live registry.
       if (target.pathname === "/api/v1/agents") {
         return response([{ session_id: "s1", title: "Live registry title" }]);
       }
@@ -3327,7 +3294,6 @@ describe("executeDispatchTool", () => {
       "/api/v1/issues",
       "/api/v1/agents",
     ]);
-    // Each priority repeats as its own parameter, and null asks for issues with no priority.
     expect([...(requests[0]?.searchParams ?? [])]).toEqual([
       ["project", "ACME"],
       ["status", "todo"],
@@ -3430,7 +3396,6 @@ describe("executeDispatchTool", () => {
   // The row prints a title by the same rule as a label, since Dispatch trims only a title's ends
   // too. The owner audit reads a row with no ` · child of <KEY>` outside quotes as a root.
   describe("dispatch_issues quotes a title as it quotes a label", () => {
-    /** The rows a page of `issues` prints, past the count line. */
     const rowsOf = async (
       issues: Array<{ key: string; title: string; parent: string | null; labels: string[] }>
     ) => {
@@ -3593,7 +3558,6 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(
       "claimed by Implementer since 2026-09-24T06:00:00Z · unresponsive since 2026-09-24T06:30:00.000Z, takeable at 2026-09-24T06:50:00.000Z"
     );
-    // A live holder keeps its bare line, and nothing reads as not running.
     expect(result.text).toEndWith("claimed by Reviewer since 2026-09-24T06:00:00Z");
     expect(result.text).not.toContain("not running");
   });
@@ -3725,7 +3689,6 @@ describe("executeDispatchTool", () => {
     expect(blind.text).toContain(
       "Route: role:sre (the Envoy listener did not answer, so whether it reaches anyone is unknown)\n"
     );
-    // A server that gives no reason reads as one whose listener did not answer.
     const unexplained = await read({
       route: "role:sre",
       route_status: "unknown",
@@ -3734,7 +3697,6 @@ describe("executeDispatchTool", () => {
     expect(unexplained.text).toContain(
       "Route: role:sre (the Envoy listener did not answer, so whether it reaches anyone is unknown)\n"
     );
-    // A listener whose agent list is refilling did answer: the route is unknown only for now.
     const refilling = await read({
       route: "role:sre",
       route_status: "unknown",
@@ -3744,7 +3706,6 @@ describe("executeDispatchTool", () => {
     expect(refilling.text).toContain(
       "Route: role:sre (the Envoy listener's agent list is refilling, so whether it reaches anyone is unknown; try again in a moment)\n"
     );
-    // A held role names its holder the way a claim does: by the live registry's title.
     const held = await read({ route: "role:sre", route_status: "live", route_holder: "ses-sre" });
     expect(held.text).toContain("Route: role:sre (held by SRE on call)\n");
     expect(held.agentCalls).toBe(1);
@@ -3983,8 +3944,6 @@ describe("executeDispatchTool", () => {
         "  needs: dispatch://DSP-8/artifact/plan-md#b-t1",
       ].join("\n")
     );
-    // The check's own pointer is printed, and nothing else of it: the line after its serves is
-    // the listing's trailer, so the run went unprinted rather than reading as a second pointer.
     expect(result.text).toContain(
       [
         'k1 check (sha256:k1; 0 comments, 0 asks): :::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispat…',
@@ -3997,7 +3956,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).not.toContain("dispatch read --ref");
   });
 
-  // Every Dispatch the hosts reach pages the listing (sjawhar/legion#1612), so an array answered to
+  // Every Dispatch the hosts reach pages the listing, so an array answered to
   // dispatch_issues means an older server or a regression, and the agent gets a refusal naming both
   // rather than a page the client cut from every issue. The message itself is pinned in
   // dispatch-http.test.ts.
@@ -4099,7 +4058,6 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("ACME-299 [todo] Issue 299");
     expect(result.details).toMatchObject({ total: 300, offset: 250, limit: 50 });
     expect(result.details.issues).toHaveLength(50);
-    // The page size and start reach Dispatch as the tool was given them, 50 when it names none.
     expect(served).toEqual([
       { limit: "50", offset: "0" },
       { limit: "50", offset: "250" },
@@ -4150,7 +4108,6 @@ describe("executeDispatchTool", () => {
     expect(served).toEqual([{ limit: null, offset: null, status: "needs_review" }]);
     expect(result.details.issues).toHaveLength(251);
     expect(result.details).toMatchObject({ total: 251, offset: 0 });
-    // Every row is the answer, so the render names no page.
     expect(result.text).toContain("251 issues in ACME");
     expect(result.text).not.toContain("showing");
     expect(result.text).toContain("ACME-250 [needs_review] Issue 250");
@@ -4316,7 +4273,6 @@ describe("executeDispatchTool", () => {
 
     const root = result.text.split("\n").find((line) => line.startsWith("ACME-1 ")) ?? "";
     expect(root).toContain("claimed by");
-    // What a reader skips: every part the row prints in quotes, as JSON quotes it.
     const outsideQuotes = root.replace(/"(?:[^"\\]|\\.)*"/g, "");
     expect(outsideQuotes).not.toContain(" · child of ");
   });
@@ -4617,7 +4573,7 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  // The plugin and the server ship separately (#1522): a server older than the list route answers
+  // The plugin and the server ship separately: a server older than the list route answers
   // it with no route at each of the four attempts, and the singular read it does serve says
   // whether the project has a model.
   test.each([
@@ -4948,7 +4904,6 @@ describe("executeDispatchTool", () => {
     await expect(run("dispatch_issue_update", { issue: "LEGION-216", repo: "" })).rejects.toThrow(
       "Dispatch updated LEGION-216 without its repository: this Dispatch server predates repository fields, so the repository was not cleared; upgrade the server"
     );
-    // A write that names no repository asks nothing of the field.
     expect(
       (await run("dispatch_issue_update", { issue: "LEGION-216", title: "Renamed" })).text
     ).toContain("LEGION-216");
@@ -5297,7 +5252,6 @@ describe("executeDispatchTool", () => {
       ).rejects.toThrow(
         "HANDOFF_NOT_FOUND: issue DSP-1 has no test handoff version 1; it has no test handoff at all"
       );
-      // Only the list was read: no version matched, so no record was asked for by id.
       expect(requests).toEqual([
         "GET /api/v1/issues/DSP-1/handoffs",
         "GET /api/v1/issues/DSP-1/handoffs",
@@ -5482,7 +5436,6 @@ describe("executeDispatchTool", () => {
       `Session session-1 acts for alice with a read-only credential: it may read, and Dispatch refuses every write it makes. Its cut is ${cut}, the past time it reads Dispatch at. Its credential holds the scopes person, read.`
     );
 
-    // A service's read-only token with no cut: no sign-in to name, and no cut either.
     const service = await whoami({
       kind: "agent",
       owner: null,
@@ -5512,7 +5465,6 @@ describe("executeDispatchTool", () => {
       "Session session-1 runs as service example-ns/example-public with a read-only credential: it may read, and Dispatch refuses every write it makes. Its credential holds the scope read."
     );
 
-    // A credential that writes is told what a writing credential is told, and nothing of reading.
     const writer = await whoami({
       kind: "agent",
       owner: "alice",
@@ -6670,8 +6622,6 @@ describe("executeDispatchTool", () => {
       parent: null,
       external_links: [],
     };
-    // The read and the PATCH both answer the issue without its components; the keyed layer names
-    // the PATCH's key back, so the answer is Dispatch's own.
     const fetchImpl = answering(issue);
     for (const components of [
       { mode: "explicit", ids: ["web"] },
@@ -6975,7 +6925,6 @@ describe("executeDispatchTool", () => {
       expect(await problemsOf("dispatch_read", { ref: versionedItem })).toEqual([
         `${versionedItem} names a comment at a document version, which a comment does not have; name it dispatch://CORE/artifact/runbook/comment/${commentID}`,
       ]);
-      // A project document's ref is named by its document.
       expect(
         await problemsOf("dispatch_read", {
           issue: "DSP-42",
@@ -7219,7 +7168,6 @@ describe("executeDispatchTool", () => {
     const commentID = "cccccccc-0000-4000-8000-000000000042";
     const askID = "aaaaaaaa-0000-4000-8000-000000000042";
     const messageID = "eeeeeeee-0000-4000-8000-000000000042";
-    // Every item is on OTHER-9; every ref below names it on DSP-42 by its full id.
     const writes: string[] = [];
     const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
       const target = new URL(String(url));
@@ -7272,8 +7220,6 @@ describe("executeDispatchTool", () => {
       expect(await problemsOf("dispatch_read", { ref: onDocument })).toEqual([
         `${onDocument} names comment ${commentID} on CORE/runbook-md, but it is on OTHER-9; name it dispatch://OTHER-9/comment/${commentID}`,
       ]);
-      // --history of a message resolves its reference as the message edit and delete do, so a
-      // message on another issue is refused before any history is read.
       expect(await problemsOf("dispatch_read", { ref: message, history: true })).toEqual([
         offMessage,
       ]);
@@ -7435,7 +7381,6 @@ describe("executeDispatchTool", () => {
     expect(await read({ ref: "http://dispatch.test/issues/DSP-42/spec?q=workspace" })).toEqual(
       spec
     );
-    // A block's link on the Spec tab names that block, so the read is the block's, not the spec's.
     expect(
       (await read({ ref: "http://dispatch.test/issues/DSP-42/spec#b-ship-it" })).text
     ).toStartWith("Block: ship-it\nDocument: dispatch://DSP-42/spec\n");
@@ -7792,8 +7737,6 @@ describe("executeDispatchTool", () => {
         ].join("\n")
       );
 
-      // A removed block's last change is the version that removed it, and it belongs to the
-      // last version known to hold it.
       const removedPin = `${blockRef}@v2`;
       const removed = {
         ...blockNode,
@@ -7882,7 +7825,6 @@ describe("executeDispatchTool", () => {
       expect(await problemsOf("dispatch_doc_read", { ref: handbookBlock })).toEqual([
         `ref ${handbookBlock} names block x on CORE/handbook-md; dispatch doc-read would act on CORE/handbook-md and drop the block: read it with dispatch read, or name CORE/handbook-md with project CORE and artifact handbook-md`,
       ]);
-      // A read of the block names its document, so another document beside it is refused.
       expect(
         await problemsOf("dispatch_read", {
           ref: "dispatch://CORE-1/spec#b-x",
@@ -8163,7 +8105,6 @@ describe("executeDispatchTool", () => {
           new Error(`No block b1 in dispatch://CORE-1/message/${reply}. This message is deleted.`)
         );
 
-        // The root is the deleted one here, and the reply whose block is named stands.
         await expect(readBlock(replyBlock, gone, gone, [], marks([root])).result).rejects.toThrow(
           new Error(`No block b1 in dispatch://CORE-1/message/${reply}.`)
         );
@@ -8220,8 +8161,6 @@ describe("executeDispatchTool", () => {
         parent_version: 2,
         ...extra,
       });
-      /** The ask its own read answers: its options and its answer carry the part ids the index
-       *  minted for them, so b1, which is neither, is its question. */
       const askBody = {
         id: ask,
         issue_key: "CORE-1",
@@ -8245,8 +8184,6 @@ describe("executeDispatchTool", () => {
         revision: 2,
         created_at: "2026-10-20T00:00:00Z",
       };
-      /** A read of part `ref`, whose node the references route answers, against a server whose
-       *  ask read answers `askBody` with `ask` written over it. */
       const readPart = (ref: string, node: unknown, overrides: Record<string, unknown> = {}) => {
         const requests: string[] = [];
         const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -8284,8 +8221,6 @@ describe("executeDispatchTool", () => {
         expect(requests).toContain(`/api/v1/asks/${ask}`);
       });
 
-      // An ask's parts are numbered by revision, so the `Node:` line of a part says which revision
-      // of the ask's parts it belongs to, as a comment block's says its comment's revision.
       test("read prints an ask part's facts, its parent version a revision", async () => {
         const { result } = readPart(
           `${askRef}#b-b2`,
@@ -8326,8 +8261,6 @@ describe("executeDispatchTool", () => {
         );
       });
 
-      // An ask whose parts the index has not placed - revision 0 and no part id - says only that
-      // the block is a part of the ask.
       test("a part of an ask whose parts carry no id is named a part", async () => {
         const { result } = readPart(`${askRef}#b-b2`, part("b2", { text: "Yes" }), {
           options: [{ label: "Yes" }, { label: "No" }],
@@ -8377,8 +8310,6 @@ describe("executeDispatchTool", () => {
         expect(result.details).toEqual({ issue: "CORE-1", block: "b2" });
       });
 
-      // A part that cites a node shows in that node's read as its ask, then the part, as a block
-      // of a comment shows as its comment: `blockItem`'s rule, one set of item kinds.
       test("a part of an ask citing a block shows as its ask, then the part", async () => {
         const { result } = readBlock(blockRef, () =>
           response({
@@ -8496,7 +8427,7 @@ describe("executeDispatchTool", () => {
 
   // A reply carries no anchor, so a read of the comments anchored on the document misses every
   // reply: a thread a person reopened by replying read as its root's id alone, and the reply's text
-  // never reached the agent (sjawhar/legion#2366). A person's reply under an open ask is the same:
+  // never reached the agent. A person's reply under an open ask is the same:
   // the ask printed its question alone.
   test("dispatch_doc_read prints each open anchored thread with its root and every reply", async () => {
     const requests: string[] = [];
@@ -8914,7 +8845,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual(["/api/v1/issues/DSP-42", "/api/v1/artifacts/image-8/versions/1"]);
   });
 
-  // INFRA-4071 R15: a plan stored as a file becomes a document with the next Markdown upload, and
+  // a plan stored as a file becomes a document with the next Markdown upload, and
   // keeps its earlier versions. Version 1 is still the file it was: Dispatch serves its bytes under
   // their own type rather than the JSON of a document version, so the read decides by the version's
   // own entry (a file version carries sha256) and reads it as a file is read. Version 2 is a
@@ -10279,11 +10210,9 @@ describe("executeDispatchTool", () => {
     expect(await request(["r1 has no check", "r3 has no check"])).toEndWith(
       `\nCoverage of spec.md: r1 has no check. r3 has no check. ${advice}`
     );
-    // A spec that marks none says so, and the request is still recorded.
     const unmarked = await request(["the spec marks no requirements"]);
     expect(unmarked).toStartWith("Approval requested for spec.md");
     expect(unmarked).toEndWith(`\nCoverage of spec.md: the spec marks no requirements. ${advice}`);
-    // The negative control: every requirement has a check, so there is no coverage line at all.
     expect(await request([])).not.toContain("Coverage of spec.md");
     // A coverage the server could not read is not silence: an empty coverage alone would read
     // exactly like a spec every requirement of which has a check.
@@ -10294,9 +10223,6 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A call that finds the open request already waiting on the human (Dispatch's 200) changed
-  // nothing, and says so rather than reporting a fresh request; the question it quotes is the open
-  // request's own.
   test("dispatch_request_approval says a repeat changed nothing and quotes the open request's question", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -10869,7 +10795,6 @@ describe("executeDispatchTool", () => {
     });
 
     test("an opener that the inserted markdown holds only as code does not write the block back", async () => {
-      // Code-only opener text does not restore a block or its ask.
       for (const markdown of [
         "```text\n:::ask{#b-1}\n```",
         '~~~\n:::ask{#b-1 urgency="med"}\n~~~',
@@ -10889,7 +10814,6 @@ describe("executeDispatchTool", () => {
     });
 
     test("names dispatch edit-ask for the urgency, multiple and options replace and move cannot change", async () => {
-      // Changing those attributes requires editing the ask; replace and move cannot change them.
       const { outcome, edits } = edit([
         { op: "delete", block: "b-1" },
         {
@@ -11713,9 +11637,6 @@ describe("executeDispatchTool", () => {
     created_at: "2026-09-27T00:00:00Z",
     versions: [],
   });
-  /** Dispatch's project routes over `documents`: the slug route answers a slug, then a filename
-   * no other document shares, and the unlinked list is every document. `requests` records each
-   * call as its method and path. */
   const projectDispatch = (documents: readonly Artifact[], requests: string[]) =>
     (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const request = new URL(String(url));
@@ -11742,8 +11663,6 @@ describe("executeDispatchTool", () => {
       }
       throw new Error(`unexpected request: ${request.pathname}`);
     }) as typeof fetch;
-  /** Dispatch's issue route for DSP-42, whose primary document is `spec` and which carries
-   * `artifacts` besides, and the text and comment reads a document read makes. */
   const issueDispatch = (artifacts: readonly Pick<Artifact, "id" | "slug" | "name" | "kind">[]) =>
     (async (url: RequestInfo | URL): Promise<Response> => {
       const request = new URL(String(url));
@@ -12801,7 +12720,7 @@ describe("executeDispatchTool", () => {
     expect(await (file as Blob).text()).toBe("artifact from Dispatch cwd");
   });
 
-  // INFRA-4071 R15: Dispatch stores an upload as the kind its declared type makes (text/markdown is
+  // Dispatch stores an upload as the kind its declared type makes (text/markdown is
   // a document), so the command's type decides the kind, and the name says it wherever it has an
   // extension (uploadTypeFrom). A name whose extension is .md or .markdown goes up as
   // text/markdown whatever its path; a name with any other extension goes up as that extension's
@@ -12815,9 +12734,6 @@ describe("executeDispatchTool", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
     const sha256 = (bytes: ArrayBuffer | Uint8Array) =>
       new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-    /** Uploads `bytes` written at `file` under `name`, the bytes AskGate read passed too when
-     *  `gated` says so, and answers the type the upload declared, the sha256 of the bytes it
-     *  sent and the command's answer. */
     async function upload(name: string, file: string, bytes: Uint8Array, gated: boolean) {
       const cwd = makeDirectory();
       writeFileSync(path.join(cwd, file), bytes);
@@ -12852,7 +12768,6 @@ describe("executeDispatchTool", () => {
         const fileHeader = /name="file"; filename="[^"]*"\r\nContent-Type: ([^\r\n]*)\r\n/;
         const type = fileHeader.exec(body)?.[1];
         declared.push(String(type));
-        // The file part's bytes as sent, by their sha256, which the server stores as they are.
         const part = (
           await new Response(raw, { headers: init?.headers as Record<string, string> }).formData()
         ).get("file") as Blob;
@@ -12918,9 +12833,6 @@ describe("executeDispatchTool", () => {
       });
 
       test(`a name of another extension goes up as its own type from a .md path, ${read}`, async () => {
-        // The reported case (dispatch://INFRA-2946/comment/723f3268-eb1f-487e-b51f-19748db8f585): a
-        // .txt name over a .md path was sent as text/markdown, so Dispatch stored a document and
-        // rewrote its text, and the bytes it kept were not the bytes sent.
         const cases = text("# Cases\n\n* one\n*  two \n");
         expect(await upload("cases.txt", "cases.md", cases, gated)).toEqual({
           declared: ["text/plain;charset=utf-8"],
@@ -12984,8 +12896,6 @@ describe("executeDispatchTool", () => {
         });
       });
 
-      // INFRA-4071 R15, review 6011588028: the type comes from the extension that decides
-      // (uploadExtensionOf), never from the whole name, so notes.txt.1 goes up as .txt's type.
       test(`a name past a trailing extension of the digits 0 to 9 alone goes up as the type of the extension that decides, ${read}`, async () => {
         const notes = text("one\ntwo\n");
         const data = text('{"row_id": 1}\n');
@@ -13023,11 +12933,6 @@ describe("executeDispatchTool", () => {
       });
     }
 
-    // INFRA-4071, review at 1299d195: an upload declares text/markdown exactly when AskGate holds
-    // it as a document (gatedWrite, the CLI's gate), which reads the name and the path as the
-    // command resolves it, dropping a trailing `/`, `/.` and `x/..`. At 1299d195 the gate read
-    // the path as written, so `--name Plan --path notes.md/` went up as text/markdown, a document
-    // neither gate held. Each pair whose two answers part is named with both.
     test("declares text/markdown exactly when AskGate holds the upload as a document", async () => {
       const ABSOLUTE = "<cwd>/notes.md/";
       const pairs: Array<[name: string, sent: string]> = [
@@ -13061,10 +12966,6 @@ describe("executeDispatchTool", () => {
       expect(parted).toEqual([]);
     });
 
-    // INFRA-4071 R15, review 6073450576: the digits rule reads the name alone. A name with no
-    // extension takes its path's type, and the path counts only when it ends in .md or .markdown
-    // (MARKDOWN_PATH, askgate-marker.ts), which plan.md.1 does not: sent under `a` or `plan`, it is
-    // a file, which AskGate does not hold as a document either.
     test("a name with no extension sent from plan.md.1 is a file: the path skips no digits", async () => {
       const notes = text("# Notes\n");
       for (const name of ["a", "plan"]) {
@@ -13093,7 +12994,7 @@ describe("executeDispatchTool", () => {
     // resolve to notes.md, and each pair goes up both ways, read from the path and with the bytes
     // AskGate read; each pair whose two answers part is named with both.
     //
-    // INFRA-4071, review 6012684631 at e0d2289b, more paths: `../notes.md/` resolves to the
+    // more paths: `../notes.md/` resolves to the
     // notes.md one directory up, `<cwd>/notes.md/.` to notes.md by its absolute path, and `a/b/..`
     // and `notes.md/..` to the directories a and <cwd>. A directory cannot be read, so with no
     // bytes of AskGate's the command refuses that upload as it reads the path, before anything
@@ -13109,9 +13010,7 @@ describe("executeDispatchTool", () => {
       const cwd = path.join(root, "work");
       const absolute = `${cwd}/notes.md/.`;
       const paths = [...UPLOAD_MATRIX_PATHS, absolute];
-      // The paths that name a directory, which no upload reads.
       const directories = ["a/b/..", "notes.md/.."];
-      // Paths that resolve to another, and the plain paths they resolve to.
       const plain = new Map([
         ["notes.md/", "notes.md"],
         ["notes.md/.", "notes.md"],
@@ -13180,8 +13079,6 @@ describe("executeDispatchTool", () => {
       expect({ parted, moved, unrefused }).toEqual({ parted: [], moved: [], unrefused: [] });
     });
 
-    // A name with no extension takes the type its path gives, so notes.md/ sent from cases.txt is
-    // a file of the bytes sent, which AskGate does not hold either.
     test("notes.md/ sent from cases.txt is declared text/plain, a file", async () => {
       const cases = text("# Cases\n");
       expect(await upload("notes.md/", "cases.txt", cases, false)).toEqual({
@@ -13429,7 +13326,6 @@ describe("executeDispatchTool", () => {
       { issue: "DSP-42", name: "spec.md", path: "spec.md", content: "# Spec\n" },
       "Give at most one of path and content.",
     ],
-    // A create with neither is allowed, and its name is a document's name: rows.jsonl is not one.
     [
       "neither path nor content under a name that is not a Markdown name",
       { issue: "DSP-42", name: "rows.jsonl" },
@@ -13578,7 +13474,6 @@ describe("executeDispatchTool", () => {
     // things a replacement takes, --force and the token of the version it replaces.
     expect(failure.problems[0]).toContain("--force");
     expect(failure.problems[0]).toContain("--precondition-json");
-    // The document's own slug names it too, as the upload itself resolves a name.
     await expect(upload({ issue: "DSP-42", name: "plan-md", content: "# Plan\n" })).rejects.toThrow(
       "already holds plan.md"
     );
@@ -13668,7 +13563,6 @@ describe("executeDispatchTool", () => {
       (error: unknown) => error
     );
 
-    // The create was sent as it stands, and what the writer reads is the server's own sentence.
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({
       name: "plan.md",
@@ -13731,12 +13625,10 @@ describe("executeDispatchTool", () => {
 
     expect(failure).toBeInstanceOf(ToolInputError);
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
-    // The held-name sentence, which names --force as what asks for the version.
     expect(failure.problems).toEqual([
       "issue DSP-42 already holds plan.md (slug plan-md, kind doc) at version 1, which user alice wrote. " +
         ARTIFACT_NAME_EXISTS_RULE,
     ]);
-    // Nothing was uploaded: the text was checked, and then the name refused it.
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
       "POST /api/v1/markdown/round-trip",
       "GET /api/v1/issues/DSP-42/artifacts",
@@ -13819,11 +13711,9 @@ describe("executeDispatchTool", () => {
     // notes.md is a Markdown name, which --path parses and renders the same way, so the refusal
     // sends nobody there: the one way out is the text printed above.
     expect(failure.problems[0]).not.toContain("--path");
-    // The text was refused before the read of the held name, which the call never made.
     expect(requests).toEqual(["/api/v1/markdown/round-trip"]);
   });
 
-  // A name --path would store as bytes has a second way out, and the refusal names it.
   test("names --path in the refusal of a name whose extension keeps the bytes", async () => {
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const { pathname } = new URL(String(url));
@@ -13982,7 +13872,7 @@ describe("executeDispatchTool", () => {
       throw new Error(`unexpected request: ${pathname}`);
     };
 
-  // INFRA-4678 R1: an attribute's position carries no meaning, so a typed block whose attributes
+  // an attribute's position carries no meaning, so a typed block whose attributes
   // differ from Dispatch's spelling only in their order is stored in Dispatch's order, and the
   // answer names the block and that order. The order is the stored line's own, here the one
   // pmdoc's renderTypedAttributes writes for a check (schema/blocks.json): ci_check comes last.
@@ -14019,7 +13909,6 @@ describe("executeDispatchTool", () => {
         fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
       });
 
-      // The upload sends the text Dispatch stores, and the answer names the block and the order.
       expect(posts.map((body) => body.content)).toEqual([stored]);
       const lines = result.text.split("\n");
       expect(lines[0]).toStartWith("Uploaded verification.md as version 1");
@@ -14061,7 +13950,7 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // INFRA-4678 R1: Dispatch writes U+2028 and U+2029 in a value unescaped, so a value may hold
+  // Dispatch writes U+2028 and U+2029 in a value unescaped, so a value may hold
   // either, and a block whose value holds one is read as any other: its reorder goes up.
   test.each([
     ["U+2028", "\u2028"],
@@ -14098,9 +13987,9 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  // INFRA-4678 R1: the refusal names the first difference by the attribute or the word that
-  // differs, whole. A quote of each line cut at 200 characters hid a difference past the cut: on
-  // 2026-11-19 both quotes ended before it, and a writer read the cut as an attribute dropped.
+  // R1: the refusal names the first difference by the attribute or the word that
+  // differs, whole. A quote of each line cut at 200 characters hid a difference past the cut:
+  // both quotes ended before it, and a writer read the cut as an attribute dropped.
   test("names a difference past character 200 of its line whole", async () => {
     const control = `negative_control="${"Without the check, a reordered block is refused. ".repeat(5)}The count of refusals goes from 0 to > 0."`;
     // The store writes a `>` in an attribute's value as `&gt;` (escapeDirectiveAttribute).
@@ -14486,7 +14375,6 @@ describe("executeDispatchTool", () => {
     expect(failure).toBeInstanceOf(Error);
     const message = failure instanceof Error ? failure.message : String(failure);
     expect(message).toContain("Dispatch could not say how it would store this text");
-    // The upload never left, and the failure carries what the gateway answered.
     expect(posts).toEqual([]);
     expect(failure instanceof Error ? failure.cause : undefined).toBeInstanceOf(Error);
   });
@@ -14589,7 +14477,6 @@ describe("executeDispatchTool", () => {
           return response([]);
         }
         if (pathname === "/api/v1/markdown/round-trip") return response({ error, code }, status);
-        // Only the upload route is counted here.
         posts.push(pathname);
         return response({
           artifact: { id: "artifact-42", issue_key: "DSP-42", name: "notes.md", slug: "notes-md" },
@@ -14619,7 +14506,6 @@ describe("executeDispatchTool", () => {
       );
       expect(message).toContain(error);
       expect(message).toContain("Send the upload again once that call is answered.");
-      // The upload never left: a check that did not run says nothing about what the store writes.
       expect(posts).toEqual([]);
     }
   );
@@ -15139,8 +15025,6 @@ describe("executeDispatchTool", () => {
       created_at: "2026-09-10T08:00:00Z",
       source_seq: 918,
     });
-    /** A read of the ask against a server answering `GET /api/v1/asks/{id}` with `ask`, whose
-     *  inbound graph carries one edge at an option, one at the answer and one at the question. */
     const readAsk = async (askBody: Record<string, unknown>) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
@@ -15324,7 +15208,6 @@ describe("executeDispatchTool", () => {
       env: {},
       exec: repoExec("owner/repo"),
       fetchImpl: fetchImpl as typeof fetch,
-      // The session holds no subscription that covers DSP-42: the reply names the line that would.
       subscriptions: async () => ["notifications.agent.session-1"],
     });
 
@@ -15425,7 +15308,6 @@ describe("executeDispatchTool", () => {
       env: {},
       exec: repoExec("owner/repo"),
       fetchImpl: fetchImpl as typeof fetch,
-      // A subscription covers DSP-42 already: the reply names no line to subscribe with.
       subscriptions: async () => ["notifications.dispatch.issue.DSP-42.>"],
     });
 
@@ -15523,12 +15405,6 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A request over an issue's spec and that issue's Verification document, where the write that
-  // moved it stored the Verification document: the lead pair stands at the version the request
-  // asks about and the second document is the one that moved, so every document of the request
-  // is read, and the `--summary` floor is the second document's requested version, not the
-  // first's. Two documents under a primary first one is what `--include-verification` asked for,
-  // so the call that hands the request back carries the flag again.
   test("a reply on a two-document request names the second document that moved and its version", async () => {
     const askID = "01234567-0000-4000-8000-000000000047";
     const result = await executeDispatchTool({
@@ -15607,8 +15483,6 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // Nothing moved: every document of the request stands at the version it asks about, so the
-  // reply left the request where it was and reports as any other reply does.
   test("a reply on an approval request no write moved prints no hand-back line", async () => {
     const askID = "01234567-0000-4000-8000-000000000048";
     const result = await executeDispatchTool({
@@ -15728,8 +15602,6 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow(/turn requires reply_to_ask/);
   });
 
-  // Each --mention goes to Dispatch as one {target}, on an issue's comment and on a project
-  // document's (POST /api/v1/artifacts/{id}/comments) alike.
   test.each([
     ["an issue", { issue: "DSP-42" }, "DSP-42", "/api/v1/issues/DSP-42/comments"],
     [
@@ -15760,7 +15632,6 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/projects/CORE/artifacts/runbook-md") {
           return response(artifact);
         }
-        // The project's unlinked documents, which the project document's resolution lists.
         if (target.pathname === "/api/v1/projects/CORE/artifacts") return response([artifact]);
         if (init?.method === "POST" && target.pathname.endsWith("/comments")) {
           posted.push({ pathname: target.pathname, body: JSON.parse(String(init.body)) });
@@ -15932,7 +15803,6 @@ describe("executeDispatchTool", () => {
       expect(result.details).toEqual({ issue: "DSP-42", comment: "comment-2" });
       expect(followedAsk(result.details)).toBeNull();
     }
-    // A host that reads no subscriptions (Envoy off) says nothing about them.
     expect((await comment()).text).toBe("Posted comment comment-2");
   });
 
@@ -16164,15 +16034,12 @@ describe("executeDispatchTool", () => {
         })
       ).toEqual([rule]);
       expect(await problemsOf({})).toEqual([rule]);
-      // The comment is checked as dispatch resolve-comment checks its own: an ask reference, or a
-      // bare value that is no id, names no comment.
       const noComment =
         "comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference";
       expect(
         await problemsOf({ comment: "dispatch://DSP-42/ask/5a660655-04ad-4ce0-8a9b-93dd03c412b7" })
       ).toEqual([noComment]);
       expect(await problemsOf({ comment: "thread" })).toEqual([noComment]);
-      // The tool is the action: the flag that named it once is no flag of either.
       expect(
         await problemsOf({ ask: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", action: "follow" })
       ).toEqual(["unknown flag --action"]);
@@ -16228,7 +16095,6 @@ describe("executeDispatchTool", () => {
       });
 
     const toBlock = await reply(`dispatch://DSP-1/comment/${parent}#b-b2`);
-    // A reply to the comment itself names no block.
     await reply(parent);
 
     expect(bodies).toEqual([
@@ -16262,7 +16128,6 @@ describe("executeDispatchTool", () => {
       });
 
     const toPart = await reply(`dispatch://DSP-1/ask/${askID}#b-b2`);
-    // A reply to the ask itself names no part.
     await reply(askID);
 
     expect(bodies).toEqual([
@@ -16305,8 +16170,6 @@ describe("executeDispatchTool", () => {
     expect(await problems(`dispatch://DSP-1/comment/${parent}#b-b2@v1`)).toEqual([
       `reply_to dispatch://DSP-1/comment/${parent}#b-b2@v1 names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
     ]);
-    // An ask's parts are blocks of their own, so a part names a block - of the wrong item, and
-    // the refusal names the field that answers a part.
     const part = `dispatch://DSP-1/ask/${parent}#b-b3`;
     expect(await problems(part)).toEqual([
       `reply_to ${part} names a block of an ask, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch comment --reply-to-ask '${part}'`,
@@ -16336,8 +16199,6 @@ describe("executeDispatchTool", () => {
     };
     const block = `dispatch://DSP-1/comment/${parent}#b-b2`;
 
-    // A block of another item is no part of an ask: what `reply_to_ask` answers is a part of the
-    // ask it names, so the refusal hands the block to the field that answers it.
     expect(await problems(block)).toEqual([
       `reply_to_ask ${block} names a block of a comment, but reply_to_ask answers a part of the ask it names (dispatch://KEY/ask/<id>#b-<block id>); answer it with dispatch comment --reply-to '${block}'`,
     ]);
@@ -16449,7 +16310,6 @@ describe("executeDispatchTool", () => {
             deleted_by: { kind: "user", id: "alice" },
           }),
           replies: [
-            // A parent that stands, whose edit removed the block the reply answers.
             comment("comment-4", "Agreed", {
               node: `comment/${standing}#b3`,
               ref: `dispatch://DSP-1/comment/${standing}#b-b3`,
@@ -16960,7 +16820,6 @@ describe("executeDispatchTool", () => {
   describe("the Node line of a read", () => {
     const commentId = "cccccccc-0000-4000-8000-000000000042";
     const commentRef = `dispatch://DSP-1/comment/${commentId}`;
-    /** The text of a read of `commentRef` against a server whose `?to=` answer names `node`. */
     const readComment = async (node: Record<string, unknown>) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
@@ -17046,7 +16905,6 @@ describe("executeDispatchTool", () => {
       expect(await readComment(unrecorded)).toContain(
         `\nNode: comment ${commentRef} · made by nobody recorded · changed by nobody recorded\nReferenced by:\n`
       );
-      // A parent with no reference is named by its kind and id; several actors read as a list.
       expect(
         await readComment({
           ...unrecorded,
@@ -17681,8 +17539,6 @@ describe("executeDispatchTool", () => {
         });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
-      // An answer without `links` and `linked_from`, as a Dispatch from before INFRA-4704 gives:
-      // the read prints its members with their depth, as it always did (spec R3).
       if (target.pathname === "/api/v1/issues/DSP-42/references") {
         return response({
           members: [
@@ -17777,13 +17633,9 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(
       "Labels: frontend, urgent\nComponents: web (inherited from DSP-40) (retired: legacy-ui)\nAdvances: ship-the-daemon (own), legion-first (inherited); revision 12\nRoute: none\nRepository: acme/widgets (inherited or project default)\nProgress: tasks 1/4\n"
     );
-    // The pull request a person linked is on the read, as on the issue page; the reference graph
-    // at the end carries none of it.
     expect(result.text).toContain(
       "Progress: tasks 1/4\nExternal links:\n- https://github.com/owner/repo/pull/7 (github_pr)\n- https://example.com/runs/3\nDocuments:"
     );
-    // Every artifact the issue holds, by slug, filename and kind, which a missing document's hint
-    // names this read for.
     expect(result.text).toContain(
       "Documents:\n- spec (spec.md, doc)\n- chart-png (chart.png, image)\nOpen asks:"
     );
@@ -17853,7 +17705,7 @@ describe("executeDispatchTool", () => {
     expect(result.details).toEqual({ issue: "DSP-42" });
   });
 
-  // dispatch://INFRA-4704: an issue's references read answers one hop each way, `links` (every
+  // an issue's references read answers one hop each way, `links` (every
   // node the issue's own content links to) and `linked_from` (every node that links to the issue
   // or to its own content), and the read prints each related node once (spec R2). `References:`
   // prints the rows of `links`, less the nodes under `Links:` and the sources of a structural edge
@@ -17912,7 +17764,6 @@ describe("executeDispatchTool", () => {
         project: "OPS",
         ref: "dispatch://OPS/artifact/design-notes",
       },
-      // A document of the issue's parent.
       r: {
         kind: "artifact",
         id: "artifact-r",
@@ -17920,7 +17771,6 @@ describe("executeDispatchTool", () => {
         project: "DSP",
         ref: "dispatch://DSP-40/artifact/r-md",
       },
-      // The issue's own documents: its spec and its checks.
       spec: {
         kind: "artifact",
         id: "artifact-spec",
@@ -17954,11 +17804,6 @@ describe("executeDispatchTool", () => {
       at: string
     ) => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
 
-    // The edges into the issue node, as `GET /api/v1/references?to=dispatch://DSP-42` answers
-    // them, each beside its line as the read prints an edge (`edgeLine`): two documents that
-    // mention the issue; the issue's own content, its spec mentioning it from a block and its two
-    // documents' `attached_to`; and the structural edges, a child's `child_of` and the
-    // `blocked_by` of an issue that waits on it.
     const mentionsIn = [
       edgeIn(
         "mentions",
@@ -18015,9 +17860,6 @@ describe("executeDispatchTool", () => {
       depth,
       via,
     });
-    // What the issue's own content links to, in the order of the node's kind and then its id: its
-    // comment mentions two documents, the issue's parent, its child and another issue, and both
-    // that comment and a check of its checks document (`serves`) point at a document of the parent.
     const links = [
       row(nodes.a, "a.md", ["mentions"], viaComment),
       row(nodes.c, "c.md", ["mentions"], viaComment),
@@ -18026,8 +17868,6 @@ describe("executeDispatchTool", () => {
       row(nodes.child, "Child work", ["mentions"], viaComment),
       row(nodes.other, "Other work", ["mentions"], viaComment),
     ];
-    // What links to the issue or to its own content: c.md and a project's notes mention the issue,
-    // e.md mentions its checks document, and a comment on another issue mentions its comment.
     const linkedFrom = [
       row(nodes.c, "c.md", ["mentions"], { kind: "issue", id: "DSP-42" }),
       row(nodes.e, "e.md", ["mentions"], { kind: "artifact", id: "DSP-42/checks-md" }),
@@ -18035,8 +17875,6 @@ describe("executeDispatchTool", () => {
       row(nodes.theirs, "See the parser's plan.", ["mentions"], viaComment),
     ];
 
-    // The lines between `References:` and `Referenced by:`, which no case changes: the events,
-    // the pictures the issue's texts show and the issue node's own line.
     const between = [
       "Events:",
       "- none",
@@ -18222,11 +18060,6 @@ describe("executeDispatchTool", () => {
       );
     });
 
-    // dispatch://INFRA-1523: a row names a comment or a message, or a block of one, by its address,
-    // and carries its post's marks after it, as a graph row does (`edgeLine`): one its author
-    // deleted says who deleted it and when, and one its author edited says when. A block of a
-    // deleted post carries the post's mark too. Each row's `name` holds the post's former words,
-    // which no line prints.
     const correctedPost = "eeeeeeee-0000-4000-8000-000000000051";
     const deletion = {
       deleted_at: "2026-09-12T08:00:00Z",
@@ -19380,7 +19213,6 @@ describe("executeDispatchTool", () => {
   });
 
   test("finds an ask in the issue's spec by its own id or its block's id, whole or as a unique prefix", async () => {
-    // A spec's ask block carries an id of its own, uuid-shaped or a slug, beside the ask's.
     const specAsk = "1c40147f-0d7e-4d43-80c8-bfebbf44d7b2";
     const uuidBlock = "9f692e5d-91e5-4f0d-9eb5-ee4555bffe26";
     const slugAsk = "2a2a2a2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -19450,7 +19282,6 @@ describe("executeDispatchTool", () => {
         `/api/v1/asks/${ask}`
       );
     }
-    // An ask's own full id is read directly, with no list.
     requested.length = 0;
     await read(specAsk);
     expect(requested).not.toContain("/api/v1/issues/DSP-42/asks");
@@ -19467,7 +19298,7 @@ describe("executeDispatchTool", () => {
       "ask id rule-nobody-wrote must be a full uuid, a prefix of at least 8 hex characters, or the id of an :::ask block on DSP-42"
     );
     // The ask Dispatch does not hold is named, as a missing comment or message is, and the
-    // issue it names standing is what tells the two apart (dispatch://INFRA-1523).
+    // issue it names standing is what tells the two apart.
     expect(await refusal("deadbeef-0000-4000-8000-000000000000")).toContain(
       "DSP-42 holds no ask deadbeef-0000-4000-8000-000000000000"
     );
@@ -19508,10 +19339,6 @@ describe("executeDispatchTool", () => {
     });
   });
 
-  // dispatch://KEY/comments names the issue's comments: dispatch read asks the route that lists
-  // them, GET /api/v1/issues/{key}/comments, beside the issue's own read, and prints them in the
-  // route's order, each with its id, author and time, its quote, the head of its thread, the
-  // comment it answers where that is another, the ask it replies to, and its body.
   test("reads an issue's comments from a Dispatch comments reference", async () => {
     const requested: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -20031,7 +19858,6 @@ const correctedComment = "cccccccc-0000-4000-8000-000000000050";
 const correctedMessage = "dddddddd-0000-4000-8000-000000000050";
 const sessionA = { kind: "session", id: "session-42" };
 
-/** A comment row as the comment routes answer one, with `fields` over it. */
 function commentRow(fields: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: correctedComment,
@@ -20055,7 +19881,6 @@ function commentRow(fields: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
-/** A message row as the message routes answer one, with `fields` over it. */
 function messageRow(fields: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: correctedMessage,
@@ -20075,7 +19900,6 @@ function messageRow(fields: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
-/** One call of a post correction against a recording fetch, with the requests it made. */
 async function runCorrection(
   tool: string,
   args: Record<string, unknown>,
@@ -20121,7 +19945,6 @@ test("edits a comment through its reference and claims nothing of the body it re
       if (pathname !== `/api/v1/comments/${correctedComment}`) {
         throw new Error(`unexpected request: ${pathname}`);
       }
-      // The read before the write answers the whole comment read; the edit answers the row.
       return method === "GET"
         ? { comment: commentRow({ body: "first text" }), replies: [] }
         : commentRow({ edited_at: "2026-11-11T09:00:00Z" });
@@ -20193,7 +20016,6 @@ test("edits an issue message through its reference and claims nothing of the bod
       if (pathname !== `/api/v1/messages/${correctedMessage}`) {
         throw new Error(`unexpected request: ${pathname}`);
       }
-      // The read before the write answers the whole thread; the edit answers the row.
       return method === "GET"
         ? { message: messageRow(), replies: [] }
         : messageRow({ edited_at: "2026-11-11T09:00:00Z" });
@@ -20316,8 +20138,6 @@ test("a message correction named by a value that is no message id is refused bef
   expect(requests).toBe(0);
 });
 
-// The history read resolves the message its own --ref names, so a ref that names no message is
-// refused in that argument's name and not in the name of the --message nobody passed.
 test("dispatch read --history of a ref that names no message is refused in the ref's name", async () => {
   let requests = 0;
   const fetchImpl = (() => {
@@ -20460,11 +20280,9 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
       fetchImpl,
     });
 
-  // A conversation keeps no history of its own, which is the contract's own rule.
   await expect(refused({ message: correctedMessage, history: true })).rejects.toThrow(
     "message stands alone and names a whole conversation, which keeps no history of its own"
   );
-  // An issue is not one post.
   await expect(refused({ ref: "dispatch://DSP-42", history: true })).rejects.toThrow(
     "--history lists the bodies an edit of one comment or issue message replaced"
   );
@@ -20518,7 +20336,7 @@ test("dispatch read --history of a full page ends with the route that reads the 
 });
 
 // The plugins release from main as this merges, while Dispatch's own server is deployed by hand
-// (dispatch://INFRA-1464), so each of these commands runs for a while against a server that has
+// , so each of these commands runs for a while against a server that has
 // no route by which an agent edits or deletes a post or reads the bodies one replaced. Each says
 // that itself, as `dispatch answers` says a build is older than the answers route, rather than
 // handing on a refusal that sends an agent asking for a scope.
@@ -20622,7 +20440,6 @@ test("dispatch edit-comment refused the unknown field actor reads the server's a
   ).rejects.toThrow(OLDER_DISPATCH);
 });
 
-// Any other unknown field is no sign of the server's age, and its refusal is handed on as it came.
 test("a comment edit refused INVALID_JSON naming another field keeps that refusal", async () => {
   const error: unknown = await commentEditRefusedInvalidJson(
     'invalid JSON body: json: unknown field "actors"'
@@ -20631,14 +20448,14 @@ test("a comment edit refused INVALID_JSON naming another field keeps that refusa
   expect((error as Error).message).not.toContain("predates post corrections");
 });
 
-// A build from main's #2461 on ignores a member its input does not declare, so the actor this
+// A build from that change on ignores a member its input does not declare, so the actor this
 // client sends is no longer refused there, and a person's own credential reaches that build's
 // comment edit, which a person has always had: the edit lands. Such a build predates post
 // corrections and keeps no earlier body (it has no post_body_history and no /history route), and
 // its comment row carries no deleted_at or deleted_by. Production ran exactly such a build,
-// 3aef4ebb, on 2026-11-15, and a person signed in on a machine reaches it through this command
-// (main's #4029). Telling that person "Dispatch keeps the body it replaced" is false: the words
-// they replaced are gone (INFRA-1523, R4, and the older-server reading of review round 6).
+// 3aef4ebb, and a person signed in on a machine reaches it through this command
+// . Telling that person "Dispatch keeps the body it replaced" is false: the words
+// they replaced are gone (R4, and the older-server reading of review round 6).
 test("an edit an older build takes does not say Dispatch keeps the body it replaced", async () => {
   const { result } = await runCorrection(
     "dispatch_edit_comment",
@@ -20717,7 +20534,7 @@ for (const [tool, args] of [
 // route: the positive controls below drive an id of the right shape through the same fixture
 // and meet it. Without them, the claim that the refusal says nothing of the server's age would
 // hold whatever the command did, since no answer of the fixture could say it
-// (dispatch://INFRA-1523).
+// .
 const noRouteFixture = () => {
   const requests: string[] = [];
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -20753,7 +20570,6 @@ const runWithFixture = async (
 const commentIdArgs = (tool: string, comment: string): Record<string, unknown> =>
   tool === "dispatch_edit_comment" ? { comment, body: "x" } : { comment };
 
-/** The arguments a command takes for one post by `id`. */
 const postIdArgs = (tool: string, id: string): Record<string, unknown> =>
   tool === "dispatch_delete_message" ? { message: id } : commentIdArgs(tool, id);
 
@@ -20813,9 +20629,6 @@ for (const tool of [
   });
 }
 
-/** A Dispatch where issue CORE-1 stands and the read of every comment is answered `commentRead`:
- *  the router's no-route 404, or Dispatch's own `not found` of a comment it does not hold.
- *  Every other request gets the no-route 404. */
 const commentReadFixture =
   (commentRead: "no route" | "not found") =>
   async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -20849,8 +20662,6 @@ test("a no-route answer is not read as a comment the Dispatch does not hold", as
   expect((error as Error).message).toContain("a new release of Dispatch is in progress");
 });
 
-// The positive control of the row above: the same reference, and the same fixture answering the
-// comment read with Dispatch's own `not found`, which the command does rewrite to name the comment.
 test("Dispatch's own not found of a referenced comment is read as a comment it does not hold", async () => {
   const error = await runWithFixture(
     "dispatch_resolve_comment",
@@ -20931,7 +20742,7 @@ for (const [name, reference, routeAnswer, named, absent] of [
   });
 }
 
-// A refusal names only what it read (dispatch://INFRA-1523). When the read of a reference's
+// A refusal names only what it read. When the read of a reference's
 // owner fails - a gateway page, Dispatch's own 500, a router's no-route answer, a transport
 // failure - the command has not learned whether the owner exists, so the refusal names that
 // failed read and its failure and must not say that the owner holds no such item: for an owner
@@ -21048,7 +20859,7 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
 }
 
 // A reference naming a project document reads that document once for the whole command
-// (dispatch://INFRA-1523): the read that resolves the reference is the one the refusal of a
+// : the read that resolves the reference is the one the refusal of a
 // missing item stands on, so a document read that would fail a second time changes nothing.
 // The fixture answers the document's first read and refuses every later one with a gateway
 // page; a second read would turn the true answer into a failed read. The last row reads a
@@ -21177,10 +20988,6 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
     "this Dispatch holds no issue NOPE-9",
   ],
 ] as const) {
-  /** A Dispatch where the read of an issue answers CORE-1 where `issueStands` and Dispatch's own
-   *  `not found` where not, and the read of the post answers `postRead`: the post on `issueKey`,
-   *  or Dispatch's own `not found`. Every other request, the write among them, gets the router's
-   *  no-route 404. */
   const postFixture =
     (postRead: "served" | "not found") =>
     async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -21220,9 +21027,6 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
   });
 }
 
-// `dispatch read` of a reference meets the same undecidable `not found`, and a reader of a read
-// needs the answer as much as a reader of a correction does: this is the correction's fix one
-// command over, in main's own output.
 for (const [name, args, issueStands, named] of [
   [
     "a comment of an issue that stands",
@@ -21373,7 +21177,6 @@ test("a comment read prints a deleted post with its deleting actor and no body, 
   expect(result.text.split("\n").slice(0, 6)).toEqual([
     "Comment:",
     `${correctedComment} · session session-42`,
-    // The mark stands where the body would, so no read gives the body and none gives a blank line.
     "Deleted by session session-42 at 2026-11-11T10:00:00Z",
     "Reply chain:",
     `${reply} · session session-42`,
@@ -21451,7 +21254,6 @@ test("a message read prints a deleted message and a deleted reply with the delet
     [
       "Message:",
       `${correctedMessage} · session session-42`,
-      // The mark stands where each body would, so no read gives a body and none gives a blank line.
       "Deleted by session session-42 at 2026-11-11T10:00:00Z",
       "Reply chain:",
       `${reply} · session session-42`,
@@ -21726,7 +21528,6 @@ test("editing a document ask reports the document it lives on without claiming a
 
 const askUUID = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 
-/** GET /api/v1/asks/open for the calling session. */
 function openAsksBody(asks: readonly { readonly id: string; readonly question: string }[]) {
   return {
     session_id: "session-42",
@@ -21775,7 +21576,6 @@ const askWriteTools = [
   },
 ] as const;
 
-/** Answers every ask route those tools reach, recording `METHOD /path` in call order. */
 function askWriteFetch(requests: string[], openAsks: () => Response): typeof fetch {
   return (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const target = new URL(String(url));
@@ -21893,8 +21693,6 @@ for (const { tool, args, writes } of askWriteTools) {
   });
 }
 
-// resolveIssueDocumentId takes the reference the Dispatch tools take for an issue's document: `spec`
-// for its primary document, its id, its slug, or its filename; one that names no document throws.
 test("an issue document reference resolves to the document's id as the Dispatch tools resolve it", async () => {
   const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
     const target = new URL(String(url));

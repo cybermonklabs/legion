@@ -1,11 +1,3 @@
-// packages/envoy-client/test/relay-socket-fixtures.ts
-//
-// What the relay socket's test files share: a stand-in listener and broker per row
-// (`./relay-socket-stand-in.ts`), a pod's environment that trades at it, a relay socket opened on
-// it, a relay frame as the listener sends one, and one registration through a shared outage
-// report. `relaySocketFixtures` registers, in the file that calls it at its top level, the hooks
-// that stop what each row started and forget the broker clients after it.
-
 import { afterEach } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -24,23 +16,16 @@ import {
   startRelaySocketStandIn,
 } from "./relay-socket-stand-in";
 
-/** What a row of the relay socket's test files may say it heard on a socket it opened. */
 export interface Heard {
   readonly logs?: string[];
   readonly asks?: { count: number };
-  /** The outage report the socket shares with a row's registrations; one that tells nothing
-   *  where a row gives none. */
   readonly outage?: RelayOutage;
   readonly boundMs?: number;
-  /** While above 0, each time the relay asks for the upgrade's headers the trade fails, as a
-   *  broker that refuses it does, and the count goes down by one. */
   readonly tradeFails?: { count: number };
 }
 
-/** The fixtures of one test file, its rows' cleanup registered (the file's header). */
 export function relaySocketFixtures(prefix: string) {
   const tempDir = temporaryDirectories(prefix);
-  /** What each row started, stopped after it in the reverse order. */
   const started: (() => unknown)[] = [];
   afterEach(async () => {
     for (const stop of started.splice(0).reverse()) await stop();
@@ -53,7 +38,6 @@ export function relaySocketFixtures(prefix: string) {
     return server;
   }
 
-  /** A pod's environment whose broker and listener are both `server`. */
   function podEnvironment(server: RelaySocketStandIn): EnvoyEnvironment {
     const dir = tempDir();
     const tokenFile = path.join(dir, "token");
@@ -67,9 +51,6 @@ export function relaySocketFixtures(prefix: string) {
     };
   }
 
-  /** A relay socket for `session` at `server`, open once the first socket opens or `boundMs`
-   *  pass; closed after the row. `heard.asks` counts each time the relay asks the credential for
-   *  the upgrade's headers. */
   async function opened(
     server: RelaySocketStandIn,
     session: string | (() => string),
@@ -139,7 +120,6 @@ export async function registerOnce(
   }).catch(() => undefined);
 }
 
-/** Waits until `check` holds, failing with `what()` once `ms` pass. */
 export async function until(check: () => boolean, ms: number, what: () => string): Promise<void> {
   const ends = Date.now() + ms;
   while (!check()) {
@@ -168,7 +148,6 @@ export function frame(
   };
 }
 
-/** The upgrades `server` opened, in order. */
 export function opens(server: RelaySocketStandIn): StandInUpgrade[] {
   return server.upgrades.filter((upgrade) => upgrade.status === 101);
 }

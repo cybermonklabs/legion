@@ -145,9 +145,6 @@ The rule is the same for a 2xx and for a `409 KEY_COMMITTED` (`#missingWriteAnsw
 A key that a caller gives is the call's key: `docEdit` and the upload of a project's document take one.
 An empty key names no request, so no answer names it back, and an answer that names no key is no landing of it.
 
-A write that Dispatch made and whose answer is gone is a `DispatchWriteLandedError`, with `code`, a `DispatchLandedCode`, and `status`.
-On a route that stores what it is sent, these answers are a landing when they name the call's key back:
-
 - `409 KEY_COMMITTED`: the write landed before its answer was lost, and Dispatch will not run it again.
 
 - A replayed 2xx (`Idempotency-Replayed: ?1`) that reads `ANSWER_NOT_KEPT`: the first answer was larger than Dispatch keeps (`answerNotKept`, which the page shares).

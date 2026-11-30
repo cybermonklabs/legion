@@ -141,14 +141,6 @@ const NO_DISPATCH_SIGN_IN =
  *  presents it is still under way. */
 const ACCESS_MARGIN_MS = 2 * TRADE_ATTEMPT_MS;
 
-/**
- * The least life the access token kept in the file must have left for a trade to spend it as it
- * is ({@link DeviceLoginIdentity.spend} refreshes one with less, strictly less): the trade's
- * `leastLifeMs`, capped at half of `lifeSeconds`, the life the last refresh gave the access
- * token, and never under {@link ACCESS_MARGIN_MS}. A file that keeps no life (an older build
- * wrote it) and a trade that asks for none take that margin alone. The cap and the margin are
- * `spend`'s, which says why.
- */
 export function leastAccessLifeMs(
   leastLifeMs: number | undefined,
   lifeSeconds: number | null
@@ -166,9 +158,6 @@ const BROKER_REQUEST_MS = TRADE_ATTEMPT_MS / 2;
  *  print it, and the other (a right-to-left override) changes what it shows. */
 const UNPRINTABLE = /[\p{Cc}\p{Cf}]/u;
 
-/** The session name a device login trades under for a caller that names none:
- *  `device-login-` and the first 12 characters of the login key's thumbprint, the same on every
- *  trade of that login and different for each machine's. */
 export function deviceLoginSessionName(thumbprint: string): string {
   return `device-login-${thumbprint.slice(0, 12)}`;
 }
@@ -194,13 +183,6 @@ export function deviceLoginHost(name: string): string {
   return host === "" ? "device" : host;
 }
 
-/**
- * `brokerUrl` as every request and record of a login names it: trimmed, less its trailing
- * slashes, its user info held. Refused, unquoted, where it is no http or https URL, or an http URL
- * of a host other than this machine's loopback: the login's refresh token and access tokens cross
- * this connection, so a broker off this machine is https, and a dev stack's on the loopback is
- * http.
- */
 export function deviceLoginBroker(brokerUrl: string): string {
   const trimmed = withoutTrailingSlashes(brokerUrl.trim());
   if (!isHttpUrl(trimmed)) throw new Error(`${BROKER_SETTING} is not an http or https URL`);
@@ -213,8 +195,6 @@ export function deviceLoginBroker(brokerUrl: string): string {
   return holdUrlUserinfo(trimmed);
 }
 
-/** `key` as the DPoP key every request of the login proves; a key that is not P-256 is refused
- *  naming it as this machine's device login key. */
 function loginDpopKey(key: KeyObject): DpopKey {
   return dpopKeyOf(key, "this machine's device login key");
 }
@@ -234,8 +214,6 @@ function printable(value: string, what: string, endpoint: string): string {
   return value;
 }
 
-/** `uri`, a page of the broker's answer at `endpoint` that a person is told to open, refused
- *  where it is no http or https URL or holds a control character ({@link printable}). */
 function page(uri: string, endpoint: string): string {
   if (!isHttpUrl(uri)) {
     throw new BrokerTradeFailedError(
@@ -345,12 +323,9 @@ function loginOf(
   };
 }
 
-/** A device authorization the broker answered: what the person types and where, and what the
- *  machine polls with. */
 export interface DeviceAuthorization {
   /** The broker, as {@link startDeviceLogin} was told it, less its trailing slash. */
   readonly brokerUrl: string;
-  /** The person the login names as its approver. */
   readonly person: string;
   /** The code the person types in. */
   readonly userCode: string;
@@ -359,16 +334,11 @@ export interface DeviceAuthorization {
   /** That page with the code in it, where the broker sends one; the broker omits it today, since
    *  a person always types the code. */
   readonly verificationUriComplete: string | undefined;
-  /** When the code lapses undecided. */
   readonly expiresAt: Date;
   /** How many seconds apart the machine polls, until the broker says to slow down. */
   readonly intervalSeconds: number;
-  /** What the machine polls with. */
   readonly deviceCode: string;
-  /** The key the login is bound to. */
   readonly key: KeyObject;
-  /** The Dispatch scopes this device login asked for, sorted and distinct, or null where it is a
-   *  machine login. */
   readonly dispatchScopes: readonly DispatchSignInScope[] | null;
   /** The login as each refusal of it names it: "this machine's device login", or "this Dispatch
    *  sign-in". */
@@ -601,8 +571,6 @@ export async function finishDeviceLogin(
     readonly path: string;
     readonly fetch?: typeof fetch | undefined;
     readonly sleep?: ((ms: number) => Promise<void>) | undefined;
-    /** The monotonic clock, in milliseconds, the code's end is kept on; `performance.now()`
-     *  unless a test replaces it. */
     readonly clock?: (() => number) | undefined;
   }
 ): Promise<KeptDeviceLogin> {
@@ -622,11 +590,8 @@ export async function finishDeviceLogin(
     nonce: { value: "" },
   });
   const endpoint = started.brokerUrl + TOKEN_PATH;
-  // The command that asks for the same login again, and where its person revokes it.
   const again = deviceLoginCommand(started.dispatchScopes);
   const revoke = `Machine logins on ${started.verificationUri}`;
-  // The code's lapse, naming the polls in a row just before it that the broker did not answer or
-  // answered with an outage: why nobody's approval reached this machine, where there were any.
   const expired = (outages: number): Error => {
     const unreached =
       outages === 0
@@ -637,7 +602,6 @@ export async function finishDeviceLogin(
     );
   };
   let interval = started.intervalSeconds;
-  // The polls in a row the broker did not answer or answered with an outage.
   let outages = 0;
   // The wait before the next poll: the interval rounded up to a whole millisecond, never shorter
   // than the broker asked (waitMillisecondsOf, the count the code's test reads too), or an
@@ -666,7 +630,6 @@ export async function finishDeviceLogin(
   while (true) {
     const left = endsAt - clock();
     if (left <= 0) throw expired(outages);
-    // No wait passes the code's lifetime, and a code that lapses in it is not polled.
     await wait(Math.min(waitMs, left));
     const lasts = endsAt - clock();
     if (lasts <= 0) throw expired(outages);
@@ -697,7 +660,6 @@ export async function finishDeviceLogin(
         throw new Error(`${refusal.message}; ask again with: ${again}`);
       }
       const asked = unanswered ? retryAfterMs(error) : 0;
-      // The wait before the next poll is capped at the code's lifetime where it is waited.
       waitMs = Math.max(waitMillisecondsOf(interval), asked);
       continue;
     }
@@ -714,7 +676,6 @@ export async function finishDeviceLogin(
     }
     const login: DeviceLogin = { ...issued, dispatchScopes };
     let replaced = "";
-    // Whether the save returned: an error after it is one of letting go of the lock.
     let saved = false;
     try {
       await withDeviceLoginLock(options.path, async (held) => {
@@ -741,15 +702,12 @@ export async function finishDeviceLogin(
   }
 }
 
-/** The DPoP key and thumbprint of a login's key. */
 interface LoginKey {
   readonly key: DpopKey;
   readonly thumbprint: string;
 }
 
-/** How a {@link DeviceLoginIdentity} is made. */
 export interface DeviceLoginIdentityOptions {
-  /** The login's file (`device-login-file.ts`'s `deviceLoginFile`). */
   readonly path: string;
   /** The broker, as `AGENT_SECRETS_URL` names it: the one the login must have been made at
    *  ({@link deviceLoginBroker}). */
@@ -767,8 +725,6 @@ export interface DeviceLoginIdentityOptions {
 export class DeviceLoginIdentity implements TokenSource {
   readonly #path: string;
   readonly #brokerUrl: string;
-  /** The login's key as this identity first read it, made once; a read that failed is not kept,
-   *  so the next one reads the file again. */
   #key: Promise<LoginKey> | undefined;
 
   constructor(options: DeviceLoginIdentityOptions) {
@@ -874,8 +830,6 @@ export class DeviceLoginIdentity implements TokenSource {
         const least = leastAccessLifeMs(leastLifeMs, login.accessLifeSeconds);
         let refreshed = login.accessToken === "" || expires - Date.now() < least;
         if (refreshed) login = await refresh();
-        // At most two trades and one refresh: a refused token is refreshed once, unless it was
-        // just refreshed. Each refusal is read the same way: after a lost lock it is retryable.
         while (true) {
           try {
             return await trade({ token: login.accessToken, tokenType: SUBJECT_TYPE_ACCESS });

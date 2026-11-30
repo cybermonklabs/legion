@@ -50,14 +50,12 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stand-in broker stopped after the test. */
 function broker(options: Parameters<typeof stubDeviceLoginBroker>[0] = {}) {
   const stub = stubDeviceLoginBroker(options);
   stops.push(stub.stop);
   return stub;
 }
 
-/** A device login file's path in a directory of this test's own. */
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
@@ -65,7 +63,6 @@ function loginPath(): string {
 /** A sleep that waits for nothing, so a poll's interval costs a test no time. */
 const noSleep = async (): Promise<void> => {};
 
-/** Fails each `rename` whose source and target `fails` takes, `EIO`, until its `mockRestore`. */
 function failRenames(fails: (from: string, to: string) => boolean) {
   const real = fs.rename;
   return spyOn(fs, "rename").mockImplementation((async (
@@ -79,14 +76,12 @@ function failRenames(fails: (from: string, to: string) => boolean) {
   }) as typeof fs.rename);
 }
 
-/** What a finished login answered, or the error it was refused with. */
 async function finish(started: DeviceAuthorization, path: string) {
   return await finishDeviceLogin(started, { path, sleep: noSleep }).catch(
     (error: unknown) => error as Error
   );
 }
 
-/** The names in the login's directory: the kept copies, and the temporary copies left. */
 async function leftBeside(path: string) {
   const names = await readdir(dirname(path));
   return {
@@ -117,7 +112,6 @@ test("the access token's life is saved beside it and read back, and a login with
   const file = JSON.parse(await fs.readFile(path, "utf8")) as Record<string, unknown>;
   expect(file.access_life_seconds).toBe(302);
   expect((await readDeviceLogin(path)).accessLifeSeconds).toBe(302);
-  // A login with no access token keeps no life either: the life is the token's.
   await saveDeviceLogin(
     path,
     { ...login, accessToken: "", accessExpiresAt: null, accessLifeSeconds: 302 },
@@ -158,7 +152,6 @@ test("a login directory others may write is refused, as a file others may read i
   expect(refused?.message).toContain("mode 0775");
   expect(refused?.message).toContain("chmod 700");
 
-  // A login made into such a directory is refused before its file is written there.
   const fresh = join(makeDirectory(), "open", "device-login.json");
   await mkdir(dirname(fresh));
   await chmod(dirname(fresh), 0o777);
@@ -268,8 +261,6 @@ test("a login in a directory others may write is refused before its file is open
   expect(opened).not.toContain(path);
 });
 
-/** Records the path of each `open`, and of each `stat` and `lstat`, until `restore`: what a read
- *  opened, and what it looked at by its path. */
 function watchOpensAndLooks() {
   const opened: string[] = [];
   const looked: string[] = [];
@@ -297,7 +288,6 @@ function watchOpensAndLooks() {
   return {
     opened,
     looked,
-    /** Empties both records. */
     clear: () => {
       opened.length = 0;
       looked.length = 0;
@@ -322,8 +312,6 @@ test("a login reached through a link into a directory others may write is refuse
   const watch = watchOpensAndLooks();
   const { opened, looked } = watch;
   try {
-    // Writable by anyone, and by its group. The file the link names is neither opened nor looked
-    // at before its directory is refused.
     for (const mode of [0o777, 0o770]) {
       await chmod(dirname(target), mode);
       const refused = await readDeviceLogin(path).then(
@@ -338,13 +326,9 @@ test("a login reached through a link into a directory others may write is refuse
       expect(looked).not.toContain(target);
     }
     expect(opened).not.toContain(path);
-    // Control: the same link into a directory others may only read and enter is read, and its
-    // open is one these spies see.
     await chmod(dirname(target), 0o755);
     expect((await readDeviceLogin(path)).credentialId).toBe(STAND_IN_CREDENTIAL);
     expect(opened).toContain(path);
-    // Through a chain of links, the first one relative to its own directory, the directory of the
-    // file the last one names is the one checked, and that file is neither opened nor looked at.
     const hop = join(dirname(dirname(path)), "hop");
     await mkdir(hop, { mode: 0o700 });
     await fs.symlink(target, join(hop, "next.json"));
@@ -360,7 +344,6 @@ test("a login reached through a link into a directory others may write is refuse
     expect(chained?.message).toContain("links to");
     expect(opened).not.toContain(target);
     expect(looked).not.toContain(target);
-    // Control: the spies see the walk's look at the middle link.
     expect(looked.some((at) => at.endsWith(join("hop", "next.json")))).toBe(true);
     await chmod(dirname(target), 0o755);
     expect((await readDeviceLogin(path)).credentialId).toBe(STAND_IN_CREDENTIAL);
@@ -393,11 +376,8 @@ test("a login reached through a link in a directory others may write is refused 
     expect(refused?.message).toContain("links to");
     expect(refused?.message).toContain("chmod 700");
     expect(refused?.message).not.toContain(dirname(middle));
-    // Neither the middle link nor the file at the end is opened or looked at.
     for (const at of [path, middle, target]) expect(opened).not.toContain(at);
     for (const at of [middle, target]) expect(looked).not.toContain(at);
-    // Control: the same chain with every directory others may at most read and enter is read,
-    // and the spies see its open and the walk's look at the middle link.
     await chmod(dirname(middle), 0o755);
     expect((await readDeviceLogin(path)).credentialId).toBe(STAND_IN_CREDENTIAL);
     expect(opened).toContain(path);
@@ -407,12 +387,6 @@ test("a login reached through a link in a directory others may write is refused 
   }
 });
 
-/**
- * A login in a directory of this user's own (`real`), reached through `shared/sub`, a link to
- * `real` in a directory `shared` of its own, in the two ways a setting can: by a path under that
- * link, and by a link (in a third directory, `own`) to such a path. Answers `shared`, the login's
- * file and the two settings.
- */
 async function throughADirectoryLink(broker: string) {
   const base = makeDirectory();
   const shared = join(base, "shared");
@@ -447,7 +421,6 @@ test("a login reached through a directory link in a directory others may write i
       expect(refused?.message, setting).not.toContain(shared);
     }
     for (const at of [...settings, login]) expect(watch.opened).not.toContain(at);
-    // Control: with that directory 0755 both are read, and the spies see the read's open.
     await chmod(shared, 0o755);
     for (const setting of settings) {
       expect((await readDeviceLogin(setting)).credentialId).toBe(STAND_IN_CREDENTIAL);
@@ -489,7 +462,6 @@ test("a directory on the way to the login that neither this user nor root owns i
   } finally {
     lstats.mockRestore();
   }
-  // Control: owned by this user, the same directory is no refusal.
   for (const setting of settings) {
     expect((await readDeviceLogin(setting)).credentialId).toBe(STAND_IN_CREDENTIAL);
   }
@@ -537,7 +509,6 @@ test("a link on the way that another user owns is refused, in a sticky directory
   } finally {
     lstats.mockRestore();
   }
-  // Control: the same link of this user's own, in the same sticky directory, is read.
   for (const setting of settings) {
     expect((await readDeviceLogin(setting)).credentialId).toBe(STAND_IN_CREDENTIAL);
   }
@@ -575,12 +546,6 @@ test("a link on the way whose readlink keeps failing as replaced stops at the bo
   expect(reads).toBe(40);
 });
 
-/**
- * The users and groups files (`/etc/passwd`, `/etc/group`) of a machine where `gid` is this
- * user's private group: this user, `me`, has it as their primary group, and no one else is in it,
- * and `home`, else `/home/me`, as their home directory. Another user, `other`, has a private group
- * of their own. `more` adds lines to each file.
- */
 function usersAndGroups(
   gid: number,
   more: { passwd?: string; group?: string; home?: string } = {}
@@ -607,7 +572,6 @@ test("a directory on the way that this user's private group may write, as a Legi
   } finally {
     files.restore();
   }
-  // Control: the walk read the users and groups to take it.
   expect(files.reads()).toBeGreaterThan(0);
 });
 
@@ -628,7 +592,6 @@ test("the users, the groups and the uid map are read once while they stay as the
     for (const setting of settings) {
       expect((await readDeviceLogin(setting)).credentialId).toBe(STAND_IN_CREDENTIAL);
     }
-    // Control: the reads looked at each of them, and read each once.
     for (const at of [
       "/etc/passwd",
       "/etc/group",
@@ -641,7 +604,6 @@ test("the users, the groups and the uid map are read once while they stay as the
       expect((await readDeviceLogin(setting)).credentialId).toBe(STAND_IN_CREDENTIAL);
     }
     expect(files.reads()).toBe(4);
-    // An /etc/group that now lists another member of the group is read again, and refused.
     files.change("/etc/group", `me:x:${gid}:other\nother:x:${gid + 4243}:\n`);
     const refused = await readDeviceLogin(settings[0] ?? "").then(
       () => null,
@@ -656,11 +618,6 @@ test("the users, the groups and the uid map are read once while they stay as the
   }
 });
 
-/**
- * Reads each setting with the users and groups files `files` holds and `shared` (from
- * {@link throughADirectoryLink}) reading as of group `gid`, and answers each setting's refusal, or
- * null where it was read.
- */
 async function readWithGroup(
   settings: readonly string[],
   shared: string,
@@ -702,7 +659,6 @@ test("a directory on the way that its group may write is refused where the group
     expect(refusal).toContain(`mode 0775, and its group, gid ${team}`);
     expect(refusal).toContain("on the way to");
   }
-  // Control: with this user its only member, the same group's directory is read.
   expect(
     await readWithGroup(
       settings,
@@ -733,7 +689,6 @@ test("a directory on the way that its group may write is refused where the group
     expect(refusal).toContain(`mode 0775, and its group, gid ${team}`);
     expect(refusal).toContain("on the way to");
   }
-  // Control: with that user's primary group another, the same group's directory is read.
   expect(
     await readWithGroup(
       settings,
@@ -777,13 +732,10 @@ test("a directory on the way that its group may write is refused where the users
       expect(refusal, why).toContain("on the way to");
     }
   }
-  // Control: with both read and the group named, the same directory is read.
   expect(await readWithGroup(settings, shared, team, known)).toEqual([null, null]);
 });
 
 test("a directory others may write inside an absolute link's target is refused", async () => {
-  // A link whose target is absolute is walked from `/`: the directories of its target are on the
-  // way, and here one of them is one others may write to.
   const stub = broker();
   const base = makeDirectory();
   const open = join(base, "open");
@@ -800,7 +752,6 @@ test("a directory others may write inside an absolute link's target is refused",
   );
   expect(refused?.message).toContain("mode 0777");
   expect(refused?.message).toContain("on the way to");
-  // Control: with that directory 0755 the same path is read.
   await chmod(open, 0o755);
   expect((await readDeviceLogin(path)).credentialId).toBe(STAND_IN_CREDENTIAL);
 });
@@ -831,12 +782,9 @@ test("a link on the way that root owns is no refusal", async () => {
   } finally {
     lstats.mockRestore();
   }
-  // Control: the walk did look at the link, as root's.
   expect(lookedAt).toBeGreaterThan(0);
 });
 
-/** Makes `lstat` report `reports`' owner uid and group gid, where it names them, for each path in
- *  `at`, until `restore`. */
 function lstatReports(
   reports: { readonly uid?: number; readonly gid?: number },
   at: readonly string[]
@@ -863,12 +811,6 @@ function lstatReports(
  *  for each change of one, so the file reads as one changed since any status seen before. */
 let systemFileChange = 0;
 
-/**
- * Makes this process read each file `given` names as the text it gives, or as refused (`EACCES`)
- * where it gives null, with a status of its own, until `restore`. `change` gives a file new text
- * and a new status, as an edit of it does. `reads` answers how many reads of those files there
- * were, or of the file `at` alone.
- */
 function readsSystemFiles(given: Readonly<Record<string, string | null>>) {
   const files = new Map(
     Object.entries(given).map(([at, text]) => [at, { text, change: ++systemFileChange }])
@@ -909,8 +851,6 @@ function readsSystemFiles(given: Readonly<Record<string, string | null>>) {
   };
 }
 
-/** Makes this process read `uidMap` as its `/proc/self/uid_map`, and 65534 as the overflow uid,
- *  until `restore`. */
 function readsUidMap(uidMap: string) {
   return readsSystemFiles({
     "/proc/self/uid_map": uidMap,
@@ -918,7 +858,6 @@ function readsUidMap(uidMap: string) {
   });
 }
 
-/** Makes `os.userInfo()` answer `home` as this user's home directory, until `restore`. */
 function homeIs(home: string) {
   const realUserInfo = os.userInfo;
   const spy = spyOn(os, "userInfo").mockImplementation(((
@@ -987,8 +926,6 @@ test("a login under the home directory is read whoever owns the directories abov
     } finally {
       user.restore();
     }
-    // Control: with this user's home directory elsewhere in /etc/passwd, the same directory is on
-    // the way, and refused, whatever `os.userInfo()` answers.
     files.change("/etc/passwd", usersAndGroups(gid, { home: elsewhere })["/etc/passwd"]);
     const atHome = homeIs(home);
     try {
@@ -1027,8 +964,6 @@ test("where /etc/passwd names no user of this uid, the home directory is the one
     } finally {
       user.restore();
     }
-    // Control: with `os.userInfo()` answering another home directory, the directories above this
-    // one are on the way, and refused.
     const elsewhere = homeIs(join(base, "elsewhere"));
     try {
       const refused = await readDeviceLogin(path).then(
@@ -1060,7 +995,6 @@ test("the home directory itself is on the way to a login under it", async () => 
     );
     expect(refused?.message).toContain("mode 0777");
     expect(refused?.message).toContain("on the way to");
-    // Control: with the home directory 0755, the same login is read.
     await chmod(home, 0o755);
     expect((await readDeviceLogin(path)).credentialId).toBe(STAND_IN_CREDENTIAL);
   } finally {
@@ -1081,7 +1015,6 @@ test("a relative link in a directory reached through a link climbs from where th
   const path = join(base, "legion", "device-login.json");
   await fs.symlink(join("..", "hop", "next.json"), path);
   expect((await readDeviceLogin(path)).credentialId).toBe(STAND_IN_CREDENTIAL);
-  // The directory checked is the one the file is really in.
   await chmod(dirname(target), 0o777);
   const refused = await readDeviceLogin(path).then(
     () => null,
@@ -1114,7 +1047,6 @@ test("a link a save replaced between its lstat and its readlink is read as what 
   } finally {
     readlinks.mockRestore();
   }
-  // Control: the read did reach the link's readlink.
   expect(reads).toBe(1);
 });
 
@@ -1134,8 +1066,6 @@ test("a lookup of the login's path that fails as missing does not make a regular
   }
 });
 
-/** Run by another process: saves the login at `SAVED_LOGIN` over and over, as a save does, by a
- *  rename of a whole new file over it, once it has said so on its standard output. */
 const SAVER = `
 const { readFileSync, renameSync, writeFileSync, writeSync } = require("node:fs");
 const path = process.env.SAVED_LOGIN;
@@ -1185,7 +1115,6 @@ test("a login read while another process saves it over and over is never refused
     saver.kill();
     await saver.exited;
   }
-  // Control: the reads saw the saver's renames, as many times as the row asks.
   expect(saves).toBe(SAVES_SEEN);
   expect(refusals).toEqual([]);
 }, 120_000);
@@ -1217,7 +1146,6 @@ test("a login path no open can read is refused in words, not a bare code", async
       expect(refused?.message, path).not.toMatch(/: E[A-Z]+$/);
       expect(refused?.message, path).not.toContain(dir);
     }
-    // The check of the place before a login words the loop the same way.
     const placed = await deviceLoginPlace(loop).then(
       () => null,
       (error: unknown) => error as Error
@@ -1270,8 +1198,6 @@ test("an approved login whose save fails once it is written keeps a whole copy, 
     `delete it, since it holds the login's key and refresh token, and revoke the credential in Machine logins on ${stub.url}/credentials/machine`
   );
   expect(message).not.toContain(dirname(path));
-  // The copy is kept beside the file under the name the refusal gives, 0600, and is the whole
-  // login: moved over the file, it is the login.
   const left = await leftBeside(path);
   expect(left.kept, left.names.join(", ")).toHaveLength(1);
   const copy = join(dirname(path), left.kept[0] ?? "");
@@ -1343,8 +1269,6 @@ test("a login kept whose lock is not let go is answered as kept, with no revoke"
   const stub = broker({ credentialId: "cred-kept-1" });
   const path = loginPath();
   const started = await startDeviceLogin({ brokerUrl: stub.url, person: PERSON, host: HOST });
-  // The save renames the login over the file; then letting go of the lock fails, at the move of
-  // the lock aside.
   const renames = failRenames((from) => from === `${path}.lock`);
   let answer: KeptDeviceLogin | Error;
   try {
@@ -1352,9 +1276,6 @@ test("a login kept whose lock is not let go is answered as kept, with no revoke"
   } finally {
     renames.mockRestore();
   }
-  // The login is the one the machine now uses: it is answered, not refused, and nothing tells the
-  // person to revoke it. Why the lock was left is said, and another process takes it over once it
-  // is stale.
   expect(answer).not.toBeInstanceOf(Error);
   const kept = answer as KeptDeviceLogin;
   expect(kept.credentialId).toBe("cred-kept-1");
@@ -1368,8 +1289,6 @@ test("a login whose save keeps its copy and whose lock is then not let go names 
   const stub = broker({ credentialId: "cred-double-1" });
   const path = loginPath();
   const started = await startDeviceLogin({ brokerUrl: stub.url, person: PERSON, host: HOST });
-  // Two failures in one run: the rename over the file fails, so the copy is kept, and then letting
-  // go of the lock fails at the move of the lock aside.
   const renames = failRenames((from, to) => to === path || from === `${path}.lock`);
   let unsaved: KeptDeviceLogin | Error;
   try {
@@ -1379,8 +1298,6 @@ test("a login whose save keeps its copy and whose lock is then not let go names 
   }
   expect(unsaved).toBeInstanceOf(Error);
   const refusal = unsaved as Error;
-  // The person is told of the copy, which holds the live key and refresh token, and not told the
-  // lock is why: the save is.
   expect(refusal.message).toContain("cred-double-1");
   expect(refusal.message).toContain("needs no revoke");
   expect(refusal.message).toContain("delete it, since it holds the login's key and refresh token");
@@ -1389,8 +1306,6 @@ test("a login whose save keeps its copy and whose lock is then not let go names 
   const left = await leftBeside(path);
   expect(left.kept, left.names.join(", ")).toHaveLength(1);
   expect(refusal.message).toContain((left.kept[0] ?? "").slice(basename(path).length));
-  // Control: letting go did fail. The lock is still there, and its failure is kept as the cause
-  // of the save's.
   expect(left.names).toContain(`${basename(path)}.lock`);
   const kept = refusal.cause as Error;
   expect(kept.message).toContain(".kept-");
@@ -1427,8 +1342,6 @@ test("an fs error of the lock's read or its release never prints the login's pat
     expect(kept.lockLeft).toContain("ERR_FS_EISDIR");
     expect(kept.lockLeft).not.toContain(dirname(path));
   }
-  // The close of each read of the lock fails: the save's look at its lock fails, so the copy is
-  // kept, and the refusal says why.
   {
     const stub = broker({ credentialId: "cred-close-1" });
     const path = loginPath();
@@ -1470,14 +1383,11 @@ test("a removal of what a save leaves that fails stops no save, and prints no pa
   const stub = broker({ credentialId: "cred-swept-1" });
   const path = loginPath();
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  // A temporary copy a save that died left, untouched for the stale bound.
   const left = join(dirname(path), `.device-login-${randomUUID()}.json.tmp`);
   await fs.writeFile(left, "{}", { mode: 0o600 });
   const old = new Date(Date.now() - DEVICE_LOGIN_STALE_LOCK_MS - 1_000);
   await fs.utimes(left, old, old);
   const started = await startDeviceLogin({ brokerUrl: stub.url, person: PERSON, host: HOST });
-  // Each removal of a temporary copy fails, the one left's and the save's own after its rename,
-  // with an error that repeats the path.
   const realRm = fs.rm;
   let failed = 0;
   const rms = spyOn(fs, "rm").mockImplementation((async (...args: Parameters<typeof fs.rm>) => {
@@ -1498,6 +1408,5 @@ test("a removal of what a save leaves that fails stops no save, and prints no pa
   expect(answer).not.toBeInstanceOf(Error);
   expect((answer as KeptDeviceLogin).credentialId).toBe("cred-swept-1");
   expect((await readDeviceLogin(path)).credentialId).toBe("cred-swept-1");
-  // What could not be removed is left for a later save to remove.
   expect(await readdir(dirname(path))).toContain(basename(left));
 });

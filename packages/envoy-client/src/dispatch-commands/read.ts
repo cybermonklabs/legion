@@ -64,12 +64,6 @@ import {
   postHistorySummary,
 } from "./render-item";
 
-/**
- * `dispatch read`: whatever the call names — a message's conversation, an ask, a comment, a
- * message, one block, a project's documents, a document's summary, an issue's log, its children,
- * its comments, or the issue itself. Reads report their owner and follow nothing; no result
- * subscribes the session.
- */
 export async function readCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -93,8 +87,6 @@ export async function readCommand(
   // to a call that names a ref, and `argumentProblems` to a ref naming a comment or an
   // issue message, so only those two branches below read it.
   const history = optionalBoolean(args, "history") === true;
-  // The pictures the shown texts embed, read beside the graph: a `Pictures:` section that
-  // goes before `Referenced by:`, and the images it numbers.
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
   // The result's images. A tool result is the model's once it is returned, so they join
@@ -126,9 +118,6 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  // A project document's id, read once for an ask or comment its ref names: the prefix match,
-  // the check that the item read is on that document, and the owner read of a failing item read
-  // (refuseMissingOfRef) share it.
   let refDocumentId: Promise<string> | undefined;
   const documentIdOf = (ref: ParsedDispatchRef) => {
     refDocumentId ??= resolveDocument(ref.owner, ref.artifact).then(
@@ -266,9 +255,6 @@ export async function readCommand(
     }
     const messageIssue = ownerArguments.ref.owner.issue;
     if (history) {
-      // The history is read of the message the reference names, resolved as the edit and
-      // the delete resolve their own `message` argument: a prefix resolves against the
-      // issue's messages, and a message on another issue is refused rather than read.
       const id = await resolveMessageArgument(
         input.tool,
         "ref",
@@ -322,7 +308,6 @@ export async function readCommand(
   if (ownerArguments.ref?.kind === "block") {
     const ref = ownerArguments.ref;
     const blockRef = stringArg(args, "ref");
-    // The document, ask, comment or message the block is in: the reference before its `#b-`.
     const holder = blockRef.slice(0, blockRef.indexOf("#"));
     if (cut !== undefined) return blockAtCut(context, ref, holder, cut);
     // A part of an ask is named by what it is — the question, an option or the answer — and
@@ -351,8 +336,6 @@ export async function readCommand(
       typedBlockOf(client, ref),
     ]);
     const blockID = incoming.node.block_id ?? ref.block ?? "";
-    // A part whose ask the read could not name reads as a `Part`, as a part the ask does not
-    // place does.
     const noun =
       ref.item?.kind !== "ask"
         ? undefined
@@ -372,9 +355,6 @@ export async function readCommand(
       },
     };
   }
-  // A project named with no document reads as the list of its documents (those on no issue,
-  // the ones a project document reference names), which a project document reference's
-  // not-found hint points to.
   const projectOwner = documentOwner();
   if (projectOwner.kind === "project" && optionalString(args, "artifact") === undefined) {
     const documents = await client.listProjectArtifacts(projectOwner.project, true, cut);
@@ -387,9 +367,6 @@ export async function readCommand(
       details: { project: projectOwner.project },
     };
   }
-  // A document's summary. An issue's document reads as a project's does, with the issue it
-  // belongs to, so a document named by artifact, by ref, or by a search hit's link is the
-  // thing read rather than its issue.
   const documentReference = optionalString(args, "artifact");
   if (documentOwner().kind === "project" || documentReference !== undefined) {
     const resolved = await resolveDocument(documentOwner(), documentReference);
@@ -417,8 +394,6 @@ export async function readCommand(
     };
   }
   const issueKey = issue();
-  // Which of the issue's events the issue read and its log list; `argumentProblems` refused a
-  // count beside any other read.
   const readEvents: IssueReadOptions = {
     events: optionalBoolean(args, "all_events") === true ? "all" : optionalNumber(args, "events"),
   };
@@ -432,7 +407,6 @@ export async function readCommand(
     };
   }
   if (ownerArguments.ref?.kind === "children") {
-    // The children list prints no events, so only the issue is read.
     const parent = await client.getIssue(issueKey, cut);
     return {
       text: childrenSummary(parent),
@@ -498,7 +472,7 @@ export async function readCommand(
 }
 
 /**
- * A block read at a cut (decision 16 of dispatch://INFRA-4620). The reference graph, which a block
+ * A block read at a cut. The reference graph, which a block
  * read reads at the present, holds no history, so the block comes from its document, its ask or
  * its post read at the cut, and the graph sections are left out. What only the graph records is
  * left out too: when the block last changed, how a pinned block stands against its pin, and where
@@ -515,7 +489,6 @@ async function blockAtCut(
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
     new Error(`No block ${blockID} in ${holder} at ${cut.asOf}.${clause}`);
-  // An item or a document the read at the cut does not hold has no block there either.
   const orMissing = (error: unknown): never => {
     throw dispatchAnswered(error, 404) || error instanceof DocumentNotFoundError
       ? missing()
@@ -553,7 +526,6 @@ async function blockAtCut(
       noun
     );
   } else {
-    // A message block's owner is always an issue (`parseBlockRef`).
     const post =
       item.kind === "comment"
         ? (await client.getComment(item.id, cut).catch(orMissing)).comment
@@ -579,9 +551,6 @@ async function blockAtCut(
   return { text: [...lines, ...graph].join("\n"), details };
 }
 
-/** The text of the part of `ask` that `blockID` names, as a block read at a cut prints it, by the
- *  part's `noun` (`askPartNoun`): an option's words, the answer, or the question. A part the ask
- *  does not place has no text. */
 function askPartText(ask: AskWithTrees, blockID: string, noun: string): string | undefined {
   const option = (ask.options ?? []).find((candidate) => candidate.id === blockID);
   if (option !== undefined) return optionText(option);

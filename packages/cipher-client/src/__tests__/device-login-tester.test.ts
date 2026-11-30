@@ -72,7 +72,6 @@ test("a trade given up while another live holder keeps the login's lock names th
   client.close();
   release.resolve();
   await holder;
-  // The broker was never asked: the wait was this machine's own lock.
   expect(stub.trades).toHaveLength(0);
   expect(stub.refreshes).toHaveLength(0);
   expect(refusal).not.toBeNull();

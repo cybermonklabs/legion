@@ -47,7 +47,6 @@ const ConnzSchema = z.object({
     .optional(),
 });
 
-/** The session's entry as the listener stored it; undefined while it has none. */
 async function sessionEntry(
   sessions: KV,
   sessionID: string

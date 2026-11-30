@@ -73,7 +73,7 @@ export type DispatchDryRunStep = (context: DryRunContext) => Promise<DryRunVerdi
  * One command, whether running it resolves this call's origin, and whether it is a read command.
  * `origin: "none"` is a command that answers on the session's context alone, so no subprocess
  * runs for it; every other command is handed the context `commandContext` builds. `reads: true`
- * is one of the seven read commands that take `--as-of` (dispatch://INFRA-4620): it reads whoami
+ * is one of the seven read commands that take `--as-of`: it reads whoami
  * before any other request and is handed what it read (`ReadingContext`).
  * `dryRun` is the command's dry-run step, when it has one. `documentFields` are the command's
  * fields it checks as a Markdown document's text, when it has any. Given inline or read from a file
@@ -125,24 +125,20 @@ export type DispatchCommand = (
   readonly documentPathField?: string;
 };
 
-/** A command that acts for the session: it is handed the context whose origin was resolved. */
 function acting(run: (context: CommandContext) => Promise<DispatchToolResult>): DispatchCommand {
   return { origin: "resolved", reads: false, run };
 }
 
-/** A command that answers from the session alone, resolving no origin. */
 function onSession(run: (context: SessionContext) => Promise<DispatchToolResult>): DispatchCommand {
   return { origin: "none", reads: false, run };
 }
 
-/** A read command that acts for the session. */
 function reading(
   run: (context: ReadingContext<CommandContext>) => Promise<DispatchToolResult>
 ): DispatchCommand {
   return { origin: "resolved", reads: true, run };
 }
 
-/** A read command that answers from the session alone. */
 function readingOnSession(
   run: (context: ReadingContext<SessionContext>) => Promise<DispatchToolResult>
 ): DispatchCommand {

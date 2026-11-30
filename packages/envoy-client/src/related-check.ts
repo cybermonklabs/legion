@@ -10,10 +10,7 @@ import { linkFor } from "./dispatch-commands/links";
 import { messageFor } from "./errors";
 import { askStateLines } from "./search-answer";
 
-/** What a not-made line needs to name the search to run by hand, and what an item's link is made
- *  absolute against. */
 export interface RelatedCheckContext {
-  /** The project the check searched, for `dispatch search --project`. */
   readonly project: string;
   /** The text the check read (a title, a question), the source of the search words when the
    *  server sent no `search_query`; empty when there is none. */
@@ -198,11 +195,6 @@ function relatedCheckForm(suggestions: Suggestions, context: RelatedCheckContext
   ];
 }
 
-/**
- * The answered questions of other projects, under a heading of their own, after the items of the
- * asking project. A server that offered none — the field absent, null, or an empty list — prints
- * nothing, the heading with it, so a check that offered nothing reads as one.
- */
 function otherProjectLines(suggestions: Suggestions, linkBase: string | undefined): string[] {
   const items = suggestions.other_projects ?? [];
   if (items.length === 0) return [];
@@ -240,17 +232,11 @@ function relatedItemLines(
     }
     return lines;
   } catch (error) {
-    // One item the client cannot read costs only that item, never the form.
     const href = (item as { readonly href?: unknown } | null)?.href;
     return [`- ${String(href)} (this client could not show it: ${messageFor(error)})`];
   }
 }
 
-/**
- * Where an ask stands, under the line that names it, as under a search hit (`askStateLines`), so
- * an ask with no state says the server did not report one. Never throws: a state this client
- * cannot read costs only these lines, never the line above them.
- */
 function askLines(ask: SearchAsk | null | undefined): string[] {
   try {
     const lines = askStateLines(ask ?? undefined);
@@ -268,11 +254,6 @@ function suggestionLabel(item: WriteSuggestion): string {
   return `${item.owner.name} (${item.owner.project}/${item.owner.slug})`;
 }
 
-/**
- * `No related-item check was made: <reason>.` and the search to run by hand: `searchQuery` when
- * the server chose the words, else the first three words of four or more letters in the text the
- * check read. With no such word the command names what to put in `--query` instead of guessing.
- */
 function notMadeLine(reason: string, context: RelatedCheckContext, searchQuery?: string): string {
   const words = searchQuery?.trim() || relatedCheckSearchWords(context.text);
   const query =

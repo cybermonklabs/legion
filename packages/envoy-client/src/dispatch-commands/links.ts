@@ -15,9 +15,6 @@ const issueTabReferences = new Map<string, string>([
   ["log", "log"],
 ]);
 
-/** An issue's page: its own, the spec's, the Decisions tab's, each tab of the pages file, a
- *  document's by each segment the dashboard reads (`artifacts`, and the singular `artifact`), an
- *  ask's, a comment's and a message's. */
 const issuePagePattern = new RegExp(
   `^/issues/([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?:/(spec|decisions|${[...issueTabReferences.keys()].join("|")})|/(?:${DISPATCH_DASHBOARD_PAGES.document_segments.join("|")})/([^/]+)|/asks/([^/]+)|/comments/([^/]+)|/messages/([^/]+))?/?$`
 );

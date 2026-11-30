@@ -10,7 +10,7 @@ import { RESULTS_AT_AS_OF_PROBLEM, resultsAtACutProblem } from "../dispatch-comm
 import { READ_COMMANDS, READ_FORMS, type Run, refusal, startAsOfStandIn } from "./as-of-stand-in";
 import { ISSUE } from "./dispatch-command-surface-responses";
 
-// Dispatch's refusals of a read at a cut (dispatch://INFRA-4620): each read command prints the
+// Dispatch's refusals of a read at a cut: each read command prints the
 // code and says in words what it means for the read, and exits 1. A search the keyword table
 // does not reach yet names the time the table reaches, which Dispatch sends in
 // `Dispatch-As-Of-Filled-Through`, or says that the table reaches no time yet where Dispatch
@@ -29,7 +29,6 @@ function output(run: Run): string {
   return `${run.stdout}${run.stderr}`;
 }
 
-/** The refusal, the words it is printed with, and how the run reaches it. */
 interface Refused {
   readonly code: string;
   readonly status: number;
@@ -53,7 +52,7 @@ const REFUSALS: readonly Refused[] = [
     words: "Dispatch cannot read yesterday as a past time",
   },
   {
-    // A Dispatch whose read rows refuse every token that carries a cut (INFRA-4619's head).
+    // A Dispatch whose read rows refuse every token that carries a cut.
     code: DISPATCH_AS_OF_TOKEN_NOT_SERVED,
     status: 403,
     asOf: CUT,

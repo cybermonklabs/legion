@@ -56,7 +56,6 @@ export function useDispatchStackDirectory(): string {
   return temporaryDirectory("dispatch-stack", { removeInBackground: true });
 }
 
-/** What a caller may change about the stack it starts. */
 export interface DispatchStackOptions {
   /**
    * The directory the stack works in, which the caller reserved with

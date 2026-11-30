@@ -64,8 +64,6 @@ function undrainedPipe(name: string): { readonly path: string; release(): void }
   return { path, release: () => closeSync(idle) };
 }
 
-/** A child that queues a mebibyte and then the line on `stderr`, a pipe nobody drains, then calls
- *  exitProcess(1, flushMs): it says so in `queued` once it has. */
 function childExitingOnABound(queued: string, stderr: string, flushMs: number) {
   const script = `
     import { writeFileSync } from "node:fs"

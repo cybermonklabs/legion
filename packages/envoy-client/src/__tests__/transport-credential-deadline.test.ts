@@ -1,12 +1,3 @@
-// packages/envoy-client/src/__tests__/transport-credential-deadline.test.ts
-//
-// An Envoy call hands its credential the call's own deadline, so a credential that is still
-// waiting (a pod whose session's registration has not landed) fails the call at that deadline
-// instead of holding it. broker-credential-registration.test.ts covers what the broker credential
-// does with the deadline; this covers that the transport gives it one, and that a real broker
-// credential fails fast where its broker cannot answer, so a listener that asks for no credential
-// keeps its calls (`transport.ts`, `attemptOnce`).
-
 import { afterEach, expect, mock, setSystemTime, test } from "bun:test";
 import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -18,7 +9,6 @@ import { brokerStandIns } from "./broker-stand-ins";
 
 const { podEnvironment, servers } = brokerStandIns("transport-credential-deadline");
 
-// A spy a row left, or a system time a row moved, a failed one's included, reaches no next row.
 afterEach(() => {
   mock.restore();
   setSystemTime();
@@ -76,7 +66,6 @@ test("an Envoy call gives its credential the attempt less the request's reserve,
     `answered 401, and this machine's Envoy credential could not be minted: pending: ${POD_SESSION}`
   );
   expect(waited.aborted).toBe(true);
-  // The call asked the listener once, without the credential that did not come.
   expect(fetched).toEqual([null]);
 });
 
@@ -179,14 +168,12 @@ test.each([
   }
 );
 
-/** A broker at a port of its own that answers each trade as `answer` does. */
 function brokerAt(answer: () => Promise<Response>): string {
   const broker = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: answer });
   servers.push(broker);
   return `http://127.0.0.1:${broker.port}`;
 }
 
-/** A token the broker grants, good for ten minutes. */
 function granted(): Response {
   return Response.json({
     access_token: fixtureSecret("granted"),
@@ -214,9 +201,6 @@ test.each([
 ])(
   "a listener that asks for no credential keeps its calls while the broker %s",
   async (_, broker) => {
-    // The credential waits the attempt less the request's reserve (4 s of the listener's 5), then
-    // stops, and the call goes without it in that last second and stands on the listener's own
-    // answer. The row holds that share (`holdDeadlines`): until it ends, the call sends nothing.
     const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
     const fetched: (string | null)[] = [];
     const client = createEnvoyClient({
@@ -300,8 +284,6 @@ test("inside the renewal window, a broker that hangs leaves the call its live to
     fetch: async () => {
       trades += 1;
       if (trades > 1) return await new Promise<Response>(() => {});
-      // Good for 200 s, so renewed at 100 s: the row moves the clock to 150 s before the second
-      // call, while the token is still live.
       return Response.json({
         access_token: fixtureSecret("live"),
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",

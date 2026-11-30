@@ -47,14 +47,10 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 export interface CommandOutsideTheSpecs {
   /** Its command word: `dispatch <name>`. */
   readonly name: string;
-  /** What `dispatch --help` lists for it: the first sentence of its help. */
   readonly sentence: string;
-  /** What `dispatch <name> --help` prints. */
   readonly help: () => string;
 }
 
-/** Every command no spec defines, in the order `dispatch --help` lists them after the spec
- *  commands. `dispatch-cli.ts` runs each before it parses a spec command. */
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: PROXY_COMMAND, sentence: PROXY_SENTENCE, help: proxyHelp },
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
@@ -69,7 +65,6 @@ interface FieldInfo {
   readonly required: boolean;
   readonly description?: string;
   readonly values?: readonly string[];
-  /** The keys a JSON value of this field takes, as help lines (`shapeLines`); empty for none. */
   readonly shape: readonly string[];
 }
 
@@ -144,8 +139,6 @@ export type ParsedCommand =
       readonly kind: "refused";
       readonly tool?: string;
       readonly problems: string[];
-      /** False when every problem is a bare `-` given to a text flag, so the refusal lists no
-       *  flags. */
       readonly aboutAFlag?: false;
     }
   | {
@@ -161,7 +154,6 @@ export type ParsedCommand =
     };
 
 export interface CommandFlagRow {
-  /** The flag as written, with its value placeholder: `--issue <text>`. */
   readonly flag: string;
   readonly text: string;
 }
@@ -181,12 +173,10 @@ const OPTION_SEPARATOR = ": ";
  */
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
 
-/** `dispatch_issue_update` → `issue-update`. */
 export function commandName(tool: string): string {
   return tool.replace(/^dispatch_/, "").replaceAll("_", "-");
 }
 
-/** `reply_to_ask` → `reply-to-ask`. */
 export function flagName(field: string): string {
   return field.replaceAll("_", "-");
 }
@@ -213,7 +203,6 @@ export function fieldFlag(tool: string, field: string): string {
   return `--${flagName(field)}`;
 }
 
-/** The command's flags with their value placeholders and what each sends, for help and docs. */
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
   return [...surfaceFor(tool).flags].map(([flag, entry]) => ({
     flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
@@ -295,13 +284,11 @@ function kindOf(field: string, node: JsonSchemaNode): Kind {
   }
 }
 
-/** `node` without null: its one member that is not null, or undefined when more than one is. */
 function withoutNull(node: JsonSchemaNode): JsonSchemaNode | undefined {
   const members = (node.anyOf ?? [node]).filter((member) => member.type !== "null");
   return members.length === 1 ? members[0] : undefined;
 }
 
-/** What a value of `node` is, in the words the help uses: `text`, `integer`, `a|b`, … */
 function typeName(node: JsonSchemaNode): string {
   if (node.anyOf !== undefined) return node.anyOf.map(typeName).join(" or ");
   if (node.enum !== undefined) return node.enum.map(String).join("|");
@@ -329,12 +316,6 @@ function pluralTypeName(node: JsonSchemaNode): string {
   return typeName(node);
 }
 
-/**
- * The keys of an object `node`, or of each item of an array `node` of objects: a heading, then one
- * line per key, `<key> (<required; ><type>): <description>`, with the keys of a key that is itself
- * an object or a list of objects under it, indented. Empty for any other node. `indent` leads the
- * heading; each key is two spaces further in.
- */
 function shapeLines(node: JsonSchemaNode, indent: string): string[] {
   const item = node.type === "array" ? node.items : undefined;
   const properties = (item ?? node).properties;
@@ -521,8 +502,6 @@ export function parseCommand(
       return undefined;
     }
   };
-  // An append flag adds to whatever list another append flag of its field began, so `--mention`
-  // and `--mention-role` build one list in argv order; every other second setter is refused.
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {
     const earlier = setBy.get(field);
     const earlierAppends = earlier !== undefined && surface.flags.get(earlier)?.action === "append";
@@ -744,7 +723,6 @@ function appendedItem(
   return parsed === undefined ? undefined : { value: parsed };
 }
 
-/** A Dispatch issue key, `PROJECT-N`. */
 const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
 /**
@@ -811,7 +789,6 @@ function fieldWords(field: string, info: FieldInfo, value: unknown): string[] {
   return flagWithValue(`--${name}`, scalarText(value));
 }
 
-/** An option as `--option` writes it, or undefined when its label holds the separator. */
 function optionText(option: unknown): string | undefined {
   if (typeof option !== "object" || option === null || !("label" in option)) {
     return scalarText(option);
@@ -823,7 +800,6 @@ function optionText(option: unknown): string | undefined {
     : label;
 }
 
-/** The command line that sends `args`: `dispatch <command> <flags>`, POSIX single-quoted. */
 export function commandLine(tool: string, args: Record<string, unknown>): string {
   const surface = surfaceFor(tool);
   const words = ["dispatch", surface.command];
@@ -839,7 +815,6 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   return words.join(" ");
 }
 
-/** One command's help: its description, each flag, and an example. */
 export function commandHelp(tool: string): string {
   const surface = surfaceFor(tool);
   return [
@@ -859,8 +834,6 @@ export function commandHelp(tool: string): string {
   ].join("\n");
 }
 
-/** Every command, each spec's and then each of `COMMANDS_OUTSIDE_THE_SPECS`, with the first
- *  sentence of what it does. */
 export function commandsHelp(): string {
   const rows = [
     ...dispatchToolSpecs.map((spec) => ({

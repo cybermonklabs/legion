@@ -1,6 +1,6 @@
-// A failing test for #4140 at fde450dadf, found by the acceptance (AcceptE2-2): a session that
+// A failing test at fde450dadf, found by the acceptance (AcceptE2-2): a session that
 // switches to a session whose pod registration is missing, then back, cannot take its own token
-// again. The forward merge brought #4153's rule into the trade: with nothing live in hand it waits
+// again. The forward merge brought a rule into the trade: with nothing live in hand it waits
 // out a missing registration, trading again (15 s doubling to 5 minutes) until the registration
 // lands or its caller stops waiting (`BrokerTokenClient.token`). `brokerNatsCredential`'s
 // `renew` makes a caller that comes while a trade is in flight wait for that trade to settle, and
@@ -30,12 +30,9 @@ afterEach(() => {
 
 const tempDir = temporaryDirectories("nats-switch-unregistered");
 
-/** The session whose pod registration is missing, and the one the host comes back to. */
 const UNREGISTERED = "ses_b_unregistered";
 const REGISTERED = "ses_a_registered";
 
-/** A broker that refuses every trade for {@link UNREGISTERED} as a missing registration and mints
- *  a random token for any other session, recording which session each token was minted for. */
 function registrationBroker() {
   const trades: string[] = [];
   const minted = new Map<string, string>();
@@ -68,7 +65,6 @@ function registrationBroker() {
   return { url: `http://127.0.0.1:${server.port}`, trades, minted };
 }
 
-/** The environment of a pod with an identity to trade at `brokerUrl`. */
 function podEnvironment(brokerUrl: string): EnvoyEnvironment {
   const tokenFile = path.join(tempDir(), "token");
   writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
@@ -85,7 +81,6 @@ test("a session back from a session whose registration is missing takes its own 
   const broker = registrationBroker();
   let session = UNREGISTERED;
   const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-  // The switch: the renewal for the session whose registration is missing goes into flight.
   const away = credential.renew().then(
     () => "renewed",
     () => "refused"
@@ -103,7 +98,6 @@ test("a session back from a session whose registration is missing takes its own 
       (error: unknown) => `refused: ${error instanceof Error ? error.message : String(error)}`
     )
   );
-  // The row can fail for the defect: the broker was asked for the unregistered session first.
   expect(broker.trades[0]).toBe(UNREGISTERED);
   expect(back).toBe("renewed");
   expect(broker.trades).toContain(REGISTERED);

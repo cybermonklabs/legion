@@ -18,8 +18,6 @@ import { createRequire } from "node:module";
 import { check } from "recheck";
 import { z } from "zod";
 
-/** The recheck version installed, which every record names: the pin of each package's
- * package.json that runs an analyzer row. */
 export const RECHECK_VERSION = z
   .object({ version: z.string() })
   .parse(createRequire(import.meta.url)("recheck/package.json")).version;
@@ -28,8 +26,6 @@ export const RECHECK_VERSION = z
  * over is analyzed by `rewritePatternRecord` and recorded. */
 export const MOMENT_MS = 1_000;
 
-/** The time `rewritePatternRecord` gives one pattern's analysis, in milliseconds, before it records
- * the pattern as having no verdict. */
 export const ANALYSIS_BUDGET_MS = 300_000;
 
 /** What recheck read in one pattern: its source and flags; recheck's status, or `no verdict` where
@@ -46,8 +42,6 @@ const PatternAnalysis = z.object({
 });
 type PatternAnalysis = z.infer<typeof PatternAnalysis>;
 
-/** A package's record of the patterns whose analysis takes more than a moment, by name, with a
- * note of what writes it and the recheck version that read them. */
 const PatternRecord = z.object({
   "//": z.string(),
   recheck: z.string(),
@@ -55,8 +49,6 @@ const PatternRecord = z.object({
 });
 type PatternRecord = z.infer<typeof PatternRecord>;
 
-/** recheck's automaton checker's reading of `pattern`, with no time limit of its own; with
- * `budgetMs`, the analysis is cancelled at that time and reads as no verdict. */
 export async function analyzePattern(pattern: RegExp, budgetMs?: number): Promise<PatternAnalysis> {
   const { source, flags } = pattern;
   const started = performance.now();
@@ -84,7 +76,6 @@ export async function analyzePattern(pattern: RegExp, budgetMs?: number): Promis
   }
 }
 
-/** What a failing row says of `name`'s analysis: the pattern, the status and what recheck said. */
 function reading(name: string, analysis: PatternAnalysis): string {
   return `${name} /${analysis.source}/${analysis.flags} is ${analysis.status}: ${analysis.verdict}`;
 }

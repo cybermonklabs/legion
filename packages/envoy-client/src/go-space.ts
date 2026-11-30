@@ -9,7 +9,6 @@ import { goBlankPattern } from "@legion/contracts/go-blank";
  */
 const GO_SPACE = goSpaceClass();
 
-/** The character class of `goBlankPattern`, which is written `^[…]*$`. */
 function goSpaceClass(): string {
   const set = /^\^\[(.+)\]\*\$$/u.exec(goBlankPattern.source)?.[1];
   if (set === undefined) {

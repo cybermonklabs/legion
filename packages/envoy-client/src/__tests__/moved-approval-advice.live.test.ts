@@ -28,7 +28,6 @@ const SESSION = "session-moved-approval-live";
 /** The project whose issues each row makes one of its own in. */
 const PROJECT = "MOVED";
 
-/** An approval request as the route answers it: the ask the person was handed. */
 interface OpenedApprovalRequest {
   readonly ask: { readonly id: string } | null;
   readonly version: number;
@@ -56,8 +55,6 @@ describe.skipIf(!dispatchStackEnabled)(
       directories,
     });
 
-    /** The approval request the asking agent opens over the issue's spec and its Verification
-     *  document, and the id of the ask it handed the person. */
     async function requestApproval(specArtifactID: string): Promise<string> {
       const opened = await asMachine<OpenedApprovalRequest>(
         "POST",
@@ -91,10 +88,6 @@ describe.skipIf(!dispatchStackEnabled)(
         "One more check the person has not seen."
       );
 
-      // The request asks about version 1 of both documents; this write stored version 2 of the
-      // Verification document and left the spec alone, so the line names that document and both
-      // its versions, and the call it ends with reopens the request on the issue's spec with the
-      // Verification document beside it, from the version the request was handed over at.
       const clause = "verification.md asked about version 1 and is now version 2";
       const handBack =
         `dispatch request-approval --issue ${issue.key} --include-verification ` +

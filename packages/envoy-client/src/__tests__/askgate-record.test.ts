@@ -37,7 +37,6 @@ beforeEach(() => {
   root = makeDirectory();
 });
 
-/** Reads a child's output one line at a time while the child keeps running. */
 function lineReader(stream: ReadableStream<Uint8Array>): () => Promise<string> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();

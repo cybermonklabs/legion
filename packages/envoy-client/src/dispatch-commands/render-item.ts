@@ -113,8 +113,6 @@ export function askSummary(
   ].join("\n");
 }
 
-/** An ask option as every read names it: its label, and its description after a dash where it
- *  has one. */
 export function optionText(option: Pick<AskOption, "label" | "description">): string {
   return `${option.label}${option.description ? ` — ${option.description}` : ""}`;
 }
@@ -169,8 +167,6 @@ function openAskAge(ageSeconds: number): string {
   return `${days}d${hours % 24 === 0 ? "" : ` ${hours % 24}h`}`;
 }
 
-/** A person a Dispatch answer names, or undefined where it names none: the field absent, or
- *  empty. Every line that prints a person reads it through this, so none prints an empty name. */
 export function namedPerson(person: string | undefined): string | undefined {
   return person === undefined || person === "" ? undefined : person;
 }
@@ -521,7 +517,6 @@ export async function openAnchoredThreads(
   return [...askThreads, ...commentThreads];
 }
 
-/** A thread's replies as dispatch_doc_read prints them under their ask or root comment. */
 function threadReplyLines(replies: readonly Comment[], asOf: string | undefined): string[] {
   return replies.flatMap((reply) => [
     `reply ${reply.id} · ${actorText(reply.author)} · ${reply.created_at}`,

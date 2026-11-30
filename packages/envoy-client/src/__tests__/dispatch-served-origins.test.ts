@@ -17,8 +17,6 @@ const SERVER_ORIGINS = [CANONICAL, SERVED, FORMER] as const;
 
 const unusedExec: ExecFn = async () => ({ stdout: "", stderr: "", exitCode: 1 });
 
-/** What `resolveOwnerArguments` reads beside a call's arguments: a checkout with no repository,
- *  no environment, the command's configured addresses and the server's own list (`whoami`). */
 function ownerContext(serverUrls: readonly string[], whoami: WhoamiOriginsFn): OwnerContext {
   return { cwd: "/workspace", env: {}, exec: unusedExec, serverUrls, whoami };
 }
@@ -49,7 +47,6 @@ describe("served and former address links in resolveOwnerArguments (R10)", () =>
         expect(problems).toEqual([]);
         expect(resolved.args.ref).toBe("dispatch://CORE-42/spec");
         expect(resolved.owner).toEqual({ kind: "issue", issue: "CORE-42" });
-        // A link already on the configured origin needs no whoami call; any other origin asks once.
         expect(whoamiCalls).toBe(linkOrigin === configured ? 0 : 1);
       }
     });
@@ -89,7 +86,6 @@ describe("served and former address links in resolveOwnerArguments (R10)", () =>
       expect(problems.length).toBeGreaterThan(0);
       expect(resolved.owner).toBeNull();
     }
-    // The command's own configured origin still resolves without calling whoami.
     const ownProblems: string[] = [];
     const own = await resolveOwnerArguments(
       "dispatch_read",
@@ -186,8 +182,6 @@ describe("dispatch read over HTTP with served and former address links (R10)", (
           fetchImpl: fetchImpl as typeof fetch,
         });
         expect(result.text).toBe("Key: CORE-42\nEvents:\n- none");
-        // A read command reads whoami first (`readAtCut`), and a link at another address of the
-        // server is read against the origins in that same answer: one whoami read either way.
         expect(requested).toEqual([
           `${configured}/api/v1/whoami`,
           `${configured}/api/v1/issues/CORE-42`,

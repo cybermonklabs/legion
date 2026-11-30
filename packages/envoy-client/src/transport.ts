@@ -205,7 +205,6 @@ const ErrorWireSchema = z.object({
   // session send, so this message was not stored; `retry_after_seconds` says when it can be sent
   // again).
   reason: z.string().optional(),
-  /** A project refusal's topics, each as the registration carried it on the wire. */
   refused: z.array(z.string()).optional(),
   expected: z.array(z.string()).optional(),
   state: SessionStateSchema.optional(),
@@ -214,7 +213,6 @@ const ErrorWireSchema = z.object({
   last_seen: z.number().int().optional(),
   /** Always false on a lapsed role's 404: a lookup releases no claim, whatever the state. */
   claim_released: z.boolean().optional(),
-  /** A `sender_rate_limited` refusal's wait: the whole seconds until the sender may send again. */
   retry_after_seconds: z.number().int().positive().optional(),
 });
 
@@ -342,7 +340,6 @@ export type KeyTakenResult = {
   readonly delivered: false;
 };
 
-/** The key-taken result raw reads as, or undefined when raw is not that answer. */
 function keyTakenOf(raw: unknown): KeyTakenResult | undefined {
   const taken = KeyTakenWireSchema.safeParse(raw);
   if (!taken.success) return undefined;
@@ -374,7 +371,7 @@ export type EnvoyClientConfig = {
    */
   readonly credential?: RequestCredential | undefined;
   /**
-   * The host's reading that its session's stop has begun (R24 of dispatch://INFRA-3589): the
+   * The host's reading that its session's stop has begun: the
    * stop gate. It is read before each attempt and before each retry, and once it answers true a
    * call of the session's registration or role state is refused before anything is sent
    * (`STOP_GATE`). A call none of whose attempts was sent throws `EnvoyStoppingError`. A call
@@ -395,7 +392,7 @@ export type DeliveryAnswer = z.infer<typeof DeliveryAnswerWireSchema>;
  * registration this client makes carries one or is refused (`parseSubscribeAnswer`): a session
  * receives only what its own consumer holds. A serving-port registration, which the listener
  * answers without one when it could give none and pushes to the port instead, is made by no
- * caller of this client any more — the OpenCode plugin that made them is gone (sjawhar/legion#2607).
+ * caller of this client any more — the OpenCode plugin that made them is gone.
  */
 export type SubscribeResult = Interest & { readonly delivery: DeliveryAnswer };
 
@@ -406,7 +403,6 @@ export interface ResumePoint {
   readonly seq: number;
 }
 
-/** The registration's `delivery` field: this session asks for consumer delivery. */
 export interface DeliveryRequest {
   readonly consumer: true;
   /** A random string per plugin NATS connection; a new one restarts the relay at its ack floor. */
@@ -420,7 +416,6 @@ const DeliveryRefusalSchema = z.object({
   reason: z.string().optional(),
 });
 
-/** What an answer whose `delivery` field this build cannot read at all is reported as. */
 const DELIVERY_UNREADABLE = "answered a delivery field this build cannot read";
 
 /**
@@ -803,7 +798,6 @@ export type SendResult = {
   readonly lastSeen?: number;
   /** The listener already held a send under this target and idempotency key: delivered once. */
   readonly duplicate: boolean;
-  /** Never set on a delivered send: see {@link KeyTakenResult}. */
   readonly keyTaken?: undefined;
 } & SendTargetState;
 
@@ -825,7 +819,6 @@ export type PublishResult = {
    * known-session bucket; zero is a count, not an absence.
    */
   readonly recipients?: number;
-  /** How many of {@link PublishResult.recipients} are running now; absent whenever that is. */
   readonly recipientsConnected?: number;
   /**
    * True on the listener's 202: no live session holds the role, so the listener kept the message
@@ -844,7 +837,6 @@ export type PublishResult = {
    * drops it. Absent from a listener of an earlier release, which names no time and sends no
    * such message. */
   readonly keptUntil?: number;
-  /** Never set on a delivered publish: see {@link KeyTakenResult}. */
   readonly keyTaken?: undefined;
 };
 
@@ -1018,7 +1010,6 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
  */
 export class EnvoySendUnconfirmedError extends Error {
   override readonly name = "EnvoySendUnconfirmedError";
-  /** Whether Envoy recognises a resend under `idempotencyKey` inside the window as a repeat. */
   readonly resendSafe: boolean;
 
   constructor(
@@ -1057,7 +1048,6 @@ export type EnvoyClient = {
   /** The send's result, or {@link KeyTakenResult} when another sender's message already holds its
    *  idempotency key, so nothing was delivered for this caller. */
   readonly send: (input: SendInput) => Promise<SendResult | KeyTakenResult>;
-  /** The publish's result, or {@link KeyTakenResult} as for a send. */
   readonly publish: (input: PublishInput) => Promise<PublishResult | KeyTakenResult>;
   /**
    * Deletes the session's registry entry. With `clientInstanceID` the listener deletes the entry
@@ -1098,7 +1088,7 @@ export type EnvoyClient = {
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
 /**
- * The stop gate's one list (R24 of dispatch://INFRA-3589): what becomes of each call once the
+ * The stop gate's one list: what becomes of each call once the
  * host's stop has begun (`EnvoyClientConfig.stopping`). Every call of the session's registration
  * and role state is refused: a registration and a heartbeat (`subscribe`), a removal of topics
  * (`unsubscribe`), a read of the session's registry entry (`getInterest`), a role claim, transfer
@@ -1147,18 +1137,8 @@ export class EnvoyStoppingError extends Error {
   }
 }
 
-/** The gate-free hand-back of each client `createEnvoyClient` made (`stopHandBack`). */
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
 
-/**
- * The stop's release of one role hold on `client` (R24 of dispatch://INFRA-3589): the removal of
- * the role's topic, naming the process that held it (`UnsubscribeInput.clientInstanceID`), which
- * the client's stop gate lets through. Only a host's stop calls it, and only a host whose stop
- * hands its roles back: the Envoy entry's stop hands back each hold, and claude-envoy's stop
- * hands back none (`@legion/pi-shared/role-claim-stopping`). The stop's DELETE is
- * `EnvoyClient.unregisterSession`, which the gate never refuses. A client `createEnvoyClient`
- * did not make has no gate, so its hand-back is its own `unsubscribe`.
- */
 export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => Promise<void> {
   return handBacks.get(client) ?? ((input) => client.unsubscribe(input));
 }
@@ -1166,9 +1146,6 @@ export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => 
 type RequestOptions = {
   readonly timeoutMs?: number;
   readonly retry?: boolean;
-  /** Called for each attempt that got no answer, or a 5xx or a 408 (`mayHaveReachedServer`) other
-   *  than the listener's word that it sent nothing (`EnvoyApiError.notSent`): one the listener may
-   *  have acted on. */
   readonly onUnanswered?: () => void;
   /**
    * Called when the call fails on an attempt that reached no route of the listener: its
@@ -1178,7 +1155,6 @@ type RequestOptions = {
    * may have acted on.
    */
   readonly onNotSent?: () => void;
-  /** Called as each attempt starts, so a caller can say how many it made. */
   readonly onAttempt?: () => void;
   /**
    * Whether an attempt's bus-outage 503 (`isBusUnanswered`) is the call's error when a later
@@ -1251,7 +1227,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const sent = new SentTokens();
   const tokens = (): readonly string[] => sent.with(credential?.secret() ?? "");
 
-  /** `url` as a text names it: on a clean base, as built, and otherwise the base's phrase. */
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
 
   /** `raw`, the body of a 2xx answer to `method` `path`, as JSON. One that is not JSON throws a
@@ -1372,7 +1347,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // at each attempt, a retry's included.
     const gated = STOP_GATE[call] === "refused";
     const refusedByStop = (): boolean => gated && config.stopping?.() === true;
-    // The last bus-outage 503 an attempt got, where the caller asked for it (`busUnansweredStands`).
     let busUnanswered: EnvoyApiError | undefined;
     // Whether an attempt reached the listener, answered or not: one the listener may have acted
     // on. A `notSent` attempt reached no route of it, and the listener's word that an attempt sent
@@ -1381,8 +1355,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // Whether an earlier attempt got no answer, a 5xx or a 408, after which the listener may have
     // acted on the call: a later answer that it sent nothing then speaks for that attempt alone.
     let unanswered = false;
-    // What the call throws where no attempt follows the last failed one: the error that attempt
-    // ends the call with, as each branch below says.
     let lastEnd: (() => unknown) | undefined;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
@@ -1476,7 +1448,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       options
     );
 
-  // What POST /v1/interests/subscribe carries.
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
     dir: input.directory,
@@ -1574,8 +1545,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // acted on, so that send ends unconfirmed.
       let unanswered = false;
       let notSent = false;
-      // The attempts this send made, which the unconfirmed error names: fewer than the client's
-      // where an answer ends the send early, such as a 2xx whose body does not parse.
       let made = 0;
       let response: z.infer<typeof EnvelopeResponseSchema>;
       try {

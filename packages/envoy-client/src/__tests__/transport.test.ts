@@ -262,7 +262,6 @@ describe("EnvoyClient", () => {
     });
 
     expect(result.delivery).toEqual(CONSUMER);
-    // The registration carries the plugin beside the delivery request.
     expect(await recorded.requests[0]?.json()).toMatchObject({
       self_subscribed: true,
       delivery: DELIVERY_REQUEST,
@@ -868,8 +867,6 @@ describe("EnvoyClient", () => {
       );
 
     expect(await publish()).toMatchObject({ recipients: 3, recipientsConnected: 2 });
-    // Zero is a count the listener sends, not an absence: it is the answer that says the message
-    // reached nobody.
     expect(await publish()).toMatchObject({ recipients: 0, recipientsConnected: 0 });
     const uncounted = await publish();
     expect(uncounted.recipients).toBeUndefined();
@@ -1127,7 +1124,6 @@ describe("EnvoyClient", () => {
 
     expect(recorded.requests).toHaveLength(1);
     expect(recorded.requests[0]?.method).toBe("DELETE");
-    // No client instance id, no query string: the request an older client sent.
     expect(recorded.requests[0]?.url).toBe("http://listener/v1/sessions/ses_closed");
   });
 
@@ -1142,7 +1138,6 @@ describe("EnvoyClient", () => {
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
     await client.unregisterSession({ sessionID: "ses_closed", clientInstanceID: "0f8c/2b 1a" });
-    // A refusal is a 200 whose body says the entry stayed; no caller acts on it.
     await client.unregisterSession({ sessionID: "ses_closed", clientInstanceID: "0f8c2b1a" });
 
     expect(recorded.requests[0]?.method).toBe("DELETE");
@@ -1275,7 +1270,6 @@ describe("EnvoyClient", () => {
       role: "controller",
       previous_session_id: "ses_parent",
     });
-    // No predecessor, or an empty one, leaves the key off the wire.
     expect(await recorded.requests[2]?.json()).toEqual({
       session_id: "ses_child",
       role: "controller",
@@ -1393,8 +1387,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions();
 
-    // Every row carries the state the listener put the session in, and one that names none
-    // reads as live, so the delivery each row reports is read beside its state.
     expect(sessions).toEqual([
       { ...relayed, state: "live", roles: [], capabilities: [] },
       { ...core, state: "live", roles: [], capabilities: [] },
@@ -1461,7 +1453,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions();
 
-    // updated_at is absent: the schema does not read it, so zod drops it.
     expect(sessions).toEqual([
       {
         session_id: "ses_infra742_no_interests",
@@ -1519,8 +1510,6 @@ describe("EnvoyClient", () => {
     ]);
   });
 
-  // The tolerance reads a null or an absent key, nothing more: a wrong element type is still a
-  // contract break and must fail rather than read as empty.
   test("still rejects a session row whose topics hold a wrong element type", async () => {
     const recorded = recordFetch([
       jsonResponse([
@@ -1537,7 +1526,6 @@ describe("EnvoyClient", () => {
     ]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
-    // The row is otherwise valid, so the one issue is the element's type.
     await expect(client.listSessions()).rejects.toMatchObject({
       issues: [{ code: "invalid_type", path: [0, "topics", 0] }],
     });
@@ -1760,7 +1748,7 @@ describe("EnvoyClient", () => {
     expect(isBusUnanswered(new Error(outage))).toBe(false);
   });
 
-  // Finding 7 of the read-ahead at 73c124fe (dispatch://INFRA-3589, R26): the listener answers a
+  // Finding 7 of the read-ahead at 73c124fe (R26): the listener answers a
   // registration whose known-session record did not land with its bus-outage 503, and its route
   // may take 4.5 s, so the client's retry can then time out. The retry may have landed, and a
   // retry that got no answer says nothing more. So the registration fails with that 503: the
@@ -1771,8 +1759,6 @@ describe("EnvoyClient", () => {
     const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ses_sender: context deadline exceeded`;
     const BOUND = 60_000;
 
-    /** A listener that answers each registration's first attempt with the bus-outage 503 and
-     *  its retry with `retry`, and one session's outage report on a clock the row moves. */
     function registrations(retry: () => Promise<Response>) {
       let calls = 0;
       let clock = 0;
@@ -2258,9 +2244,6 @@ describe("EnvoyClient", () => {
     }
   );
 
-  // M4 (the review of 99b1e438db): a page that echoes the request's `Authorization: DPoP` back is
-  // redacted as a bearer's is, and so is the token the request was sent with when the credential
-  // names another by the time the answer comes (a renewal between the two).
   test("a page that echoes a DPoP token sent before a renewal prints none of it", async () => {
     const sent = fixtureSecret("sent");
     const renewed = fixtureSecret("renewed");
@@ -2398,9 +2381,6 @@ describe("EnvoyClient", () => {
   const notSent = () =>
     Response.json({ error: NOT_SENT_ERROR }, { status: 503, headers: { "Retry-After": "1" } });
 
-  // Nothing was stored on either attempt, so the send is the listener's answer, which says the
-  // message was not sent and may be sent again later, never "may or may not have arrived" with a
-  // resend to make under the key. The client still makes its second attempt, under the same key.
   test("a send the listener did not send on any attempt is that answer: nothing was stored", async () => {
     const recorded = recordFetch([notSent(), notSent()]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -2413,7 +2393,6 @@ describe("EnvoyClient", () => {
       );
 
     expect(recorded.requests).toHaveLength(2);
-    // Both attempts carry the same body, so the same idempotency key.
     const first: unknown = await recorded.requests[0]?.json();
     expect(first).toMatchObject({ idempotency_key: expect.any(String) });
     expect(await recorded.requests[1]?.json()).toEqual(first);
@@ -2423,8 +2402,6 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe(NOT_SENT_ERROR);
   });
 
-  // The control: an attempt that got no answer may have stored the message, so a later attempt
-  // the listener did not send says nothing of it, and the send stays unconfirmed.
   test("a send not sent after an unanswered attempt stays unconfirmed: that attempt may have stored it", async () => {
     let calls = 0;
     const client = createEnvoyClient({
@@ -3026,7 +3003,6 @@ describe("EnvoyClient", () => {
     jest.advanceTimersByTime(1);
     await turn();
     expect(aborted()).toEqual([true]);
-    // The second attempt, after the retry delay, gives up at the same deadline, and so does the call.
     jest.advanceTimersByTime(LISTENER_CALL_RETRY_DELAY_MS);
     await turn();
     jest.advanceTimersByTime(49);
@@ -3221,7 +3197,6 @@ describe("an envelope that carries the role field", () => {
   const ROLE_TOPIC = `notifications.role.${ROLE}`;
   const SESSION = "ses_target";
   const AGENT = `notifications.agent.${SESSION}`;
-  /** Every field `EnvelopeSchema` names except `role`, each one set, on `SESSION`'s own subject. */
   const withoutRole = {
     ...(envelopeWithoutRole as Omit<Envelope, "role">),
     topic: AGENT,
@@ -3229,10 +3204,6 @@ describe("an envelope that carries the role field", () => {
   } satisfies Omit<Envelope, "role">;
   const withRole = { ...withoutRole, role: ROLE };
 
-  /**
-   * Checks that `read`, one reader's read of `withRole`, carries the field on its envelope and is
-   * otherwise `expected`, the same reader's read of `withoutRole`.
-   */
   function expectReadAsWithout(read: { readonly envelope?: object }, expected: unknown): void {
     const { role, ...envelope } = (read.envelope ?? {}) as Record<string, unknown>;
     expect(role).toBe(ROLE);
@@ -3263,7 +3234,6 @@ describe("an envelope that carries the role field", () => {
     expect(read).toEqual(withoutRole);
   });
 
-  /** What a send's answer adds to the envelope it echoes (`sendResponse`, `cmd/listener/api.go`). */
   const sendAnswer = {
     recipient: SESSION,
     recipient_state: "unresponsive",

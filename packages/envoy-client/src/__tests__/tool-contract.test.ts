@@ -117,8 +117,6 @@ describe("envoyToolSpecs", () => {
     for (const subject of ["pr.<n>.comment", "pr.<n>.review", "pr.<n>.mention", "pr.<n>.checks"]) {
       expect(subscribe?.description).toContain(subject);
     }
-    // The pull request's lifecycle actions and the fields a closed one carries, each by name, and
-    // the subject form a subscription's base is registered from.
     const lifecycle = [
       "opened",
       "synchronize",
@@ -190,9 +188,6 @@ describe("envoyToolSpecs", () => {
     }
   });
 
-  // A text that tells a sender what a session's state means names the stopped and no_receiver
-  // states a send answers with (`ConnectionState`), the live window in minutes and the duplicate
-  // window in hours, each number from the constant that sets the window.
   test("names the recipient counts, the stopped and no_receiver states, the minutes of the live window and the hours of the duplicate window", () => {
     const publish = envoyToolSpecs.find((spec) => spec.name === "envoy_publish");
     const stopped: ConnectionState = "stopped";
@@ -239,7 +234,6 @@ describe("publishConfirmationText", () => {
         holder: "ses_merger",
         holder_state: "gone",
       },
-      // A listener of an earlier release: kept, and no time named.
       { kept: true, kept_reason: "unclaimed" },
     ];
     const client = createEnvoyClient({
@@ -273,8 +267,6 @@ describe("publishConfirmationText", () => {
       );
     const named = { senderNamed: true };
 
-    // A role nobody claims: the line names kept_until as a UTC time, and says that a message
-    // comes if no session takes the copy by then.
     const unclaimed = await publish("legion-architect");
     expect(unclaimed).toMatchObject({ kept: true, keptReason: "unclaimed", keptUntil });
     expect(publishConfirmationText(unclaimed, named)).toBe(
@@ -286,8 +278,6 @@ describe("publishConfirmationText", () => {
       `published event-kept. Envoy kept it for the role until ${until}: no live session holds the role now. The next session to hold the role before then gets it.`
     );
 
-    // A holder that is unresponsive: the line names it and its state, and keeps the warning that
-    // such a holder is not dead and that the sender starts no replacement for it.
     const unresponsive = await publish("reviewer");
     expect(unresponsive).toMatchObject({
       kept: true,
@@ -304,8 +294,6 @@ describe("publishConfirmationText", () => {
     expect(warned).toContain("An unresponsive session is not dead");
     expect(warned).toContain("Start no replacement for it");
 
-    // A holder that is gone: named with its state, and with no warning, which is for an
-    // unresponsive session alone.
     const gone = await publish("merger");
     expect(gone).toMatchObject({ keptReason: "holder_lapsed", holder: "ses_merger" });
     expect(gone.lastSeen).toBeUndefined();
@@ -323,7 +311,6 @@ describe("publishConfirmationText", () => {
       "published event-kept. Envoy kept it for the role: no live session holds the role now. Envoy did not say until when it keeps it."
     );
 
-    // The tool's description names the result's kept_until field.
     const description =
       envoyToolSpecs.find((spec) => spec.name === "envoy_publish")?.description ?? "";
     expect(description).toContain("kept_until");
@@ -729,7 +716,7 @@ describe("sendConfirmationText for a state", () => {
 
   // A Claude Code terminal with no mod runs and holds its relay subject, but nothing writes a
   // message into its conversation. The listener answers no_receiver and names no registry state,
-  // and the line must not call that session live (dispatch://INFRA-3589, R12).
+  // and the line must not call that session live (R12).
   const noReceiver = {
     envelope: { event_id: "evt_01" },
     recipient: "ses_target",

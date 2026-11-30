@@ -506,7 +506,6 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // held name whatever well-formed token it names, ahead of every check of the token against
   // the document; a token that is not well formed it answers as malformed first.
   const precondition = optionalPrecondition<UploadPrecondition>(args);
-  // What every create carries, whatever it stores under the name.
   const options = {
     name,
     ...(summary === undefined ? {} : { summary }),
@@ -627,12 +626,6 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       ]);
     }
   }
-  // A call with a path uploads that file, one with content stores that text, and one with
-  // neither makes an empty document the writer fills in afterwards with dispatch doc-edit. The
-  // file's bytes, where the call holds them - a document's, read above, or those AskGate's check
-  // read - are sent as they were read, under the file's own type. The text is sent as given, or,
-  // where it differs from what Dispatch stores only in the order of a typed block's attributes,
-  // as Dispatch stores it, and the answer names each such block (the check's `reordered`).
   const fileBytes = documentBytes ?? heldBytes;
   const sent = stored?.kind === "reordered" ? stored.sent : content;
   const reordered = stored?.kind === "reordered" ? stored.lines : [];
@@ -683,7 +676,6 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   };
 }
 
-/** `text` as the end of a sentence: with a full stop added unless it already ends one. */
 function endedSentence(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
@@ -750,8 +742,6 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     fileClient: client,
   });
   if (check === undefined) return { kind: "passed" };
-  // What the check is about, which each warning names, and what the call does where the check
-  // gives no answer about it.
   const subject = content === undefined ? "the file" : "the text";
   const uploadsUnchecked =
     content === undefined
@@ -769,8 +759,6 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     // only what building the client throws.
     return unasked(messageFor(error), "The call is refused for the same reason.");
   }
-  // A text whose typed blocks' attributes differ from Dispatch's only in their order the call
-  // uploads as Dispatch writes it, refusing nothing, so the dry run passes it too.
   if (stored.kind === "kept" || stored.kind === "reordered") return { kind: "passed" };
   if (stored.kind === "refused") return { kind: "refused", refusal: stored.refusal };
   if (stored.kind === "unchecked" && stored.routeAbsent) {

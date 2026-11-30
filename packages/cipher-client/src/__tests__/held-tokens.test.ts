@@ -26,8 +26,6 @@ afterEach(() => {
   setSystemTime();
 });
 
-/** When the process's one registry forgets `value`: epoch milliseconds, `undefined` for a value
- *  held for life, and `null` for one it does not hold. */
 function forgetsAt(value: string): number | undefined | null {
   const registry = (globalThis as Record<symbol, unknown>)[
     Symbol.for("@legion/contracts/held-secrets")
@@ -36,7 +34,6 @@ function forgetsAt(value: string): number | undefined | null {
   return registry.forgets.get(value);
 }
 
-/** A source that answers `token` at each read. */
 function sourceOf(token: string): TokenSource {
   return {
     read: async (): Promise<SubjectToken> => ({ token, tokenType: SUBJECT_TOKEN_TYPE_KUBERNETES }),
@@ -73,12 +70,9 @@ test("a trade holds its tokens an hour past their lapse, not for the process's l
         log: () => {},
       });
       await client.token();
-      // The token it got: an hour past its own expiry, 600 s after this trade, so the second
-      // trade moves the hold the first set.
       expect(forgetsAt(minted)).toBe(at + 600_000 + HELD_PAST_LAPSE_MS);
       client.close();
     }
-    // A JWT subject token: an hour past its own `exp`.
     expect(forgetsAt(subject)).toBe(exp * 1000 + HELD_PAST_LAPSE_MS);
     // One whose lapse it cannot read: an hour past the trade that sent it, the second, which a
     // broker that echoes it answers within.

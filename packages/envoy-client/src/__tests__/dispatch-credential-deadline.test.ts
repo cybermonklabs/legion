@@ -91,7 +91,6 @@ test("inside the renewal window, a broker that hangs leaves a Dispatch call its 
     podEnvironment(`http://127.0.0.1:${broker.port}`, dispatch.url),
     POD_SESSION
   );
-  // When each request went to Dispatch, on the row's clock.
   const sentAt: number[] = [];
   const timed = (async (input: string | URL | Request, init?: RequestInit) => {
     sentAt.push(performance.now());
@@ -115,7 +114,6 @@ test("inside the renewal window, a broker that hangs leaves a Dispatch call its 
     }
   );
   await turnsUntil(() => renewing, "the renewal the broker holds");
-  // A millisecond short of the credential's share, 2 s of the client's 3 s, nothing has gone.
   jest.advanceTimersByTime(DEADLINE_MS - RESERVE_MS - 1);
   await turn();
   expect(sentAt).toHaveLength(1);
@@ -192,8 +190,6 @@ test.each([
           settled = true;
         });
       await turnsUntil(() => read, "the credential's first trade read", { boundMs: 10_000 });
-      // The write ends where the credential's share ends, or where the client's deadline ends
-      // the pause; a write that went on past its deadline is read as moving the clock further.
       const moved = await stepUntil(() => settled, deadlineMs + 5_000);
       expect(moved).toBe(endsAt === "share" ? deadlineMs - RESERVE_MS : deadlineMs);
       expect(await error).toBeInstanceOf(failure);

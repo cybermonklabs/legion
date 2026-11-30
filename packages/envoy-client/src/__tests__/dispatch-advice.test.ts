@@ -51,7 +51,6 @@ function withAdvice<T extends Record<string, unknown>>(
   return advice === undefined ? body : { ...body, advice };
 }
 
-/** An issue as a row reads it on the chain from DSP-42 up: its project, labels and parent. */
 interface ChainIssue {
   project: string;
   labels: string[];
@@ -113,7 +112,6 @@ async function executeWrite(
       );
     }
     if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-      // No source configured is the list's own answer, not a refusal.
       return new Response("[]", { headers: { "Content-Type": "application/json" } });
     }
     // The two reads an upload makes before it sends: what the issue holds, which holds no
@@ -346,7 +344,7 @@ describe("Dispatch write advice", () => {
   });
 
   // A spec whose questions are text says so before the count, which alone reads as a spec that
-  // needs no decision (LEGION-416); a non-primary document gets the same line, and no count.
+  // needs no decision; a non-primary document gets the same line, and no count.
   test.each([
     [
       "a primary spec",
@@ -569,7 +567,6 @@ describe("Dispatch write advice", () => {
       `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`
     );
     expect(result.details.advice).toEqual(rawAdvice);
-    // The memo stays unmarked, so the line is still available if the issue leaves Legion's hands.
     const later = await executeWrite(
       "dispatch_message",
       { issue: "DSP-42", body: "Second" },
@@ -578,7 +575,6 @@ describe("Dispatch write advice", () => {
     expect(later.text).toContain("is still in triage");
   });
 
-  // The absent case is the rest of this file's fixtures, which carry no field and print the line.
   test("renders the triage pointer when legion_managed_status is false", async () => {
     const rawAdvice = advice({ issue_status: "triage", legion_managed_status: false });
     const result = await executeWrite(
@@ -794,8 +790,6 @@ function askItem(key: string, id: string, ask?: SearchAsk): WriteSuggestion {
   };
 }
 
-/** An answered question of another project, as the server offers it: an ask item whose owner
- *  names the project the item is in. */
 function otherProjectAsk(
   key: string,
   id: string,
@@ -1276,7 +1270,6 @@ describe("dispatch_ask's standing review", () => {
       at: "2026-09-14T09:05:00Z",
       state: "approved",
       version: 7,
-      // The stored reason is Dispatch's carry sentence, which the line never prints.
       reason:
         "Carried forward from the approval of version 5: the answer to a decision block was the whole change since it.",
       // The version the carry names is what says the review is one, with no second field to
@@ -1832,8 +1825,6 @@ describe("a document write that moved an open approval request", () => {
     );
   }
 
-  /** The lines `renderAdvice` printed: a write states its own result first - an edit its applied
-   *  line and the document token, an upload its stored line - and the advice lines follow. */
   function adviceLines(text: string): string[] {
     return text
       .split("\n")
@@ -1948,9 +1939,6 @@ describe("a document write that moved an open approval request", () => {
     ]);
   });
 
-  // The placeholder names the floor of what the summary has to cover: the version the moved
-  // document was handed over at, which on this request is the Verification document's 16 and not
-  // the spec's 9.
   test("the --summary floor is the version the document that moved was handed over at", async () => {
     const result = await executeWrite("dispatch_doc_edit", editArgs, movedAdvice(request()));
 

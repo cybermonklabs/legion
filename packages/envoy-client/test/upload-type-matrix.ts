@@ -1,7 +1,7 @@
 /**
  * The upload matrix: the names an upload is sent under crossed with the paths it is read from.
  * It is the matrix the tester ran through the head's own command under a live AskGate record
- * (dispatch://INFRA-4071/artifact/tester-tools-r20-tgz-b64-txt, gate16/matrix.py), with the
+ * (gate16/matrix.py), with the
  * paths review 6012684631 added at e0d2289b, and names on which Go's `strings.TrimSpace` and
  * JavaScript's `trim` part (`GO_TRIM_SPLIT`, packages/contracts/src/go-blank.ts): `a.md` and
  * U+0085, which Dispatch stores as `a.md`, and `a.md` and U+FEFF, which it stores as sent.
@@ -13,7 +13,6 @@
  * holds that the pre-check lets no pair the CLI holds run unread.
  */
 
-/** The names an upload is sent under. */
 export const UPLOAD_MATRIX_NAMES: readonly string[] = [
   "a.md",
   "a.MD",

@@ -10,17 +10,14 @@ import { messageFor } from "../errors";
 
 // A `dispatch` write that may have reached Dispatch prints the words the command prints for such an
 // ending ("may or may not have taken effect") and says to check before retrying; a refusal Dispatch
-// decided prints none of them, and neither does a request that writes nothing (INFRA-4071 R16,
-// dispatch://INFRA-4395). The command reads what it prints, so each row runs a command through
+// decided prints none of them, and neither does a request that writes nothing (
+// ). The command reads what it prints, so each row runs a command through
 // `executeDispatchTool` against a stub on a real socket: a dropped connection is Bun's own
 // transport failure, and a body that breaks off after its status and headers came is Bun's own
 // failure to read it, each passed through the command's fetch as a session meets it.
 
 const makeDirectory = temporaryDirectories("dispatch-unsettled-write-words");
 
-/** What the stub does with one request it read whole: answer it with Dispatch's JSON or with a
- *  page in its place, send a status and headers whose body breaks off after `cut`, or drop the
- *  connection. */
 type Reply =
   | { readonly status: number; readonly json: unknown }
   | { readonly status: number; readonly html: string }
@@ -101,8 +98,6 @@ const REASONS: Readonly<Record<number, string>> = {
   502: "Bad Gateway",
 };
 
-/** Answers `socket` with `status` and `body` (JSON unless `type` says otherwise), carrying back
- *  `key`, and closes it. */
 function answer(
   socket: Socket,
   status: number,
@@ -119,9 +114,6 @@ function answer(
   );
 }
 
-/** Answers `socket` with `status` and JSON headers whose `Content-Length` is larger than `part`,
- *  sends `part` alone of the body, and destroys the socket once it is written: the body breaks
- *  off after the status came. */
 function answerCut(socket: Socket, status: number, part: string): void {
   socket.write(
     `HTTP/1.1 ${status} ${REASONS[status] ?? "Status"}\r\n` +
@@ -211,8 +203,6 @@ describe("the words a dispatch write that may have landed prints", () => {
     );
   };
 
-  /** `dispatch follow --ask <id>`: a read of the ask, then the PUT that follows it, which carries
-   *  no key and is sent again only after an answer that says nothing of it ran. */
   const follow = (url: string) => printed(url, "dispatch_follow", { ask: ASK });
 
   const askRead: Reply = {
@@ -364,9 +354,6 @@ describe("the words a dispatch write that may have landed prints", () => {
     expect(text).toBe("ISSUE_CLOSED: DSP-1 is closed");
   });
 
-  /** `dispatch api --method <method> --path /api/v1/issues/DSP-1/comments`: one request through
-   *  `sendRoute`, which carries no key and is sent again only after an answer that says nothing
-   *  of it ran. */
   const api = (url: string, method: string) =>
     printed(url, "dispatch_api", {
       path: "/api/v1/issues/DSP-1/comments",
@@ -423,7 +410,6 @@ describe("the words a dispatch write that may have landed prints", () => {
     expect(text).toBe("INTERNAL: the write failed");
   });
 
-  // A read that gets no answer says the server is unreachable, and nothing of a write.
   test("a read whose connection drops names the server as unreachable", async () => {
     const dispatch = await dispatchOn(true, () => "drop");
 
@@ -451,7 +437,6 @@ describe("the words a dispatch write that may have landed prints", () => {
         `or may not have taken effect${CHECK_FIRST}`
     );
   };
-  // A GET's read that breaks off prints the runtime's own reset, as it came.
   const thrownAsItCame = (text: string): void => {
     expect(text).toStartWith("ECONNRESET: ");
     expect(text).not.toContain("lost the body");

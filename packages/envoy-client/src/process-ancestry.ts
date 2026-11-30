@@ -7,7 +7,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-/** How many parents `isAncestor` follows before it stops. */
 const MAX_ANCESTORS = 64;
 
 /** How long the `ps` off Linux is given to name the process table. One walk reads it once while
@@ -15,7 +14,6 @@ const MAX_ANCESTORS = 64;
  *  roughly the bound the tmux call it serves is already held to. */
 const PARENT_LOOKUP_MS = 1_000;
 
-/** The parent of process `pid` as `/proc` names it, or undefined when it cannot be read. */
 function procParentPid(pid: number): number | undefined {
   try {
     // The command name, in parentheses, may hold spaces; the parent is the second field after it.
@@ -49,8 +47,6 @@ function processTable(): ReadonlyMap<number, number> {
   return table;
 }
 
-/** Whether process `candidate` is `pid` or one of its ancestors, walking up from `pid` and
- *  stopping at the first match, at init, or after `MAX_ANCESTORS` steps. */
 export function isAncestor(candidate: string, pid: number = process.pid): boolean {
   // Linux reads each parent from `/proc`, which costs no process at all. Everywhere else the
   // whole walk is read from one snapshot, taken when the walk first asks for a parent: a match
@@ -69,7 +65,6 @@ export function isAncestor(candidate: string, pid: number = process.pid): boolea
   return false;
 }
 
-/** A process's command name as the kernel keeps it (`/proc/<pid>/comm`), or undefined. */
 function procCommand(pid: number): string | undefined {
   try {
     return readFileSync(`/proc/${pid}/comm`, "utf8").trim();
@@ -78,7 +73,6 @@ function procCommand(pid: number): string | undefined {
   }
 }
 
-/** How a walk reads one process: its command name and its parent. */
 export interface ProcessReader {
   readonly command: (pid: number) => string | undefined;
   readonly parent: (pid: number) => number | undefined;

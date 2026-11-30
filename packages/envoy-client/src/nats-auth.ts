@@ -5,10 +5,8 @@ import type { NatsCredential } from "./nats-credential";
 /** The part of nats.js's `nkeys` export this module uses; nats.js types the export `any`. */
 const seedKeys: { fromSeed(seed: Uint8Array): { getPublicKey(): string } } = nkeys;
 
-/** The `connect` options naming the credential a client connects with (`envoySettings`'s
- * `natsCredential`): the nkey user a seed names, the session's broker token
- * (`BrokerNatsCredential.authenticator`), or none, which is `{}`: the connection carries no
- * credential, as every connection did before servers required one. A seed that is not a user nkey
+/**
+ * A seed that is not a user nkey
  * seed throws naming its source; no error carries the seed. */
 export function natsAuthOptions(credential: NatsCredential): {
   readonly authenticator?: Authenticator;

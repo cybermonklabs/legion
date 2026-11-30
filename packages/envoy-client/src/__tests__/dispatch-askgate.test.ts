@@ -39,7 +39,6 @@ const python3 = hostTool("python3") ?? "python3";
 interface Recorded {
   readonly method: string;
   readonly path: string;
-  /** The session's ledger as it stood when the request arrived. */
   readonly ledger: string;
   /** What a JSON request posted, or an upload's file as text. */
   readonly sent?: unknown;
@@ -106,7 +105,6 @@ const postsTo = (route: string) => posts.filter((p) => p.method === "POST" && p.
 const messagePosts = () => postsTo(MESSAGES);
 
 const makeDirectory = temporaryDirectories("dispatch-askgate");
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 let stateDir = "";
 beforeEach(() => {
@@ -126,7 +124,6 @@ function startOf(pid: number): string {
 const store = () => join(stateDir, "askgate", String(process.pid));
 const markers = () => join(store(), "markers");
 
-/** The owner file of `owner` in session `id`'s record, as the gate names it. */
 function ownerFile(id: string, owner: { pid: number; start: string | null }): string {
   const name = owner.start === null ? String(owner.pid) : `${owner.pid}-${owner.start}`;
   return join(stateDir, "sessions", id, "askgate", `${name}.json`);
@@ -154,14 +151,8 @@ function writeRecord(
   mkdirSync(join(owner.store, "markers"), { recursive: true });
 }
 
-/** The sha256 of a file's bytes, as a marker binds each file it names. */
 const fileSha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
-/**
- * One marker as the gate mints it: keyed by the argv's digest, bound to the arguments' digest and
- * to each file the argv names, with the digest of its bytes as the gate read them. `into` is the
- * minting process's store, this test process's by default.
- */
 function mint(
   argv: readonly string[],
   args: Record<string, unknown> | null,
@@ -221,7 +212,6 @@ async function run(
   return { code, stdout, stderr };
 }
 
-/** The arguments the gate binds a reviewed marker to: what the call's own dry run prints. */
 async function dryArgs(argv: readonly string[], stdin = ""): Promise<Record<string, unknown>> {
   const [command, ...rest] = argv;
   const { code, stdout } = await run([command ?? "", "--dry-run", ...rest], omp, stdin);
@@ -313,7 +303,6 @@ describe("AskGate at the dispatch CLI", () => {
   // is refused with what to do, since its call is literal already.
   describe("a file the write posts", () => {
     const CHANGED = "a file this write posts changed after AskGate read it";
-    /** The marker the gate mints for `argv` once it reviewed `file`, which `flag` names. */
     const reviewed = async (argv: readonly string[], flag: string, file: string) =>
       mint(argv, await dryArgs(argv), Date.now(), [
         { flag, operand: file, sha256: fileSha(resolve(stateDir, file)) },
@@ -478,9 +467,9 @@ describe("AskGate at the dispatch CLI", () => {
     expect(existsSync(left)).toBe(false);
   });
 
-  // The attack on the marker design at cf3f1e021, N4: the ledger line that tells pi-envoy a write
+  // the ledger line that tells pi-envoy a write
   // went out unreviewed was written after the post, so a ledger that failed then hid the write.
-  // In warn mode the CLI now writes that line on its own before it sends, and the result's line
+  // the result's line
   // after it carries no `askgate` field, so the report counts the write once.
   test("in warn mode a write with no marker is logged first, then posts and warns", async () => {
     writeRecord("ses-1", undefined, "warn");
@@ -747,8 +736,6 @@ describe("AskGate at the dispatch CLI", () => {
     const boxStore = join(stateDir, "askgate", `${child.pid}-15039164-1`);
     writeRecord("ses-1", { pid: child.pid, start: "15039164", ns: "1", store: boxStore });
     const dir = join(stateDir, "sessions", "ses-1");
-    // The box process minted its last marker three hours ago and has been idle since, as the
-    // session has for fifteen days; only its beat (`keepStore`) has touched the store.
     const idle = (Date.now() - MARKER_MAX_AGE_MS - 3_600_000) / 1000;
     utimesSync(join(boxStore, "markers"), idle, idle);
     utimesSync(boxStore, idle, idle);
@@ -758,7 +745,6 @@ describe("AskGate at the dispatch CLI", () => {
     pruneSessions(stateDir, Date.now());
     expect(existsSync(join(boxStore, "markers"))).toBe(true);
     expect(existsSync(dir)).toBe(true);
-    // The record is live here too: a write from this namespace needs the box process's marker.
     const refused = await run(MESSAGE);
     expect(refused.code).toBe(1);
     expect(refused.stdout).toStartWith(REFUSAL);
@@ -767,9 +753,6 @@ describe("AskGate at the dispatch CLI", () => {
     expect((await run(MESSAGE)).code).toBe(0);
     expect(messagePosts()).toHaveLength(1);
 
-    // The process ended without removing its store: its beat stops, so after MARKER_MAX_AGE_MS the
-    // next prune takes the store, and the one after it the session directory, whose record then
-    // names no live owner and no store that is still there.
     utimesSync(join(boxStore, "markers"), idle, idle);
     utimesSync(boxStore, idle, idle);
     utimesSync(join(stateDir, ".pruned"), longIdle, longIdle);
@@ -814,9 +797,6 @@ describe("AskGate at the dispatch CLI", () => {
     expect(existsSync(dir)).toBe(false);
   });
 
-  // The owner remakes its store before each write of its own owner file, so a store another
-  // process removed is back, empty, by the owner's next call: a write it never reviewed still finds
-  // no marker.
   test("a record whose store another process removed is whole again at the owner's next record write", async () => {
     const self = { pid: process.pid, start: startOf(process.pid), ns: null, store: store() };
     writeRecord("ses-1", self);

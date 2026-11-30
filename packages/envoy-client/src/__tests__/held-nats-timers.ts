@@ -4,11 +4,8 @@ import { placeArming } from "@legion/test-fixtures/timer-record";
 /** The root of nats.js's own code, as the frames of its stacks name it. */
 export const NATS_ROOT = dirname(Bun.resolveSync("nats", import.meta.dir));
 
-/** nats.js's own timers, held (`holdNatsTimers`). */
 export interface HeldNatsTimers {
-  /** Runs the oldest timer held. */
   runOldest(): void;
-  /** Puts the process's `setTimeout` and `clearTimeout` back; a timer still held never runs. */
   release(): void;
 }
 

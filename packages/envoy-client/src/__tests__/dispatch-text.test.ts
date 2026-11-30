@@ -129,7 +129,6 @@ describe("no text an agent reads names a native Dispatch tool", () => {
       "utf8"
     );
     const frames = [
-      // A human's targeted message, with the reply hint that answers it.
       JSON.stringify({
         event_id: "event-1",
         source: "dispatch",
@@ -141,7 +140,6 @@ describe("no text an agent reads names a native Dispatch tool", () => {
         trace_id: "trace-1",
         payload: targetedMessage,
       } satisfies Envelope),
-      // A reply to an ask, an ordinary comment, and a comment on a project document.
       dispatchFrame(
         "comment.created",
         { ...comment, ask_id: "ask-1", ask_question: "Which approach?" },
@@ -161,13 +159,11 @@ describe("no text an agent reads names a native Dispatch tool", () => {
         },
         { in_reply_to: "ask-1" }
       ),
-      // A human adding this session to an ask's followers.
       dispatchFrame("ask.follower_added", {
         ask_id: "ask-1",
         session_id: reader,
         by: { kind: "user", id: "alice" },
       }),
-      // A human adding this session to a comment thread's followers, and removing it.
       dispatchFrame("thread.follower_added", {
         comment_id: "comment-1",
         session_id: reader,

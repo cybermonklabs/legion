@@ -248,25 +248,21 @@ test("a claim is pending until it settles, and a release leaves no trace", () =>
 
   const claim = dedupe.claim(attempt);
   expect(dedupe.pending(attempt)).toBe(true);
-  // A re-send under the same key is the same frame, by its key.
   expect(dedupe.pending(retry)).toBe(true);
 
   claim?.settle();
   expect(dedupe.pending(attempt)).toBe(false);
   expect(dedupe.pending(retry)).toBe(false);
-  // Settling did not undo the record: a repeat is still dropped.
   expect(dedupe.claim(retry)).toBeUndefined();
 
   const other = dedupe.claim(otherMode);
   other?.release();
   expect(dedupe.pending(otherMode)).toBe(false);
-  // A release after a settle still undoes the record, as it always did.
   claim?.release();
   expect(dedupe.pending(attempt)).toBe(false);
 
   dedupe.claim(attempt)?.settle();
   now = DELIVERY_DUPLICATE_WINDOW_MS;
-  // Past the window a settled claim is still not pending, by its key or its event id.
   expect(dedupe.pending(retry)).toBe(false);
   expect(dedupe.pending(attempt)).toBe(false);
 });

@@ -14,8 +14,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { calculateJwkThumbprint, type JWK } from "jose";
 import { FORM_SCOPE, SCOPE_READ } from "../src/wire";
 
-/** One request the stand-in was sent: its form, and the DPoP proof's header and claims where it
- *  carried one, with the thumbprint of the key that header embeds. */
 export interface DeviceLoginRequest {
   readonly form: URLSearchParams;
   readonly proofHeader: Record<string, unknown> | null;
@@ -53,7 +51,6 @@ export type PollAnswer =
  *  which a text must not show. */
 export const STAND_IN_UNKNOWN_CODE = "stand_in_code_of_its_own";
 
-/** What the stand-in is told to do. */
 export interface DeviceLoginBrokerOptions {
   /** The answer to each poll in turn; the last repeats. Default: approve at the first poll. */
   readonly polls?: readonly PollAnswer[];
@@ -100,20 +97,14 @@ export interface DeviceLoginBrokerOptions {
   /** The `error_description` of that refusal, in place of the stand-in's own: a sentence of the
    *  broker's own, as `WriteRefusal` writes it (`<CODE>: <message>`). */
   readonly refuseAuthorizationDescription?: string;
-  /** The device authorization's `interval`, in seconds; 1 by default, and none where null. */
   readonly interval?: number | null;
-  /** The device authorization's `expires_in`, in seconds; 600 by default. */
   readonly expiresIn?: number;
-  /** The device authorization's user code and pages, in place of the stand-in's own; it sends a
-   *  `verification_uri_complete` only where one is given. */
   readonly userCode?: string;
   readonly verificationUri?: string;
   readonly verificationUriComplete?: string;
-  /** The OAuth scope each device-code and refresh answer carries; `machine` unless named. */
   readonly scope?: string;
   /** The approved Dispatch scopes a sign-in answer carries; absent for a machine login or an old broker. */
   readonly dispatchScopes?: readonly string[];
-  /** The credential id a grant answers, in place of {@link STAND_IN_CREDENTIAL}. */
   readonly credentialId?: string;
   /** The status of every OAuth error the token endpoint answers a poll or a refresh with, in place
    *  of its own, as Go's fake broker's `oauthErrorStatus` (`internal/cipher/helper`'s
@@ -132,26 +123,20 @@ export const STAND_IN_CREDENTIAL = "cred-device-1";
  *  `BROKER_ACCESS_TOKEN_SECONDS`. */
 export const STAND_IN_ACCESS_SECONDS = 900;
 
-/** The user code every device authorization of this stand-in answers. */
 export const STAND_IN_USER_CODE = "WDJB-MJHT";
 
-/** The stand-in: its URL, what it was sent, and the refresh and access tokens it minted. */
 export interface DeviceLoginBroker {
   readonly url: string;
   readonly authorizations: DeviceLoginRequest[];
   readonly polls: DeviceLoginRequest[];
   readonly refreshes: DeviceLoginRequest[];
   readonly trades: DeviceLoginRequest[];
-  /** Each access token the device code and refresh grants minted, in order. */
   readonly loginTokens: string[];
-  /** Each access token the exchange minted, in order. */
   readonly tradeTokens: string[];
-  /** Each exchange refused because a refresh had revoked its subject token. */
   readonly revokedTrades: DeviceLoginRequest[];
   stop(): void;
 }
 
-/** One part of a compact JWS as JSON, or null where there is no such part. */
 function part(compact: string, at: number): Record<string, unknown> | null {
   const encoded = compact.split(".")[at];
   if (encoded === undefined || encoded === "") return null;
@@ -165,7 +150,6 @@ function part(compact: string, at: number): Record<string, unknown> | null {
   }
 }
 
-/** The request as the stand-in records it. */
 async function recorded(request: Request): Promise<DeviceLoginRequest> {
   const proof = request.headers.get("DPoP") ?? "";
   const proofHeader = proof === "" ? null : part(proof, 0);
@@ -178,8 +162,6 @@ async function recorded(request: Request): Promise<DeviceLoginRequest> {
   };
 }
 
-/** An OAuth error answer, as the broker writes one, with `description` in place of the stand-in's
- *  own where one is given. */
 function oauthError(error: string, status = 400, description?: string): Response {
   return Response.json(
     { error, error_description: description ?? `the stand-in answered ${error}` },
@@ -212,7 +194,6 @@ function oauthError(error: string, status = 400, description?: string): Response
 export function stubDeviceLoginBroker(options: DeviceLoginBrokerOptions = {}): DeviceLoginBroker {
   const polls = options.polls ?? ["approve"];
   const accessSeconds = options.accessSeconds ?? STAND_IN_ACCESS_SECONDS;
-  // An OAuth error of a poll or a refresh, at `oauthErrorStatus` in place of its own where set.
   const tokenError = (error: string, status = 400): Response =>
     oauthError(error, options.oauthErrorStatus ?? status);
   const authorizations: DeviceLoginRequest[] = [];
@@ -223,13 +204,9 @@ export function stubDeviceLoginBroker(options: DeviceLoginBrokerOptions = {}): D
   const tradeTokens: string[] = [];
   const revokedTrades: DeviceLoginRequest[] = [];
   const deviceCode = fixtureSecret("device");
-  // The refreshes holding their answers for the next one to arrive (`refreshOverlapMs`), and the
-  // exchanges holding theirs for a refresh (`tradeHoldMs`).
   const holding: (() => void)[] = [];
   const trading: (() => void)[] = [];
-  // The one access token the last refresh answered: every other is revoked from then on.
   let live: string | undefined;
-  // When each access token the device code and refresh grants minted lapses.
   const lapses = new Map<string, number>();
   const hold = async (into: (() => void)[], ms: number): Promise<void> => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -238,8 +215,6 @@ export function stubDeviceLoginBroker(options: DeviceLoginBrokerOptions = {}): D
     await promise;
     clearTimeout(timer);
   };
-  // The refreshes and exchanges waiting, with no time limit, for the stand-in to have been sent a
-  // number of refreshes in all (`refreshesBeforeAnswer`, `refreshesBeforeTrade`).
   const awaitingRefreshes: { count: number; resolve: () => void }[] = [];
   const awaitingRefreshedTrades: { count: number; resolve: () => void }[] = [];
   const untilRefreshes = async (
@@ -426,7 +401,6 @@ export function stubDeviceLoginBroker(options: DeviceLoginBrokerOptions = {}): D
   };
 }
 
-/** A device login's file as `dispatch login --device` writes it, and the key it holds. */
 export interface WrittenDeviceLogin {
   readonly path: string;
   readonly key: KeyObject;
@@ -471,7 +445,6 @@ export async function writeDeviceLoginFile(
   };
 }
 
-/** A sleep that waits for nothing and records each wait it was asked for. */
 export function recordedWaits(): { waits: number[]; sleep: (ms: number) => Promise<void> } {
   const waits: number[] = [];
   return {
@@ -482,7 +455,6 @@ export function recordedWaits(): { waits: number[]; sleep: (ms: number) => Promi
   };
 }
 
-/** A sleep that waits for nothing, records each wait, and moves `clock` by it. */
 export function advancingWaits(): {
   waits: number[];
   sleep: (ms: number) => Promise<void>;

@@ -7,7 +7,6 @@ import {
   subscriptionRemovedTopics,
 } from "../dispatch-subscribe";
 
-/** The follow notice for `details`, which must follow an ask, given the session's `topics`. */
 function notice(details: unknown, topics: readonly string[] | null): string {
   const followed = followedAsk(details);
   if (followed === null) throw new Error("details follow no ask");

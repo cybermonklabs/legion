@@ -312,7 +312,6 @@ describe("DispatchClient's writes", () => {
     await dispatch.comment("DSP-1", comment);
 
     const keys = sent.map((request): string | undefined => request.headers["Idempotency-Key"]);
-    // The three attempts of the create are one intent, and the key the caller chose is each one's.
     expect(keys.slice(0, 4)).toEqual([create, create, create, append]);
     expect(keys[4]).toMatch(IDEMPOTENCY_KEY_PATTERN);
     expect(keys[4]).not.toBe(create);
@@ -339,7 +338,6 @@ describe("DispatchClient's writes", () => {
       expect(request.headers["Idempotency-Key"]).toBe(key as string);
       expect(request.body).toBe(JSON.stringify(comment));
     }
-    // After KEY_IN_FLIGHT the write is asked at most 3 s later, not on the schedule's 8 s.
     expect(pauses).toEqual([1_000, 2_000, 4_000, 3_000]);
   });
 
@@ -630,7 +628,6 @@ describe("DispatchClient's writes", () => {
     );
     expect(hung.sent).toHaveLength(1);
 
-    // A timeout the fetch reports of its own is a deadline too.
     const timedOut = scripted([
       () => {
         throw new DOMException("The operation timed out.", "TimeoutError");
@@ -642,8 +639,6 @@ describe("DispatchClient's writes", () => {
     expect(thrown).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(timedOut.sent).toHaveLength(1);
 
-    // The caller's stop during the pause after a 502, which may have landed: unsettled, with the
-    // stop as its cause, and nothing sent after it.
     const controller = new AbortController();
     const cancelled = scripted([page(502, "Bad Gateway"), json(posted, 201)]);
     const paused: DispatchWriteRetry = {
@@ -660,7 +655,6 @@ describe("DispatchClient's writes", () => {
     expect((aborted as DispatchWriteUnsettledError).last.name).toBe("AbortError");
     expect(cancelled.sent).toHaveLength(1);
 
-    // The caller's stop before any attempt went out is thrown as it is.
     const early = new AbortController();
     early.abort(new DOMException("The operation was aborted.", "AbortError"));
     const none = scripted([json(posted, 201)]);
@@ -743,7 +737,6 @@ describe("DispatchClient's writes", () => {
         answered = value;
       });
 
-    // A millisecond short of the bound the first attempt is still out, and nothing else went.
     await turn();
     jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs - 1);
     await turn();
@@ -779,7 +772,7 @@ describe("DispatchClient's writes", () => {
 
   const replayed = () => json(posted, 201, { "Idempotency-Replayed": "?1" });
 
-  // Measured on 2026-11-02 from the transcript store: one write cut off for silence took 52 s
+  // Measured from the transcript store: one write cut off for silence took 52 s
   // when it was sent again, and succeeded. Dispatch finishes a keyed write whatever its client
   // does, so the call keeps asking under its key, each repeat answered 409 KEY_IN_FLIGHT, until
   // the first run's stored answer comes back. Before, it stopped asking 30 s after it began.
@@ -1078,7 +1071,6 @@ describe("DispatchClient's writes", () => {
         ["POST", url],
         ["POST", url],
       ]);
-      // The repeat after the 503 goes under the first key; the ask after the replay, under a new one.
       expect(keys[1]).toBe(keys[0] as string);
       expect(keys[2]).toMatch(IDEMPOTENCY_KEY_PATTERN);
       expect(keys[2]).not.toBe(keys[0] as string);
@@ -1226,7 +1218,7 @@ describe("DispatchClient's writes", () => {
   };
 
   // The last attempt's failure is the client's own error: the URL as `urlForText` names it and the
-  // failure by its class, since the runtime's message repeats the host it dialed (#4140, B1). A
+  // failure by its class, since the runtime's message repeats the host it dialed. A
   // Dispatch that is down refuses the connection (`ECONNREFUSED`, as Bun 1.4 names it), which
   // sends nothing, so no attempt can have landed and the write is told Dispatch is unreachable.
   test("a refused connection on every attempt throws the last one, named by its class", async () => {
@@ -1286,7 +1278,6 @@ describe("DispatchClient's writes", () => {
       `${put} failed on its last attempt (Dispatch at http://dispatch.test is unreachable: ` +
         `TypeError (message withheld). ${moved}) ${checkFirst}`
     );
-    // The PUT went once, and nothing else went: no /healthz is asked.
     expect(dropped.sent.map((request) => `${request.method} ${request.url}`)).toEqual([put]);
 
     // A refused connection sent nothing, so the PUT cannot have landed.
@@ -1344,7 +1335,6 @@ describe("DispatchClient's writes", () => {
     expect(refusedAsk).toBeInstanceOf(DispatchServiceError);
     expect(refusedAsk.message).toBe("the ask is resolved");
 
-    // The caller's own cancellation, once the PUT is out, is thrown as it is.
     const controller = new AbortController();
     const cancelled = scripted([
       (signal) => {
@@ -1355,7 +1345,6 @@ describe("DispatchClient's writes", () => {
     ]);
     expect((await follow(cancelled.fetchImpl, controller.signal)).name).toBe("AbortError");
 
-    // A read keeps the failure as the client names it, and is never unsettled.
     const read = await failure(
       client(scripted([new TypeError("fetch failed")]).fetchImpl, pacing().retry).getAsk("ask-1")
     );
@@ -1386,7 +1375,6 @@ describe("DispatchClient's writes", () => {
     }
   });
 
-  // c3 and its twin: the same, where the second credential waits out the client's own deadline.
   test.each([
     ["reset", () => reset(), true],
     ["refused", () => refused(), false],
@@ -1473,7 +1461,6 @@ describe("DispatchClient's writes", () => {
     );
   });
 
-  // A write that never sent anything has nothing to settle: the credential's own error stands.
   test("a credential that fails before any attempt is sent throws its own error", async () => {
     const { retry } = stalling();
     const { fetchImpl, sent } = scripted([]);
@@ -1720,7 +1707,6 @@ describe("DispatchClient's writes", () => {
       new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
         writeRetry: retry,
         deadlineMs: 300,
-        // The wait between no-route answers ends only when the client's deadline does.
         sleep: (_ms, signal) =>
           new Promise<void>((_resolve, reject) => {
             signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -1809,8 +1795,6 @@ describe("DispatchClient's writes", () => {
     expect(new Set(sent.map((request) => request.headers["Idempotency-Key"])).size).toBe(1);
   });
 
-  // A 201 whose body, read whole, is not the JSON it says (cut short on the way) is asked again the
-  // same way, where it used to settle the write with the text as its payload.
   test("a 201 whose body is not the JSON it says is asked again under its key", async () => {
     const cut = new Response(JSON.stringify(posted).slice(0, 11), {
       status: 201,
@@ -2065,7 +2049,6 @@ describe("DispatchClient's writes", () => {
     }
   );
 
-  // A 2xx whose body breaks off is asked again on its Retry-After, and the replay settles it.
   test("a 201 whose body breaks off is asked again on its Retry-After", async () => {
     const broken = (signal: AbortSignal | null | undefined) => {
       const response = partBody("broken")(signal);
@@ -2155,9 +2138,6 @@ describe("DispatchClient's writes", () => {
     ]);
   });
 
-  // T2 (the review of 4dad905e68): the identity a write is pinned to is the one its attempts
-  // last went out as. A switch before anything may have landed moves it, so once the new
-  // identity's attempt may have landed, a repeat as that identity is the same write and goes on.
   test("a switch before a landing moves the pin, so a repeat as the new identity after its landing goes on", async () => {
     const { credential, switchTo } = switching();
     const { fetchImpl, sent } = scripted([
@@ -2182,10 +2162,6 @@ describe("DispatchClient's writes", () => {
     ]);
   });
 
-  // F1 (the review of be17859eca): the failure a write ends with is the latest of its
-  // credential's, never an older one: a presentation that the caller's stop ends while it throws
-  // its own error ends the write with that error, and one that answered before the stop leaves no
-  // earlier failure behind.
   test("a stop during a later presentation ends the write with that presentation's own error, not an earlier one", async () => {
     const controller = new AbortController();
     let presented = 0;
@@ -2397,7 +2373,6 @@ describe("a DispatchClient write as one call", () => {
     });
   const keysOf = (sent: readonly Sent[]) =>
     new Set(sent.map((request) => request.headers["Idempotency-Key"]));
-  /** A credential that counts its presentations and the times a server called its token dead. */
   const counted = (fails: (presentation: number) => boolean = () => false) => {
     const seen = { presentations: 0, stale: 0 };
     const credential: RequestCredential = {
@@ -2430,9 +2405,6 @@ describe("a DispatchClient write as one call", () => {
       }
     );
 
-  // The red team's sequence of the review of 462bc83094 (its F4): a gateway's 502 that may have
-  // reached the new build, then no-route answers of the old one. Before, each no-route retry made
-  // a key of its own and forgot the 502, and the call ended as a plain NOT_FOUND refusal.
   test("a 502 that may have stored, then a rolling release's no-route answers, ends as unknown under one key", async () => {
     const { fetchImpl, sent } = scripted(
       [page(502, "Bad Gateway"), noRoute(), noRoute(), noRoute(), noRoute()],
@@ -2470,8 +2442,6 @@ describe("a DispatchClient write as one call", () => {
     }).toEqual({ unsettled: true, unknown: true, posts: 3, keys: 1, stale: 1 });
   });
 
-  // The control: the keyed layer's own verdict on the call's key, a refusal that echoes it, proves
-  // what the write did after the 502, and the call ends with that refusal.
   test("a 502, then the keyed layer's own refusal of the key, ends with that refusal", async () => {
     const { fetchImpl, sent } = scripted([
       page(502, "Bad Gateway"),
@@ -2506,7 +2476,7 @@ describe("a DispatchClient write as one call", () => {
     }).toEqual({ unsettled: true, unknown: true, posts: 2, keys: 1 });
   });
 
-  // This row read an echoed 422 KEY_REUSED after a possible landing as unknown. The rule of #4379
+  // This row read an echoed 422 KEY_REUSED after a possible landing as unknown. The rule
   // holds instead: every attempt of one call sends the call's one key and its body encoded once,
   // and Dispatch's digest of a keyed request covers the method, the route, its path values, the
   // query, the content type less its boundary and the body (`writeRequestFields`,
@@ -2737,7 +2707,6 @@ async function socketDispatch(intakes: readonly Intake[]) {
   await listening;
   const { port } = server.address() as AddressInfo;
 
-  /** Settles once attempt `attempt` has had `bytes` of its body taken; rejects as `signal` aborts. */
   async function took(attempt: string, bytes: number, signal: AbortSignal) {
     while ((writes.find((write) => write.attempt === attempt)?.received ?? 0) < bytes) {
       signal.throwIfAborted();

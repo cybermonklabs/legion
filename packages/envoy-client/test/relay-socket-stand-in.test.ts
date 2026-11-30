@@ -1,8 +1,3 @@
-// packages/envoy-client/test/relay-socket-stand-in.test.ts
-//
-// The stand-in itself (`./relay-socket-stand-in.ts`): a driver's own routes answer on the one
-// origin before the stand-in's trade and its 404, and the relay upgrade never reaches them.
-
 import { describe, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { opens, relaySocketFixtures } from "./relay-socket-fixtures";
@@ -40,7 +35,6 @@ describe("a relay socket", () => {
     });
     expect(await device.json()).toEqual({ access_token: deviceToken });
     expect((await fetch(`${server.url}/v1/messages/send`, { method: "POST" })).status).toBe(404);
-    // The session's own trade goes through the routes and on to the stand-in's trade.
     await opened(server, "ses_a");
     expect(asked).toEqual([
       "POST /v1/subscribe",

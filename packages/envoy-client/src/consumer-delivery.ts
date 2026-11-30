@@ -237,10 +237,6 @@ export interface ConsumerDeliveryOptions {
   readonly host: ConsumerDeliveryHost;
   /** Publishes a reply body on a frame's reply subject (core NATS, no reply expected). */
   readonly publish: (reply: string, body: RelayReply) => void;
-  /**
-   * The persisted ledger of frames written (`DeliveryLedger.delivered`), which also shows the
-   * failure notice of a frame given up on (`DeliveryLedger.liveFailed`).
-   */
   readonly ledger: Pick<DeliveryLedger, "delivered" | "liveFailed">;
   /**
    * Stores the snapshot the host persists, called only when it changed since the last write; the
@@ -249,7 +245,6 @@ export interface ConsumerDeliveryOptions {
    */
   readonly persist: (snapshot: ConsumerDeliverySnapshot) => boolean;
   readonly now?: () => number;
-  /** Runs `callback` every `ms` until the returned stop runs; `setInterval` by default. */
   readonly every?: (ms: number, callback: () => void) => () => void;
   /**
    * How a give-up reads the frame it is about to report (`renderInbound` by default). No host
@@ -318,17 +313,10 @@ export interface ConsumerDelivery {
   /** Offers the snapshot to the host's `persist`, when it changed: call it after a frame is
    *  written. */
   persist(): void;
-  /**
-   * Below this point the session holds nothing unwritten: the lowest stream sequence received and
-   * not yet written, minus one, or, with none held, the highest sequence the session wrote or the
-   * floor a registration answer left (`consumer_start - 1`, `answered`). Undefined only before
-   * either of those.
-   */
   resumePoint(): ResumePoint | undefined;
   snapshot(): ConsumerDeliverySnapshot;
   /** Restores what a host persisted; call it before `setFollowed`. */
   restore(snapshot: ConsumerDeliverySnapshot): void;
-  /** The session is replaced: every unsettled frame is answered `nak`, and so is any later one. */
   close(): void;
 }
 
@@ -370,7 +358,6 @@ function every(ms: number, callback: () => void): () => void {
 
 interface Entry {
   readonly frame: RelayFrame;
-  /** The frame's event identity, parsed once as it arrived. */
   readonly identity: DedupeIdentity | undefined;
   readonly late: boolean;
   readonly replies: string[];
@@ -403,8 +390,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let streamID: string | undefined;
   let held = new Set<number>();
   let written: number | undefined;
-  // The resume the last `registration()` sent: what the answer's stream is compared with
-  // (`answered`).
   let registeredResume: ResumePoint | undefined;
   // A retention gap the registration answer told: the next frame's `Envoy-Gap` is the same one.
   let gapTold = false;
@@ -412,7 +397,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // The snapshot the host last wrote (`persist`): an unchanged one is not offered again. A new
   // delivery holds nothing, which is what a host with no snapshot of its own stored.
   let persisted = JSON.stringify({ follows: {} } satisfies ConsumerDeliverySnapshot);
-  // Frames received and unsettled, by stream and sequence: a redelivery joins its first copy.
   const entries = new Map<string, Entry>();
   // What this host has made of one frame, kept by the frame's key across its deliveries, since
   // an entry lives only as long as one delivery: how many times this host failed it
@@ -488,7 +472,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     release(entry);
   };
 
-  // The next frame goes at once: inside a hand-off the running pump takes it, else this call does.
   const release = (entry: Entry) => {
     if (blocking !== entry) return;
     blocking = undefined;
@@ -676,8 +659,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       return;
     }
 
-    // Not followed (the agent subject always is), stored before its topic was followed, or
-    // already written: answered done, and the resume point passes it.
     const since = followedAt(frame.subject);
     const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);

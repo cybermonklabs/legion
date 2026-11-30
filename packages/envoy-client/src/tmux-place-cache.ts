@@ -17,15 +17,8 @@
 
 import type { TmuxPlace, TmuxPlaceReading } from "./tmux-place";
 
-/** The seams one cache runs on: what a reading is, how long one stands, the clock the lifetime is
- *  measured on, the timer the refresh runs on, and where a reading that threw is reported. */
 export type TmuxPlaceCacheOptions = {
-  /** One reading of where the session sits (`readTmuxPlace`). Never run twice over: a reading
-   *  already away serves every ask that arrives while it runs. */
   readonly read: () => Promise<TmuxPlaceReading>;
-  /** How long one reading stands. The refresh timer's period is read once, when the first ask
-   *  arms it; the gate in `place()` reads it at every ask. A caller whose value can change after
-   *  the first ask gets a timer at the old period. */
   readonly lifetimeMs: () => number;
   /** The clock the lifetime is measured on; `Date.now` where none is given. */
   readonly now?: () => number;

@@ -1,5 +1,3 @@
-// packages/cipher-client/src/metadata-identity.ts
-
 import { Agent, request } from "node:http";
 import type { LookupFunction } from "node:net";
 import { errorClass } from "@legion/contracts/log-text";
@@ -13,7 +11,6 @@ export const METADATA_HOST_VAR = "GCE_METADATA_HOST";
 /** The metadata server every Google machine answers on. */
 const DEFAULT_METADATA_HOST = "metadata.google.internal";
 
-/** Mints an identity token for the instance's default service account. */
 const IDENTITY_PATH = "/computeMetadata/v1/instance/service-accounts/default/identity";
 
 /** Bounds one token fetch. The metadata server is on the host's own link, so a fetch that takes
@@ -39,7 +36,6 @@ const MAX_ANSWER_BYTES = 1 << 20;
  */
 const agent = new Agent({ keepAlive: false });
 
-/** The identity-token URL for `audience`, honouring {@link METADATA_HOST_VAR}. */
 function tokenUrl(audience: string, env: NodeJS.ProcessEnv): string {
   const host = (env[METADATA_HOST_VAR] ?? "").trim() || DEFAULT_METADATA_HOST;
   return `http://${host}${IDENTITY_PATH}?audience=${encodeURIComponent(audience)}&format=full`;
@@ -56,20 +52,17 @@ function serverNamed(env: NodeJS.ProcessEnv): string {
     : `${METADATA_HOST_VAR} names`;
 }
 
-/** One answer of the metadata server: the status it gave and the body it wrote. */
 interface MetadataAnswer {
   readonly status: number;
   readonly body: string;
 }
 
-/** What {@link metadataIdentity} takes beside its audience and environment. */
 export interface MetadataIdentityOptions {
   /** Resolves the metadata server's host, as `node:net` resolves a host it dials; the system's
    *  resolver (`dns.lookup`) by default. Only a test replaces it. */
   readonly lookup?: LookupFunction | undefined;
 }
 
-/** One GET through {@link agent}, answering the body as text, or throwing what went wrong. */
 function get(
   url: string,
   signal: AbortSignal | undefined,

@@ -14,7 +14,7 @@ import { BrokerRefusedError } from "../token-errors";
 // The broker's refusals as its own OAuth library writes them on the wire (`test/refusal-corpus`).
 // The Go broker's refusal-corpus test writes that file from the broker's library and checks each
 // hint stands in its source, so this list and the broker's sentences cannot drift apart unnoticed
-// (#4140, B1).
+// (B1).
 const sent = { person: "ada@example.com", session: "ses_corpus" };
 
 describe("the broker's refusals as it writes them", () => {

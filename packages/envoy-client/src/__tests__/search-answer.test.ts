@@ -31,7 +31,7 @@ function degradedResponse(
 }
 
 describe("searchAnswer: degraded wording", () => {
-  // LEGION-549's acceptance criterion ("with the embedder down, search answers with keyword
+  // The acceptance criterion ("with the embedder down, search answers with keyword
   // results and says it did") is a server-side behavior proven in Go
   // (TestSearchAnswersKeywordOnlyWhenTheEmbedderFails); this is the client-side half - that the
   // tool's own text and details surface the degraded flag the server sends, which was previously
@@ -44,7 +44,6 @@ describe("searchAnswer: degraded wording", () => {
     expect(text).toContain(
       "Searched by keyword only: meaning search was unavailable for this request."
     );
-    // The degraded line follows the count line and precedes the first result line.
     expect(text.split("\n")).toEqual([
       '1 result for "astrolabe" (9 ms)',
       "Searched by keyword only: meaning search was unavailable for this request.",
