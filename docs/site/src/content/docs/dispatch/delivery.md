@@ -21,11 +21,12 @@ the last 7 days always shows the latest 7; a custom range keeps its dates. The p
 84 days, and refuses a longer custom range, saying so. Changing the window clears a dragged
 stretch.
 
-The window, the search box and every filter (Repository, Parent agent, Session, Dispatch issue,
-Priority, Component, Author, rework, and whether a pull request has deployed) are written into the
-address, so a link shows the same figures to whoever opens it. Dragging across the timeline narrows
-the measures to the stretch you dragged over; the timeline itself keeps the whole window. **clear
-brush window** puts the measures back.
+The window, the search box, every filter (Repository, Parent agent, Session, Issue, Priority,
+Component, Author, rework, and whether a pull request has deployed) and the list's sort are
+written into the address, so a link shows the same figures to whoever opens it. Dragging across
+the timeline narrows the timeline, the list, the count of pull requests and the measures to the
+stretch you dragged over; the filters keep counting the whole window. **clear brush window** puts
+the whole window back.
 
 The **Priority** filter reads the priority that a pull request's Dispatch issue works at: its own,
 or the one it inherits from the nearest issue above it that has one (see
@@ -59,14 +60,14 @@ group puts them back together: every pull request a member wrote first counts un
 name, in the Parent agent filter, the colours, the lanes, the list, the details and the measures.
 The Session filter still lists each session on its own.
 
-**Edit groups**, under the Parent agent filter, lists the window's sessions with their titles and
-how many pull requests each wrote first. Select sessions and name them to make a group, and rename
-a group, add the selected sessions to it, remove a member, or delete it. Groups are shared: everyone
-who opens the page sees the same ones. A session can be in one group only, and two groups cannot
-share a name. A group may take a session's title as its name only when it holds every session with
-that title, so one name never means two things. A session that later takes a group's name as its
-title, without joining it, shows with its id beside the title. Deleting a group shows its sessions
-on their own again.
+**Edit groups**, at the foot of the **Filter** panel, lists the window's sessions with their
+titles and how many pull requests each wrote first. Select sessions and name them to make a group,
+and rename a group, add the selected sessions to it, remove a member, or delete it. Groups are
+shared: everyone who opens the page sees the same ones. A session can be in one group only, and
+two groups cannot share a name. A group may take a session's title as its name only when it holds
+every session with that title, so one name never means two things. A session that later takes a
+group's name as its title, without joining it, shows with its id beside the title. Deleting a
+group shows its sessions on their own again.
 
 Colouring the merges by Parent agent adds **Own colour and lane**: the values you choose there each
 get a colour of their own, and a lane of their own when swimlanes are on, and every other value
@@ -127,15 +128,17 @@ contains it, whenever that pull request merged and whatever the filters.
 
 ## For agents
 
-`GET /api/v1/delivery/measures?from=<RFC 3339>&to=<RFC 3339>` answers the same figures, the
+`GET /api/v2/delivery/measures?from=<RFC 3339>&to=<RFC 3339>` answers the same figures, the
 targets, whether each is met, and the unowned P0 issues. It takes the timeline's parameters:
 `from` and `to` (the last seven days when both are left out, at most 84 days apart), `q` for the
 search, and any filter repeated for several values, such as `&repo=acme/widgets&priority=P0`. Any
-signed-in person or agent token reads it. `GET /api/v1/delivery/timeline` carries the same
+signed-in person or agent token reads it. `GET /api/v2/delivery/timeline` carries the same
 answer as its `measures` for its own window and filters, so an agent reading both needs only the
 timeline. The routes and the page's live updates compute from the same stored facts with the same
 code, so they agree. `flags_source` says whether recorded flags fed the change failure rate;
-`none` means no flags are recorded yet.
+`none` means no flags are recorded yet. The delivery routes answer alike at the same paths under
+the deprecated `/api/v1` until a deployment ends it
+([The HTTP API](/legion/dispatch/running-dispatch/#the-http-api)).
 
 `GET /ws/live` is the one websocket each browser tab keeps open for all of its live views. A
 signed-in person or agent token may open it; only a person may subscribe to an agent conversation.
@@ -253,9 +256,12 @@ and one that is not a number are refused; and the usage error's text after
 A session group's Parent agent value is `group:<id>`, so a rename keeps every filter and link that
 names it; the timeline's `session_groups` lists every group with its name and sessions, beside
 `session_titles` and `session_pr_counts` for the window's sessions. `POST
-/api/v1/delivery/session-groups` (`{name, sessions}`) makes a group, `PATCH
-/api/v1/delivery/session-groups/{id}` (`{name?, add?, remove?}`) changes one, and `DELETE` removes
-it. Any signed-in person or agent token may write them. A session another group holds is `409
+/api/v2/session-groups` (`{name, sessions}`) makes a group, `PATCH
+/api/v2/session-groups/{id}` (`{name?, add?, remove?}`) changes one, and `DELETE` removes it; a
+`PATCH` or `DELETE` whose id names no group answers `404 SESSION_GROUP_NOT_FOUND`. `/api/v1`
+serves them as `/api/v1/delivery/session-groups` until it ends, where such an id answers
+`404 NOT_FOUND` and one that is not a UUID `400 SESSION_GROUP_ID_INPUT`. Any signed-in person or
+agent token may write them. A session another group holds is `409
 SESSION_IN_GROUP`, a name another group has `409 SESSION_GROUP_NAME_TAKEN`, and a name that is the
 title of a session outside the group `409 SESSION_GROUP_NAME_IS_SESSION_TITLE`, each naming what it
 refers to. The [HTTP API reference](/legion/dispatch/reference/api/) lists them with every other
@@ -304,6 +310,6 @@ of its latest failure. A cancelled run's jobs are not counted, and neither is th
 named in **Settings → Delivery timeline**, which only reports the other jobs' result and fails
 whenever any of them does, nor a notification or guard step.
 
-For agents, `GET /api/v1/delivery/pipeline` answers the same numbers. Its optional `at`
+For agents, `GET /api/v2/delivery/pipeline` answers the same numbers. Its optional `at`
 (RFC 3339) names the day the seven days end on and the moment the failing jobs look back from;
 left out, it is now. Any signed-in person or agent token reads it.

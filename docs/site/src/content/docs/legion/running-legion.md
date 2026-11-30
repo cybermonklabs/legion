@@ -179,9 +179,9 @@ runtime starts, which covers what arrived while the daemon was down, and a start
 GitHub's merge state `unknown` asks for the ladder below; once an agent's handoff has
 been recorded, the moment the daemon next decides on that pull request's state; in the merge-state
 ladder, five reads half a minute apart, which a review round whose approval waits on GitHub asks
-for, a push to the head of an issue in `implementing`, `testing`, `reviewing`, `accepting`, `retro`
-or `merging` asks for, and a push to the base asks for each issue standing in one of those phases
-but `implementing`; after a ladder whose five
+for, a push to the head of an issue in the workflow, from `admitted` through `merging`, asks for,
+and a push to the base asks for each such issue whose pull request is open on that base; after a
+ladder whose five
 reads all answered `unknown`, or a second read of a conflict whose five attempts answered no
 state, again and again with waits of one, two, four and eight minutes and then ten, until GitHub
 answers a state, the head moves or the pull request is no longer open, each
@@ -770,10 +770,11 @@ What each part is for:
   its session, and the relaunched controller hears the new list.
   Under the tmux runtime, and under `legion controller start`, the next start of the controller
   takes it: its prompt, its subscriptions and the read of each entry's newest run at its start.
-  The loader refuses, naming the key, the entry's place in the list and the entry: an entry of
-  another shape; an `@` with no event, or an empty event; a name that is not one of GitHub's
-  trigger events, compared with case; an event an entry names twice; and one workflow in two
-  entries, the owner and the repository compared without case and the file with it.
+  The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
+  It compares event and workflow file names with case, and owner and repository names without case.
+  The refusal gives the key and the entry's place in the list.
+  It includes the entry itself only if its parts have the shapes above and it contains no token-shaped run.
+  A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case.
   `legion config check` prints the project's entries, each with its events, and prints no such
   line for a project that names none.
   A daemon that predates the key refuses it at boot, as it does any key it does not know.
@@ -845,7 +846,7 @@ What each part is for:
   approval, which the word `off` also means. A list naming one step twice, and any other word,
   is refused at load. There is no other way past the gate. `legion state --json` answers the
   resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in
-  Dispatch, which `GET /api/v1/projects` answers as
+  Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as
   `gated_steps`.
 - **`instructions`** (optional) names a Markdown file of your standing rules (required checks,
   deploy and smoke commands, scope) that is appended to every agent's system prompt. It must hold no
@@ -1518,9 +1519,11 @@ Closing the terminal leaves the project without one, and the daemon logs
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
    than its `pass`, which counts every move back, while its `rounds` counts review rounds alone,
-   a conflict round included. They can add up to less, for example where a move was made at a
-   conflicting head, which raises `pass` and no pair, or where the issue was already in flight at
-   the upgrade. A hook of `hooks:` counts from the first move back after the upgrade.
+   a conflict round included. They can add up to less, for example where a move was made while
+   the daemon's request to merge the base forward onto the current head was open and not withdrawn,
+   which raises `pass` and no pair, or where the issue was already in flight at the upgrade. A move
+   at a head that only conflicts with its base raises its pair as any other. A hook of `hooks:`
+   counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with; every pod the daemon starts afterwards, for the next phase
    or a resumed worker, runs the new one. At a release that moves the daemon API contract, the

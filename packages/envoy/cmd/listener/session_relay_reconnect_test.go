@@ -24,8 +24,8 @@ import (
 // backoff that run had reached is the one the reconnect meets: without this, a run that had met
 // a few failed restarts would cost its session 30 s at every later reconnect, which is what the
 // fragment pr2404-session-pull-reconnect.yaml and relayReconnected's comment say it does not.
-// It must not run in parallel: the next message must arrive within 2 s of the reconnect it times.
 func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.T) {
+	// Not parallel: the next message must arrive within 2 s of the reconnect it times.
 	rig, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_relay_reconnect_")
 	agent := contracts.LegacyAgentSubject(sessionID)
 
@@ -68,8 +68,8 @@ const interestsUnread = "session relay could not read the session's interests"
 // reconnect until it is restored, and the session-consumer connection, straight to the server,
 // reconnects while the cut holds. Only once the restart is under way and the session-consumer
 // connection answers is the main one let back.
-// It must not run in parallel: the message must reach the session within 500 ms of the reconnect.
 func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *testing.T) {
+	// Not parallel: the message must reach the session within 500 ms of the reconnect.
 	url := testnats.URL(t)
 	hub := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))

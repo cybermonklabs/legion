@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -469,23 +470,47 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBou
 	}
 }
 
-// A read of the kept lanes (Client.KeptRoleLanes), the kept lane's sweep's first read of each pass,
-// fails with ErrRequestLostWithConnection at the reconnect when its connection is cut under its
-// STREAM.INFO, rather than waiting out its bound, as the read of the takeover records does. The
-// reconnect takes at most a quarter of the read's bound, and the read fails before half of it.
+// A read of a kept copy (Client.NextStoredMessage on the kept role lanes), the read the listener's
+// kept-role sweep walks the copies with (cmd/listener's walkKeptCopies), fails with
+// ErrRequestLostWithConnection at the reconnect when its connection is cut under its
+// STREAM.MSG.GET, rather than waiting out its bound, as the read of the takeover records does: the
+// read goes through requestConfirmed, which waits for the reply under a watch of the connection it
+// went out on, since nats.go fails no request whose connection drops. The relay drops the
+// STREAM.MSG.GET, and the cut comes once it is out. The reconnect takes at most a quarter of the
+// read's bound, and the read fails before half of it.
 // It must not run in parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
-func TestAKeptLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	relay, client := streamInfoThroughRelay(t)
-	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of the kept lanes", lostReadBound, func(ctx context.Context) error {
-		_, err := client.KeptRoleLanes(ctx)
+func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	uri := testnats.URL(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	subject := KeptRoleSubject(fmt.Sprintf("lost-kept-copy-read-%d", time.Now().UnixNano()))
+	stored, err := owner.JS().Publish(subject, []byte(`{"copy":1}`))
+	if err != nil {
+		t.Fatalf("store a kept copy on %s: %v", subject, err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, uri, storedMessageAPI)
+	client, err := Connect([]string{relay.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of a kept copy", lostReadBound, func(ctx context.Context) error {
+		_, err := client.NextStoredMessage(ctx, subject, stored.Sequence)
 		return err
 	})
 
-	// The read made again on the connection that came back is answered.
+	// The read made again on the connection that came back is answered with the copy.
 	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
 	defer cancel()
-	if _, err := client.KeptRoleLanes(ctx); err != nil {
-		t.Fatalf("the read of the kept lanes again after the reconnect = %v, want an answer", err)
+	read, err := client.NextStoredMessage(ctx, subject, stored.Sequence)
+	if err != nil {
+		t.Fatalf("the read of the kept copy again after the reconnect = %v, want an answer", err)
+	}
+	if read.Sequence != stored.Sequence {
+		t.Fatalf("the read of the kept copy again after the reconnect answered sequence %d, want %d, the copy stored on %s", read.Sequence, stored.Sequence, subject)
 	}
 }
 
