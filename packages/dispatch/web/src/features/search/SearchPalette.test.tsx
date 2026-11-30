@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts";
@@ -1938,11 +1939,14 @@ test("the operator forms are offered, and the answer says which the query uses",
   }
 });
 
-test("says meaning search is not running, and still shows the hits", async () => {
+test.each([
+  [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
+  [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],
+])("shows hits with a notice after %s", async (degraded, message) => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
     ...searchAnswer(results),
-    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    degraded,
   });
   const view = renderPalette();
 
@@ -1951,7 +1955,7 @@ test("says meaning search is not running, and still shows the hits", async () =>
     const line = await screen.findByTestId("search-degraded");
 
     expect(line.textContent).toBe(
-      "Searching words only: meaning search is not running, so a hit that uses other words may be missing."
+      `Searching words only: meaning search ${message}, so a hit that uses other words may be missing.`
     );
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
