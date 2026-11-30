@@ -92,9 +92,6 @@ type statusRecorder struct {
 	// approvals maps a document id to the whole approval Dispatch shows for it, read ahead of
 	// approved.
 	approvals map[string]dispatch.Approval
-	// secondary names the documents the case gave no role that are not their issue's primary
-	// document either (Approval).
-	secondary map[string]bool
 	issues    map[string]dispatch.Issue
 	// artifacts maps an issue key to the documents and files Dispatch lists for it; reviews maps a
 	// document id to its reviews, newest first, as Dispatch lists them, so a case can give a
@@ -229,9 +226,9 @@ func (r *statusRecorder) EventsAfter(context.Context, string, int64) ([]json.Raw
 }
 
 // Approval answers Dispatch's document read. A document this fake knows that the case under test
-// gave no role, and did not name secondary, is its issue's primary document, which is what the spec
-// step of the design gate binds to and what nearly every registration here registers; a case that
-// drives another step says so by setting the role it gave the document.
+// gave neither a role nor a slug is its issue's primary document, which is what the spec step of
+// the design gate binds to and what nearly every registration here registers; a case that drives
+// another step says so by setting the role or the slug it gave the document.
 func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatch.Approval, error) {
 	r.reads = append(r.reads, "approval:"+artifactID)
 	issue, ok := r.documents[artifactID]
@@ -240,7 +237,7 @@ func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatc
 	}
 	primary := func(approval dispatch.Approval) dispatch.Approval {
 		approval.IssueKey = issue
-		approval.Primary = approval.Role == "" && !r.secondary[artifactID]
+		approval.Primary = approval.Role == "" && approval.Slug == ""
 		return approval
 	}
 	if approval, shown := r.approvals[artifactID]; shown {

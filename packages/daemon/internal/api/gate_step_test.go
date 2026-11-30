@@ -20,13 +20,13 @@ const (
 )
 
 // gateStepDocuments is the documents as Dispatch answers them, each on LEGION-208. The fake calls
-// a document with no role the issue's primary document unless the case names it secondary
-// (statusRecorder.Approval), as notesDoc is.
+// a document with neither a role nor a slug the issue's primary document
+// (statusRecorder.Approval), so notesDoc, filed under a slug, is not.
 func gateStepDocuments() map[string]dispatch.Approval {
 	return map[string]dispatch.Approval{
 		specDoc:         {State: "none", LatestVersion: 4},
-		verificationDoc: {State: "none", LatestVersion: 4, Role: dispatch.ArtifactRoleVerification},
-		notesDoc:        {State: "none", LatestVersion: 4},
+		verificationDoc: {State: "none", LatestVersion: 4, Role: dispatch.ArtifactRoleVerification, Slug: "verification-md"},
+		notesDoc:        {State: "none", LatestVersion: 4, Slug: "notes-md"},
 	}
 }
 
@@ -124,7 +124,6 @@ func TestRegisterGateStepRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := newArchitectHarnessGating(t, tc.steps, nil, nil)
 			statuses.approvals = gateStepDocuments()
-			statuses.secondary = map[string]bool{notesDoc: true}
 			statuses.documents = map[string]string{}
 			for id := range statuses.approvals {
 				statuses.documents[id] = "LEGION-208"
