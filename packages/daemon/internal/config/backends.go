@@ -41,9 +41,11 @@ func (c Config) Backends() []runtime.Backend {
 // (runtime.Backends). A name that fits neither the key grammar nor the role grammar (nameShape),
 // which a token's run (tokenShaped) fails, is refused by its line, and so is a backend of no key's
 // shape (shapelessWord), which no backend's name lacks; a role named twice, a backend there is no
-// entry for, and a backend that does not run the role are each refused naming the entry. Whether
-// a name is an issue role, Legion's or one of `roles`, is checkDeploymentRoleKeys', once both
-// keys are read: it is the one refusal of a name that is none.
+// entry for, and a backend that does not run a role a claim can be on (claim.IsRole) are each
+// refused naming the entry. Whether a name is an issue role, Legion's or one of `roles`, is
+// checkDeploymentRoleKeys', once both keys are read: it is the one refusal of a name that is none,
+// on any backend, the controller, the sub-owner and a key's name outside the role grammar
+// (`foo_bar`) among them, so this reader asks no backend whether it runs such a name.
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -73,7 +75,7 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
-		case !info.Runs(role):
+		case claim.IsRole(role) && !info.Runs(role):
 			return nil, fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
 		}
 		backends[role] = backend

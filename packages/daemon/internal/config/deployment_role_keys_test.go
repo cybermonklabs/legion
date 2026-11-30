@@ -32,17 +32,20 @@ func TestWorkerBackendsTakesARoleOfTheDeployment(t *testing.T) {
 
 // The check across keys runs once every key it judges is set, so a name no role holds is refused
 // through the daemon's load and through the check's load alike, with a list that names the roles
-// of the deployment beside Legion's; it is the one refusal of such a name, so the sub-owner and
-// the controller, names of the grammar that are no issue role, are refused with that list too. A
-// name with neither a key's shape nor the role grammar's, such as one holding an upper-case
-// letter, is refused when the key is read, by its line alone (unknownKeyAt).
+// of the deployment beside Legion's; it is the one refusal of such a name, on any backend, so the
+// sub-owner and the controller, names of the grammar that are no issue role, and `foo_bar`, a
+// key's name outside the role grammar, are refused with that list too, on `claude` as on `omp`,
+// and never with Claude Code's refusal of a role it does not run. A name with neither a key's
+// shape nor the role grammar's, such as one holding an upper-case letter, is refused when the key
+// is read, by its line alone (unknownKeyAt).
 func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
-	for _, name := range []string{"ghost", "sub-owner", "controller"} {
+	for _, entry := range []string{"ghost: omp", "sub-owner: omp", "controller: omp", "controller: claude", "sub-owner: claude", "foo_bar: claude"} {
+		name, _, _ := strings.Cut(entry, ":")
 		want := `worker_backends names "` + name + `", which is not an issue role (architect, planner, implementer, tester, reviewer, merger, checker)`
-		path := rolesFile(t, checkerRole+"worker_backends: {"+name+": omp}\n")
+		path := rolesFile(t, checkerRole+"worker_backends: {"+entry+"}\n")
 		for loader, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
 			if _, err := load(path, noEnv); err == nil || err.Error() != want {
-				t.Errorf("%s of %s = %v, want %q", loader, name, err, want)
+				t.Errorf("%s of {%s} = %v, want %q", loader, entry, err, want)
 			}
 		}
 	}

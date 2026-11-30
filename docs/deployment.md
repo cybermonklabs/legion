@@ -864,7 +864,7 @@ Each value holds the role's `type` and `prompt_file`, and may hold its `model` a
 The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
 The `model` is a non-empty string.
-The loader refuses one that begins with `-` or holds white space or a control character, naming its key alone, since a model is one argument of the agent's command line and such a model would be read as an option or split into more.
+The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and such a model would be read as an option, split into more or printed out of order.
 The `github_app` is `implement` or `review`, `review` by default, and the loader refuses `implement` for a role of the type `review`.
 `role_types` lists the types a deployment adds to Legion's five, each named once.
 Boot, `legion config check` and `legion probe-boot` read each role's `prompt_file` as they read a hook's, and refuse one that is missing, unreadable or empty.
