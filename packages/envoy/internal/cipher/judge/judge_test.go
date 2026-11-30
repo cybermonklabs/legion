@@ -675,6 +675,40 @@ func TestConsiderRunsTheJudgeOffTheRunnersContext(t *testing.T) {
 	})
 }
 
+// TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere: a run Consider starts ends runBudget
+// from its start, or at the runner's own deadline when that comes first, and its Dispatch phase
+// ends JudgeRowReserve before that end, so the run still writes its row. Here the runner's context
+// ends JudgeRowReserve and 300 ms after the run starts, and the project read would answer at
+// 900 ms: the phase ends at 300 ms, the project check fails, the request is handed to its person
+// and the row names the project check. A run that took its end from runBudget alone would give
+// the phase its whole dispatchBound, the project read would answer and pass, and the run would ask
+// the model and apply its grant, or, cut by the runner's deadline, hand the request over with no
+// check failed: either way no row names the project check. The margins are
+// TestASlowProjectReadStillWritesItsJudgedRow's.
+func TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere(t *testing.T) {
+	t.Parallel()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	machine.projectTakes = 900 * time.Millisecond
+	serving, cancel := context.WithTimeout(t.Context(), requests.JudgeRowReserve+300*time.Millisecond)
+	defer cancel()
+	New(serving, testOptions(t, dispatch, model, machine)).Consider(citedPending())
+
+	testwait.Until(t, "the run Consider started to write its row", func() (int, bool) {
+		applied, logged := machine.rows()
+		return len(applied) + len(logged), len(applied)+len(logged) > 0
+	})
+	row := theOneRow(t, machine)
+	if failed := failedCheck(t, row); failed != checkProject {
+		t.Fatalf("the row names %q as the check that failed; want %q, the read the phase cut short JudgeRowReserve before the runner's own deadline", failed, checkProject)
+	}
+	if detail := failedDetail(t, row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
+		t.Errorf("the project check reads %q; want it to say the read could not finish, cut by a deadline", detail)
+	}
+	if row["asked"] != false || model.asked() != 0 {
+		t.Errorf("the row reads asked %v and the model got %d requests; want a hand-over that asked the model nothing", row["asked"], model.asked())
+	}
+}
+
 // TestTheWorstCaseStillWritesItsJudgedRow is the run the three bounds are arithmetic for: the
 // Dispatch phase spends what its dispatchBound gives it, the ask read its own, the model call then
 // runs out its own modelBound, and the transaction that records the verdict takes two seconds of
