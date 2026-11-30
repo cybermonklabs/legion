@@ -96,15 +96,11 @@ type Task struct {
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// Sinks is the ids of the tasks of tasks that no task needs, in id order: the tasks whose work
-// ends the plan, where it merges. A need is a task id (FromBlocks).
+// Sinks returns the sorted IDs of tasks that no task needs. A need is a task ID (FromBlocks).
+// Use Merging to find which tasks merge. A needed task that says it merges is in Merging but not
+// in Sinks. A part that no task needs is in Sinks but not in Merging unless it says it merges.
 func Sinks(tasks []Task) []string {
-	needed := map[string]bool{}
-	for _, task := range tasks {
-		for _, id := range task.Needs {
-			needed[id] = true
-		}
-	}
+	needed := neededIDs(tasks)
 	var sinks []string
 	for _, task := range tasks {
 		if !needed[task.ID] {
@@ -115,14 +111,12 @@ func Sinks(tasks []Task) []string {
 	return sinks
 }
 
-// firstNeeders maps each needed task's id to the first task in plan order that needs it.
-func firstNeeders(tasks []Task) map[string]string {
-	needed := map[string]string{}
+// neededIDs returns the set of task IDs that any task needs.
+func neededIDs(tasks []Task) map[string]bool {
+	needed := map[string]bool{}
 	for _, task := range tasks {
 		for _, id := range task.Needs {
-			if _, seen := needed[id]; !seen {
-				needed[id] = task.ID
-			}
+			needed[id] = true
 		}
 	}
 	return needed
