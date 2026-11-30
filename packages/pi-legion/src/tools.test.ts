@@ -22,7 +22,8 @@ import {
   type LegionDaemonClient,
 } from "@legion/pi-shared/daemon-client";
 import {
-  findHandoffReport,
+  type HandoffReporter,
+  handoffReporter,
   type JjRunner,
   type LatestHandoff,
 } from "@legion/pi-shared/handoff-record";
@@ -76,9 +77,17 @@ const noControllerGrant = async (sessionId: string): Promise<never> => {
   throw new Error(`no controller grant expected for ${sessionId}`);
 };
 
-/** The handoff report of a tool that must never complete a phase. */
-const noHandoffReport = async (phase: LegionPhase, role: LegionStepRole): Promise<never> => {
-  throw new Error(`no handoff report expected for the ${role} at ${phase}`);
+/** The handoff report of a tool that must never complete a phase: each read fails the test. */
+const noHandoffReport: HandoffReporter = {
+  at: async (phase: LegionPhase, role: LegionStepRole): Promise<never> => {
+    throw new Error(`no handoff report expected for the ${role} at ${phase}`);
+  },
+  left: async (role: LegionStepRole): Promise<never> => {
+    throw new Error(`no handoff report expected for the ${role}`);
+  },
+  standing: async (): Promise<never> => {
+    throw new Error("no read of the commit the workspace stands on expected");
+  },
 };
 
 /** The branch-head lookup of a tool that must never read a branch head. */
@@ -1645,12 +1654,17 @@ const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
 
 test("a named look's report posts its check_opened_at and look_id, and a step's completion posts neither", async () => {
   const { calls, daemon } = recordingDaemon({ state: stateAt("testing") });
+  const tested = { commit: TIP, handoffId: RECORD.id, handoffVersion: 2 };
   const tool = createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => ({ commit: TIP, handoffId: RECORD.id, handoffVersion: 2 }),
+    handoffReport: {
+      at: async () => tested,
+      left: async () => tested,
+      standing: async () => tested,
+    },
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
@@ -1704,8 +1718,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (phase, role) =>
-        findHandoffReport({ phase, role, env: paneEnv, jj, latestHandoff }),
+      handoffReport: handoffReporter({ env: paneEnv, jj, latestHandoff }),
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
@@ -1874,16 +1887,13 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (issuePhase, claimRole) =>
-        findHandoffReport({
-          phase: issuePhase,
-          role: claimRole,
-          env: paneEnv,
-          jj: async (args) => {
-            throw new Error(`no jj expected for the ${role}: ${args.join(" ")}`);
-          },
-          latestHandoff: paneDispatch(reads),
-        }),
+      handoffReport: handoffReporter({
+        env: paneEnv,
+        jj: async (args) => {
+          throw new Error(`no jj expected for the ${role}: ${args.join(" ")}`);
+        },
+        latestHandoff: paneDispatch(reads),
+      }),
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role),
@@ -1926,14 +1936,11 @@ test("the retro's handoff_complete posts its rating of the plan as planRating an
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
-      findHandoffReport({
-        phase,
-        role,
-        env: paneEnv,
-        jj: paneJj(),
-        latestHandoff: paneDispatch(reads),
-      }),
+    handoffReport: handoffReporter({
+      env: paneEnv,
+      jj: paneJj(),
+      latestHandoff: paneDispatch(reads),
+    }),
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
@@ -1983,14 +1990,11 @@ test("a completion once the issue moved on posts the role's own newest record of
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (issuePhase, claimRole) =>
-        findHandoffReport({
-          phase: issuePhase,
-          role: claimRole,
-          env: paneEnv,
-          jj: paneJj(),
-          latestHandoff: paneDispatch(reads),
-        }),
+      handoffReport: handoffReporter({
+        env: paneEnv,
+        jj: paneJj(),
+        latestHandoff: paneDispatch(reads),
+      }),
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role, issue),
@@ -2035,17 +2039,14 @@ test("an implementer whose issue is in testing posts its implement record, thoug
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
-      findHandoffReport({
-        phase,
-        role,
-        env: paneEnv,
-        jj: (args, cwd) => {
-          asked.push(args.join(" "));
-          return workspace(args, cwd);
-        },
-        latestHandoff: paneDispatch(reads),
-      }),
+    handoffReport: handoffReporter({
+      env: paneEnv,
+      jj: (args, cwd) => {
+        asked.push(args.join(" "));
+        return workspace(args, cwd);
+      },
+      latestHandoff: paneDispatch(reads),
+    }),
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
@@ -2087,16 +2088,13 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
-      findHandoffReport({
-        phase,
-        role,
-        env: paneEnv,
-        jj: paneJj(),
-        latestHandoff: paneDispatch(reads, async () => {
-          throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, "no test handoff");
-        }),
+    handoffReport: handoffReporter({
+      env: paneEnv,
+      jj: paneJj(),
+      latestHandoff: paneDispatch(reads, async () => {
+        throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, "no test handoff");
       }),
+    }),
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
@@ -2419,14 +2417,11 @@ test("a refused completion surfaces the daemon's code", async () => {
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
-      findHandoffReport({
-        phase,
-        role,
-        env: paneEnv,
-        jj: paneJj(TIP),
-        latestHandoff: paneDispatch(),
-      }),
+    handoffReport: handoffReporter({
+      env: paneEnv,
+      jj: paneJj(TIP),
+      latestHandoff: paneDispatch(),
+    }),
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
@@ -4188,9 +4183,11 @@ test("read_state's filters answer full records, and name what they cannot select
 });
 
 /** The commit the owner's review read, and the commit its workspace stands on once a merge forward
- * landed under it: the report of a review step names the first, never the second. */
+ * landed under it: the report of a review step names the first, never the second. STOOD is the
+ * commit the workspace stands on as its read of `@-` alone answers it. */
 const REVIEWED = "1111111111111111111111111111111111111111";
 const MOVED = "2222222222222222222222222222222222222222";
+const STOOD = "3333333333333333333333333333333333333333";
 
 /** An `owner-step` notice of `place` of task `task`, run `starts`, as the session is shown it: the
  * card pi-envoy hands the host for the daemon's publish to the architect's role topic, whose
@@ -4241,21 +4238,33 @@ function contextShown(entries: readonly unknown[]): SessionContext {
 // its task and its count of starts as the newest owner-step of that step the session was shown
 // names them, or as the agent gives them, which win, and what the step's completion carries. A
 // review step's report (the reviewer's step, the acceptance) carries the commit the agent names,
-// never the workspace's, and is refused with none; any other step's carries the report its role
-// would make (`handoffReport`), read at the call, before any read of the daemon. With no owner-step
-// shown and no task and run given, and for each malformed call, it sends nothing.
+// never the workspace's, and is refused with none; a step at `step`, of a role the deployment or
+// the plan defines, carries the commit the agent names, else the commit the workspace stands on
+// (`standing`); any other step's carries the report its role would make (`handoffReport`), read at
+// the call, before any read of the daemon, and refuses a commit the agent names. With no owner-step
+// shown and no task and run given, and for each malformed call, a commit of another shape than a
+// head's among them, it sends nothing.
 test("complete_step posts the owner's report naming the run its owner-step named, or the one the agent gives", async () => {
   const architect = claimSession("architect");
-  const reports: Array<readonly [LegionPhase, LegionStepRole]> = [];
+  const reports: string[] = [];
   const { calls, daemon } = recordingDaemon({});
   const tool = createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: async (phase, role) => {
-      reports.push([phase, role]);
-      return { commit: MOVED, handoffId: "implement-1", handoffVersion: 1 };
+    handoffReport: {
+      at: async (phase, role) => {
+        reports.push(`${phase} ${role}`);
+        return { commit: MOVED, handoffId: "implement-1", handoffVersion: 1 };
+      },
+      left: async (role) => {
+        throw new Error(`no report of a phase the ${role} left expected`);
+      },
+      standing: async () => {
+        reports.push("standing");
+        return { commit: STOOD };
+      },
     },
     branchHead: noBranchHead,
     dispatch: noDispatch,
@@ -4344,7 +4353,45 @@ test("complete_step posts the owner's report naming the run its owner-step named
       handoffVersion: 1,
     },
   ]);
-  expect(reports).toEqual([["implementing", "implementer"]]);
+  expect(reports).toEqual(["implementing implementer"]);
+
+  // A step at `step`, of a role the deployment or the plan defines, sends the commit the agent
+  // names, and reads nothing of the workspace; with none it sends the commit the workspace stands
+  // on.
+  const checking = [ownerStepEntry(3, 1, "step", "checker")];
+  await run(
+    { issue: "LEGION-208", step: 3, summary: "Checked.", verdict: "pass", commit: REVIEWED },
+    checking
+  );
+  expect(calls.at(-1)).toEqual([
+    "completeStep",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      step: 3,
+      task: "a",
+      run: 1,
+      summary: "Checked.",
+      verdict: "pass",
+      commit: REVIEWED,
+    },
+  ]);
+  expect(reports).toEqual(["implementing implementer"]);
+  await run({ issue: "LEGION-208", step: 3, summary: "Checked.", verdict: "pass" }, checking);
+  expect(calls.at(-1)).toEqual([
+    "completeStep",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      step: 3,
+      task: "a",
+      run: 1,
+      summary: "Checked.",
+      verdict: "pass",
+      commit: STOOD,
+    },
+  ]);
+  expect(reports).toEqual(["implementing implementer", "standing"]);
 
   const sent = calls.filter(([route]) => route === "completeStep").length;
   const minted = calls.filter(([route]) => route === "grant").length;
@@ -4353,6 +4400,22 @@ test("complete_step posts the owner's report naming the run its owner-step named
       { issue: "LEGION-208", step: 2, summary: "Accepted.", verdict: "pass" },
       accepting,
       "the commit you reviewed",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        commit: REVIEWED.slice(0, 12),
+      },
+      accepting,
+      "40 lower-case hexadecimal characters",
+    ],
+    [
+      { issue: "LEGION-208", step: 1, summary: "Built it.", commit: REVIEWED },
+      [ownerStepEntry(1, 1, "implementing", "implementer")],
+      "takes none of yours",
     ],
     [
       { issue: "LEGION-208", step: 2, summary: "Accepted.", verdict: "pass", commit: REVIEWED },

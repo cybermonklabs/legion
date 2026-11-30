@@ -45,16 +45,16 @@ func closeWithOwnersRetro(t *testing.T, h *harness, key string, owner claim.Toke
 	}
 }
 
-// The owner's report of the retro after its issue's close, R7's report of that retro, is taken on
-// the done issue through complete_step: on the plan `tester`, whose retro is the owner's, closed
-// with that retro's run 1 open, the owner's report of step 0 with the retro's task and run and a
-// rating is one intake.RetroReport of the owner's claim on run 1, and the retro ends, passed by the
-// report. Before it, each other report is refused and records nothing: one with no rating
+// The owner's report of the retro after its issue's close is taken on the done issue through
+// complete_step: on the plan `tester`, whose retro is the owner's, closed with that retro's run 1
+// open, the owner's report of step 0 with the retro's task and run and a rating is one
+// intake.RetroReport of the owner's claim on run 1, and the retro ends, passed by the report.
+// Before it, each other report is refused and records nothing: one with no rating
 // PLAN_RATING_REQUIRED, one naming a verdict RETRO_VERDICT_UNEXPECTED, one naming another run or
 // another step OWNER_STEP_NOT_RUNNING, and one from a claim that is not the owner's NOT_THE_OWNER.
 // The same report sent again is answered HANDOFF_ALREADY_RECORDED. The control is the route that
-// judges the report on the issue's place alone (record.OwnerStepRuns), as before R7, which refuses
-// the owner's rated report OWNER_STEP_NOT_RUNNING, since a done issue runs no step.
+// judges the report on the issue's place alone (record.OwnerStepRuns), which refuses the owner's
+// rated report OWNER_STEP_NOT_RUNNING, since a done issue runs no step.
 func TestTheOwnersRetroAfterACloseIsReportedWithCompleteStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

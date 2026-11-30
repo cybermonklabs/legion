@@ -458,7 +458,11 @@ test("a state from a daemon a release ahead parses without its unknown top-level
         daemon: client,
         claim,
         build: { name: "@sjawhar/pi-shared", version: "0.0.0", pluginContract: CONTRACT },
-        handoffReport: async () => ({ commit: "a".repeat(40) }),
+        handoffReport: {
+          at: async () => ({ commit: "a".repeat(40) }),
+          left: async () => ({ commit: "a".repeat(40) }),
+          standing: async () => ({ commit: "a".repeat(40) }),
+        },
         branchHead: async () => {
           throw new Error("no branch-head lookup expected");
         },
@@ -670,7 +674,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     ],
     // The owner's report of a step of its own (the complete-step entry): the step by its place,
     // the run its owner-step notice named by its task and its count of starts, and what that
-    // step's completion carries.
+    // step's completion carries, its commit spelled as a head.
     [
       "completeStep",
       "/legion/v1/steps/complete",
@@ -682,7 +686,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         run: 2,
         summary: "A requirement is unmet.",
         verdict: "fail",
-        commit: "abc123",
+        commit: "abc1230000000000000000000000000000000000",
         returnTo: 1,
       },
       "step-complete.json",

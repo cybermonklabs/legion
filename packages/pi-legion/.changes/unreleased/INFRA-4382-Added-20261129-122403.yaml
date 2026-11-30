@@ -4,13 +4,20 @@ body: |-
     key is owner (`issue`, `step`, `summary`, and the verdict, `return_to`, `plan_rating` and
     `plan_reason` that step's completion carries). It names the run it reports by the `task` and
     the `run` of the newest `owner-step` notice of that step the session was shown, or the ones the
-    agent gives, and sends nothing where neither names them. A review step's report (the
-    reviewer's step, the acceptance) carries the `commit` the agent reviewed, and is refused with
-    none; any other step's carries the report its role would make, built once: at the call where
-    the step's `owner-step` notice names its phase, else at the first attempt, from the issue's
-    record. So a report retried while the daemon restarts sends the same run and commit. A
-    `plan_rating`, `plan_reason` or `return_to` that `handoff_complete` would refuse is refused by
-    its name before anything is sent.
+    agent gives, and sends nothing where neither names them. A step is named by its place, 1 for
+    the first and 0 for the retro, whose report carries `plan_rating` and `plan_reason`. A review
+    step's report (the reviewer's step, the acceptance) carries the `commit` the agent reviewed,
+    and is refused with none; a step of a role the deployment or the plan defines, which runs at
+    `step`, carries the `commit` the agent names, or else the commit the workspace stands on; any
+    other step's carries the report its role would make, and refuses a `commit` the agent names. A
+    `commit` that is not 40 lower-case hexadecimal characters is refused before anything is sent,
+    as the daemon refuses it (`INVALID_COMMIT`). The report is built once: at the call where the
+    step's `owner-step` notice names its phase, else at the first attempt, from the issue's record.
+    So a report retried while the daemon restarts sends the same run and commit, and a repeat of a
+    report the daemon took changes nothing (`OWNER_STEP_NOT_RUNNING`, or
+    `HANDOFF_ALREADY_RECORDED` where the run stays open). A `plan_rating`, `plan_reason` or
+    `return_to` that `handoff_complete` would refuse is refused by its name before anything is
+    sent.
 time: 2026-11-29T12:24:03Z
 custom:
     Issue: INFRA-4382

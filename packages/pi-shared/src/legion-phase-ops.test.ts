@@ -7,7 +7,7 @@ import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
 import { createLegionDaemonClient } from "./daemon-client";
-import { findHandoffReport, type HandoffReport } from "./handoff-record";
+import { type HandoffReport, type HandoffReporter, handoffReporter } from "./handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -75,12 +75,22 @@ const RETRO_REPORT = { commit: "c".repeat(40) };
 /** A daemon refusal as its route answers it: the status, the code and the sentence. */
 type DaemonRefusal = { readonly status: number; readonly code: string; readonly error: string };
 
+/** A pane each of whose reads of a report fails the test: a case that reads none. */
+function noReport(): HandoffReporter {
+  const read = async (): Promise<never> => {
+    throw new Error("no handoff report expected");
+  };
+  return { at: read, left: read, standing: read };
+}
+
 /** A runtime over a stub daemon answering the golden fixtures, recording each route it is sent,
  * the bytes it answered each read with, and each body it is posted. `state` is what
  * `GET /legion/v1/state` answers, and the record route answers that state's issues;
  * `ratingRefusal`, when given, is what the daemon answers a completion that carries
- * `planRating`, and `report` what the pane reports for the phase it finds: `REPORT`, or the
+ * `planRating`, and `report` what the pane reports to each of its reads: `REPORT`, or the
  * commit alone that a phase with no handoff record reports (handoff-record's standingReport).
+ * `lookups` names each read: `standing`, `left <role>`, and `<phase> <role>` with ` at <commit>`
+ * where the read is given the commit the workspace stood on.
  * `outage`, when given, is a request the daemon does not take while it restarts: the first request
  * to its route fails as a refused connection does, after `before` runs, and every later one is
  * answered. */
@@ -151,9 +161,21 @@ function runtime(
     }),
     claim,
     build: BUILD,
-    handoffReport: async (phase, role, standing) => {
-      lookups.push(standing === undefined ? `${phase} ${role}` : `${phase} ${role} at ${standing}`);
-      return report;
+    handoffReport: {
+      at: async (phase, role, standing) => {
+        lookups.push(
+          standing === undefined ? `${phase} ${role}` : `${phase} ${role} at ${standing}`
+        );
+        return report;
+      },
+      left: async (role) => {
+        lookups.push(`left ${role}`);
+        return report;
+      },
+      standing: async () => {
+        lookups.push("standing");
+        return report;
+      },
     },
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
@@ -198,9 +220,9 @@ test("a call without check_opened_at is a step's completion on every phase", asy
   const state = stateAtPhase("done", checkRecord());
   const { ops, lookups, posted } = runtime({ ...implementer, role: "tester" }, state);
   await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
-  // The tester's report is read at the call, before the daemon is read, as a completion of a phase
-  // it left reads it (`held`): its newest test record, which is its report at every phase.
-  expect(lookups).toEqual(["held tester"]);
+  // The tester's report is read at the call, before the daemon is read, as the report of the phase
+  // it left (`left`): its newest test record, which is its report at every phase.
+  expect(lookups).toEqual(["left tester"]);
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "tests pass",
@@ -268,7 +290,7 @@ test("a tester's step completion beside an open check of its role sends its repo
     verdict: "fail",
     return_to: 1,
   });
-  expect(lookups).toEqual(["held tester"]);
+  expect(lookups).toEqual(["left tester"]);
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "failed",
@@ -516,9 +538,9 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
     executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
   // The implementer's report is of implementing or of its retro by the issue's phase, and takes the
-  // commit its workspace stands on in both: that commit is read at the call, as its retro's report,
-  // before the issue's record, and the report of the phase the record names is built on it.
-  expect(lookups).toEqual(["retro implementer", `implementing implementer at ${REPORT.commit}`]);
+  // commit its workspace stands on in both: that commit is read at the call (`standing`), before
+  // the issue's record, and the report of the phase the record names is built on it.
+  expect(lookups).toEqual(["standing", `implementing implementer at ${REPORT.commit}`]);
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/grants",
@@ -551,7 +573,7 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
       plan_reason: reason,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(lookups).toEqual(["retro implementer", `retro implementer at ${RETRO_REPORT.commit}`]);
+  expect(lookups).toEqual(["standing", `retro implementer at ${RETRO_REPORT.commit}`]);
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/grants",
@@ -601,7 +623,7 @@ test("a rating is sent on a completion at any phase: the late retro's at merging
       plan_reason: lateReason,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(late.lookups).toEqual(["retro implementer", `merging implementer at ${lateHead}`]);
+  expect(late.lookups).toEqual(["standing", `merging implementer at ${lateHead}`]);
   expect(late.posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Retro done.",
@@ -728,7 +750,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
       return_to: 1,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(lookups).toEqual(["held tester"]);
+  expect(lookups).toEqual(["left tester"]);
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/grants",
@@ -761,17 +783,14 @@ test("a deployment role's completion sends its verdict and the commit it stands 
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
   const pane: PhaseOpRuntime = {
     ...ops,
-    handoffReport: (phase, role) =>
-      findHandoffReport({
-        phase,
-        role,
-        env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
-        jj: async () => standing,
-        latestHandoff: async (issue, word) => {
-          looked.push(`${issue} ${word}`);
-          throw new Error("a deployment role's step writes no handoff record");
-        },
-      }),
+    handoffReport: handoffReporter({
+      env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
+      jj: async () => standing,
+      latestHandoff: async (issue, word) => {
+        looked.push(`${issue} ${word}`);
+        throw new Error("a deployment role's step writes no handoff record");
+      },
+    }),
   };
   await expect(
     executePhaseOp(pane, { op: "handoff_complete", summary: "Checked.", verdict: "pass" })
@@ -791,8 +810,8 @@ test("a deployment role's completion sends its verdict and the commit it stands 
 });
 
 /** The tester's pane on `tester acceptance:owner`: its newest test record, whose version and head
- * the case moves (`write`), read through the real report (`findHandoffReport`), and a workspace
- * whose `@-` no report of the tester reads. */
+ * the case moves (`write`), read through the real reads (`handoffReporter`), and a workspace whose
+ * `@-` no report of the tester reads. */
 function testersPane(head: string) {
   let record = {
     id: "7c2e9a1f-3b4d-4e5f-8a6b-1c2d3e4f5a6b",
@@ -803,16 +822,13 @@ function testersPane(head: string) {
     write: (next: string) => {
       record = { ...record, version: record.version + 1, body: JSON.stringify({ head: next }) };
     },
-    handoffReport: (phase: LegionPhase, role: string) =>
-      findHandoffReport({
-        phase,
-        role,
-        env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
-        jj: async () => {
-          throw new Error("no workspace read expected of the tester's report");
-        },
-        latestHandoff: async () => record,
-      }),
+    handoffReport: handoffReporter({
+      env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
+      jj: async () => {
+        throw new Error("no workspace read expected of the tester's report");
+      },
+      latestHandoff: async () => record,
+    }),
   };
 }
 
@@ -890,17 +906,13 @@ test("the implementer's retried handoff_complete sends the commit its workspace 
     await executePhaseOp(
       {
         ...ops,
-        handoffReport: (at, role, standing) =>
-          findHandoffReport({
-            phase: at,
-            role,
-            env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
-            // `@-` is the working copy's parent as it stands; any other read is the push check,
-            // whose answer is the branch's tip at origin, which carries every commit here.
-            jj: async (args) => (args[2] === "@-" ? stands : y),
-            latestHandoff: async () => record,
-            ...(standing === undefined ? {} : { standing }),
-          }),
+        handoffReport: handoffReporter({
+          env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
+          // `@-` is the working copy's parent as it stands; any other read is the push check,
+          // whose answer is the branch's tip at origin, which carries every commit here.
+          jj: async (args) => (args[2] === "@-" ? stands : y),
+          latestHandoff: async () => record,
+        }),
         restart: { now: () => 0, sleep: async (ms) => void waits.push(ms) },
       },
       { op: "handoff_complete", summary: "Done." }
@@ -935,17 +947,13 @@ test("the implementer's completion fails on its @- read only where its report us
     "jj log -r @- --no-graph -T commit_id failed: Error: The lockfile at '/workspace/.jj/working_copy/working_copy.lock' might need manual deletion";
   const pane = (ops: PhaseOpRuntime): PhaseOpRuntime => ({
     ...ops,
-    handoffReport: (at, role, standing) =>
-      findHandoffReport({
-        phase: at,
-        role,
-        env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
-        jj: async () => {
-          throw new Error(failure);
-        },
-        latestHandoff: async () => record,
-        ...(standing === undefined ? {} : { standing }),
-      }),
+    handoffReport: handoffReporter({
+      env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
+      jj: async () => {
+        throw new Error(failure);
+      },
+      latestHandoff: async () => record,
+    }),
   });
   for (const phase of ["testing", "reviewing", "accepting"] as const) {
     const { ops, posted } = runtime(implementer, stateAtPhase(phase));
@@ -978,16 +986,13 @@ test("the fresh agent of acceptance's handoff_complete posts the commit it names
   await executePhaseOp(
     {
       ...named.ops,
-      handoffReport: (phase, role) =>
-        findHandoffReport({
-          phase,
-          role,
-          env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
-          jj: workspace,
-          latestHandoff: async () => {
-            throw new Error("the fresh agent of acceptance writes no handoff record");
-          },
-        }),
+      handoffReport: handoffReporter({
+        env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
+        jj: workspace,
+        latestHandoff: async () => {
+          throw new Error("the fresh agent of acceptance writes no handoff record");
+        },
+      }),
     },
     { op: "handoff_complete", summary: "Accepted.", verdict: "pass", commit: x }
   );
@@ -1353,9 +1358,7 @@ function closedRuntime(
     }),
     claim,
     build: BUILD,
-    handoffReport: async (phase, role) => {
-      throw new Error(`no handoff report expected for the ${role} at ${phase}`);
-    },
+    handoffReport: noReport(),
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
     },
@@ -1586,7 +1589,7 @@ test("a completion with neither a verdict nor a rating on a done issue follows t
     await expect(
       executePhaseOp(ops, { op: "handoff_complete", summary: "Retro after the close done." })
     ).resolves.toEqual({});
-    expect(lookups).toEqual(["retro implementer", `done implementer at ${REPORT.commit}`]);
+    expect(lookups).toEqual(["standing", `done implementer at ${REPORT.commit}`]);
     expect(posted.at(-1)).toEqual({
       grantId: "grant-for-one-command",
       summary: "Retro after the close done.",
@@ -1696,7 +1699,11 @@ test("request_backward_move names the issue an architect returns from accepting,
     }),
     claim,
     build: BUILD,
-    handoffReport: async () => REPORT,
+    handoffReport: {
+      at: async () => REPORT,
+      left: async () => REPORT,
+      standing: async () => REPORT,
+    },
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
     },
@@ -2051,9 +2058,7 @@ function recordsRuntime(records: unknown, asOf = "2026-11-01T18:00:00Z") {
     }),
     claim: implementer,
     build: BUILD,
-    handoffReport: async () => {
-      throw new Error("no handoff report expected");
-    },
+    handoffReport: noReport(),
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
     },
@@ -2415,9 +2420,7 @@ test("ready_for_update answers for the round its task named, with the branch hea
     }),
     claim: implementer,
     build: BUILD,
-    handoffReport: async () => {
-      throw new Error("no handoff report expected");
-    },
+    handoffReport: noReport(),
     branchHead,
   });
   // The claim authenticates the signal, so no grant is minted: the one request is the signal.
@@ -2486,9 +2489,7 @@ test("ready_for_update with no round is refused before any daemon request", asyn
     }),
     claim: implementer,
     build: BUILD,
-    handoffReport: async () => {
-      throw new Error("no handoff report expected");
-    },
+    handoffReport: noReport(),
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
     },
@@ -2523,9 +2524,7 @@ test("ready_for_update signals without a head when the branch-head lookup fails,
         }),
         claim: implementer,
         build: BUILD,
-        handoffReport: async () => {
-          throw new Error("no handoff report expected");
-        },
+        handoffReport: noReport(),
         branchHead: async () => {
           throw new Error(failure);
         },
@@ -2562,9 +2561,7 @@ function opsOver(stub: typeof fetch): PhaseOpRuntime {
     }),
     claim: implementer,
     build: BUILD,
-    handoffReport: async () => {
-      throw new Error("no handoff report expected");
-    },
+    handoffReport: noReport(),
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
     },

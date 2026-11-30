@@ -6,7 +6,10 @@ body: |-
     task and the count of starts the step's `owner-step` notice names (`task`, `run`), each
     required (`400 MISSING_FIELD`). It is taken from the owner alone (`403 NOT_THE_OWNER`) and only
     for the step's run that is open now (`409 OWNER_STEP_NOT_RUNNING`), and changes nothing
-    otherwise. The owner's acceptance passes as its sign-off and fails as a move back, for an issue
+    otherwise. A `commit` that is not 40 lower-case hexadecimal characters, as GitHub spells a
+    head, answers `400 INVALID_COMMIT`, and the same report sent again once the daemon took it,
+    where its run stays open, answers `409 HANDOFF_ALREADY_RECORDED`; neither records anything.
+    The owner's acceptance passes as its sign-off and fails as a move back, for an issue
     with plan rows and one with none (step 5 of the default steps). A review step the owner does
     ends by its report's verdict: no review on GitHub settles it, and its fail counts no review
     round. The commit the owner's review read is recorded, and the step's next run is told it

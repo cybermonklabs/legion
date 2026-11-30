@@ -20,6 +20,7 @@ import {
   findHandoffReport,
   findPushedBranchHead,
   type HandoffReport,
+  handoffReporter,
   type JjRunner,
   type LatestHandoff,
   paneLatestHandoff,
@@ -673,6 +674,58 @@ test("a phase the role left with no record reports @- and no record, for the dae
     expect(reads).toEqual([`LEGION-208 ${word}`]);
     expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
   }
+});
+
+// The reads a report takes before the issue's phase is known (legion-phase-ops' stepReport): the
+// report of the phase a role left (`left`) is the one findHandoffReport answers at a phase the role
+// does not work, for a role with a file-backed phase whose newest record names a head, names none
+// or is not there, for a role with no such phase, and for the fresh agent of acceptance; and the
+// read of `@-` (`standing`) is the commit the workspace stands on alone.
+test("the reads with no phase are the report of the phase the role left and @- alone", async () => {
+  const answers = [
+    ["a record naming its head", async () => RECORD],
+    ["a record naming no head", async () => ({ ...RECORD, body: body() })],
+    [
+      "no record",
+      async () => {
+        throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, "no handoff");
+      },
+    ],
+  ] as const;
+  const left = [
+    ["tester", "held"],
+    ["planner", "testing"],
+    ["reviewer", "implementing"],
+    ["implementer", "testing"],
+    ["merger", "retro"],
+    ["architect", "accepting"],
+    ["checker", "testing"],
+    ["acceptance", "testing"],
+  ] as const;
+  for (const [what, answer] of answers) {
+    for (const [role, at] of left) {
+      const reporter = handoffReporter({
+        env,
+        jj: fakeJj(false).jj,
+        latestHandoff: fakeLatestHandoff(answer).latestHandoff,
+      });
+      const phased = await findHandoffReport({
+        phase: at,
+        role,
+        env,
+        jj: fakeJj(false).jj,
+        latestHandoff: fakeLatestHandoff(answer).latestHandoff,
+      });
+      await expect(reporter.left(role), `${role}, ${what}`).resolves.toEqual(phased);
+    }
+  }
+  const { jj, calls } = fakeJj();
+  const { latestHandoff, reads } = recordingDispatch();
+  await expect(handoffReporter({ env, jj, latestHandoff }).standing()).resolves.toEqual({
+    commit: STANDING,
+  });
+  expect(reads).toEqual([]);
+  expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
 });
 
 test("an implementer whose @- is not on its branch at origin is refused naming the push and the record", async () => {

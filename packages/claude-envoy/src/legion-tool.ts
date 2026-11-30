@@ -42,17 +42,18 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
-  /** What a completion by `role` (one of Legion's six, a role of the deployment or a role of the issue's plan) reports beside
-   * its summary while the issue stands at `phase`
-   * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
-   * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head, or at `step`, the
-   * phase of a role of the deployment, which writes no record. Throws naming the remedy when the
-   * phase the role works writes records and has none, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. Given `standing`, the commit the workspace stood on
-   * when the call began, it takes that commit for `@-` (the phase ops read it first for the
-   * implementer). */
+  /** What a completion by `role` (one of Legion's six, a role of the deployment or a role of the
+   * issue's plan) reports beside its summary (`handoffReporter` with the pane's environment and
+   * Dispatch). Its `at` is the report while the issue stands at `phase` (`findHandoffReport`): the
+   * newest record of the phase the role works or, once the issue has moved on, of the phase it
+   * left, or `@-` alone where that left phase has none or the implementer's left record names no
+   * head, or at `step`, the phase of a role of the deployment, which writes no record. It throws
+   * naming the remedy when the phase the role works writes records and has none, Dispatch does not
+   * answer, or, while the issue stands in implementing, the implementer's record names no head, the
+   * commit its workspace stands on is not pushed, or its record's head is not that pushed commit.
+   * Given `standing`, the commit the workspace stood on when the call began, it takes that commit
+   * for `@-`. Its `left` is the report of the phase the role left and its `standing` the commit the
+   * workspace stands on alone, which the phase ops read at the call. */
   readonly handoffReport: HandoffReporter
   /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */

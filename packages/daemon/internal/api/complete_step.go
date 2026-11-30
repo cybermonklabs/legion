@@ -163,18 +163,23 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 // under the fact's lock (workflow's ownerStepRefusal); and of the run of that step that is open now,
 // the one its task and run name, refusing a report of another run OWNER_STEP_NOT_RUNNING too
 // (record.OwnersRunNotRunning): a report read at a run that ended, delayed past it, or naming a task
-// stopped and replaced at the same place. The report is held to the rules of a worker's completion
-// of the same place: what it carries (stepReportRefusal), its returnTo, the form of its rating, its
-// handoff record, read under the owner's session, and, for the implementer's step, the open pull
-// request the implementer's completion reads (openPullRequestRead), which the completion carries
-// for the workflow to record in its own transaction, where it takes the report and not where it
-// refuses it (intake.HandoffComplete.Opened). The owner's acceptance is applied as today's acts of
-// it, so it has one engine path (ownersAcceptance), for a run with plan rows and for one with none,
-// whose acceptance is the default steps' acceptance:owner. Every other report is the completion of
-// the place's role under the owner's claim (intake.HandoffComplete with Step), at the entry of
-// that role's phases row. Each refusal is written before the fact is applied, so nothing is
-// recorded; a report the workflow takes queues the read of the issue's pull request, as a worker's
-// completion does (Options.HandoffCompleted).
+// stopped and replaced at the same place. A `commit` of another shape than a head's is refused 400
+// INVALID_COMMIT, as sign_off and request_backward_move refuse one (namedCommit): the workflow
+// records the commit the report names and compares it, as spelled, with the heads the record's
+// merge forwards name. The report is held to the rules of a worker's completion of the same place:
+// what it carries (stepReportRefusal), its returnTo, the form of its rating, its handoff record,
+// read under the owner's session, and, for the implementer's step, the open pull request the
+// implementer's completion reads (openPullRequestRead), which the completion carries for the
+// workflow to record in its own transaction, where it takes the report and not where it refuses it
+// (intake.HandoffComplete.Opened). The owner's acceptance is applied as the acts sign_off and
+// request_backward_move apply, so it has one engine path (ownersAcceptance), for a run with plan
+// rows and for one with none, whose acceptance is the default steps' acceptance:owner. Every other
+// report is the completion of the place's role under the owner's claim (intake.HandoffComplete with
+// Step), at the entry of that role's phases row, under a key of the report's own
+// (ownerReportFactID), so the same report sent again is answered HANDOFF_ALREADY_RECORDED. Each
+// refusal is written before the fact is applied, so nothing is recorded; a report the workflow
+// takes queues the read of the issue's pull request, as a worker's completion does
+// (Options.HandoffCompleted).
 func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 	var req CompleteStepRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -196,6 +201,11 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_RUN", fmt.Sprintf(
 			"run is %d, and it names the run of the step by its count of starts, as the step's owner-step notice names it, 0 or more; nothing was recorded", run))
 		return
+	}
+	if req.Commit != "" {
+		if _, ok := s.namedCommit(w, r, &req.Commit); !ok {
+			return
+		}
 	}
 	grant, ok := s.architectGrant(w, r, req.GrantID)
 	if !ok {
@@ -261,7 +271,9 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := machine.Claim()
-	if word, writer, ok := phase.Handoff(issue.Phase); ok && writer == at.role {
+	word, writer, recordBacked := phase.Handoff(issue.Phase)
+	recordBacked = recordBacked && writer == at.role
+	if recordBacked {
 		if !s.handoffRecord(w, r, c.Session, &issue, issue.Phase, word, completion) {
 			return
 		}
@@ -270,6 +282,8 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 			"%s of %s ends with no handoff record, and this report names one: report without handoffId and handoffVersion; nothing was recorded", record.PlaceWords(named), issue.Key))
 		return
 	}
+	eventID := ownerReportFactID(issue, req, named, at.role, recordBacked)
+	received := fmt.Sprintf("%s of %s, run %d of task %s", record.PlaceWords(named), issue.Key, run, req.Task)
 	entry := record.StepEntry{Place: named.StepPlace(req.Task), Starts: run}
 	if at.role == claim.RoleAcceptance {
 		if rating != nil {
@@ -277,10 +291,9 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return
 		}
-		s.ownersAcceptance(w, r, req, owner, at, entry)
+		s.ownersAcceptance(w, r, req, owner, at, entry, eventID, received)
 		return
 	}
-	eventID := requestFactID("steps/complete")
 	var opened *intake.PullRequestOpened
 	if at.role == claim.RoleImplementer && issue.Phase == phase.Implementing {
 		if opened, _, ok = s.openPullRequestRead(w, r, &issue, at.pr); !ok {
@@ -291,17 +304,53 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 	}
-	s.applyCompletion(w, r, eventID, intake.HandoffComplete{Generation: issue.Generation, Issue: issue.Key, Role: at.role, Claim: owner,
+	s.applyCompletion(w, r, eventID, received, intake.HandoffComplete{Generation: issue.Generation, Issue: issue.Key, Role: at.role, Claim: owner,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion,
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract, ReturnTo: returnTo, Entry: at.row.Entry, Step: step, Opened: opened})
 }
 
+// ownerReportFactID is the key of the owner's report of a step of its own that is applied as the
+// completion of the place's role (applyCompletion): the issue and its generation, the run the
+// report names (its task, its place and its count of starts), the role of the place, and what the
+// report names, the handoff record of a phase that ends with one (recordBacked), at its version,
+// and otherwise the commit, with the verdict and the step a fail returns to. So the same report
+// sent again is the same fact, answered HANDOFF_ALREADY_RECORDED where its run stays open once the
+// workflow took it, as an implementer step taken with no pull request recorded does. The verdict
+// and returnTo are in it as they are in a worker's completion's key (answerCompletion): the
+// workflow records a refusal it commits as processed, so a report corrected in either is a fact of
+// its own. The summary is not: a report that only rewords it is the same report.
+func ownerReportFactID(issue record.Issue, req CompleteStepRequest, named record.TaskPlace, role claim.Role, recordBacked bool) string {
+	reported := req.Commit
+	if recordBacked {
+		reported = fmt.Sprintf("%s@%d", req.HandoffID, req.HandoffVersion)
+	}
+	id := fmt.Sprintf("steps/complete:%s:%d:%s:%s-%d:%d:%s:%s:%s", issue.Key, issue.Generation, req.Task, named.Kind, named.Position, *req.Run,
+		role, reported, req.Verdict)
+	if req.ReturnTo != nil {
+		id += fmt.Sprintf(":%d", *req.ReturnTo)
+	}
+	return id
+}
+
 // applyCompletion applies the owner's report of a step of its own as the completion of that
-// place's role (intake.HandoffComplete), and once the workflow took it queues the read of the
-// issue's pull request, as a worker's completion does (Options.HandoffCompleted), then answers the
-// empty object; a failed apply and a refusal are written as factTaken writes them.
-func (s *server) applyCompletion(w http.ResponseWriter, r *http.Request, eventID string, completion intake.HandoffComplete) {
-	if !s.factTaken(w, r, eventID, completion) {
+// place's role (intake.HandoffComplete) under eventID (ownerReportFactID), and once the workflow
+// took it queues the read of the issue's pull request, as a worker's completion does
+// (Options.HandoffCompleted), then answers the empty object. A report whose key the workflow
+// already took is answered 409 HANDOFF_ALREADY_RECORDED, naming it by received, and changes
+// nothing; a failed apply is FACT_APPLY_FAILED, and a refusal is written as the workflow gave it.
+func (s *server) applyCompletion(w http.ResponseWriter, r *http.Request, eventID, received string, completion intake.HandoffComplete) {
+	result, err := s.apply(r.Context(), "api", eventID, completion)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
+		return
+	}
+	if result.Duplicate {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
+			"the report of %s was already received; this call changed nothing", received))
+		return
+	}
+	if result.Refusal != nil {
+		s.writeRefusal(w, r, result.Refusal)
 		return
 	}
 	if s.handoffCompleted != nil {
@@ -312,7 +361,7 @@ func (s *server) applyCompletion(w http.ResponseWriter, r *http.Request, eventID
 
 // ownersRetroReport takes the owner's report of the retro after the close of at's issue, an issue
 // out of the workflow whose newest retro after its close the close kept the owner's claim for
-// (at.retro, whose agent is the owner): R7's report of that retro, with its rating, on a done
+// (at.retro, whose agent is the owner): the report of that retro, with its rating, on a done
 // issue. It is the owner's step 0, of the retro's task and its run's count of starts, as the retro's
 // owner-step names them (workflow's tellOwner), held to the run that owes the retro, not to the
 // issue's current generation: a report of another step, another task or another run is refused
@@ -322,9 +371,10 @@ func (s *server) applyCompletion(w http.ResponseWriter, r *http.Request, eventID
 // (HANDOFF_RECORD_MISMATCH), and is applied as intake.RetroReport of the owner's claim on that run,
 // under the event the worker's report of the same retro takes, so the report sent again once its
 // retro ended by it is answered HANDOFF_ALREADY_RECORDED. The commit a plugin attaches to a report
-// of a step that writes no handoff is read nowhere: the retro after a close pushes nothing. Each
-// refusal is written before the fact is applied, so nothing is recorded, and the engine judges the
-// retro's agent and its openness again under the fact's lock (workflow's retroReported).
+// of a step that writes no handoff is held to a head's shape alone (INVALID_COMMIT, completeStep)
+// and read nowhere: the retro after a close pushes nothing. Each refusal is written before the fact
+// is applied, so nothing is recorded, and the engine judges the retro's agent and its openness
+// again under the fact's lock (workflow's retroReported).
 func (s *server) ownersRetroReport(w http.ResponseWriter, r *http.Request, req CompleteStepRequest, at *ownerPlace) {
 	issue, retro := at.issue, at.retro
 	step, run := *req.Step, *req.Run
@@ -385,22 +435,24 @@ func (s *server) runNotRunning(ctx context.Context, key string, step int, task s
 	return record.OwnersRunNotRunning(key, step, task, run, open, err == nil && open != (record.StepEntry{}))
 }
 
-// ownersAcceptance applies the owner's report of its acceptance as today's acts of it: pass as
-// sign_off (intake.SignOff), and fail as request_backward_move (intake.BackwardMove) with the
-// report's summary as its reason, to the step its returnTo names, or, where it names none, to the
-// task's first step of the type implementation before the acceptance, as a failed step's work
-// returns (record.ReturnTarget), and on a run with no plan rows to implementing, as the owner's
-// request_backward_move of the default steps' acceptance goes. Each act carries entry, the run the
-// report named (its task, the acceptance's place and its count of starts), which the route held to
-// the run open at its read (readOwnerPlace), never a run read again: the workflow refuses an act
-// whose run is not the one open under the fact's lock (intake.EnteredRequest), so a report read at
-// run 1 that reaches the engine while run 2 runs changes nothing. Each act carries the commit the
-// report names, the commit the owner's review read, which the workflow records as the step's
-// reviewed commit (workflow's recordOwnersReview). A fail that names no step, with no step of the
-// type implementation before it (an acceptance that is its task's first step among them), returns
-// the work nowhere: it is the fail of the step itself, applied as the completion of the
-// acceptance's role under the owner's claim (intake.HandoffComplete with the verdict fail).
-func (s *server) ownersAcceptance(w http.ResponseWriter, r *http.Request, req CompleteStepRequest, by claim.Token, at *ownerPlace, entry record.StepEntry) {
+// ownersAcceptance applies the owner's report of its acceptance as the acts sign_off and
+// request_backward_move apply: pass as sign_off (intake.SignOff), and fail as request_backward_move
+// (intake.BackwardMove) with the report's summary as its reason, to the step its returnTo names,
+// or, where it names none, to the task's first step of the type implementation before the
+// acceptance, as a failed step's work returns (record.ReturnTarget), and on a run with no plan rows
+// to implementing, as the owner's request_backward_move of the default steps' acceptance goes. Each
+// act carries entry, the run the report named (its task, the acceptance's place and its count of
+// starts), which the route held to the run open at its read (readOwnerPlace), never a run read
+// again: the workflow refuses an act whose run is not the one open under the fact's lock
+// (intake.EnteredRequest), so a report read at run 1 that reaches the engine while run 2 runs
+// changes nothing. Each act carries the commit the report names, the commit the owner's review
+// read, which the workflow records as the step's reviewed commit (workflow's recordOwnersReview). A
+// fail that names no step, with no step of the type implementation before it (an acceptance that is
+// its task's first step among them), returns the work nowhere: it is the fail of the step itself,
+// applied as the completion of the acceptance's role under the owner's claim (intake.HandoffComplete
+// with the verdict fail), under the report's key eventID, which received names (applyCompletion).
+func (s *server) ownersAcceptance(w http.ResponseWriter, r *http.Request, req CompleteStepRequest, by claim.Token, at *ownerPlace, entry record.StepEntry,
+	eventID, received string) {
 	step := *req.Step
 	if req.Verdict == "pass" {
 		s.applyFact(w, r, requestFactID("steps/complete"), intake.SignOff{Issue: req.Issue, By: by, Generation: at.issue.Generation, Entry: entry,
@@ -425,7 +477,7 @@ func (s *server) ownersAcceptance(w http.ResponseWriter, r *http.Request, req Co
 	case at.stored && back > 0:
 		to = plan.RunsAs(at.steps[back-1].Role)
 	case at.stored:
-		s.applyCompletion(w, r, requestFactID("steps/complete"), intake.HandoffComplete{Generation: at.issue.Generation, Issue: req.Issue, Role: at.role,
+		s.applyCompletion(w, r, eventID, received, intake.HandoffComplete{Generation: at.issue.Generation, Issue: req.Issue, Role: at.role,
 			Claim: by, Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, Entry: at.row.Entry, Step: step})
 		return
 	}

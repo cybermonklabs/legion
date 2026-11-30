@@ -2739,9 +2739,11 @@ test("every request the plugin sends parses and names its required fields", () =
 
 // The owner's report names its grant, its issue, the step by its place, the run by its task and its
 // count of starts as the step's owner-step notice names them, and its summary, each required; step
-// 0 is the retro and run 0 a run the upgrade opened with no count, a place or a run below 0 names
-// nothing, and what the report adds is a completion's, under its rules: the verdict pass or fail,
-// returnTo with a fail alone, and the rating of the plan with its reason.
+// 0 is the retro, which reports the rating of the plan and no verdict, and run 0 a run the upgrade
+// opened with no count, a place or a run below 0 names nothing, and what the report adds is a
+// completion's, under its rules: the verdict pass or fail, returnTo with a fail alone, the rating of
+// the plan with its reason, and the commit as GitHub spells a head, 40 lower-case hexadecimal
+// characters.
 test("the owner's report of its step names its grant, issue, step, task, run and summary", () => {
   const report = {
     grantId: "grant-208",
@@ -2782,6 +2784,15 @@ test("the owner's report of its step names its grant, issue, step, task, run and
     commit: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
   };
   expect(LegionCompleteStepRequest.safeParse(uncounted).success).toBeTrue();
+  const retro = {
+    ...report,
+    step: 0,
+    verdict: undefined,
+    returnTo: undefined,
+    planRating: 4,
+    planReason: "The steps fit the work.",
+  };
+  expect(LegionCompleteStepRequest.safeParse(retro).success).toBeTrue();
   for (const refused of [
     { ...report, step: -1 },
     { ...report, step: 1.5 },
@@ -2790,6 +2801,9 @@ test("the owner's report of its step names its grant, issue, step, task, run and
     { ...report, verdict: "pending" },
     { ...report, verdict: "pass" },
     { ...uncounted, planRating: 4 },
+    { ...report, commit: "4b825dc642cb" },
+    { ...report, commit: "4B825DC642CB6EB9A060E54BF8D69288FBEE4904" },
+    { ...report, commit: "" },
   ]) {
     expect(
       LegionCompleteStepRequest.safeParse(refused).success,

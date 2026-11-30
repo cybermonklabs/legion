@@ -1601,10 +1601,11 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 }
 
 // namedCommit is the `commit` a sign_off or a request_backward_move names (reviewCommitContract),
-// "" where it names none. A commit of any other shape than GitHub's spelling of a head, 40
-// lower-case hexadecimal characters (reviewround.IsHead), the empty string among them, is refused
-// 400 INVALID_COMMIT, recording nothing, and namedCommit answers false: the workflow holds the
-// commit to the heads the record's merge forwards name, and a commit spelled otherwise names none.
+// or a complete_step names (completeStepContract), "" where it names none. A commit of any other
+// shape than GitHub's spelling of a head, 40 lower-case hexadecimal characters (reviewround.IsHead),
+// the empty string among them, is refused 400 INVALID_COMMIT, recording nothing, and namedCommit
+// answers false: the workflow holds the commit to the heads the record's merge forwards name, and a
+// commit spelled otherwise names none.
 func (s *server) namedCommit(w http.ResponseWriter, r *http.Request, commit *string) (string, bool) {
 	if commit == nil {
 		return "", true

@@ -21,8 +21,11 @@ package api
 // step that ends by its verdict names it so too. The `INVALID_ROLE` refusal names `acceptance`
 // among the roles a claim can be on, and the `VERDICT_ROLE_FORBIDDEN` refusal names the role
 // acceptance and a reviewer of an issue with no pull request among those that report a verdict.
-// No route, no request field and no key of an answer moves. Why:
-// dispatch://INFRA-4382, P7, "A task with no pull request, and the fresh agent of `acceptance`".
+// No route, no request field and no key of an answer moves. Why: a plan can ask for the acceptance
+// of its work by an agent that did none of it, and can hold a task that opens no pull request;
+// with no pull request no review on GitHub can decide a review step, so the step's agent ends it
+// by its verdict, and in a task with no step of the type implementation every step reports the
+// commit it stands on or read, so the step after it has a commit to read.
 //
 // acceptanceRoleContract is this entry's id, never a contract number: each build numbers the entry
 // by its place in main's merge order (entryNumber).

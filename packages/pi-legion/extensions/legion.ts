@@ -1123,6 +1123,18 @@ export default function legionExtension(pi: PiApi): void {
   // now) or the claimed controller's; a `task` subagent holds neither and is refused, as is a
   // session whose boot has not registered yet.
   let legionToolRegistered = false;
+  // The pane's reads of what a completion reports, built at each read: the pane's own environment,
+  // its workspace and issue; PATH's jj, the one its shell runs; and the Dispatch pi-envoy's session
+  // reads (Oh My Pi's rule, in the same process), which the pane's `dispatch handoff-write` wrote
+  // the record to, under the session this pane acts as at that read.
+  const paneReads = () =>
+    paneHandoffReport(
+      sessionConfigFile("omp", process.env),
+      process.env,
+      process.cwd(),
+      currentSessionID(),
+      PI_LEGION_USER_AGENT
+    );
   const registerLegionTool = (): void => {
     if (legionToolRegistered) return;
     legionToolRegistered = true;
@@ -1143,17 +1155,11 @@ export default function legionExtension(pi: PiApi): void {
         },
         controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
         onUpdateAnswered,
-        // The pane's own environment: its workspace and issue; PATH's jj, the one its shell runs;
-        // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
-        // the pane's `dispatch handoff-write` wrote the record to.
-        handoffReport: (phase, role, standing) =>
-          paneHandoffReport(
-            sessionConfigFile("omp", process.env),
-            process.env,
-            process.cwd(),
-            currentSessionID(),
-            PI_LEGION_USER_AGENT
-          )(phase, role, standing),
+        handoffReport: {
+          at: (phase, role, standing) => paneReads().at(phase, role, standing),
+          left: (role) => paneReads().left(role),
+          standing: () => paneReads().standing(),
+        },
         branchHead: () => findPushedBranchHead({ env: process.env }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
         dispatch: async () => {

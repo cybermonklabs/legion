@@ -3,10 +3,12 @@ body: |-
     Daemon API contract entry 20261129092257 (place-role): each issue of `GET /legion/v1/state`,
     and the issue of `GET /legion/v1/issues/{key}/record`, carries `placeRole`, the role of the
     claim that works the place where the issue's task stands, read from the issue's plan rows:
-    `architect` at a step whose key is `owner` and at the retro of a task whose last implementation
-    step is the owner's, the step's own role at any other step, and the implementer at any other
-    retro. It is absent on an issue with no plan rows, before the first step and at the merge. A
-    caller whose contract is below the entry is served no `placeRole`.
+    `architect` at a step whose key is `owner` and at the retro of a task whose last step of the
+    type implementation is the owner's or that has no such step, the step's own role at any other
+    step, and at any other retro the role of the task's last step of the type implementation, a
+    role of the deployment or of the plan among them. It is absent on an issue with no plan rows,
+    before the first step and at the merge. A caller whose contract is below the entry is served no
+    `placeRole`.
 time: 2026-11-29T10:42:02Z
 custom:
     Issue: INFRA-4382

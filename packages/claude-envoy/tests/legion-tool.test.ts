@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
-import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
-import type { LegionPhase } from "@legion/contracts/legion-api"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import type { HandoffReport, HandoffReporter } from "@legion/pi-shared/handoff-record"
 import {
   type ClaimCapability,
   legionToolDescription,
@@ -18,6 +17,20 @@ import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../sr
 /** The contract this build speaks, as `legion-tool.ts` reads it (`daemonContract`): this
  * checkout's. */
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
+
+/** A pane each of whose reads of a report answers `report`. */
+function reporting(report: HandoffReport): HandoffReporter {
+  const read = async () => report
+  return { at: read, left: read, standing: read }
+}
+
+/** A pane each of whose reads of a report fails with `message`. */
+function failingReport(message: string): HandoffReporter {
+  const read = async (): Promise<never> => {
+    throw new Error(message)
+  }
+  return { at: read, left: read, standing: read }
+}
 
 /** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 async function daemonFixture(name: string): Promise<unknown> {
@@ -182,7 +195,7 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
   const runtime = {
     daemon: client,
     claim: () => implementer,
-    handoffReport: async () => ({ commit: "c0ffee" }),
+    handoffReport: reporting({ commit: "c0ffee" }),
     branchHead: async () => "",
   }
   const hook = {
@@ -216,9 +229,7 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
   const runtime = {
     daemon: client,
     claim: () => ({ ...implementer, role: "tester" as const }),
-    handoffReport: async (): Promise<never> => {
-      throw new Error("look reads no handoff")
-    },
+    handoffReport: failingReport("look reads no handoff"),
     branchHead: noBranchHead,
   }
   await expect(
@@ -293,24 +304,34 @@ test("handoff_complete finds the record and commit for the issue's phase and the
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole, standing?: string) => {
-        lookups.push(
-          standing === undefined ? `${phase} ${role}` : `${phase} ${role} at ${standing}`,
-        )
-        return {
-          commit: "a".repeat(40),
-          handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-          handoffVersion: 2,
-        }
+      handoffReport: {
+        at: async (phase, role, standing) => {
+          lookups.push(
+            standing === undefined ? `${phase} ${role}` : `${phase} ${role} at ${standing}`,
+          )
+          return {
+            commit: "a".repeat(40),
+            handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
+            handoffVersion: 2,
+          }
+        },
+        left: async (role) => {
+          lookups.push(`left ${role}`)
+          return {}
+        },
+        standing: async () => {
+          lookups.push("standing")
+          return { commit: "a".repeat(40) }
+        },
       },
       branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Implemented it.", verdict: "pass" },
   )
-  // The implementer's report takes the commit its workspace stands on, read at the call as its
-  // retro's report, before the issue's record; the report of the phase the record names is built
-  // on it.
-  expect(lookups).toEqual(["retro implementer", `implementing implementer at ${"a".repeat(40)}`])
+  // The implementer's report takes the commit its workspace stands on, read at the call
+  // (`standing`), before the issue's record; the report of the phase the record names is built on
+  // it.
+  expect(lookups).toEqual(["standing", `implementing implementer at ${"a".repeat(40)}`])
   expect(answer).toEqual(await daemonFixture("handoff-complete.json"))
   expect(requests).toEqual([
     { method: "GET", path: "/legion/v1/issues/LEGION-208/record", body: undefined },
@@ -341,15 +362,25 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole, at?: string) => {
-        lookups.push(at === undefined ? `${phase} ${role}` : `${phase} ${role} at ${at}`)
-        return { commit: standing }
+      handoffReport: {
+        at: async (phase, role, at) => {
+          lookups.push(at === undefined ? `${phase} ${role}` : `${phase} ${role} at ${at}`)
+          return { commit: standing }
+        },
+        left: async (role) => {
+          lookups.push(`left ${role}`)
+          return {}
+        },
+        standing: async () => {
+          lookups.push("standing")
+          return { commit: standing }
+        },
       },
       branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Retro done.", plan_rating: 3, plan_reason: reason },
   )
-  expect(lookups).toEqual(["retro implementer", `retro implementer at ${standing}`])
+  expect(lookups).toEqual(["standing", `retro implementer at ${standing}`])
   expect(requests.at(-1)).toEqual({
     method: "POST",
     path: "/legion/v1/handoff/complete",
@@ -378,7 +409,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
     {
       daemon: client,
       claim: () => ({ ...implementer, role: "tester" }),
-      handoffReport: async () => tested,
+      handoffReport: reporting(tested),
       branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Red.", verdict: "fail", return_to: 1 },
@@ -413,17 +444,27 @@ test("a role of the deployment's handoff_complete sends its verdict and commit",
         role: "checker",
         claimToken: "legion-legion-legion-208-checker",
       }),
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
-        lookups.push(`${phase} ${role}`)
-        return { commit: standing }
+      handoffReport: {
+        at: async (phase, role) => {
+          lookups.push(`${phase} ${role}`)
+          return { commit: standing }
+        },
+        left: async (role) => {
+          lookups.push(`left ${role}`)
+          return { commit: standing }
+        },
+        standing: async () => {
+          lookups.push("standing")
+          return { commit: standing }
+        },
       },
       branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Checked.", verdict: "pass" },
   )
-  // Read at the call as a completion of a phase the role left reads it: a role of the deployment
-  // reports the commit its workspace stands on at every phase.
-  expect(lookups).toEqual(["held checker"])
+  // Read at the call as the report of the phase the role left: a role of the deployment reports
+  // the commit its workspace stands on at every phase.
+  expect(lookups).toEqual(["left checker"])
   expect(requests.at(-1)).toEqual({
     method: "POST",
     path: "/legion/v1/handoff/complete",
@@ -443,11 +484,9 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
       {
         daemon: client,
         claim: () => implementer,
-        handoffReport: async () => {
-          throw new Error(
-            "LEGION-208 has no implement handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
-          )
-        },
+        handoffReport: failingReport(
+          "LEGION-208 has no implement handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
+        ),
         branchHead: noBranchHead,
       },
       { op: "handoff_complete", summary: "Done." },
@@ -479,7 +518,7 @@ test("the MCP request's cancellation ends a handoff_complete waiting out a daemo
           fetch: refusing,
         }),
         claim: () => implementer,
-        handoffReport: async () => ({ commit: "a".repeat(40) }),
+        handoffReport: reporting({ commit: "a".repeat(40) }),
         branchHead: noBranchHead,
       },
       { op: "handoff_complete", summary: "Done." },
@@ -496,9 +535,7 @@ test("read_record answers the issue's record, and request_backward_move posts wi
   const runtime = {
     daemon: client,
     claim: () => implementer,
-    handoffReport: async (): Promise<never> => {
-      throw new Error("no handoff report expected")
-    },
+    handoffReport: failingReport("no handoff report expected"),
     branchHead: noBranchHead,
   }
   const state = (await daemonFixture("state.json")) as { issues: Record<string, unknown> }
@@ -532,9 +569,7 @@ test("read_release_records posts the claim's own credential and counts the windo
   const runtime = {
     daemon: client,
     claim: () => implementer,
-    handoffReport: async (): Promise<never> => {
-      throw new Error("no handoff report expected")
-    },
+    handoffReport: failingReport("no handoff report expected"),
     branchHead: noBranchHead,
   }
 
@@ -594,7 +629,7 @@ test("read_release_records posts the claim's own credential and counts the windo
 
 test("refuses before the claim registered, an operation a phase worker has not, and a field its operation does not take", async () => {
   const { client, requests } = await daemon()
-  const handoffReport = async () => ({ commit: "c" })
+  const handoffReport = reporting({ commit: "c" })
   await expect(
     executeLegionTool(
       { daemon: client, claim: () => undefined, handoffReport, branchHead: noBranchHead },
@@ -642,9 +677,7 @@ test("read_build answers the package and version this process loaded, both contr
     const runtime = {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (): Promise<never> => {
-        throw new Error("no handoff report expected")
-      },
+      handoffReport: failingReport("no handoff report expected"),
       branchHead: noBranchHead,
     }
 
@@ -665,9 +698,7 @@ test("read_build says so where the daemon states no contract, and takes no field
   const runtime = {
     daemon: client,
     claim: () => implementer,
-    handoffReport: async (): Promise<never> => {
-      throw new Error("no handoff report expected")
-    },
+    handoffReport: failingReport("no handoff report expected"),
     branchHead: noBranchHead,
   }
 

@@ -406,7 +406,8 @@ export const PHASE_OP_SENTENCES = {
     "(HANDOFF_HEAD_MERGED_FORWARD) and a move there with no commit (OWNER_COMMIT_REQUIRED), and refuses every end of a step of the owner's " +
     "while a merge forward asked of the owner is open (OWNER_STEP_WAITS_FOR_MERGE_FORWARD). " +
     "A move of a review step that ends by its verdict (the fresh agent of acceptance's, a reviewer's of an issue with no pull request) " +
-    "names in `commit` the commit it read where no step before it reported one: a move there with no commit is refused (OWNER_COMMIT_REQUIRED). ",
+    "names in `commit` the commit it read where no step before it reported one, and, where a merge forward landed while its step ran, " +
+    "the landed head: a move there with no commit is refused (OWNER_COMMIT_REQUIRED). ",
   readBuild:
     "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
     "It also reports the contract the daemon states on its answer to the health route. " +
@@ -551,15 +552,18 @@ export interface PhaseOpRuntime {
   readonly claim: ClaimCapability;
   /** The build this process loaded, which `read_build` answers with (`pluginBuildOf`). */
   readonly build: PluginBuild;
-  /** What a completion by `role` reports beside its summary while the issue stands at `phase`
-   * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
-   * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head, or at `step`, the
-   * phase of a role of the deployment or a role of the issue's plan, which writes no record. Throws naming the remedy when the
-   * phase the role works writes records and has none, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. Given `standing`, the commit the workspace stood on
-   * when the call began, it takes that commit for `@-` (`stepReport`, for the implementer). */
+  /** What a completion by `role` reports beside its summary (`handoffReporter` with the pane's
+   * environment and Dispatch). Its `at` is the report while the issue stands at `phase`
+   * (`findHandoffReport`): the newest record of the phase the role works or, once the issue has
+   * moved on, of the phase it left, or `@-` alone where that left phase has none or the
+   * implementer's left record names no head, or at `step`, the phase of a role of the deployment or
+   * a role of the issue's plan, which writes no record. It throws naming the remedy when the phase
+   * the role works writes records and has none, Dispatch does not answer, or, while the issue
+   * stands in implementing, the implementer's record names no head, the commit its workspace stands
+   * on is not pushed, or its record's head is not that pushed commit. Given `standing`, the commit
+   * the workspace stood on when the call began, it takes that commit for `@-`. Its `left` is the
+   * report of the phase the role left, and its `standing` the commit the workspace stands on alone,
+   * which the phase ops read at the call (`stepReport`). */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
@@ -1092,7 +1096,7 @@ async function completeHandoff(
   }
   // A reviewer of an issue with no pull request record ends its step by its verdict, which no
   // review on GitHub decides, and names the commit it reviewed; one of an issue with a pull request
-  // reports the head of its handoff record, as before.
+  // reports the head of its handoff record.
   if (claim.role === "reviewer") {
     const byVerdict = record.pullRequest === undefined;
     if (byVerdict && args.commit === undefined) throw new Error(REVIEWED_COMMIT_REQUIRED);

@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-    The Legion tool asks for the daemon API contract entry 20261129114541 complete-step, the entry
-    in which an issue's owner reports a step of its own with `complete_step`; its phase operations
-    are unchanged.
+    The Legion tool states the daemon API contract of this build, whose newest entry is
+    20261129225241 (acceptance-role): the plugin's contract counts the entry fixtures it ships
+    with.
 time: 2026-11-29T12:24:04Z
 custom:
     Issue: INFRA-4382

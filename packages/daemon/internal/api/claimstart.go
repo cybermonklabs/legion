@@ -136,9 +136,9 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if !claim.IsRole(c.Role) || s.pool == nil {
 		return 0, "", nil, false
 	}
-	// A phase worker is refused during the daemon's stop before its issue is read, as it always
-	// was; an architect only once the read says it is the owner at a place of its own, so the retry
-	// of any other architect during a stop is the machine's alone, with no refusal to report.
+	// A phase worker is refused during the daemon's stop before its issue is read; an architect only
+	// once the read says it is the owner at a place of its own, so the retry of any other architect
+	// during a stop is the machine's alone, with no refusal to report.
 	architect := c.Role == claim.RoleArchitect
 	if !architect {
 		if stopping := s.stopRefusal("retry"); stopping != "" {

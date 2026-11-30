@@ -18,7 +18,7 @@ import (
 // review that reports a verdict sends the commit it read. The reviewer of an issue with an open pull
 // request, whose round a review on GitHub settles, is refused a verdict VERDICT_ROLE_FORBIDDEN,
 // with the sentence that names every report that carries one. The fresh agent of acceptance
-// reports one as before: none is STEP_VERDICT_REQUIRED, and its fail returns its task through the
+// reports one too: none is STEP_VERDICT_REQUIRED, and its fail returns its task through the
 // route, to the step of the type implementation before it.
 //
 // In a task with no step of the type implementation every report carries its commit, so the step

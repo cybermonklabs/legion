@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+    Daemon API contract entry 20261129225241 (acceptance-role): a plan step `acceptance` with no
+    key is done by a fresh agent of the role `acceptance`, which the served state names in a
+    stranded claim's, a waiting wake's and a pause stop's `role` and in an issue's `placeRole`, and
+    which a registration names; a caller below the deployment roles' entry is served no claim of
+    that role. Its `POST /legion/v1/handoff/complete` names `verdict` `pass` or `fail` and `commit`
+    (`400 STEP_VERDICT_REQUIRED`, `400 MISSING_FIELD`), and so does a reviewer's on an issue with no
+    pull request record, which no review on GitHub decides. In a task whose plan holds no step of
+    the type implementation, a tester's or a planner's completion with no `commit` answers
+    `400 MISSING_FIELD`. `POST /legion/v1/signoff` of an acceptance whose agent is not the owner
+    answers `409 SIGNOFF_NOT_THE_OWNERS`. Where no step before an owner's review step, or the fresh
+    agent's, holds a commit for it to read, its `sign_off` and `request_backward_move` name the
+    commit it read in `commit`, and one with none answers `409 OWNER_COMMIT_REQUIRED` from a claim
+    whose plugin contract is at or above entry 20261129201812 (review-commit). None of these
+    refusals records anything.
+time: 2026-11-30T15:26:43Z
+custom:
+    Issue: INFRA-4382

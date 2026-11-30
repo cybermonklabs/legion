@@ -592,7 +592,9 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * writes nothing; its answer names the same plan, and the act each running task stands at
  * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
  * repeat finds the task stopped and changes nothing), `complete_step` (a repeat finds the run it
- * names ended, OWNER_STEP_NOT_RUNNING, and changes nothing) and
+ * names ended, OWNER_STEP_NOT_RUNNING, or, where the run stays open, as an implementer step taken
+ * with no pull request recorded does, is answered HANDOFF_ALREADY_RECORDED, since the daemon keys
+ * the report by its run and what it reports; either changes nothing) and
  * `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat writes the
  * cell its first attempt wrote). `call` is the whole
  * operation, grant mint included, since grants live in the daemon's memory and do not survive

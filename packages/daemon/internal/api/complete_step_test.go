@@ -237,6 +237,9 @@ func afterTheRead(h *harness, then func()) {
 //  16. A child at its implementer:owner step: the root's architect's report is 403 NOT_THE_OWNER
 //     and moves nothing; the child's own architect, launched after the step began as an owner
 //     started again is, reports the step, which ends it and moves the task to step 2.
+//  17. At the owner's acceptance, a commit that is not 40 lower-case hexadecimal characters, as
+//     GitHub spells a head (an abbreviated SHA, one in upper case): 400 INVALID_COMMIT, no fact, and
+//     run 1 stays open.
 func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -444,6 +447,24 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		noFact(t, at.facts)
 	})
 
+	for _, commit := range []string{headSHA[:12], strings.ToUpper(headSHA)} {
+		t.Run("17 a commit that is no head: "+commit, func(t *testing.T) {
+			t.Parallel()
+			at := recorded(t)
+			seedIssueAt(t, at.h, key, phase.Accepting)
+			seedOwnerPlan(t, at.h, key, "implementer acceptance:owner", stepAt(2))
+			startRuns(t, at.h, key, taskStep("a", 2), 1)
+			owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
+			message := refused(t, completeStep(at.h, report(t, owner, 2, map[string]any{"summary": "it does what the issue asks", "verdict": "pass", "commit": commit})),
+				http.StatusBadRequest, "INVALID_COMMIT")
+			if !strings.Contains(message, commit) {
+				t.Fatalf("the refusal says %q, want it to name the commit %s", message, commit)
+			}
+			noFact(t, at.facts)
+			assertRunOpen(t, at.h, key, taskStep("a", 2), 1)
+		})
+	}
+
 	t.Run("8 the architect of another tree", func(t *testing.T) {
 		t.Parallel()
 		at := recorded(t)
@@ -510,7 +531,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 	})
 
 	// A run with no plan rows stands at accepting, its default steps' acceptance:owner, step 5,
-	// whose run 1 is open: the release before started it on the default steps.
+	// whose run 1 is open on the default steps.
 	unstored := func(t *testing.T) (*harness, *factRecorder) {
 		t.Helper()
 		h, _, facts := workflowHarness(t)
@@ -676,6 +697,43 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		assertIssuePhase(t, h, phase.Accepting)
 		assertRunOpen(t, h, key, taskStep("a", 2), 0)
 	})
+}
+
+// The owner's report of a step of its own is one fact by where it stands and what it reports: the
+// owner's implementer step on `implementer:owner reviewer`, with GitHub's list of the branch's
+// open pull requests failing, is taken with no pull request recorded, so the issue stays in
+// implementing and run 1 of step 1 stays open. The same report sent again is answered 409
+// HANDOFF_ALREADY_RECORDED, naming the step and the run, and changes nothing. The control: the
+// report naming a record written again (version 2) is a report of its own, which the workflow
+// takes.
+func TestARepeatOfTheOwnersTakenReportIsAlreadyRecorded(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusInternalServerError })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, key, phase.Implementing)
+	seedOwnerPlan(t, h, key, "implementer:owner reviewer", stepAt(1))
+	startRuns(t, h, key, taskStep("a", 1), 1)
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	report := func(version int) map[string]any {
+		return map[string]any{"grantId": owner.grant(t), "issue": key, "step": 1, "task": "a", "run": 1, "summary": "built it",
+			"commit": headSHA, "handoffId": owner.writeHandoff("implement", version), "handoffVersion": version}
+	}
+	if recorder := completeStep(h, report(1)); recorder.Code != http.StatusOK {
+		t.Fatalf("the report = %d: %s, want 200", recorder.Code, recorder.Body)
+	}
+	assertIssuePhase(t, h, phase.Implementing)
+	assertRunOpen(t, h, key, taskStep("a", 1), 1)
+	message := refused(t, completeStep(h, report(1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	if !strings.Contains(message, "step 1") || !strings.Contains(message, "run 1") {
+		t.Fatalf("the refusal says %q, want it to name step 1 and run 1", message)
+	}
+	assertIssuePhase(t, h, phase.Implementing)
+	assertRunOpen(t, h, key, taskStep("a", 1), 1)
+	if recorder := completeStep(h, report(2)); recorder.Code != http.StatusOK {
+		t.Fatalf("the report naming the record written again = %d: %s, want 200", recorder.Code, recorder.Body)
+	}
 }
 
 // stopsOnce is a handler that runs ahead of the workflow in a fact's own transaction and, at the

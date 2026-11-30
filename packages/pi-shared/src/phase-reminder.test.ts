@@ -475,8 +475,8 @@ test("the role own open phase is reminded", async () => {
 // owner's acceptance on plan rows. A record with no `placeRole`, an issue with no plan rows, reads
 // the phase: its acceptance is the owner's, and no other phase. A `placeRole` that names another
 // role, a phase worker's or a fresh agent of acceptance's, is no place of the owner's, whatever the
-// phase, and a held issue is at no place. The control is the rule of the phase alone (P1's
-// `phase === "accepting"`), which reads the owner's `implementer:owner` step as none of its own.
+// phase, and a held issue is at no place. The control is the rule of the phase alone
+// (`phase === "accepting"`), which reads the owner's `implementer:owner` step as none of its own.
 test("an architect's own place is the one its issue's placeRole names, and accepting with none", () => {
   const rows: { record: Parameters<typeof ownerWorksItsPlace>[0]; works: boolean; why: string }[] =
     [

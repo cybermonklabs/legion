@@ -912,12 +912,14 @@ const legionIssue = z.object({
    * `implementing`. */
   stepRole: stepRole.optional(),
   /** The role of the claim that works the place where the issue's task stands (daemon API entry
-   * 20261129092257 (place-role)), read from its plan rows: `architect` at a step or a retro the
-   * owner does, the step's own role at any other step, and `implementer` at any other retro; held
-   * with the place while a hold stands. It says who works an issue where the phase names another
-   * role: at an owner's `implementer:owner` step the phase is `implementing` and the architect
-   * works it. Absent on an issue with no plan rows, at the merge, before the first step, and from
-   * every issue of the body the route serves a caller below that entry. */
+   * 20261129092257 (place-role)), read from its plan rows: `architect` at a step whose key is
+   * `owner` and at the retro of a task whose last step of the type implementation is the owner's or
+   * that has no such step, the step's own role at any other step, and at any other retro the role
+   * of the task's last step of the type implementation, a role of the deployment or of the plan
+   * among them; held with the place while a hold stands. It says who works an issue where the
+   * phase names another role: at an owner's `implementer:owner` step the phase is `implementing`
+   * and the architect works it. Absent on an issue with no plan rows, at the merge, before the
+   * first step, and from every issue of the body the route serves a caller below that entry. */
   placeRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
@@ -3061,9 +3063,10 @@ export const LegionWaveReleaseRequest = z.strictObject({
   issues: z.array(nonEmptyString),
 });
 
-/** The commit a caller of `sign_off` or `request_backward_move` read, as GitHub spells a head: 40
- * lower-case hexadecimal characters (the daemon API entry 20261129201812 (review-commit)). The
- * daemon refuses a commit of any other shape `400 INVALID_COMMIT`, recording nothing. */
+/** The commit a caller of `sign_off`, `request_backward_move` or `complete_step` names, as GitHub
+ * spells a head: 40 lower-case hexadecimal characters (the daemon API entries 20261129201812
+ * (review-commit) and 20261129114541 (complete-step)). The daemon refuses a commit of any other
+ * shape `400 INVALID_COMMIT`, recording nothing. */
 export const legionReviewedCommit = z
   .string()
   .regex(/^[0-9a-f]{40}$/, { message: "commit is 40 lower-case hexadecimal characters, a head" });
@@ -3074,13 +3077,14 @@ export const legionReviewedCommit = z
  * worker's grant names its own issue, so `issue` may be left out and, when given, must be the
  * grant's (`ISSUE_NOT_GRANTS`). Since entry 20261125161152 (gate-basis), the daemon refuses it on an issue in
  * `awaiting_children` (`WAITING_ON_CHILDREN`, naming its open Dispatch children and the start it
- * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11). Since entry
- * 20261129201812 (review-commit) it takes `commit`, the commit the caller read (`legionReviewedCommit`):
- * the owner names it on a move of a review step of its own that waited for a merge forward that
- * landed, and the daemon records it as that step's reviewed commit, refuses the head the merge
- * replaced (`HANDOFF_HEAD_MERGED_FORWARD`) and, from a caller on that entry, a move there that names
- * none (`OWNER_COMMIT_REQUIRED`). While a merge forward asked of the owner is open, the owner's move
- * of a step of its own told before the ask is refused `OWNER_STEP_WAITS_FOR_MERGE_FORWARD`. */
+ * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11).
+ * Since entry 20261129201812 (review-commit) it takes `commit`, the commit the caller read
+ * (`legionReviewedCommit`): the owner names it on a move of a review step of its own that waited
+ * for a merge forward that landed, and the daemon records it as that step's reviewed commit,
+ * refuses the head the merge replaced (`HANDOFF_HEAD_MERGED_FORWARD`) and, from a caller on that
+ * entry, a move there that names none (`OWNER_COMMIT_REQUIRED`). While a merge forward asked of
+ * the owner is open, the owner's move of a step of its own told before the ask is refused
+ * `OWNER_STEP_WAITS_FOR_MERGE_FORWARD`. */
 export const LegionPhaseBackwardRequest = z.strictObject({
   grantId: nonEmptyString,
   to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
@@ -3131,9 +3135,9 @@ export const LegionEscalateRequest = z.strictObject({
  * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
  * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
- * children and the start it holds, before any of those (R11). Since entry 20261129201812
- * (review-commit) it takes `commit`, the commit the caller read (`legionReviewedCommit`), as
- * `LegionPhaseBackwardRequest` does. */
+ * children and the start it holds, before any of those (R11).
+ * Since entry 20261129201812 (review-commit) it takes `commit`, the commit the caller read
+ * (`legionReviewedCommit`), as `LegionPhaseBackwardRequest` does. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3152,9 +3156,9 @@ export const LegionSignOffRequest = z.strictObject({
  * other fields are what a worker's completion of that place carries
  * (`LegionHandoffCompleteRequest`), under the same names and rules: the verdict `pass` or `fail` of
  * a step that reports one (a review step of the owner's does), the commit (the one a review step
- * read), the handoff record of a phase that ends with one, `returnTo` with a fail, and the rating
- * of the plan on the retro. The owner's acceptance passes as its sign-off and fails as a move
- * back. */
+ * read) as GitHub spells a head (`legionReviewedCommit`), the handoff record of a phase that ends
+ * with one, `returnTo` with a fail, and the rating of the plan on the retro. The owner's acceptance
+ * passes as its sign-off and fails as a move back. */
 export const LegionCompleteStepRequest = z
   .strictObject({
     grantId: nonEmptyString,
@@ -3164,7 +3168,7 @@ export const LegionCompleteStepRequest = z
     run: z.number().int().nonnegative(),
     summary: nonEmptyString,
     verdict: z.enum(["pass", "fail"]).optional(),
-    commit: nonEmptyString.optional(),
+    commit: legionReviewedCommit.optional(),
     handoffId: nonEmptyString.optional(),
     handoffVersion: z.number().int().positive().optional(),
     returnTo: z.number().int().positive().optional(),

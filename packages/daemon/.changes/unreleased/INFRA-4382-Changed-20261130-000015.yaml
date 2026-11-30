@@ -16,8 +16,8 @@ body: |-
     place of the commit of the step it accepted: the commit the owner's `complete_step` names; the
     head a `sign_off` names after a merge forward landed while the acceptance waited (the pull
     request's head, from an older plugin); and otherwise the commit of the nearest step before the
-    acceptance that reported one. The retro after an acceptance is told, as on `main`, only the
-    commit of the report its `Handoff:` line names, and none where that report names none. On the
+    acceptance that reported one. The retro after an acceptance is told only the commit of the
+    report its `Handoff:` line names, and none where that report names none. On the
     default steps, a reviewer whose pull request record is gone, in the same rename collision, ends
     its step by its verdict: its `handoff_complete` carries `pass` or `fail` and `commit`, and one
     without them is refused naming the missing field, since with no record no GitHub review can end

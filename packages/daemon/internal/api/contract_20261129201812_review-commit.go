@@ -11,11 +11,10 @@ package api
 // answers `409 HANDOFF_HEAD_MERGED_FORWARD` naming the head it landed, and a call that names none
 // there answers `409 OWNER_COMMIT_REQUIRED`, naming the field, from a caller whose claim recorded a
 // plugin contract at or above this entry; a caller below it cannot send the field, and its call
-// with no `commit` is taken as before, recording the pull request's head. Neither refusal records
-// anything. The field is additive: a client that sends none reads both routes as before, and no
-// answer moves. Why: only the caller knows which head it read, and a sign-off sent at the head a
-// merge forward replaced can reach the daemon after the merge landed (dispatch://INFRA-4382, P6,
-// "The commit a caller names").
+// with no `commit` is taken, recording the pull request's head. Neither refusal records anything.
+// The field is additive: a client that sends none reads both routes as a client below this entry
+// reads them, and no answer moves. Why: only the caller knows which head it read, and a sign-off
+// sent at the head a merge forward replaced can reach the daemon after the merge landed.
 //
 // The same change answers `409 OWNER_STEP_WAITS_FOR_MERGE_FORWARD`, recording nothing, to the
 // owner's complete_step, sign_off and request_backward_move of a step of its own told before a

@@ -213,7 +213,10 @@ const OWNER_PLACE_ROLES: Readonly<Partial<Record<LegionPhase, LegionStepRole>>> 
  * Its report names the commit the owner reviewed, the agent's own `commit`, which the daemon
  * records as the step's reviewed commit and the step's next run is told; this tool takes no
  * commit of a review step from the workspace, which can move under the agent between its read and
- * its call, as a merge forward that lands moves it. */
+ * its call, as a merge forward that lands moves it. A step of a role the deployment or the plan
+ * defines runs at `step` whatever its type, so the daemon can take such a step as a review too:
+ * there the report sends the agent's `commit` where it names one, and the commit the workspace
+ * stands on where it names none (`complete_step`). */
 const OWNER_REVIEW_PHASES: Readonly<Partial<Record<LegionPhase, true>>> = {
   reviewing: true,
   accepting: true,
@@ -698,7 +701,7 @@ function toolSchema(pi: PiApi): unknown {
     step: z
       .union([z.enum(GATED_STEPS), zodSchemaApi(z).number({ int: true, min: 0 })])
       .describe(
-        "register_gate's design-gate step: decisions for the issue's decisions document, criteria for its Verification document, spec for its primary document. A deployment that gates one step takes a registration of that step's document without it. complete_step's step: the place in your issue's task of the step you report, 1 for its first, as its owner-step notice names it (ownerStep's place)"
+        "register_gate's design-gate step: decisions for the issue's decisions document, criteria for its Verification document, spec for its primary document. A deployment that gates one step takes a registration of that step's document without it. complete_step's step: the place in your issue's task of the step you report, 1 for its first, or 0 for your retro, whose report carries plan_rating and plan_reason, as its owner-step notice names it (ownerStep's place)"
       )
       .optional(),
     // A basis (dispatch://INFRA-3320, R1): the ancestor's document for the same step, which the
@@ -732,7 +735,7 @@ function toolSchema(pi: PiApi): unknown {
     commit: z
       .string()
       .describe(
-        "complete_step's commit of a review step of yours (your reviewer step, your acceptance): the commit you reviewed, which it requires. The daemon records it as the commit that step's next run reads from. A report of any other step takes its commit from the workspace and its handoff record, as handoff_complete does. sign_off's and request_backward_move's commit, which each sends only where you give one: the head you read, 40 lower-case hexadecimal characters. Name it where a merge forward landed while your step waited, the landed head the daemon told that step again: the daemon records it as the step's reviewed commit, and refuses there the head the merge replaced (HANDOFF_HEAD_MERGED_FORWARD) and a call that names none (OWNER_COMMIT_REQUIRED)"
+        "complete_step's commit, 40 lower-case hexadecimal characters: at a review step of yours (your reviewer step, your acceptance), the commit you reviewed, which it requires; the daemon records it as the commit that step's next run reads from. At a step of a role your deployment or the plan defines, the commit you name, or else the commit your workspace stands on. A report of any other step takes its commit from the workspace and its handoff record, as handoff_complete does, and takes none of yours. sign_off's and request_backward_move's commit, which each sends only where you give one: the head you read, 40 lower-case hexadecimal characters. Name it where a merge forward landed while your step waited, the landed head the daemon told that step again: the daemon records it as the step's reviewed commit, and refuses there the head the merge replaced (HANDOFF_HEAD_MERGED_FORWARD) and a call that names none (OWNER_COMMIT_REQUIRED)"
       )
       .optional(),
     to: phaseOp.to,
@@ -1008,18 +1011,19 @@ export function createLegionTool(deps: {
   /** Told of each `ready_for_update` that succeeded: the session has answered the daemon's
    * update message on its pod, and the turn it answered in is to be continued by no reminder. */
   readonly onUpdateAnswered: (context: SessionContext) => void;
-  /** What a completion by `role` reports beside its summary while the issue stands at `phase`
-   * (`findHandoffReport`): for a file-backed phase the role works or, once the issue has moved
-   * on, the one it left, the newest Dispatch handoff record of that phase and the head its body
-   * names under `head`, which for the implementer's round, while the issue stands in
-   * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`;
-   * otherwise, and for a left phase with no record or an implementer's left record naming no head,
-   * the commit the workspace stands on, alone. Throws
-   * naming the remedy when the phase the role works has no record, Dispatch does not answer, or,
-   * in implementing, the implementer's record names no head, the commit its workspace stands on
-   * is not pushed, or its record's head is not that pushed commit. Given `standing`, the commit
-   * the workspace stood on when the call began, it takes that commit for `@-` (the phase ops read
-   * it first for the implementer). */
+  /** What a completion by `role` reports beside its summary (`handoffReporter`). Its `at` is the
+   * report while the issue stands at `phase` (`findHandoffReport`): for a file-backed phase the
+   * role works or, once the issue has moved on, the one it left, the newest Dispatch handoff record
+   * of that phase and the head its body names under `head`, which for the implementer's round,
+   * while the issue stands in implementing, must be the commit its workspace stands on, pushed to
+   * `legion/<issue>@origin`; otherwise, and for a left phase with no record or an implementer's
+   * left record naming no head, the commit the workspace stands on, alone. It throws naming the
+   * remedy when the phase the role works has no record, Dispatch does not answer, or, in
+   * implementing, the implementer's record names no head, the commit its workspace stands on is not
+   * pushed, or its record's head is not that pushed commit. Given `standing`, the commit the
+   * workspace stood on when the call began, it takes that commit for `@-`. Its `left` is the report
+   * of the phase the role left and its `standing` the commit the workspace stands on alone, which
+   * the phase ops read at the call. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
@@ -1181,15 +1185,18 @@ export function createLegionTool(deps: {
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
         "complete_step (issue, step, summary, and the verdict, return_to, plan_rating and plan_reason that step's completion would carry) " +
         "is your report of a step whose key is owner in your own issue's task, once Legion's owner-step notice gave it to you. step is " +
-        "its place in the task, 1 for its first. It names the run it reports by task and run, as that notice names them " +
+        "its place in the task, 1 for its first, and 0 for your retro, whose report carries plan_rating and plan_reason and no verdict. " +
+        "It names the run it reports by task and run, as that notice names them " +
         "(ownerStep's task and starts); left out, they are read from the newest owner-step of that step this session was shown, " +
         "and with neither nothing is sent. It carries the verdict pass or fail of a step that reports one. Your review step and your " +
-        "acceptance are such steps, and their report carries commit, the commit you reviewed, which it requires; any other step's " +
-        "report reads its handoff record and commit as handoff_complete does. Your acceptance's pass is your sign-off, and its fail " +
+        "acceptance are such steps, and their report carries commit, the commit you reviewed, which it requires. A step of a role " +
+        "your deployment or the plan defines carries the commit you name in commit, or else the commit your workspace stands on. Any " +
+        "other step's report reads its handoff record and commit as handoff_complete does, and takes no commit of yours. A commit is " +
+        "40 lower-case hexadecimal characters (INVALID_COMMIT). Your acceptance's pass is your sign-off, and its fail " +
         "sends the task back, to return_to or to the first implementation step before it. The daemon refuses a report from any " +
         "architect but the issue's own (NOT_THE_OWNER), and one of a step or a run that does not run now or is not yours " +
-        "(OWNER_STEP_NOT_RUNNING, naming where the task stands); a report that lacks task or run is refused too. None of these " +
-        "refusals changes anything. " +
+        "(OWNER_STEP_NOT_RUNNING, naming where the task stands); a report that lacks task or run is refused too, and so is a " +
+        "report it already took, sent again (HANDOFF_ALREADY_RECORDED). None of these refusals changes anything. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
         "under it now. Unless the ancestor's pull request has merged, ask the role that works its phase to take it back with " +
@@ -1695,14 +1702,23 @@ export function createLegionTool(deps: {
             const step = parameters.step;
             if (!isWholeFromZero(step)) {
               throw new Error(
-                "complete_step's step is a whole number of 0 or more: the place of the step you report in your issue's task, 1 for its first, as its owner-step notice names it"
+                "complete_step's step is a whole number of 0 or more: the place of the step you report in your issue's task, 1 for its first, or 0 for your retro, as its owner-step notice names it"
               );
             }
             const summary = requiredString(parameters, operation, "summary");
-            const { verdict, commit } = parameters;
+            const { verdict } = parameters;
             if (verdict !== undefined && verdict !== "pass" && verdict !== "fail") {
               throw new Error("complete_step's verdict is pass or fail");
             }
+            // The commit the agent names, refused here, before any request, in another shape than
+            // a head's, as the daemon refuses it (INVALID_COMMIT).
+            const named = legionReviewedCommit.optional().safeParse(parameters.commit);
+            if (!named.success) {
+              throw new Error(
+                "complete_step's commit is the commit you name, 40 lower-case hexadecimal characters as GitHub spells a head. Nothing was sent"
+              );
+            }
+            const commit = named.data;
             // The rating of the plan, its reason and return_to, held to handoff_complete's rules
             // (`CompleteStepFields`), each problem named.
             const fields = CompleteStepFields.safeParse(parameters);
@@ -1742,29 +1758,44 @@ export function createLegionTool(deps: {
             // The report is built once, at the call, before any read of the daemon where the
             // notice names the step's role and phase: the record and the commit a retry sends are
             // the ones read now, and a retry renews only its grant. Where no notice names them,
-            // the report is built from the issue's record at the first attempt that reads it.
+            // the report is built from the issue's record at the first attempt that reads it. A
+            // review step's report carries the agent's commit, which it requires; a step at `step`
+            // carries the agent's commit where it names one, else the commit the workspace stands
+            // on; any other step's report is its role's, which takes no commit of the agent's.
             const reportOf = async (
               phase: LegionPhase,
               role: LegionStepRole | undefined
             ): Promise<HandoffReport> => {
               if (OWNER_REVIEW_PHASES[phase] === true) {
-                if (typeof commit !== "string" || commit === "") {
+                if (commit === undefined) {
                   throw new Error(
                     "complete_step of a review step names the commit you reviewed (commit): the daemon records it as the commit the step's next run reads from, and this tool takes none from the workspace, which can move under you. Nothing was sent"
                   );
                 }
                 const read =
                   role !== undefined && phase === "reviewing"
-                    ? await handoffReport(phase, role)
+                    ? await handoffReport.at(phase, role)
                     : {};
                 return { ...read, commit };
               }
-              return role === undefined ? {} : handoffReport(phase, role);
+              if (phase === "step") {
+                if (commit !== undefined) return { commit };
+                return role === undefined ? {} : handoffReport.standing();
+              }
+              if (commit !== undefined) {
+                throw new Error(
+                  `complete_step of a step of the phase ${phase} reports the commit its handoff record and the workspace name, as handoff_complete does, and takes none of yours: send it again without commit. Nothing was sent`
+                );
+              }
+              return role === undefined ? {} : handoffReport.at(phase, role);
             };
             let report = told === undefined ? undefined : await toldReport(told, reportOf);
             // Retried whole while the daemon restarts, but for the report: a fresh grant is minted
-            // on each attempt, and a repeat after a report that landed finds its run ended
-            // (OWNER_STEP_NOT_RUNNING) and changes nothing.
+            // on each attempt. A repeat after a report that landed changes nothing: it finds its
+            // run ended (OWNER_STEP_NOT_RUNNING), or, where the run stays open, as an implementer
+            // step taken with no pull request recorded does, the daemon answers it
+            // HANDOFF_ALREADY_RECORDED, since the daemon keys the report by its run and what it
+            // reports.
             await retryWhileDaemonRestarts(
               "complete_step",
               async () => {

@@ -82,7 +82,7 @@ func taken(t *testing.T, what string, answer *httptest.ResponseRecorder) {
 }
 
 // refusedChangingNothing fails the test unless answer is the 409 code, and key still stands in at
-// with its phases rows as before held them.
+// with the phases rows that before holds.
 func refusedChangingNothing(t *testing.T, h *harness, answer *httptest.ResponseRecorder, code, key string, at phase.Phase, before []record.PhaseRow) {
 	t.Helper()
 	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), code) {

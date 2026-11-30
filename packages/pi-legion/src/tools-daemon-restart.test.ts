@@ -146,6 +146,7 @@ function toolFor(
   clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> },
   tree = role === "architect" ? "LEGION-207" : "LEGION-208"
 ) {
+  const reported = { handoffId: HANDOFF_ID, handoffVersion: 1, commit: COMMIT };
   return createLegionTool({
     pi,
     daemon: () => client,
@@ -163,7 +164,11 @@ function toolFor(
       throw new Error("no controller grant expected");
     },
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => ({ handoffId: HANDOFF_ID, handoffVersion: 1, commit: COMMIT }),
+    handoffReport: {
+      at: async () => reported,
+      left: async () => reported,
+      standing: async () => reported,
+    },
     branchHead: async () => "",
     dispatch: async () => {
       throw new Error("no Dispatch read expected");
@@ -566,11 +571,19 @@ function ownersTool(
       throw new Error("no controller grant expected");
     },
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => ({
-      handoffId: HANDOFF_ID,
-      handoffVersion: 1,
-      commit: moved() ? MOVED_ON : AT_CALL,
-    }),
+    handoffReport: {
+      at: async () => ({
+        handoffId: HANDOFF_ID,
+        handoffVersion: 1,
+        commit: moved() ? MOVED_ON : AT_CALL,
+      }),
+      left: async (role) => {
+        throw new Error(`no report of a phase the ${role} left expected`);
+      },
+      standing: async () => {
+        throw new Error("no read of the commit the workspace stands on expected");
+      },
+    },
     branchHead: async () => "",
     dispatch: async () => {
       throw new Error("no Dispatch read expected");

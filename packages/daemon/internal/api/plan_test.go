@@ -930,9 +930,9 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 	}
 }
 
-// ownerKeyedSteps is a plan's steps that name role with the key owner, which the release before
-// refused for any role but acceptance: implementer role:owner, or role:owner reviewer for an
-// implementation role, so the plan's one step of that family is the owner's.
+// ownerKeyedSteps is a plan's steps that name role with the key owner, on any role but acceptance:
+// implementer role:owner, or role:owner reviewer for an implementation role, so the plan's one step
+// of that family is the owner's.
 func ownerKeyedSteps(role string, typ plan.Type) string {
 	if typ == plan.TypeImplementation {
 		return role + ":owner reviewer"
@@ -940,19 +940,19 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 	return "implementer " + role + ":owner"
 }
 
-// Each plan of one task that the release before refused is taken through register_plan, answered
-// 200 and recorded as its fact (intake.PlanGiven) with the steps it names: one plan for each family
-// that release refused, (a) a key owner on a role but acceptance, one row for each role the
-// deployment gives a step but acceptance, Legion's own (plan.BuiltinRoles) and the deployment's,
-// checker and coder (coderDeployment), built from the deployment itself so that a new role gets its
-// row (ownerKeyedSteps), and one row of prober, a role the plan defines, (b1) acceptance with no
-// key, (b2) acceptance with another key, (c) no step implementer, (d) a review step before any
+// Each plan of one task of the families below is taken through register_plan, answered 200 and
+// recorded as its fact (intake.PlanGiven) with the steps it names, one plan for each family: (a) a
+// key owner on a role but acceptance, one row for each role the deployment gives a step but
+// acceptance, Legion's own (plan.BuiltinRoles) and the deployment's, checker and coder
+// (coderDeployment), built from the deployment itself so that a new role gets its row
+// (ownerKeyedSteps), and one row of prober, a role the plan defines, (b1) acceptance with no key,
+// (b2) acceptance with another key, (c) no step implementer, (d) a review step before any
 // implementer, (e) a step of the type implementation after the implementer, coder of the
 // deployment's and maker of the plan's, and (f) an acceptance with no step before it. A plan of two
-// tasks is still refused, and records nothing.
+// tasks is refused, and records nothing.
 //
-// The control: the release before's step checks (its plan.stepReasons and their call) put back on
-// a scratch copy refuse each row with that release's reasons.
+// The control: step checks that refuse these families (a plan.stepReasons, called where the plan's
+// steps are read), on a scratch copy, refuse each row with their reasons.
 func TestEachPlanOfOneTaskTheOwnerWritesIsTaken(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := planHarness(t)
