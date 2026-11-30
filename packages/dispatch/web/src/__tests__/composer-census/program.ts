@@ -226,26 +226,35 @@ export function readProgram(root: string): Program {
   return program;
 }
 
-/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant. */
+/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant, or a
+ *  `lazy(code.load)` one whose `code` is a constant that imports the component so
+ *  (`preloadable(() => import("./x").then(...))`, `features/shell/preloadable.ts`), declared in
+ *  the module or imported into it (`codeTarget`). */
 function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefined {
   if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
   const init = decl.initializer;
   if (!ts.isCallExpression(init) || init.expression.getText() !== "lazy") return undefined;
+  return importedBy(program, mod, init) ?? codeTarget(program, mod, init.arguments[0]);
+}
+
+/** The component the dynamic import in `node` names: an export of the module it imports, by a
+ *  name the expression reads off that module. */
+function importedBy(program: Program, mod: Mod, node: ts.Node): string | undefined {
   let spec: string | undefined;
   const names: string[] = [];
-  const visit = (node: ts.Node) => {
+  const visit = (child: ts.Node) => {
     if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments.length > 0 &&
-      ts.isStringLiteral(node.arguments[0])
+      ts.isCallExpression(child) &&
+      child.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      child.arguments.length > 0 &&
+      ts.isStringLiteral(child.arguments[0])
     ) {
-      spec = node.arguments[0].text;
+      spec = child.arguments[0].text;
     }
-    if (ts.isPropertyAccessExpression(node)) names.push(node.name.text);
-    ts.forEachChild(node, visit);
+    if (ts.isPropertyAccessExpression(child)) names.push(child.name.text);
+    ts.forEachChild(child, visit);
   };
-  visit(init);
+  visit(node);
   const from = spec === undefined ? undefined : resolveSpec(program.mods, mod.rel, spec);
   const target = from === undefined ? undefined : program.mods.get(from);
   if (target === undefined) return undefined;
@@ -254,6 +263,21 @@ function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefin
     if (id !== undefined) return id;
   }
   return undefined;
+}
+
+/** The component `lazy(code.load)` draws: the one the initializer of `code`, `arg`'s root, imports
+ *  (`importedBy`), `code` a constant of `mod` or one `mod` imports from where it is declared. */
+function codeTarget(program: Program, mod: Mod, arg: ts.Node | undefined): string | undefined {
+  let root = arg;
+  while (root !== undefined && ts.isPropertyAccessExpression(root)) root = root.expression;
+  if (root === undefined || !ts.isIdentifier(root)) return undefined;
+  const imported = mod.imports.get(root.text);
+  if (imported !== undefined && imported.from === undefined) return undefined;
+  const home = imported?.from === undefined ? mod : program.mods.get(imported.from);
+  const decl = home?.decls.get(imported === undefined ? root.text : imported.name);
+  if (home === undefined || decl === undefined) return undefined;
+  if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
+  return importedBy(program, home, decl.initializer);
 }
 
 function resolveExport(

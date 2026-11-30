@@ -9,11 +9,15 @@
 // in before a reader opens any of them, and each draws in the render that opens it
 // (`preloadable`); one the reader opens before its code is in opens once it arrives.
 //
-// The Inbox drawer stays in the entry: its own code is about a kilobyte, the Inbox it draws is
-// the Inbox page's and stays there for that page's first paint, and the composer census follows
-// the drafts' boxes from the shell into it through its import (`__tests__/composer-census`).
+// The Inbox drawer's own code stays in the entry: it is about a kilobyte, and the composer census
+// follows the drafts' boxes from the shell into it through its import
+// (`__tests__/composer-census`). The Inbox it draws loads apart (`features/inbox/inbox-code.ts`,
+// the architect's Option A, dispatch://INFRA-2918/comment/3b27ef90-8e40-469b-973c-59af810c339b),
+// and its code is asked for with these parts' on every page; a page that draws the Inbox as it
+// loads has asked for it from its first byte already, which this ask then leaves as it is.
 import { type ComponentType, lazy, type ReactNode, Suspense, useState } from "react";
 
+import { inboxCode } from "../inbox/inbox-code";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { type Preloadable, preloadable } from "./preloadable";
 
@@ -32,11 +36,13 @@ const createIssueDialog = codeOf(() =>
   import("../issue/CreateIssueDialog").then((module) => module.CreateIssueDialog)
 );
 
-/** The code of every later part that loads apart from the entry. */
+/** The code of every later part that loads apart from the entry, the Inbox drawer's Inbox's
+ *  among it. */
 export const LATER_PART_CODE: readonly Preloadable<unknown>[] = [
   searchPalette,
   shortcutHelp,
   createIssueDialog,
+  inboxCode,
 ];
 
 /** Asks for the code of every later part that loads apart from the entry, where it has not been

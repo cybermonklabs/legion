@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 /** Code that loads apart from the entry's, which the page may start loading before anything draws
  *  it (`preloadable`). */
 export interface Preloadable<Module> {
@@ -57,4 +59,31 @@ export function preloadable<Module>(read: () => Promise<Module>): Preloadable<Mo
     loaded: () => module !== undefined,
     preload: () => void start().catch(() => undefined),
   };
+}
+
+/**
+ * Whether `code` has settled, loaded or refused: true from the first render where it has loaded
+ * by then, else from the render after it settles. A component that draws the code's component
+ * through `lazy()` draws its own fallback until then, so that code never suspends the boundary
+ * around it: a boundary suspended there would show what it holds no sooner than 300 ms after
+ * its fallback showed, how long React holds a boundary's retry back, unless something else
+ * rendered it first. Code that loaded before the first render, as on an address whose code the
+ * page starts loading as it starts (`preload`, main.tsx), draws in that render. A refusal settles
+ * it too: the lazy component then throws it to the error boundary around, as it would anyway.
+ * No `code` is settled.
+ */
+export function useCodeSettled(code: Preloadable<unknown> | undefined): boolean {
+  const [settled, setSettled] = useState(() => code?.loaded() ?? true);
+  useEffect(() => {
+    if (settled || code === undefined) return;
+    let mounted = true;
+    const settle = (): void => {
+      if (mounted) setSettled(true);
+    };
+    void code.load().then(settle, settle);
+    return () => {
+      mounted = false;
+    };
+  }, [code, settled]);
+  return settled;
 }

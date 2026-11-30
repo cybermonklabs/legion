@@ -18,6 +18,7 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
+import { LoadingSkeleton } from "./components/LoadingSkeleton";
 import { useLiveViews } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
@@ -29,8 +30,8 @@ import { DefaultProjectRedirect } from "./features/evals/DefaultProjectRedirect"
 import { EvalsTabRoute } from "./features/evals/EvalsTabRoute";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
+import { INBOX_CODE_LOADING, Inbox, inboxCode } from "./features/inbox/inbox-code";
 import { useInboxCount } from "./features/inbox/useInboxCount";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -84,7 +85,7 @@ import {
 } from "./features/shell/later-parts";
 import { useLaterShellParts } from "./features/shell/later-work";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
-import { preloadable } from "./features/shell/preloadable";
+import { preloadable, useCodeSettled } from "./features/shell/preloadable";
 import { RailButton } from "./features/shell/RailButton";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -313,7 +314,10 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  * - **Inbox**: the list and the row the reader is reading (`Inbox`), below the heading at every
  *   width. From the reading column's width, and below it while the reader has a row open, it
  *   fills the height left under the heading (`useInboxFillsViewport`); otherwise the page
- *   scrolls as one document.
+ *   scrolls as one document. Its code loads apart from the entry (`inbox-code.ts`): every
+ *   address that draws this page as it loads starts it loading from its first byte, so it is in
+ *   by this page's first render, and until it has settled the page draws, in the Inbox's place,
+ *   the skeleton the Inbox draws while its reads are out.
  */
 function InboxPage(): ReactNode {
   useDocumentTitle("Inbox · Dispatch");
@@ -322,6 +326,7 @@ function InboxPage(): ReactNode {
   // heading; otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const codeSettled = useCodeSettled(inboxCode);
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
       {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
@@ -333,7 +338,7 @@ function InboxPage(): ReactNode {
           </Link>
         </div>
       )}
-      <Inbox />
+      {codeSettled ? <Inbox /> : <LoadingSkeleton label={INBOX_CODE_LOADING} />}
     </section>
   );
 }
