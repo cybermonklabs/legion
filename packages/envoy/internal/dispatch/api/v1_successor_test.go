@@ -93,7 +93,7 @@ func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 // A slug row's successor is under the artifact the slug names, or the issue the document belongs
 // to, which the v1 request does not carry: its handler records the value it resolved and the
 // answer links that route, a keyed write's included. A request refused before the handler
-// resolves one links /api/v2 and names the route in its title (departure 3).
+// resolves one links /api/v2 and names the route in its title.
 func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

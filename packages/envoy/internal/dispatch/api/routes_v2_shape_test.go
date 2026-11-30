@@ -40,14 +40,14 @@ var shapeUnsetWords = []string{"null", "nil", "unset", "empty", "unassigned", "u
 // shapeBooleanSpellings are the values of a two-valued filter that is a boolean spelled as a string.
 var shapeBooleanSpellings = []string{"true", "false", "yes", "no", "on", "off", "0", "1"}
 
-// shapeR13Rows are the rows R1.3 of the parent's spec names as the exemptions from rule 2: the
+// shapeR13Rows are the rows the shape's R1.3 names as the exemptions from rule 2: the
 // cross-project issue list, which lists the rows /projects/{key}/issues lists for several
 // projects, and the issue create, whose project comes from its body: a create names its
 // project there, an import by an external reference included, since Dispatch finds no project
 // from a repository (createIssueFrom).
 var shapeR13Rows = map[string]bool{http.MethodGet + " /issues": true, http.MethodPost + " /issues": true}
 
-// shapeRule is one rule of the parent's R1 the table test decides.
+// shapeRule is one rule of /api/v2's shape (R1) the table test decides.
 type shapeRule struct {
 	name, rule string
 	// faults is every way route breaks the rule, standing in table.
@@ -179,7 +179,7 @@ func shapeWindowKeys(fields []string) []string {
 	return keys
 }
 
-// shapeRules are the rules of the parent's R1 the test decides.
+// shapeRules are the rules of /api/v2's shape (R1) the test decides.
 func shapeRules() []shapeRule {
 	noop := func(http.ResponseWriter, *http.Request) {}
 	type widgetQuery struct{ pageQuery }
@@ -685,7 +685,7 @@ var v1ActionWordPaths = []string{
 	"PUT /api/v1/me/threads/{id}/read",
 }
 
-// TestTheShapeRulesRefuseTheV1Rows is c-shape's /api/v1 half: three rules of R1, run on each v1
+// TestTheShapeRulesRefuseTheV1Rows is this file's /api/v1 half: three rules of R1, run on each v1
 // row read as a /api/v2 row at its path under /api/v2 with the columns of R1 its path and shape
 // decide (a v1 row declares none), refuse the action-word paths the route map lists, every list
 // that answers a bare array at a path the map keeps, and the 15 slug addresses. The action-word

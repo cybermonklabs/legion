@@ -46,7 +46,6 @@ func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
 	return closed, failures
 }
 
-// errorLines are errorLinesIn of everything a buffer holds.
 func errorLines(logged *logBuffer) []string {
 	return errorLinesIn(logged.String())
 }

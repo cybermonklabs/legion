@@ -1076,6 +1076,8 @@ type linkedGitHub struct {
 	// pull requests of a commit (GET /repos/{owner}/{repo}/commits/{sha}/pulls), and compares
 	// the compare reads, by repository.
 	stateReads, readThroughs, compares map[string]int
+	// served is every request the server has been sent, as `METHOD path`, in the order it came.
+	served []string
 }
 
 // linkedMerge is a merged pull request as GitHub answers its read in full (linkedGitHub.merged): its
@@ -1119,6 +1121,13 @@ func (g *linkedGitHub) compareReads(repo string) int {
 	return g.compares[repo]
 }
 
+// requests is a copy of every request the server has been sent so far, as `METHOD path`, in order.
+func (g *linkedGitHub) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.served)
+}
+
 // rateLimitWait is the Retry-After linkedGitHub's rate-limited answer names.
 const rateLimitWait = time.Minute
 
@@ -1135,6 +1144,7 @@ func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler,
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	linked.stateReads, linked.readThroughs, linked.compares = map[string]int{}, map[string]int{}, map[string]int{}
+	linked.served = nil
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
@@ -1261,7 +1271,11 @@ func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler,
 			fmt.Fprint(w, `{"status":"diverged"}`)
 		}
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP, Record: func(r *http.Request) {
+		linked.mu.Lock()
+		linked.served = append(linked.served, r.Method+" "+r.URL.Path)
+		linked.mu.Unlock()
+	}})
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
