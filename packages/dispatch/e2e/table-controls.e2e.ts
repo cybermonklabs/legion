@@ -12980,6 +12980,8 @@ test("at 390 with a row marked and another row's reading view open, Clear select
   // Inbox list at 390 - to the bar's Clear selection.
   const clear = bar.getByRole("button", { name: "Clear selection" });
   for (let press = 0; press < 12; press++) {
+    // Each Shift+Tab moves the focus at once, and nothing else moves it while this loop runs, so
+    // one read of where the focus stands is the answer.
     if (await clear.evaluate((node) => node === document.activeElement)) break;
     await page.keyboard.press("Shift+Tab");
   }
