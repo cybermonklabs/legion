@@ -90,18 +90,22 @@ jobs:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
 
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # The pack: `bun pm pack` runs each plugin's prepack, which builds its bundle from the
       # installed workspace and t.Fatal rather than skips when the pack fails.
+      # prepush: prepare
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      # prepush: prepare
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -109,6 +113,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
@@ -116,6 +121,7 @@ jobs:
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
       # entry holds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -127,23 +133,27 @@ jobs:
       # The tests run the Oh My Pi the worker image ships and refuse on GitHub Actions without
       # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of
       # it (.github/actions/install-omp).
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-omp
 
       # The three tests, by name. .github/scripts/ci_job_reads.py builds this text and the
       # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
       # builds.
+      # prepush: out-of-scope: behavior
       - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/plugin-pack.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
         working-directory: packages/daemon
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -213,6 +223,7 @@ jobs:
       TESTCONTAINERS_RYUK_DISABLED: "true"
 
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -220,12 +231,15 @@ jobs:
       # * The `dispatch` CLI the test reads each issue's records with.
       # * The packs of the two Oh My Pi plugins each implementer pane loads.
       # * The claude-envoy build each tester pane loads.
+      # prepush: prepare
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      # prepush: prepare
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -239,6 +253,7 @@ jobs:
       # the objects of the packages that binary imports, which the fill's build of every package's
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -248,18 +263,22 @@ jobs:
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
       # The test seeds each issue's workspace with the real jj.
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-jj
 
       # The implementer panes run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_OMP.
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-omp
 
       # The tester panes run the pinned Claude Code (testbin.Claude), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_CLAUDE.
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-claude-code
 
       # The broker the test's daemon consumes is the package's own (testnats.Image), pulled first
       # for the reason the action gives.
+      # prepush: out-of-scope: behavior
       - name: Pull the NATS test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -268,6 +287,7 @@ jobs:
 
       # The settings the service's command: line asks for, read back from the server.
       # .github/scripts/postgres-service-settings.sh's header says why each one is set.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
@@ -278,11 +298,13 @@ jobs:
       # checks it, as every lane that starts a Dispatch process does. The go run of the script
       # builds envoy's internal/dispatch/store/cmd/connections, after the cache restore so that it
       # reads the restored module cache.
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
       # The two tests, by name. .github/scripts/ci_job_reads.py builds this text from
       # STEP_MODELS_CHAIN_TESTS and holds the step to what it builds.
+      # prepush: out-of-scope: behavior
       - name: Run the step-models chain on the real harnesses
         run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
         working-directory: packages/daemon
@@ -293,11 +315,13 @@ jobs:
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
       # than reporting a green job that proved nothing.
+      # prepush: out-of-scope: behavior
       - name: Fail where the step-models chain did not pass
         run: test -s "$RUNNER_TEMP/step-models-evidence/passed.txt"
 
       # Whatever the result: both issues' records, the daemon's JSON log, the four claims'
       # transcripts, the stand-ins' served lists, the comparator's whole output and the captures.
+      # prepush: out-of-scope: transport
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -305,6 +329,7 @@ jobs:
           path: ${{ runner.temp }}/step-models-evidence
           if-no-files-found: warn
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

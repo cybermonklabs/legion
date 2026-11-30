@@ -64,9 +64,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -74,6 +76,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, under the key .github/workflows/ci-caches.yaml's envoy-infra job fills: the
@@ -81,6 +84,7 @@ jobs:
       # versions, so a run whose module files main has already filled restores an entry built from
       # the same versions. That fill builds the natslive binaries of the three packages below.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -88,6 +92,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
+      # prepush: out-of-scope: behavior
       - name: Pull the NATS and Postgres test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -95,18 +100,21 @@ jobs:
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
+      # prepush: out-of-scope: behavior
       - name: Live tests of envoy-infra against nats-server (natslive)
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
         run: scripts/natslive.sh ./core ./seed ./gcp
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -127,9 +135,11 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -137,11 +147,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets and this job's race unit step.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -149,6 +161,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
+      # prepush: check
       - name: Check Go formatting
         run: |
           unformatted=$(gofmt -l .)
@@ -158,6 +171,7 @@ jobs:
             exit 1
           fi
         working-directory: packages/envoy/infra
+      # prepush: check
       - name: Vet envoy-infra, its live-test tags included
         run: go vet -tags pulumilive,natslive ./...
         working-directory: packages/envoy/infra
@@ -167,6 +181,7 @@ jobs:
       # runs once per tag set .github/scripts/go_build_tags.py reads off the module's own build
       # constraints, so a file under a tag that lands later, or under a negated one, is vetted too.
       # One darwin architecture is enough: no file of the module tells amd64 from arm64 on darwin.
+      # prepush: check
       - name: Vet envoy-infra for darwin, its live-test tags included
         run: |
           flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
@@ -191,17 +206,20 @@ jobs:
       # These are the untagged tests of core, seed and gcp that envoy-infra-go's live step leaves
       # out by its -run, so ci_job_reads.py's TAG_RUNS holds this job's filter to every file that
       # step reads.
+      # prepush: out-of-scope: behavior
       - name: Unit test envoy-infra
         run: scripts/race-unit.sh run
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

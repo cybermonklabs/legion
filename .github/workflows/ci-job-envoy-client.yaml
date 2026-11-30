@@ -27,23 +27,30 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: prepare
       - name: Build contracts for Envoy client
         run: bun run build
         working-directory: packages/contracts
+      # prepush: check
       - name: Typecheck Envoy client
         run: bun run typecheck
         working-directory: packages/envoy-client
+      # prepush: check
       - name: Typecheck approve-check's session (bunx tsc --noEmit -p ../envoy/scripts/approve)
         # packages/envoy/scripts/approve/session.ts runs the agent session approve-check.sh drives
         # with this package's broker credential and Dispatch client, and no other CI step loads it,
         # so a change here that breaks it fails this step rather than only a run on a stack.
         run: bunx tsc --noEmit -p ../envoy/scripts/approve
         working-directory: packages/envoy-client
+      # prepush: out-of-scope: behavior
       - name: Pre-pull the NATS image the credential tests run
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml). This job
         # pulls the image here, and does not call .github/actions/pull-test-images: that action
@@ -60,6 +67,7 @@ jobs:
       # can name the same path.
       # The wrapper records one bun test command per run. Run the two scripts separately and
       # check that their order matches the package's test script.
+      # prepush: out-of-scope: behavior
       - name: Test Envoy client
         run: |
           main=test:main
@@ -76,6 +84,7 @@ jobs:
         working-directory: packages/envoy-client
         env:
           LEGION_E2E: "1"
+      # prepush: out-of-scope: behavior
       - name: Check the Envoy client suite left no temporary directory behind
         run: |
           left=$(ls -A "$RUNNER_TEMP/envoy-client-tmp")
@@ -85,16 +94,19 @@ jobs:
             exit 1
           fi
           echo "the suite left nothing in its temporary directory"
+      # prepush: out-of-scope: behavior
       - name: Build Envoy client
         run: bun run build
         working-directory: packages/envoy-client
 
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

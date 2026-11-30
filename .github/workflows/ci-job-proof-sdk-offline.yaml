@@ -56,9 +56,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       FAULT_HOSTS: api.github.com,codeload.github.com,objects.githubusercontent.com
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
 
       # .github/scripts/ci-fault-proxy.py is Python 3 from the runner image and installs nothing.
@@ -70,6 +72,7 @@ jobs:
       # proxied. The proxy's stderr is the log every count in this job is read from, opened for
       # appending so that the probe step can empty it after printing its own two lines and the
       # proxy's next write still lands at the start of the emptied file.
+      # prepush: out-of-scope: behavior
       - name: Start the fault proxy over the old proof-sdk route
         id: proxy
         run: |
@@ -104,6 +107,7 @@ jobs:
       # mean nothing. Both probes run through the same proxy variables the installs use, and each
       # prints the proxy's own log line for it. The log is emptied at the end, so the counts the
       # report step reads are the installs' alone.
+      # prepush: out-of-scope: behavior
       - name: Probe the proxy before the installs
         id: probe
         # GitHub Actions folds an env key's case, so `http_proxy` and `HTTP_PROXY` in one block
@@ -130,6 +134,7 @@ jobs:
       # A runner is cold by nature: it has no Bun install cache and no node_modules, and
       # setup-bun restores the Bun binary alone (and off main not even that), so this install is
       # the cold one without any cache being deleted to make it so.
+      # prepush: prepare
       - name: Frozen install behind the proxy, cold
         id: cold_install
         env:
@@ -139,6 +144,7 @@ jobs:
 
       # The same install again, over the cache and the node_modules the step above left: the
       # requirement is that no install reaches those hosts, warm or cold.
+      # prepush: prepare
       - name: Frozen install behind the proxy, warm
         id: warm_install
         env:
@@ -162,6 +168,7 @@ jobs:
       # cancelled or timed-out job prints no success line either. The step is behind no proxy
       # itself - it reaches nothing - and it stops the proxy, whose liveness the kill also
       # confirms: a proxy that had died would have failed the installs first.
+      # prepush: out-of-scope: behavior
       - name: Count what the installs asked the proxy for
         if: ${{ !cancelled() && steps.probe.outcome == 'success' }}
         # The two installs' outcomes, because the step runs after a failed one: a tally over a
@@ -209,6 +216,7 @@ jobs:
           fi
           echo "no request for $FAULT_HOSTS or any subdomain of one: every byte of the proof editor's upstream sources came out of the checkout"
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

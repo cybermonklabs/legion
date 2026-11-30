@@ -76,6 +76,7 @@ runs:
     # pinned version), so this step says `true` only for installs that action keeps.
     # `true` or `false` is the whole output: nothing a bun printed reaches $GITHUB_OUTPUT, where
     # a second line would be a second output of this step.
+    # prepush: prepare
     - id: bun-already-here
       name: Read whether a Bun of the pinned version is already installed
       shell: bash
@@ -99,6 +100,7 @@ runs:
     # That is why ci.yaml's two proof jobs turn the cache off here rather than by taking a bun
     # away before this step: every case of theirs reads what an install served, and a Bun this
     # step restored is one no case of theirs installed.
+    # prepush: prepare
     - id: setup-bun
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       continue-on-error: true
@@ -106,6 +108,7 @@ runs:
         bun-version-file: .bun-version
         no-cache: ${{ github.ref != 'refs/heads/main' || startsWith(github.job, 'tool-fallback') }}
 
+    # prepush: prepare
     - id: bun-second-source
       name: Install Bun from npm when the release asset did not serve it
       shell: bash
@@ -186,6 +189,7 @@ runs:
         fi
         printf 'row=%s\nsource=%s\n' "$row" "$source" >> "$GITHUB_OUTPUT"
 
+    # prepush: prepare
     - name: Check the installed Bun is the pinned binary
       shell: bash
       run: |

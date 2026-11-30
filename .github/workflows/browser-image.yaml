@@ -94,6 +94,7 @@ jobs:
       # repository from this output, which this job read out of .github/ci-images.yaml.
       registry: ${{ steps.row.outputs.registry }}
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILT_SHA }}
@@ -102,6 +103,7 @@ jobs:
 
       # crane reads the published image's label for the publish decision below and writes the
       # pushed image's tag.
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-crane
 
       # Where this image lives and what the package already holds for it, read from
@@ -111,6 +113,7 @@ jobs:
       # thing to ask.) The row is the one whose `built:` names this Dockerfile; until the push
       # that adds it lands, this file holds no such row and the digest below is empty, which the
       # decision step reads as "the package holds nothing this row names".
+      # prepush: out-of-scope: behavior
       - name: Read this image's row of .github/ci-images.yaml
         id: row
         run: |
@@ -194,6 +197,7 @@ jobs:
       # (.github/ci-images.yaml says why). Any failure of that read — a digest the package does
       # not hold, an image with no such label, a registry that answered with an error — leaves
       # publish=true, so a read that did not happen builds and pushes rather than deciding.
+      # prepush: out-of-scope: behavior
       - name: Decide whether to publish
         id: decide
         env:
@@ -225,6 +229,7 @@ jobs:
       # The builder and the registry login are the build's, so they are skipped where it is
       # (the comment on the build step below): 9 s of the measured sample, and 5 s more in the
       # post step that stops the builder.
+      # prepush: out-of-scope: behavior
       - if: steps.decide.outputs.publish == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -239,6 +244,7 @@ jobs:
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
+      # prepush: out-of-scope: behavior
       - if: steps.decide.outputs.publish == 'true'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -268,6 +274,7 @@ jobs:
       # refuses a row whose published image was built from other bytes. The filter that decides
       # whether this job runs at all is `.github/workflows/ci.yaml#browser_image`, which that check still reads
       # and still holds to every file this build receives.
+      # prepush: out-of-scope: behavior
       - name: Build and push
         id: build
         if: steps.decide.outputs.publish == 'true'
@@ -340,6 +347,7 @@ jobs:
       # else reads the image. The docker/login-action step above wrote the docker config crane
       # reads, so this push needs no login of its own, and it runs only where this run pushed:
       # the image the row names already carries its tag.
+      # prepush: out-of-scope: behavior
       - name: Tag and record the image this run leaves
         id: record
         env:
@@ -408,12 +416,14 @@ jobs:
       # first checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
+      # prepush: out-of-scope: transport
       - if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this is the run's last job
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -485,6 +495,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ needs.build.outputs.registry }}

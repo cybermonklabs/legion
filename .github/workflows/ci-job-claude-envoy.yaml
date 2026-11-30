@@ -34,31 +34,40 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
       # tests/answers-claude.test.ts runs the pinned Claude Code against a stand-in Messages
       # endpoint and Dispatch, and refuses on GitHub Actions without one. The pin is read from
       # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-claude-code
+      # prepush: prepare
       - run: bun install --frozen-lockfile
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
+      # prepush: check
       - name: Lint Claude Envoy plugin
         run: bun run lint --diagnostic-level=warn --max-diagnostics=none
         working-directory: packages/claude-envoy
+      # prepush: check
       - name: Typecheck Claude Envoy plugin
         run: bun run typecheck
         working-directory: packages/claude-envoy
       # Nothing commits dist/ or legion/: release.yaml's claude_envoy_build builds them and packs
       # them into the tarball it publishes to npm. So this builds and checks them from the head's
       # source as that job does: packages/claude-envoy/scripts/verify-build.sh.
+      # prepush: out-of-scope: behavior
       - name: Build, check and pack the plugin as the release does
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
       # The pack step packs the package's own dist/ and legion/ (release-push.sh extract-built).
+      # prepush: out-of-scope: behavior
       - name: Put the checked build into CI's checkout for the pack
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
+      # prepush: out-of-scope: behavior
       - name: Pre-pull the NATS image the reply-grant row runs
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml), as the
         # envoy-client job pulls it: tests/agent-stream-reply-grant.test.ts starts it with an
@@ -69,8 +78,10 @@ jobs:
       # tests/send-arguments.test.ts runs envoy-send's printed resend command under bash and under
       # zsh, whose EQUALS option reads a bare `=word` as a path, and fails the zsh row on CI where
       # zsh is missing; the runner image has no zsh.
+      # prepush: out-of-scope: behavior
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+      # prepush: out-of-scope: behavior
       - name: Test Claude Envoy plugin
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/claude-envoy
@@ -80,6 +91,7 @@ jobs:
       # (scripts/daemon-contract.sh), as every pack writes it and release.yaml's
       # claude_envoy_build does (.github/scripts/release-claude-envoy-version.sh): the committed
       # manifest names none, and the daemon built from this tree requires it.
+      # prepush: out-of-scope: behavior
       - name: Pack Claude Envoy plugin
         run: |
           contract=$(bash ../../scripts/daemon-contract.sh)
@@ -92,6 +104,7 @@ jobs:
         working-directory: packages/claude-envoy
       # The Codex plugin's package, built from the checked dist/ and packed and checked as
       # release.yaml's claude_envoy_build does, into the same artifact.
+      # prepush: out-of-scope: behavior
       - name: Build, pack and check the Codex plugin as the release does
         run: |
           bun scripts/build.ts --codex-out "$RUNNER_TEMP/codex-envoy" --dist dist
@@ -101,18 +114,21 @@ jobs:
       # `overwrite` lets a re-run of this job replace its first attempt's copy, which the
       # private-names job below reads (the Claude Code plugin's tarball; the action says why the
       # Codex one beside it is passed over).
+      # prepush: out-of-scope: transport
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: claude-envoy-pr
           path: out/pr-artifacts/*.tgz
           overwrite: true
 
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -136,14 +152,17 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # prepush: out-of-scope: reads a product build
       - uses: ./.github/actions/private-names-packed-plugin
         with:
           artifact: claude-envoy-pr
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

@@ -12,6 +12,7 @@ description: >-
 runs:
   using: composite
   steps:
+    # prepush: prepare
     - name: Install the worker image's uv
       shell: bash
       run: |

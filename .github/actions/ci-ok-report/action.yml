@@ -34,6 +34,7 @@ inputs:
 runs:
   using: composite
   steps:
+    # prepush: out-of-scope: transport
     - name: Post the failing ci-ok when this job's result decides a merge-group run
       if: always()
       shell: bash

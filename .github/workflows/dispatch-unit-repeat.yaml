@@ -170,16 +170,20 @@ jobs:
             step_minutes: 132 # 7,800 + 60 s kill-after + 60 s of slack = 7,920 s
             job_minutes: 140 # 132 + 2 x 229 s = 458 s, up to the next whole minute, 8
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
       # As ci-job-dispatch-ui.yaml's step of this name, for its reason:
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
       # and name bash; each skips that row where zsh is missing. The runner image has no zsh (dash,
       # the other shell they run under, is Ubuntu's /bin/sh).
+      # prepush: out-of-scope: behavior
       - name: Install zsh
         if: matrix.lane == 'harness'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
@@ -211,6 +215,7 @@ jobs:
       # run without Chromium. It runs only where DISPATCH_E2E_PG_BIN or DISPATCH_E2E_PG_IMAGE
       # names a Postgres, and this job sets neither: the runner's PostgreSQL has no pgvector, and
       # the job builds no server and installs no browser.
+      # prepush: out-of-scope: behavior
       - name: Start PostgreSQL for the harness rows that need a database
         if: matrix.lane == 'harness'
         run: |
@@ -234,6 +239,7 @@ jobs:
       # GitHub's runners set CI already. The step writes it too, so the environment the rows run
       # under does not rest on the runner's: Bun's test runner reads it, and under it writes no
       # new snapshot (Bun's snapshot documentation).
+      # prepush: out-of-scope: behavior
       - name: Run the lane under one seed with --reruns ${{ matrix.reruns }}
         timeout-minutes: ${{ matrix.step_minutes }}
         run: >-
@@ -246,6 +252,7 @@ jobs:
       # Uploaded whether or not the leg passed, so a red leg's report reaches the run. Kept four
       # weeks: four scheduled runs side by side, enough to tell a row that fails every week from
       # one that failed once, and to read the run before a fix beside the run after it.
+      # prepush: out-of-scope: transport
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

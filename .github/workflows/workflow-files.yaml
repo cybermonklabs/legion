@@ -23,17 +23,20 @@ jobs:
     # why: .github/ci-notes/workflow-files.md#why-the-job-holds-no-scope
     permissions: {}
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
 
       # why: .github/ci-notes/workflow-files.md#what-the-check-step-measures-and-with-which-copy-of-the-check
+      # prepush: check
       - name: Check every workflow file GitHub can read and its size
         run: .github/scripts/check-workflow-files.sh
 
       # actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint row names, with
       # .github/actionlint.yaml; its shellcheck reads each inline run: body at warning severity.
+      # prepush: check
       - name: Check every workflow file with actionlint
         if: ${{ !cancelled() }}
         run: >-

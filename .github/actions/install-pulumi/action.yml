@@ -11,6 +11,7 @@ description: >-
 runs:
   using: composite
   steps:
+    # prepush: prepare
     - name: Install the Pulumi CLI
       shell: bash
       run: |

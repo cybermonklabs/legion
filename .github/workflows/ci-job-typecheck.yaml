@@ -37,10 +37,12 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
 
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -51,6 +53,7 @@ jobs:
 
       # go-daemon, shared with daemon-go, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -61,6 +64,7 @@ jobs:
 
       # With the e2e tag, vet also compiles the live proofs behind it (the Stage 4a harness,
       # sandbox/live*_test.go), which run on the devbox against a real cluster.
+      # prepush: check
       - name: Vet the Go daemon, its e2e-tagged live proofs included
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
@@ -72,6 +76,7 @@ jobs:
       # constraints, so a file under a tag that lands later, or under a negated one, is vetted too.
       # One darwin architecture is enough: no file of the module, or of the envoy packages it
       # imports, tells amd64 from arm64 on darwin.
+      # prepush: check
       - name: Vet the Go daemon for darwin, its e2e-tagged live proofs included
         run: |
           flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
@@ -81,6 +86,7 @@ jobs:
           done <<< "$flags"
         working-directory: packages/daemon
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

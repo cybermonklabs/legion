@@ -21,6 +21,7 @@ inputs:
 runs:
   using: composite
   steps:
+    # prepush: out-of-scope: behavior
     - name: Pull the images tests start
       shell: bash
       working-directory: ${{ github.workspace }}

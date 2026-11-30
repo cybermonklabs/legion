@@ -10,6 +10,7 @@ description: >-
 runs:
   using: composite
   steps:
+    # prepush: prepare
     - name: Install changie
       shell: bash
       run: |

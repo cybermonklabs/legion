@@ -44,9 +44,11 @@ jobs:
       # below.
       ENVOY_SMOKE_HELD_PORT_IMAGE: legion-envoy-smoke-heldport:${{ github.sha }}
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -54,6 +56,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-smoke holds what this job's three go commands compile: the smoke test in the root
@@ -62,6 +65,7 @@ jobs:
       # nothing. .github/workflows/ci-caches.yaml fills it again on every push to main.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -74,6 +78,7 @@ jobs:
       # FROM of docker/Dockerfile names a digest and no ARG, so the substitution below expands
       # nothing today; it stays because a FROM written as an ARG would otherwise be pulled as
       # the literal `${NAME}`.
+      # prepush: out-of-scope: behavior
       - name: Read the smoke image's base images
         id: base-images
         run: |
@@ -86,6 +91,7 @@ jobs:
             echo "IMAGES"
           } >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # prepush: out-of-scope: behavior
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -102,6 +108,7 @@ jobs:
       # .github/scripts/check-image-trigger-paths.sh can read. No LEGION_COMMIT: this job
       # publishes no image to match. The pull step above put the base images in the daemon's
       # store, which the default `docker` driver reads.
+      # prepush: out-of-scope: behavior
       - name: Build the listener image the smoke test runs against
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -126,6 +133,7 @@ jobs:
       # Its Dockerfile builds the wrapper from the tree, on the Go image the smoke image's build
       # pulled, so this build reads only files the envoy_smoke filter names. The smoke test keeps
       # running the smoke image itself.
+      # prepush: out-of-scope: behavior
       - name: Build the held-port listener image the envoy-infra live tests run
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -141,6 +149,7 @@ jobs:
           tags: ${{ env.ENVOY_SMOKE_HELD_PORT_IMAGE }}
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
       # be determined, and the listing shows the image ships both files.
+      # prepush: out-of-scope: behavior
       - name: List the image's third-party notices
         run: >-
           docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l
@@ -149,6 +158,7 @@ jobs:
       # own 60 s health wait, and assert. This job has measured 1.82 s, 3.16 s and 1.88 s (the
       # last in run 36508580490), and 2.2–20.7 s across four runs on a devbox at load average
       # 80, so the bound is deliberate headroom, not a build budget.
+      # prepush: out-of-scope: behavior
       - name: Container smoke test (testcontainers)
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/container-smoke.jsonl" --format standard-verbose --raw-command -- go test -json -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
@@ -157,6 +167,7 @@ jobs:
       # runner's Docker, on the held-port image built above and on the docker provider the plugin's
       # first consumer pins. Each download is checked against its SHA-256 before it is unpacked or
       # installed.
+      # prepush: out-of-scope: behavior
       - name: Install the Pulumi CLI
         uses: ./.github/actions/install-pulumi
       # The `pulumi-docker` row of .github/ci-tools.yaml pins the version and the sha256 of that
@@ -167,6 +178,7 @@ jobs:
       # $GITHUB_ENV, which every later step would inherit and check-ci-filters.sh treats as
       # reaching the job's go commands). The live tests install the verified tarball into a
       # PULUMI_HOME of their own, so the CLI downloads none.
+      # prepush: out-of-scope: behavior
       - name: Download the docker provider plugin the live tests install
         id: docker-plugin
         uses: ./.github/actions/install-docker-plugin
@@ -182,13 +194,16 @@ jobs:
       # share their state through a file under $RUNNER_TEMP rather than $GITHUB_ENV, which every
       # later step of the job would inherit and check-ci-filters.sh treats as reaching the job's
       # go commands.
+      # prepush: out-of-scope: behavior
       - name: Start the machine watch over the live tests
         run: .github/scripts/disk_watch.py start --path /tmp --state "$RUNNER_TEMP/disk-watch.json"
+      # prepush: out-of-scope: behavior
       - name: Live tests of envoy-infra's host:Listener
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/pulumi-host-listener.jsonl" --format standard-verbose --raw-command -- go test -json -tags pulumilive -v -timeout 15m ./host/
         working-directory: packages/envoy/infra
         env:
           ENVOY_INFRA_DOCKER_PLUGIN: ${{ steps.docker-plugin.outputs.tarball }}
+      # prepush: out-of-scope: behavior
       - name: Report what the live tests ran on
         if: always()
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"
@@ -202,6 +217,7 @@ jobs:
       # install, so the URL is compared literally. The step runs in the module, so the script is
       # reached by its path from the repository root, and the binary goes under $RUNNER_TEMP as
       # the docker provider's tarball above does.
+      # prepush: out-of-scope: behavior
       - name: The envoy-infra plugin's schema carries the version and the download URL it was built with
         run: |
           url=$(GITHUB_REPOSITORY=cybermonklabs/legion ../../../.github/scripts/repo-paths.sh plugin_download_url)
@@ -212,12 +228,14 @@ jobs:
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

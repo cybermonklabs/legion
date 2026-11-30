@@ -145,6 +145,7 @@ jobs:
       image: ${{ steps.record.outputs.image }}
       digest: ${{ steps.record.outputs.digest }}
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILT_SHA }}
@@ -159,6 +160,7 @@ jobs:
       # (.github/scripts/check-release-credentials.sh); it reads the repository from this job's
       # `image` output, or from the caller's `image` input when this job skipped. $GITHUB_ENV
       # gives the steps after this one the same `${IMAGE}` they always read.
+      # prepush: out-of-scope: behavior
       - name: Derive the image repository
         # The id is BUILD_PLUMBING_STEPS's key in
         # .github/scripts/check-image-trigger-paths.sh, which pins this step as the image
@@ -180,6 +182,7 @@ jobs:
       # If publish then fails to release that version, this image keeps the label but gets no version
       # tag and no release names it; the rerun that releases the version tags and names the image
       # that rerun's worker_image produced (a rerun of the failed jobs reuses this one).
+      # prepush: out-of-scope: behavior
       - name: Compute tags
         id: meta
         env:
@@ -212,6 +215,7 @@ jobs:
       # .github/scripts/worker-image-contract-order.test.sh runs this step's script.
       # .github/scripts/check-image-trigger-paths.sh pins this step as the image build's own
       # plumbing, and reads the script as an input computed into the build.
+      # prepush: out-of-scope: behavior
       - name: Read the contract entries' merge order
         id: contract_order
         run: |
@@ -227,6 +231,7 @@ jobs:
           fi
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
+      # prepush: out-of-scope: behavior
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # provenance-add-gha (true by default on the docker-container driver) stages
@@ -240,12 +245,14 @@ jobs:
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
+      # prepush: out-of-scope: behavior
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # prepush: out-of-scope: behavior
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -297,6 +304,7 @@ jobs:
             PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
             PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
 
+      # prepush: out-of-scope: behavior
       - name: Record digest
         id: record
         env:
@@ -334,12 +342,14 @@ jobs:
       # is checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
+      # prepush: out-of-scope: transport
       - if: always() && github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && github.event_name == 'pull_request'
         uses: ./.github/actions/ci-ok-report
@@ -384,6 +394,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ inputs.image || needs.build.outputs.image }}

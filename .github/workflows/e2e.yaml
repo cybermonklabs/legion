@@ -81,10 +81,12 @@ jobs:
     outputs:
       proofs: ${{ steps.read.outputs.proofs }}
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # prepush: out-of-scope: behavior
       - id: read
         env:
           EVENT: ${{ github.event_name }}
@@ -138,6 +140,7 @@ jobs:
       # path) leaves a reader.
       EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -145,6 +148,7 @@ jobs:
       # Only a proof whose own header asks for a package pays for it: stage1-skeleton.sh needs
       # tmux, which the daemon refuses to start without, and dispatch-claimant-delivery.sh needs
       # psql, which it resets its schema with. A proof with no package installs none.
+      # prepush: out-of-scope: behavior
       - name: Install this proof's packages
         if: matrix.apt != ''
         env:
@@ -157,14 +161,17 @@ jobs:
 
       # dispatch-claimant-delivery.sh runs its driver and the fake Envoy listener with bun, and
       # both import this repository's packages.
+      # prepush: prepare
       - if: matrix.bun
         uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - if: matrix.bun
         run: bun install --frozen-lockfile
 
       # Each proof that starts the Go daemon: it refuses to boot without jj, and names it
       # (`missing required daemon tools: jj`), as run 40957651922 showed. This installs the jj the
       # worker image ships, which is the one the daemon is written for.
+      # prepush: out-of-scope: behavior
       - if: matrix.jj
         uses: ./.github/actions/install-jj
 
@@ -172,9 +179,11 @@ jobs:
       # its driver's own, so it needs the Oh My Pi .omp-pin names and no model route. This installs
       # that build, held to its pinned sha256, and exports its path as LEGION_TEST_OMP, which the
       # run step names to the script as LEGION_OMP_PATH.
+      # prepush: out-of-scope: behavior
       - if: matrix.omp
         uses: ./.github/actions/install-omp
 
+      # prepush: prepare
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           # The module the proof builds: packages/daemon's driver, or packages/envoy's dispatch
@@ -188,10 +197,12 @@ jobs:
 
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
+      # prepush: out-of-scope: behavior
       - name: Run the proof
         env:
           SCRIPT: ${{ matrix.script }}
@@ -208,6 +219,7 @@ jobs:
           bash "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
 
       # `always()`: a failed proof is the run whose evidence a reader wants most.
+      # prepush: out-of-scope: transport
       - name: Upload this proof's evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

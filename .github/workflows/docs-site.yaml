@@ -92,16 +92,20 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
       # Astro runs on Node.js (22.12 or newer).
+      # prepush: prepare
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24"
       # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
       # the screenshots step builds the Dispatch server; both modules name the same Go.
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -118,6 +122,7 @@ jobs:
       # main by the exact key alone. The save-cache input names the one caller that writes the
       # entry, and that caller is docs-pages.yaml.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -126,15 +131,19 @@ jobs:
             ~/.cache/go-build
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: check
       - name: Typecheck the docs site
         run: bun run typecheck
         working-directory: docs/site
       # The pages' screenshots are made, not committed (docs/site/media/README.md): Dispatch on
       # the e2e harness, seeded with example data, captured in Chromium.
+      # prepush: out-of-scope: behavior
       - name: Build the Dispatch dashboard the screenshots show
         run: bun run build:web
         working-directory: packages/dispatch
+      # prepush: out-of-scope: behavior
       - name: Install Playwright Chromium
         # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
         # adds no package this GitHub ubuntu-24.04 image lacks, so `--with-deps` installed only
@@ -158,9 +167,11 @@ jobs:
       # table past the reset each shot set starts with (docs/site/media/shot-runner.ts), which
       # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark
       # holding user_document_reads while the disk was slow. This reads the settings back.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Take the screenshots
         run: bun run docs:media
         # A step of the run that hangs fails it within two minutes (STEP_TIMEOUT_MS in
@@ -180,6 +191,7 @@ jobs:
       # instant and its own capture instant too, which is the elapsed time every relative label
       # is a function of. Download this artifact from two runs and compare
       # (dispatch://INFRA-1443, which took Playwright's `tools` fonts off this runner).
+      # prepush: out-of-scope: transport
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-screenshots-${{ github.run_attempt }}
@@ -189,6 +201,7 @@ jobs:
           if-no-files-found: error
       # What each failed shot's page showed, and the harness's process logs: a hang leaves the
       # Dispatch server's goroutines at the end of dispatch.log.
+      # prepush: out-of-scope: transport
       - if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -200,6 +213,7 @@ jobs:
       # Generates the reference pages, then builds the site; starlight-links-validator fails it on a
       # broken internal link. The build writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
       # failing on a package whose license cannot be determined; the listing shows the site ships it.
+      # prepush: out-of-scope: behavior
       - name: Build the docs site
         run: |
           bun run docs:build
@@ -208,6 +222,7 @@ jobs:
       # that check reads the deployment's term list, and this job, which runs dependency code
       # (Bun, Astro, the Go builds), holds none. Hidden files too, so the check reads every file
       # the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
+      # prepush: out-of-scope: transport
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-site-dist
@@ -217,10 +232,12 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       # The caller's deploy job publishes this artifact. Only docs-pages.yaml asks for it.
+      # prepush: out-of-scope: transport
       - if: inputs.upload-pages-artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs/site/dist
+      # prepush: out-of-scope: transport
       - if: inputs.save-cache && github.event_name == 'push' && success() && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -233,6 +250,7 @@ jobs:
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).
       # ci.yaml's docs job runs on a pull request and on a merge group alike, so the step is live
       # here; docs-pages.yaml's call passes no `ci-ok-changes`, and the step skips.
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
@@ -256,21 +274,25 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # prepush: out-of-scope: transport
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: docs-site-dist
           path: docs/site/dist
       # By the checkout's own path, the form every job that holds the list runs the check by.
+      # prepush: out-of-scope: reads a product build
       - name: Check the built site has no private name, internal host, tailnet host, or term of the deployment's own list
         env:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
       # ci.yaml's call only, as the build job's report above.
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report

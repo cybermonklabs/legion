@@ -96,6 +96,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -105,14 +106,17 @@ jobs:
       # nothing else says what one of those runners had (dispatch://INFRA-2605). What the series
       # shows and what it cannot is in the notes on that job's own pair,
       # .github/ci-notes/ci-job-tool-fallback.md#what-the-machine-watch-records-and-what-it-cannot-show.
+      # prepush: out-of-scope: behavior
       - name: Start the machine watch over both halves
         run: .github/scripts/disk_watch.py start --path "$RUNNER_TEMP" --state "$RUNNER_TEMP/disk-watch.json"
 
       # The healthy path, with nothing faulted: the release asset serves Bun, and the action's
       # fourth step holds what it installed to the row its third step read out of `uname -m`.
+      # prepush: prepare
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bun
 
+      # prepush: out-of-scope: behavior
       - name: Read the Bun the release asset served
         run: .github/scripts/ci-tools-proof.sh installed-bun bun-linux-aarch64
 
@@ -121,23 +125,29 @@ jobs:
       # bytes to the row's digest before it puts the tool on PATH. install-jj does that twice:
       # the mise it installs jj with is the mise-aarch64 row, and the jj mise installs is held
       # to the jj-aarch64 row.
+      # prepush: out-of-scope: behavior
       - timeout-minutes: 11
         uses: ./.github/actions/install-crane
 
+      # prepush: prepare
       - timeout-minutes: 11
         uses: ./.github/actions/install-changie
 
+      # prepush: prepare
       - timeout-minutes: 11
         uses: ./.github/actions/install-gotestsum
 
+      # prepush: out-of-scope: behavior
       - timeout-minutes: 11
         uses: ./.github/actions/install-jj
 
+      # prepush: out-of-scope: behavior
       - timeout-minutes: 11
         uses: ./.github/actions/install-elan
 
       # What each installed tool answers, against the row it was held to, and the jj binary held
       # to its row once more where the job's PATH finds it.
+      # prepush: out-of-scope: behavior
       - name: Read what the release assets served of the other arm64 rows
         run: |
           set -euo pipefail
@@ -161,25 +171,30 @@ jobs:
       # the rig starts the proxy over the release hosts its own FAULT_HOSTS names and writes the
       # four spellings of the two proxy variables and the two emptied bypass lists to
       # $GITHUB_ENV, so neither the hosts nor the variables are written in this file.
+      # prepush: out-of-scope: behavior
       - name: Start the fault in front of GitHub's release assets
         run: .github/scripts/ci-tools-proof.sh start-fault
 
+      # prepush: out-of-scope: behavior
       - name: Read the fault before any install meets it
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # Both names, because the action's refusal takes both: what must be read again is an
       # install, and not the bun the healthy half left behind.
+      # prepush: out-of-scope: behavior
       - name: Take the installed Bun away, so the second source must serve it
         run: rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
 
       # The npm path on arm64: the release asset answers nothing behind the fault, so the
       # action's third step reads the @oven/bun-linux-aarch64 package the row names.
+      # prepush: prepare
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bun
 
       # --expect-refused is this half's own reading of the source: the proxy's 504 for
       # github.com after the probe is the refusal that sent this install to npm, and the
       # version and the digest cannot say it, since both sources serve one binary.
+      # prepush: out-of-scope: behavior
       - name: Read the Bun npm served
         run: .github/scripts/ci-tools-proof.sh installed-bun bun-linux-aarch64 --expect-refused github.com
 
@@ -188,6 +203,7 @@ jobs:
       # about a second where the pinned ladder would ride it out for a minute. It shortens no
       # fetch of a host the fault does not hold, so the ghcr copies are read on the pinned
       # ladder. The Bun halves above ran before it.
+      # prepush: out-of-scope: behavior
       - name: Shorten the ladder of every fetch this job arranges to fail
         run: .github/scripts/ci-tools-proof.sh shorten-ladder
 
@@ -195,12 +211,15 @@ jobs:
       # proxy's log before it, and `refusals` after it reads the 504 that install met, so each
       # reading names the refusal that sent that one install to its ghcr copy. The version and
       # the digest say the right bytes arrived; neither can say which source served them.
+      # prepush: out-of-scope: behavior
       - name: Mark the fault's log before the faulted crane install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
+      # prepush: out-of-scope: behavior
       - timeout-minutes: 11
         uses: ./.github/actions/install-crane
 
+      # prepush: out-of-scope: behavior
       - name: Read the crane the copy served
         run: |
           set -euo pipefail
@@ -209,12 +228,15 @@ jobs:
             { echo "::error::the crane the copy served does not answer the crane-aarch64 row's version" >&2; exit 1; }
           "$proof" refusals github.com
 
+      # prepush: out-of-scope: behavior
       - name: Mark the fault's log before the faulted changie install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
+      # prepush: prepare
       - timeout-minutes: 11
         uses: ./.github/actions/install-changie
 
+      # prepush: out-of-scope: behavior
       - name: Read the changie the copy served
         run: |
           set -euo pipefail
@@ -223,12 +245,15 @@ jobs:
             { echo "::error::the changie the copy served does not answer the changie-aarch64 row's version" >&2; exit 1; }
           "$proof" refusals github.com
 
+      # prepush: out-of-scope: behavior
       - name: Mark the fault's log before the faulted gotestsum install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
+      # prepush: prepare
       - timeout-minutes: 11
         uses: ./.github/actions/install-gotestsum
 
+      # prepush: out-of-scope: behavior
       - name: Read the gotestsum the copy served
         run: |
           set -euo pipefail
@@ -237,19 +262,23 @@ jobs:
             { echo "::error::the gotestsum the copy served does not answer the gotestsum-aarch64 row's version" >&2; exit 1; }
           "$proof" refusals github.com
 
+      # prepush: out-of-scope: behavior
       - name: Mark the fault's log before the faulted jj install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # mise's own install of jj goes, so the faulted install must reach the release host and
       # read the copy, as in the tool-fallback job.
+      # prepush: out-of-scope: behavior
       - name: Take mise's install away, so the faulted install must read the copy
         run: rm -rf "$HOME/.local/share/mise"
 
       # Two rows meet the fault here: the mise-aarch64 archive the action's first step fetches,
       # and the jj-aarch64 binary mise cannot fetch, which the second step reads from its copy.
+      # prepush: out-of-scope: behavior
       - timeout-minutes: 11
         uses: ./.github/actions/install-jj
 
+      # prepush: out-of-scope: behavior
       - name: Read the mise and the jj the copies served
         run: |
           set -euo pipefail
@@ -266,16 +295,20 @@ jobs:
           fi
           "$proof" refusals github.com
 
+      # prepush: out-of-scope: behavior
       - name: Mark the fault's log before the faulted elan install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # The action installs nothing where it finds an elan, so the one the healthy half left goes.
+      # prepush: out-of-scope: behavior
       - name: Take elan away, so the faulted install must read the copy
         run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
 
+      # prepush: out-of-scope: behavior
       - timeout-minutes: 11
         uses: ./.github/actions/install-elan
 
+      # prepush: out-of-scope: behavior
       - name: Read the elan the copy served
         run: |
           set -euo pipefail
@@ -285,6 +318,7 @@ jobs:
           "$proof" refusals github.com
 
       # `always()`, because the reading a reader wants most is the one from a job that failed.
+      # prepush: out-of-scope: behavior
       - name: Report what this job ran on
         if: always()
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"
@@ -293,10 +327,12 @@ jobs:
       # it: the ci-ok-report step below can read the run's jobs and post a check run with gh, which
       # would otherwise go through a proxy that is about to go. The rig writes the emptied variables, as it
       # wrote the proxy ones.
+      # prepush: out-of-scope: behavior
       - name: Stop routing this job through the fault
         if: always()
         run: .github/scripts/ci-tools-proof.sh stop-fault
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

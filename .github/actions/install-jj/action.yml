@@ -26,6 +26,7 @@ description: >-
 runs:
   using: composite
   steps:
+    # prepush: prepare
     - name: Install mise
       shell: bash
       run: |
@@ -52,6 +53,7 @@ runs:
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         "$HOME/.local/bin/mise" --version
 
+    # prepush: prepare
     - name: Install the worker image's jj
       shell: bash
       env:

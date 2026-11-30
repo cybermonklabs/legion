@@ -41,28 +41,36 @@ jobs:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
         ports: ["4222:4222"]
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
       # extensions/dispatch-first-omp.test.ts, extensions/askgate/askgate-omp.test.ts,
       # extensions/card-delivery-omp.test.ts and extensions/tmux-place-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp, which needs no mise and no token).
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-omp
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,
       # the only way the place a session registers can be read from the session itself, and refuses
       # on GitHub Actions without a tmux.
+      # prepush: out-of-scope: behavior
       - name: Install tmux
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: prepare
       - name: Build contracts for pi-envoy
         run: bun run build
         working-directory: packages/contracts
+      # prepush: check
       - name: Typecheck pi-envoy
         run: bun run typecheck
         working-directory: packages/pi-envoy
+      # prepush: out-of-scope: behavior
       - name: Test pi-envoy
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/pi-envoy
@@ -78,6 +86,7 @@ jobs:
       # license cannot be determined) and stages this plugin's eleven skills. The listing shows the
       # tarball ships those and nothing of the Legion plugin's: no legion.js, no agents/, none of
       # its skills.
+      # prepush: out-of-scope: behavior
       - name: Pack pi-envoy
         run: |
           jq '.omp.extensions = ["dist/envoy.js"]' package.json > "$RUNNER_TEMP/package.json"
@@ -95,17 +104,20 @@ jobs:
             fi
           done
         working-directory: packages/pi-envoy
+      # prepush: out-of-scope: transport
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-envoy-pr
           path: out/pr-artifacts/*.tgz
 
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

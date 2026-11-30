@@ -19,6 +19,7 @@ description: >-
 runs:
   using: composite
   steps:
+    # prepush: prepare
     - name: Install the pinned Oh My Pi
       shell: bash
       run: |

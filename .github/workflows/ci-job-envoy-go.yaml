@@ -75,11 +75,15 @@ jobs:
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -90,6 +94,7 @@ jobs:
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -99,19 +104,23 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
       # the run shows which Postgres the tests below ran on.
+      # prepush: out-of-scope: behavior
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # The images the module's tests start, pulled first for the reason the action gives:
       # testnats.HubImage, the image the hub runs Envoy on, testnats.Image (nats:2.10), and
       # tests3.Image.
+      # prepush: out-of-scope: behavior
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -127,6 +136,7 @@ jobs:
       # shows as a 53300 refusal. Postgres's own background processes are not counted, and each
       # sample counts one connection of the sampler's own. The loop runs in the background past
       # its own step, until the runner ends the job.
+      # prepush: out-of-scope: behavior
       - name: Sample the service's connections while the unit tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
@@ -144,6 +154,7 @@ jobs:
       # limit of 30 leaves a package that starts within the first 10 minutes its whole -timeout,
       # and so its dump, and no leg's packages sum to 40 minutes of package time
       # (.github/go-legs.yaml's times), so each starts before then.
+      # prepush: out-of-scope: behavior
       - name: Unit test envoy Go package
         timeout-minutes: 30
         run: |
@@ -153,6 +164,7 @@ jobs:
         # The refs package's xid window test runs here, so this step judges gaps too.
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
+      # prepush: out-of-scope: behavior
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
@@ -171,12 +183,14 @@ jobs:
           fi
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -220,11 +234,15 @@ jobs:
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -232,11 +250,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -246,19 +266,23 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
       # the run shows which Postgres the tests below ran on.
+      # prepush: out-of-scope: behavior
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # The images the module's tests start, pulled first for the reason the action gives:
       # testnats.HubImage, the image the hub runs Envoy on, testnats.Image (nats:2.10), and
       # tests3.Image.
+      # prepush: out-of-scope: behavior
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -268,6 +292,7 @@ jobs:
             packages/envoy/internal/tests3/seaweedfs.go Image
       # The unit packages' rows whose bound is on time (ci_job_reads.py's UNIT_ALONE_TESTS).
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
+      # prepush: out-of-scope: behavior
       - name: Test the rows whose bound is on time, alone
         run: |
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-cmd-cipher.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestIdentity)$' ./cmd/cipher/
@@ -286,6 +311,7 @@ jobs:
       # The plain run's rows the race build cannot make that measure time
       # (ci_job_reads.py's RACE_IMPOSSIBLE_ALONE_*).
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
+      # prepush: out-of-scope: behavior
       - name: Test the xid window rows, the API's issue-list bound and the auth service's storm, alone
         run: |
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-delivery.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestXidWindowAttributionMoveRecorded|TestXidWindowDeployedEventRecorded)$' ./internal/dispatch/delivery
@@ -302,12 +328,14 @@ jobs:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -346,9 +374,11 @@ jobs:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -356,11 +386,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -370,13 +402,16 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
       # the run shows which Postgres the tests below ran on.
+      # prepush: out-of-scope: behavior
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
@@ -391,50 +426,16 @@ jobs:
       # with the settings those checks name, and holds it to preloading the module before the step
       # below, "Test what the race build cannot run at all or at full size", runs the four on it.
       # Its 3 minutes bound the seconds a server takes to start.
+      # prepush: out-of-scope: behavior
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
           docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
-      # The tests the race detector makes impossible that measure no time, which the race job of
-      # each of these packages therefore cannot make, so envoy-go keeps a plain run of exactly
-      # them: internal/bus counts HoldsSeed's allocations, which the race runtime's own
-      # allocations would be counted into; the API's priorities read's four tests run over a corpus
-      # of production's counts (13,298 issues, 678,943 events), whose seed is heavy work, and the
-      # bound's test prints read times, which the detector stretches; and the documents package
-      # measures the heap a room keeps, which the detector's shadow memory and instrumentation move.
-      # Those are out of the race build altogether (//go:build !race), and the two render-reuse
-      # storms run fewer seeds and fewer edits under it (raceEnabled), so this is their full-size
-      # run. The API's line runs the four on the Postgres the step above starts
-      # (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
-      # pg_stat_statements, which a server loads only at its start, and the service starts on the
-      # one command line every Postgres service is held to, which preloads nothing. The four assert
-      # no time: the bound's test holds the answers of the reads it times and their shape under
-      # each plan (the statements, the round trips and the event probes) and prints their times,
-      # which c-both-forms' step, outside CI, holds to the bound, and the other three hold answers,
-      # walks and buffer ratios on clones of the corpus
-      # the first of them builds once per test binary (storetest.OpenFrom),
-      # so they run in its go test, on the same server. On a four-CPU build pod (c4d-highmem-8,
-      # INFRA-5791), the bound's test (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took
-      # 47.1 s for the corpus's build and its 840 reads,
-      # TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 1.4 s,
-      # TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 1.3 s and
-      # TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 4.5 s, 54.4 s for the package's run. The
-      # documents package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as
-      # envoy-go-race-docs' run of the rest of it does, since it is the one package that registers
-      # a cleanup (ci_job_reads.py's CLEANUP_DETECTOR), and with -v, so its TestMain's count of
-      # services left alive prints. The rows of that run that measure time (the xid window tests,
-      # the xid rig, the API's issue-list bound and the auth service's restart storm) run alone in
-      # envoy-go-alone. The API's mention sender claim model is out of the race build too, and
-      # runs in a job of its own, envoy-go-claim-model; the API's source guards, and
-      # one_expression_guard_test.go beside them, carry that tag as well and are deliberately not
-      # here: they read the module's source, the text-check job runs their tests by
-      # name, and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those
-      # tests out of this step rather than have each of them run twice. The -run lists are derived
-      # in .github/scripts/ci_job_reads.py from the race lane's own packages and those files'
-      # //go:build !race and raceEnabled, so a test added to either and missing here fails the
-      # ci-filters job naming this step. 10 minutes each is ample.
+      # The tests the race detector makes impossible, at full size and without it.
+      # why: .github/ci-notes/ci-job-envoy-go.md#what-the-race-build-cannot-run
+      # prepush: out-of-scope: behavior
       - name: Test what the race build cannot run at all or at full size
         run: |
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-bus.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestHoldsSeedAllocatesAtMostOneCopyPerDecoding)$' ./internal/bus
@@ -443,12 +444,14 @@ jobs:
         working-directory: packages/envoy
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -489,9 +492,11 @@ jobs:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -499,11 +504,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -513,19 +520,23 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
       # the run shows which Postgres the tests below ran on.
+      # prepush: out-of-scope: behavior
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # Each named test's passes on each store the registry holds (backend-count.sh's own 5-minute
       # -timeout, which the budget above counts); the unit legs skip them by name.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-backend-count-counts
+      # prepush: out-of-scope: behavior
       - name: Count the store-form rows on each backend
         run: packages/envoy/scripts/backend-count.sh ./cmd/cipher/ ./internal/cipher/api/ -- TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource TestSettingsNameTheGoogleExchangeAudienceOnEitherStore
       # The unit legs run their packages through the one skip counter of the module's
@@ -542,16 +553,19 @@ jobs:
       # their failures, and to database_skips=NONE for a run that holds no package of the table.
       # Each control stands beside a run the counter passes, and each run is narrowed with -run to
       # the tests it is about.
+      # prepush: out-of-scope: behavior
       - name: Test the database skip counter
         timeout-minutes: 15
         run: packages/envoy/scripts/database-skips.test.sh
       # agentloop's live proof makes a real model call, so it sits behind a build tag and CI
       # never runs it. Vetting it keeps it compiling as the package changes.
+      # prepush: check
       - name: Vet agentloop's live proof (no model call)
         run: go vet -tags modellive ./agentloop/
         working-directory: packages/envoy
       # The run of the built agent-secrets against moto needs moto, so it sits behind a build tag
       # and packages/envoy/scripts/aws-moto-check.sh runs it. Vetting it keeps it compiling.
+      # prepush: check
       - name: Vet agent-secrets' moto run (no moto)
         run: go vet -tags moto ./cmd/cipher/
         working-directory: packages/envoy
@@ -561,19 +575,23 @@ jobs:
       # `elsewhere`, with this job, so no leg runs it and this is its one run (ADOPTER_PACKAGES in
       # .github/scripts/ci_job_reads.py). The package took 4.5 s in job 139022226359; the -timeout
       # fires before the step's limit.
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-jj
+      # prepush: out-of-scope: behavior
       - name: Test the route adopter under git and jj
         timeout-minutes: 5
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/route-adopter.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 4m ./cmd/dispatch-route-adopt/
         working-directory: packages/envoy
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -617,11 +635,15 @@ jobs:
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -629,11 +651,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -643,13 +667,16 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
       # the run shows which Postgres the tests below ran on.
+      # prepush: out-of-scope: behavior
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
@@ -657,6 +684,7 @@ jobs:
       # Envoy on, testnats.Image (nats:2.10), which only the tests of that server itself and of the
       # listener's refusal of it start, and tests3.Image, pulled first for the reason the action
       # gives.
+      # prepush: out-of-scope: behavior
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -697,6 +725,7 @@ jobs:
       # source at run time, and no test name is spelled here. Each
       # assignment is a line of its own: under bash -e it carries the script's exit status, so an
       # empty or refused list fails the step instead of running -run "", which matches every test.
+      # prepush: out-of-scope: behavior
       - name: Test the container-backed NATS matrix (natslive)
         run: |
           rig=$(../../.github/scripts/go-tagged-tests.sh natslive ./internal/testnats)
@@ -711,6 +740,7 @@ jobs:
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/natslive-listener.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 10m -tags natslive -run "$edge" -v ./cmd/listener/
         working-directory: packages/envoy
 
+      # prepush: out-of-scope: behavior
       - name: Integration test envoy (a real NATS server, in the test process)
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/envoy-integration.jsonl" --format standard-quiet --raw-command -- go test -json ./internal/integration/ -timeout 300s -count=1
         working-directory: packages/envoy
@@ -718,6 +748,7 @@ jobs:
       # queue group), listener, Dispatch and nats-server behind the auth callout, built and started
       # by dev-stack.sh --callout on this job's Postgres, and driven by natsprobe. It prints one
       # PASS line per property and exits 1 on any FAIL or UNKNOWN.
+      # prepush: out-of-scope: behavior
       - name: Prove the hub behind the NATS auth service on the local stack (callout-check.sh)
         timeout-minutes: 6
         run: bash scripts/callout-check.sh
@@ -726,12 +757,14 @@ jobs:
         working-directory: packages/envoy
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -754,6 +787,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       # The ci-ok report below is an action of this repository's .github.
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -770,6 +804,7 @@ jobs:
       # the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds, so a leg the
       # platform killed still reads as a runner shutdown: this job's failure only follows the
       # leg's, and read as its own it would hide the leg's.
+      # prepush: out-of-scope: behavior
       - name: Pass only when every leg passed
         run: |
           if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = true ]; then
@@ -778,6 +813,7 @@ jobs:
           fi
           echo "envoy-go's legs and the jobs beside them ended ${{ join(needs.*.result, ', ') }}"
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

@@ -77,9 +77,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -91,6 +93,7 @@ jobs:
       # binary's objects and its modules, where go-envoy held the modules alone.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -100,9 +103,11 @@ jobs:
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # Under the sampler, not bare: the race detector maps about four bytes of shadow memory per
@@ -137,6 +142,7 @@ jobs:
       # is placed with a warning. `set -o pipefail` fails the step when go_legs.py refuses, and
       # `xargs -r` runs nothing on the empty output that leaves. `env` carries the two variables
       # through xargs, which runs a program and not a shell.
+      # prepush: out-of-scope: behavior
       - name: Race-test the document service
         run: |
           set -o pipefail
@@ -145,12 +151,14 @@ jobs:
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -173,6 +181,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       # The ci-ok report below is an action of this repository's .github.
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -183,6 +192,7 @@ jobs:
       # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
       # holds, so a leg the platform killed still reads as a runner shutdown: this job's failure
       # only follows the leg's, and read as its own it would hide the leg's.
+      # prepush: out-of-scope: behavior
       - name: Pass only when every leg passed
         run: |
           if [ "${{ needs.envoy-go-race-docs-legs.result }}" != success ]; then
@@ -191,6 +201,7 @@ jobs:
           fi
           echo "envoy-go-race-docs's legs ended success"
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

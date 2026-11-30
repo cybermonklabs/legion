@@ -9,6 +9,7 @@ description: >-
 runs:
   using: composite
   steps:
+    # prepush: prepare
     - name: Install the pinned Claude Code
       shell: bash
       run: |

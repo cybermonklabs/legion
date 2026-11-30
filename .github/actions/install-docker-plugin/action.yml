@@ -20,6 +20,7 @@ outputs:
 runs:
   using: composite
   steps:
+    # prepush: prepare
     - id: fetch
       name: Download the docker provider plugin
       shell: bash

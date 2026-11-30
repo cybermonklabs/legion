@@ -45,14 +45,19 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: check
       - name: Typecheck proof editor
         run: bun run typecheck
         working-directory: packages/proof-editor
+      # prepush: out-of-scope: behavior
       - name: Test proof editor
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/proof-editor
@@ -67,6 +72,7 @@ jobs:
       # prints its own ` --seed=<n>` in its summary. A red row that failed from the order is
       # reproduced with its file alone and that seed, as docs/testing.md ("A Dispatch unit test runs
       # in random order") says; it also says what a row that failed from the lane's load needs.
+      # prepush: out-of-scope: behavior
       - name: Test dispatch dashboard
         run: |
           read -ra build <<< "$DISPATCH_TEST_BUILD"
@@ -82,24 +88,29 @@ jobs:
         working-directory: packages/dispatch
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
       # cannot be determined; the listing shows the build shipped it.
+      # prepush: out-of-scope: behavior
       - name: Build dispatch dashboard
         run: |
           bun run build:web
           ls -l web/dist/THIRD_PARTY_NOTICES.txt
         working-directory: packages/dispatch
+      # prepush: out-of-scope: behavior
       - name: Check dispatch dashboard CSS classes
         run: bun run check:classes
         working-directory: packages/dispatch
       # The server refuses to boot on a build holding an asset over 8 MiB (it publishes every
       # asset to its database at boot), which would stall a roll; refuse the build here instead.
+      # prepush: out-of-scope: behavior
       - name: Check dispatch dashboard asset sizes
         run: bun run check:asset-sizes
         working-directory: packages/dispatch
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -114,10 +125,13 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
       # The suites below read some of contracts' values through plain Node resolution rather than
       # through the workspace's "bun" export condition: e2e/__tests__/row-configurations.test.ts
@@ -151,11 +165,13 @@ jobs:
       # the build as the first command of packages/dispatch's `test` script (DISPATCH_TEST_BUILD,
       # `bun run build:contracts`, whose recipe is `bun run --filter @legion/contracts
       # build:dispatch`), so the harness lane below reads the dist/ that `bun run test` would give it.
+      # prepush: prepare
       - name: Build contracts for the suites that spawn Playwright
         run: |
           read -ra build <<< "$DISPATCH_TEST_BUILD"
           bun run "${build[@]}"
         working-directory: packages/dispatch
+      # prepush: check
       - name: Typecheck dispatch dashboard
         run: bun run typecheck
         working-directory: packages/dispatch
@@ -163,6 +179,7 @@ jobs:
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
+      # prepush: out-of-scope: behavior
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
@@ -188,16 +205,19 @@ jobs:
       # which dispatch-ui's "Test dispatch dashboard" holds the script to; the step "Build contracts
       # for the suites that spawn Playwright" above ran its first. It runs its lane in random order,
       # as that step's lane does, and prints its own seed.
+      # prepush: out-of-scope: behavior
       - name: Test dispatch harness
         run: |
           read -ra harness <<< "$DISPATCH_TEST_HARNESS"
           ../../.github/scripts/bun_test_run.py harness bun run "${harness[@]}"
         working-directory: packages/dispatch
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

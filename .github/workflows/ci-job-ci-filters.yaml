@@ -36,15 +36,18 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: check
       - name: Check every CI filter matches every file its job reads
         run: .github/scripts/check-ci-filters.sh
 
@@ -54,16 +57,19 @@ jobs:
       # on every change to Go code or a module file and already lists both modules. Unlike the
       # check above it lists with the module cache go fills as it needs, since a chain through a
       # third-party package is part of what it reads.
+      # prepush: check
       - name: Check no command or self-starting test binary links testcontainers-go
         if: ${{ !cancelled() }}
         run: .github/scripts/testcontainers_links.py
 
+      # prepush: check
       - name: Check every workflow file GitHub can read and its size
         if: ${{ !cancelled() }}
         run: .github/scripts/check-workflow-files.sh
 
       # actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint row names, with
       # .github/actionlint.yaml; its shellcheck reads each inline run: body at warning severity.
+      # prepush: check
       - name: Check every workflow file with actionlint
         if: ${{ !cancelled() }}
         run: >-
@@ -71,6 +77,7 @@ jobs:
           ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           -verbose -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Filepath}}:{{$err.Line}}:{{$err.Column}}: {{$err.Message}} [{{$err.Kind}}]\n{{end}}'
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

@@ -39,6 +39,7 @@ runs:
   using: composite
   steps:
     # Refuse an unknown value of the go input before any step uses Go.
+    # prepush: check
     - name: Refuse an unknown go input value
       if: inputs.go != 'setup-go' && inputs.go != 'path'
       shell: bash
@@ -51,6 +52,7 @@ runs:
     # The runner fetches this whole repository for the action, and github.action_path is
     # .github/actions/architecture-check inside it, so the version comes from this repository's
     # packages/envoy/go.mod and never from the caller's tree.
+    # prepush: prepare
     - id: setup-go
       name: Install the Go that packages/envoy/go.mod names
       if: inputs.go == 'setup-go'
@@ -64,6 +66,7 @@ runs:
     # In path mode the caller installed Go already, and this step refuses when its release
     # differs from the release packages/envoy/go.mod names. The comparison is in check.sh so
     # it can be tested.
+    # prepush: check
     - name: Check the Go on PATH is the release packages/envoy/go.mod names
       if: inputs.go == 'path'
       shell: bash
@@ -76,6 +79,7 @@ runs:
     # annotation with the author's text. The action builds only this repository's command and
     # needs no Go matcher, so it removes it. The runner keeps one matcher per owner, and this
     # removal deletes the `go` matcher for the rest of the job (README.md, "The Go toolchain").
+    # prepush: out-of-scope: transport
     - name: Remove the Go problem matcher
       shell: bash
       run: echo "::remove-matcher owner=go::"
@@ -84,6 +88,7 @@ runs:
     # is the same form as setup-go's go-version output. It reads with GOTOOLCHAIN=local,
     # GOWORK=off and GOENV=off, the same settings build-envoy-command.sh uses, so the caller's
     # own GOTOOLCHAIN, go env -w file or workspace cannot change the version.
+    # prepush: out-of-scope: transport
     - id: go-release
       name: Read the Go release for the cache key
       shell: bash
@@ -101,6 +106,7 @@ runs:
     # that is missing or cannot be read fails the step. A macOS runner has shasum and can lack
     # sha256sum. Both read the file from standard input, because each starts its line with `\`
     # when the file name holds a backslash or a line break.
+    # prepush: out-of-scope: transport
     - id: gosum
       name: Hash packages/envoy/go.sum for the cache key
       shell: bash
@@ -121,6 +127,7 @@ runs:
     # cache-hit to true only for an exact match of the key and not for a restore-keys match, so
     # the save step below runs after such a fallback too.
     # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+    # prepush: out-of-scope: transport
     - id: cache
       name: Restore the command's module and build caches
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -131,6 +138,7 @@ runs:
         key: architecture-check-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go-release.outputs.go-version }}-${{ steps.gosum.outputs.hash }}
         restore-keys: architecture-check-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go-release.outputs.go-version }}-
 
+    # prepush: prepare
     - name: Build the architecture-check command
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/check.sh" build
@@ -141,6 +149,7 @@ runs:
     # pull_request, pull_request_target, merge_group, issue_comment and workflow_run among them,
     # may hold another person's code, so it restores and never saves. A step runs only after every
     # step above it succeeded, so this one also follows a successful build.
+    # prepush: out-of-scope: transport
     - name: Save the command's module and build caches
       if: steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -153,6 +162,7 @@ runs:
     # The inputs reach the script as environment variables and never as text of `run:`, so no
     # input can become shell code. Their names leave out the INPUT prefix, which this
     # repository's Bun pin check reserves for an action's own inputs.
+    # prepush: check
     - id: run
       name: Check the architecture notes
       shell: bash

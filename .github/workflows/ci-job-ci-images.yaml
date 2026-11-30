@@ -29,29 +29,36 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-crane
 
+      # prepush: out-of-scope: behavior
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # prepush: out-of-scope: behavior
       - name: Copy every image the package does not hold
         run: .github/scripts/mirror-ci-images.sh
 
+      # prepush: out-of-scope: behavior
       - name: Check the package holds every row of .github/ci-images.yaml
         run: .github/scripts/check-ci-images.sh package
 
+      # prepush: out-of-scope: behavior
       - name: Fill the copy of every tool asset the package does not hold
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

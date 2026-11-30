@@ -105,6 +105,7 @@ jobs:
       # The run checks out the pull request's merge ref, its GITHUB_REF, as ci.yaml's required
       # `pr-title` job does, so a pull request that changes the script is checked by its own
       # version.
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -122,6 +123,7 @@ jobs:
       # reads; a fork's pull request runs without it, and the script warns that it did.
       # check-pr-text.sh runs by the checkout's own path, the form every job that holds the list
       # runs the check by, and runs check-private-names.sh from its own directory.
+      # prepush: out-of-scope: behavior
       - name: Check the title, body, branch name, commits, comments and reviews
         env:
           GH_TOKEN: ${{ github.token }}

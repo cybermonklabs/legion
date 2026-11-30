@@ -151,10 +151,12 @@ jobs:
       LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
 
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -162,11 +164,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -178,23 +182,27 @@ jobs:
       # The tmux runtime's tests drive a real tmux server and skip without one, and the daemon
       # supervises under tmux and refuses to start without it, which is also what the Stage 1
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
+      # prepush: out-of-scope: behavior
       - name: Install tmux
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
 
       # The workspace and boundary tests drive a real jj, the one the worker image ships (its
       # working-copy filters are among what they plant), and the daemon resolves jj at boot and
       # refuses to start without it.
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-jj
 
       # internal/podsafety's baseline test and the pod agent's argv test run the Oh My Pi the worker
       # image ships, and refuse on GitHub Actions without one. The pin is read from
       # .omp-pin, the repository's one copy of it (.github/actions/install-omp).
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-omp
 
       # internal/runtime/sandbox's uv link-mode test installs a wheel with the uv the worker image
       # ships, and refuses on GitHub Actions without one (.github/actions/install-uv). The action
       # takes that uv from the `uv` row of .github/ci-tools.yaml, which check-ci-tools.sh holds to
       # the image's own ARG UV_VERSION; main's #3280 moved the address and the checksum there.
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-uv
 
       # The NATS tests of the plain step's packages (internal/admit, internal/natsauth,
@@ -203,6 +211,7 @@ jobs:
       # 1.25.2, with docker; each is pulled first for the reason the action gives. The two other
       # NATS images the module's tests start are the race packages' (daemon-go-race-legs below),
       # and PostgreSQL 16 is pulled in leg 2 alone, by the step before the one test that starts it.
+      # prepush: out-of-scope: behavior
       - name: Pull the NATS and PgBouncer test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -212,6 +221,7 @@ jobs:
 
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
@@ -238,6 +248,7 @@ jobs:
       # "Test the session client under left settings" below runs by name with -v: ci_job_reads.py's
       # SESSION_CLIENT_LEFT_TESTS builds both steps' texts and joins its name and the two pins into
       # this one -skip, sorted.
+      # prepush: out-of-scope: behavior
       - name: Test the Go daemon
         run: |
           set -o pipefail
@@ -248,6 +259,7 @@ jobs:
       # starts Postgres16Image, PostgreSQL 16.16, with docker, directly and behind PoolImage, which
       # the pull step above pulled. No other test of the module starts it, so it is pulled here, in
       # leg 2 alone, the leg that runs that step, for the reason the action gives.
+      # prepush: out-of-scope: behavior
       - name: Pull the PostgreSQL 16 test container image
         if: matrix.leg == 2
         uses: ./.github/actions/pull-test-images
@@ -270,6 +282,7 @@ jobs:
       # leg's plain step compiled, and ci_job_reads.py refuses the list when that file moves the
       # package out of leg 2. The 10-minute -timeout is Go's own default written out, so that the
       # job's timeout-minutes counts it.
+      # prepush: out-of-scope: behavior
       - name: Test the session client under left settings
         if: matrix.leg == 2
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/session-client-left-settings.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 10m -run '^(TestTheClientHoldsUnderEveryLeftSetting)$' ./internal/ompsessions/
@@ -291,6 +304,7 @@ jobs:
       # binary already, so the gate's run is the link and the two tests, which took 2 s past the
       # fetch on 2026-11-24; the 1-minute -timeout is its share of the job's timeout-minutes, and
       # the step's own duration in the job's log is how long the gate took.
+      # prepush: out-of-scope: behavior
       - name: Stamp HEAD's contract entries in main's merge order
         if: matrix.leg == 3
         id: contract-order
@@ -302,6 +316,7 @@ jobs:
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
         working-directory: packages/daemon
 
+      # prepush: out-of-scope: behavior
       - name: Test the shape gate in main's merge order
         if: matrix.leg == 3
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/shape-gate-merge-order.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 1m ./internal/api/ "-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=${{ steps.contract-order.outputs.stamp }}" -run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'
@@ -315,6 +330,7 @@ jobs:
       # peak, and the detector multiplies both. It, the forced-order tests and the Stage 1 proof
       # run in plain leg 2 alone, internal/store's, whose packages go-legs.yaml sizes to end beside
       # them.
+      # prepush: out-of-scope: behavior
       - name: Test what the race build cannot run
         if: matrix.leg == 2
         run: |
@@ -333,6 +349,7 @@ jobs:
       # go command of a job one of whose steps sets a GO* name. It runs in a plain leg, not a race
       # one: the plain legs end well before the race legs, so the step adds nothing to the wall
       # time there.
+      # prepush: out-of-scope: behavior
       - name: Forced-order tests of the daemon on the hooked nats-server the module links
         if: matrix.leg == 2
         run: packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
@@ -341,18 +358,21 @@ jobs:
       # belongs with the Go steps rather than with the script harnesses: it is the daemon's own
       # code under test, and leaving it behind would keep the service and the Go build in the job
       # this split exists to shrink.
+      # prepush: out-of-scope: behavior
       - name: Stage 1 live proof
         if: matrix.leg == 2
         run: bash scripts/e2e/stage1-skeleton.sh
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -375,6 +395,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       # The ci-ok report below is an action of this repository's .github.
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -385,6 +406,7 @@ jobs:
       # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
       # holds, so a leg the platform killed still reads as a runner shutdown: this job's failure
       # only follows the leg's, and read as its own it would hide the leg's.
+      # prepush: out-of-scope: behavior
       - name: Pass only when every leg passed
         run: |
           if [ "${{ needs.daemon-go-legs.result }}" != success ]; then
@@ -393,6 +415,7 @@ jobs:
           fi
           echo "daemon-go's legs ended success"
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -459,10 +482,12 @@ jobs:
       LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
 
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -470,11 +495,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
       # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -485,6 +512,7 @@ jobs:
 
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
@@ -498,24 +526,29 @@ jobs:
       # Dispatch test lane needs, and this checks it, as every lane that starts a Dispatch process
       # does. The go run of the script builds envoy's internal/dispatch/store/cmd/connections,
       # after the cache restore so that it reads the restored module cache.
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
+      # prepush: out-of-scope: behavior
       - name: Install tmux
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
 
       # internal/launcher's workspace-bundle and git-lock tests drive the real jj and its
       # working-copy filters (testbin.RequireJJFilters).
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-jj
 
       # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi
       # (testbin.OMP), and refuses on GitHub Actions without one.
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-omp
 
       # internal/daemon's and internal/intake's NATS tests start testnats.Image, internal/intake's
       # refusal test SkippingImage (nats:2.10), and internal/daemon's grant test Envoy's HubImage
       # (packages/envoy/testnatsimages), pulled first for the reason the action gives.
+      # prepush: out-of-scope: behavior
       - name: Pull the NATS test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -530,6 +563,7 @@ jobs:
       # AppArmor sysctl, so the job turns it off on its throwaway runner (`|| true`: a runner
       # image without the key restricts nothing), and the unshare after it is the verdict that
       # the restriction is gone.
+      # prepush: out-of-scope: behavior
       - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -542,6 +576,7 @@ jobs:
       # before it shows as a 53300 refusal. Postgres's own background processes are not counted, and
       # each sample counts one connection of the sampler's own. The loop runs in the background past
       # its own step, until the runner ends the job.
+      # prepush: out-of-scope: behavior
       - name: Sample the service's connections while the race tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
@@ -586,12 +621,14 @@ jobs:
       # .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which builds this step's text and the
       # other job's from the one list and holds each step to it, so the skip and the run cannot
       # come to name different tests.
+      # prepush: out-of-scope: behavior
       - name: Test the concurrent packages under the race detector
         run: |
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
         working-directory: packages/daemon
 
+      # prepush: out-of-scope: behavior
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
@@ -611,12 +648,14 @@ jobs:
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -639,6 +678,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       # The ci-ok report below is an action of this repository's .github.
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -649,6 +689,7 @@ jobs:
       # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
       # holds, so a leg the platform killed still reads as a runner shutdown: this job's failure
       # only follows the leg's, and read as its own it would hide the leg's.
+      # prepush: out-of-scope: behavior
       - name: Pass only when every leg passed
         run: |
           if [ "${{ needs.daemon-go-race-legs.result }}" != success ]; then
@@ -657,6 +698,7 @@ jobs:
           fi
           echo "daemon-go-race's legs ended success"
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

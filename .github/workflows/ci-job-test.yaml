@@ -106,18 +106,22 @@ jobs:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
 
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # prepush: prepare
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      # prepush: prepare
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       # release-push.test.sh renders its fold-notes cases with the real changie; where changie is
       # absent, as on a developer's machine, those cases print a SKIP line and count nothing.
+      # prepush: prepare
       - uses: ./.github/actions/install-changie
 
       # The three harnesses that stay steps of their own, run before the pool below queues any.
@@ -130,6 +134,7 @@ jobs:
       # and the pool is tested before the job relies on it.
       # gh-read.sh's wait for a spent API budget, with the real gh against a local stand-in
       # GitHub; its last case reads this job's own Runner.Worker, which only a runner has.
+      # prepush: out-of-scope: behavior
       - name: Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"gh_read_test"')
         run: .github/scripts/gh-read.test.sh
@@ -139,10 +144,12 @@ jobs:
       # refusal messages are checked here rather than on a runner against GitHub. Its negative
       # control traces the drive with strace, which this job's ubuntu-24.04-arm image carries; the
       # harness refuses by name on an image without it.
+      # prepush: out-of-scope: behavior
       - name: Test the browser lane's run reads
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_run_reads_test"')
         run: .github/scripts/dispatch-browser-run-reads.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the harness pool
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"harness_pool_test"')
         run: .github/scripts/harness-pool.test.sh
@@ -161,10 +168,12 @@ jobs:
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
       # go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh and
       # check-go-work-sum.test.sh after setup-go.
+      # prepush: out-of-scope: behavior
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the release version bump
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_bump_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-bump.test.sh .github/scripts/release-bump.test.sh
@@ -172,56 +181,70 @@ jobs:
       # The reader of the record the pool keeps of when each harness line was written
       # (.github/actions/harness-times-upload uploads it): its cases build fixture records of
       # their own and read no artifact and no network.
+      # prepush: out-of-scope: behavior
       - name: Test the harness case time reader
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"harness_case_times_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/harness_case_times.test.sh .github/scripts/harness_case_times.test.sh
 
+      # prepush: check
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
 
+      # prepush: check
       - name: Test the semantic line-break checker
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
 
+      # prepush: check
       - name: Test the Bun pin check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_bun_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-version.test.sh .github/scripts/check-bun-version.test.sh
 
+      # prepush: check
       - name: Test the Playwright version check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_playwright_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-playwright-version.test.sh .github/scripts/check-playwright-version.test.sh
 
+      # prepush: check
       - name: Test the frozen Bun workspace manifest check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_bun_workspace_manifests_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-workspace-manifests.test.sh .github/scripts/check-bun-workspace-manifests.test.sh
 
+      # prepush: check
       - name: Test the zod version check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_zod_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-zod-version.test.sh .github/scripts/check-zod-version.test.sh
 
+      # prepush: check
       - name: Test the gh version check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_gh_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-gh-version.test.sh .github/scripts/check-gh-version.test.sh
 
+      # prepush: check
       - name: Test the gitleaks version check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_gitleaks_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-gitleaks-version.test.sh .github/scripts/check-gitleaks-version.test.sh
 
+      # prepush: check
       - name: Test the workflow path model the path checks import
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"workflow_paths_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/workflow_paths.test.sh .github/scripts/workflow_paths.test.sh
 
+      # prepush: check
       - name: Test the image trigger path check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_image_trigger_paths_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-image-trigger-paths.test.sh .github/scripts/check-image-trigger-paths.test.sh
 
+      # prepush: check
       - name: Test the image build input check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_image_build_inputs_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-image-build-inputs.test.sh .github/scripts/check-image-build-inputs.test.sh
 
+      # prepush: check
       - name: Test the CI image check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_ci_images_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ci-images.test.sh .github/scripts/check-ci-images.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the CI image mirror
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"mirror_ci_images_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/mirror-ci-images.test.sh .github/scripts/mirror-ci-images.test.sh
@@ -230,118 +253,146 @@ jobs:
       # install goes through, the filler that puts the bytes in the copy that helper reads, the
       # gate that holds every row to its pin, and the rig that drives that helper against a
       # fault in the tool-fallback job.
+      # prepush: out-of-scope: behavior
       - name: Test the tool fetch helper
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_tools_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-tools.test.sh .github/scripts/ci-tools.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the tool copy filler
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"mirror_ci_tools_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/mirror-ci-tools.test.sh .github/scripts/mirror-ci-tools.test.sh
 
+      # prepush: check
       - name: Test the tool manifest check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_ci_tools_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ci-tools.test.sh .github/scripts/check-ci-tools.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the tool fallback rig
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_tools_proof_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-tools-proof.test.sh .github/scripts/ci-tools-proof.test.sh
 
+      # prepush: check
       - name: Test the action pin check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_action_pins_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-action-pins.test.sh .github/scripts/check-action-pins.test.sh
 
+      # prepush: check
       - name: Test the workflow file check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_workflow_files_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-files.test.sh .github/scripts/check-workflow-files.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the Postgres service settings and their read-back
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"postgres_service_settings_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/postgres-service-settings.test.sh .github/scripts/postgres-service-settings.test.sh
 
+      # prepush: check
       - name: Test the private-name check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_private_names_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names.test.sh .github/scripts/check-private-names.test.sh
 
+      # prepush: check
       - name: Test the private-name check's term list
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_private_names_terms_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-terms.test.sh .github/scripts/check-private-names-terms.test.sh
 
+      # prepush: check
       - name: Test the private-name check's issue-key rule
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_private_names_keys_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-keys.test.sh .github/scripts/check-private-names-keys.test.sh
 
+      # prepush: check
       - name: Test changelog fragment warnings
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_changelog_fragments_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-changelog-fragments.test.sh .github/scripts/check-changelog-fragments.test.sh
 
+      # prepush: check
       - name: Test the plugin-name check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_plugin_names_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-plugin-names.test.sh .github/scripts/check-plugin-names.test.sh
 
+      # prepush: check
       - name: Test the fireEvent reason check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_fireevent_reasons_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-fireevent-reasons.test.sh .github/scripts/check-fireevent-reasons.test.sh
 
+      # prepush: check
       - name: Test the whole-tree Biome check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_biome_tree_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-biome-tree.test.sh .github/scripts/check-biome-tree.test.sh
 
+      # prepush: check
       - name: Test the daemon API contract number check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_daemon_api_contract_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
 
+      # prepush: check
       - name: Test the release credential check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_release_credentials_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
 
+      # prepush: check
       - name: Test the repository path derivation
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"repo_paths_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/repo-paths.test.sh .github/scripts/repo-paths.test.sh
 
       # The proof selector e2e.yaml's select job runs, over fixture trees and over this
       # repository's own .github/e2e-scripts.json and scripts/e2e/.
+      # prepush: out-of-scope: behavior
       - name: Test the e2e proof selector
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"select_e2e_proofs_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/select-e2e-proofs.test.sh .github/scripts/select-e2e-proofs.test.sh
 
       # The lister the build-tag steps take their `-run` from, over fixture packages and over
       # this repository's own tagged test files.
+      # prepush: out-of-scope: behavior
       - name: Test the build-tag test lister
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_tagged_tests_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go-tagged-tests.test.sh .github/scripts/go-tagged-tests.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test ci-ok's verdict
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok.test.sh .github/scripts/ci-ok.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test ci-ok's report and the check-run post (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_report_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-report.test.sh .github/scripts/ci-ok-report.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the reconciliation of this head's other ci-ok check runs (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_reconcile_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-reconcile.test.sh .github/scripts/ci-ok-reconcile.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the large pull request's label and its approval-time ci-ok (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"large_pr_lanes_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/large-pr-lanes.test.sh .github/scripts/large-pr-lanes.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the pull request payload both pr-title checks read (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"find_pr_payload_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/find-pr-payload.test.sh .github/scripts/find-pr-payload.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the priority pull request conflict check (a fixture git origin; a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"priority_conflicts_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/priority-conflicts.test.sh .github/scripts/priority-conflicts.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the merge-group cancel decision
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"merge_group_cancels_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the merge queue's cancel acts and their report (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"cancel_started_act_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the main bypass check's decision
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"main_bypass_check_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/main-bypass-check.test.sh .github/scripts/main-bypass-check.test.sh
@@ -349,12 +400,14 @@ jobs:
       # The base envoy-go-build's edited-migrations check compares a run's tree with, per event,
       # over fixture remotes cloned one commit deep as actions/checkout leaves a run's tree, and
       # whole as a developer's clone is.
+      # prepush: out-of-scope: behavior
       - name: Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"edited_migrations_base_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/edited-migrations-base.test.sh .github/scripts/edited-migrations-base.test.sh
 
       # The fetch edited-migrations-base.sh and ci-filters-generate.sh take a commit through: a depth
       # in a shallow checkout, none in a whole clone, which a depth would make shallow.
+      # prepush: out-of-scope: behavior
       - name: Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no GitHub)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"fetch_depth_if_shallow_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/fetch-depth-if-shallow.test.sh .github/scripts/fetch-depth-if-shallow.test.sh
@@ -363,6 +416,7 @@ jobs:
       # artifacts. A run holds every attempt's artifacts, so the newest of each leg has to be
       # chosen or a re-run is judged on the attempt it replaced; these are the assertions that
       # hold that, and they belong here beside ci-ok's, which choose an attempt the same way.
+      # prepush: out-of-scope: behavior
       - name: Test the browser lane's blob attempt selection
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_latest_blobs_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-latest-blobs.test.sh .github/scripts/dispatch-browser-latest-blobs.test.sh
@@ -370,6 +424,7 @@ jobs:
       # The second read of the binaries artifact the shard and alone jobs make when
       # actions/download-artifact's first did not complete, against a stand-in GitHub whose blob
       # stalls partway, serves bytes off the artifact's digest, or is not there.
+      # prepush: out-of-scope: behavior
       - name: Test the browser lane's second read of its binaries (a stand-in GitHub)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_fetch_binaries_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-fetch-binaries.test.sh .github/scripts/dispatch-browser-fetch-binaries.test.sh
@@ -378,6 +433,7 @@ jobs:
       # fixture blob directories and a stand-in for its jobs read: what it says of the legs for
       # each way its download and selection steps can end, a download that never ran among them,
       # which it once reported as legs that sent no blob (run 44754426131, attempt 1).
+      # prepush: out-of-scope: behavior
       - name: Test the browser lane's reading of its rows
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_reading_rows_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-reading-rows.test.sh .github/scripts/dispatch-browser-reading-rows.test.sh
@@ -385,6 +441,7 @@ jobs:
       # The memory and CPU sampler dispatch-browser.yaml's two browser steps run, over fixture
       # sample files: its two readings are pure functions of those files, so the numbers and the
       # notice titles are held here, where no browser and no runner are needed.
+      # prepush: out-of-scope: behavior
       - name: Test the browser lane's memory and CPU sampler
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_samples_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-samples.test.sh .github/scripts/dispatch-browser-samples.test.sh
@@ -392,18 +449,22 @@ jobs:
       # What a shard leg of dispatch-browser.yaml keeps after its run, over fixture run
       # directories: each stack's server logs and its Postgres log, which holds every reset's own
       # lines, copied whole into the record, and the slowest resets printed.
+      # prepush: out-of-scope: behavior
       - name: Test the browser lane's shard record
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_shard_record_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-shard-record.test.sh .github/scripts/dispatch-browser-shard-record.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the race memory sampler
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"race_memory_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/race_memory.test.sh .github/scripts/race_memory.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the wrapper and the reader of the bun test reports
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"bun_test_reports_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_reports.test.sh .github/scripts/bun_test_reports.test.sh
 
+      # prepush: check
       - name: Test the workflow file check's bun test reports rule
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"bun_test_steps_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_steps.test.sh .github/scripts/bun_test_steps.test.sh
@@ -415,20 +476,24 @@ jobs:
       # user namespaces with an AppArmor sysctl, so the job turns it off on its throwaway runner,
       # as daemon-go does (`|| true`: a runner image without the key restricts nothing), and the
       # unshare after it is the verdict that the restriction is gone.
+      # prepush: out-of-scope: behavior
       - name: Allow unprivileged user namespaces (the machine watch's test)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"disk_watch_test"')
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           unshare --user --map-root-user --mount --pid --fork --mount-proc true
 
+      # prepush: out-of-scope: behavior
       - name: Test the machine watch
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"disk_watch_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/disk_watch.test.sh .github/scripts/disk_watch.test.sh
 
+      # prepush: check
       - name: Test the daemon contract order script (a scratch repository)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"daemon_contract_order_test"')
         run: .github/scripts/harness-pool.sh start scripts/daemon-contract-order.test.sh bash scripts/daemon-contract-order.test.sh
 
+      # prepush: check
       - name: Test the worker image's contract order step (a scratch repository)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"image_order_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-contract-order.test.sh bash .github/scripts/worker-image-contract-order.test.sh
@@ -436,13 +501,16 @@ jobs:
       # main's #4929 added it as a step of its own after the pool was written; it reads nothing
       # outside its own mktemp directory and the go stand-ins it puts on PATH there, so it is
       # queued like the other harnesses.
+      # prepush: check
       - name: Test the architecture-check action's go-path mode
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"architecture_check_test"')
         run: .github/scripts/harness-pool.sh start .github/actions/architecture-check/check.test.sh .github/actions/architecture-check/check.test.sh
 
+      # prepush: out-of-scope: behavior
       - name: Test the Dispatch census script
         run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
 
+      # prepush: out-of-scope: behavior
       - name: Test the approval-eval statistics
         run: .github/scripts/bun_test_run.py scripts-approval-eval bun test scripts/approval-eval
 
@@ -451,6 +519,7 @@ jobs:
       # time, what reading every answer and every file at once did (stream_test). A stand-in psql
       # and a stand-in Dispatch answer, so they need no Postgres and no network; the runner's own
       # python3 runs them.
+      # prepush: out-of-scope: behavior
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test
         working-directory: scripts/search-measure
@@ -465,6 +534,7 @@ jobs:
       # downloads over fixture workspaces from a file proxy and the build-tag lister, none of which
       # that entry is filled for. The daemon's go.mod is still the one Go pin of this repository's
       # three modules that a job without one of its own reads.
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -478,6 +548,7 @@ jobs:
       # the router outputs' harness reads the filter names from them, both reading the run's own
       # file rather than computing them a second time. Before those two harnesses are queued: each
       # takes the file's path in its step's env, and reads the file when the pool starts it.
+      # prepush: prepare
       - name: Fetch the filters the changes job selected this run's jobs by
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_ci_filters_test"') || contains(inputs.matched-filters, '"ci_router_outputs_test"')
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -486,6 +557,7 @@ jobs:
           path: ${{ runner.temp }}/ci-filters
 
       # After setup-go: its fixtures run go list over a scratch module.
+      # prepush: check
       - name: Test the CI filter check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_ci_filters_test"')
         env:
@@ -496,6 +568,7 @@ jobs:
       # marks the cache entries a build uses, which the script under test reads. A pooled harness
       # takes the PATH of the step that queued it, and the cases set a GOCACHE, GOPATH and module
       # of their own under their mktemp directory, so the harnesses beside it share none of them.
+      # prepush: out-of-scope: behavior
       - name: Test the build cache prune of the cache fills
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_cache_working_set_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cache-working-set.test.sh .github/scripts/go-cache-working-set.test.sh
@@ -503,24 +576,28 @@ jobs:
       # After setup-go: the ci-filters job's check that no command and no self-starting test
       # binary links testcontainers-go, over fixture modules whose stand-in for it is a local
       # replace, so it downloads nothing.
+      # prepush: check
       - name: Test the testcontainers link check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"testcontainers_links_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/testcontainers_links.test.sh .github/scripts/testcontainers_links.test.sh
 
       # After setup-go: its fixtures run the real go list over a scratch module with no
       # requirement, which reads no module cache and no network.
+      # prepush: out-of-scope: behavior
       - name: Test the Go legs' package lists
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_legs_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go-legs.test.sh .github/scripts/go-legs.test.sh
 
       # After setup-go: the harness runs the real Go over scratch workspaces, each with its own
       # module cache and requirements served by a file proxy, so nothing comes from the network.
+      # prepush: check
       - name: Test the go.work.sum check over fixture workspaces and a file proxy
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
 
       # Beside the check above, and needing no Go and no Bun of its own: its fixtures list each
       # program with a stand-in bunx.
+      # prepush: check
       - name: Test the TypeScript filter check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_ts_filters_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ts-filters.test.sh .github/scripts/check-ts-filters.test.sh
@@ -532,6 +609,7 @@ jobs:
       # pins, or check-ci-filters.sh's TAG_RUNS reading of each step that is such a script, which
       # must be the expansion tool's. The script's own run compiles the three Go modules it covers
       # and is run by hand rather than by any job.
+      # prepush: out-of-scope: behavior
       - name: Test the go test step expansion
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_test_step_expansion_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go-test-step-expansion.test.sh .github/scripts/go-test-step-expansion.test.sh
@@ -540,6 +618,7 @@ jobs:
       # the build's build and list a scratch legion for two targets. One step and one filter for
       # both, each queued as a harness of its own: the check runs the build script's modes in every
       # fixture, so the one filter selects both.
+      # prepush: check
       - name: Test the legion release path check and the legion build it asks
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_legion_release_paths_test"')
         run: |
@@ -549,6 +628,7 @@ jobs:
       # The label terms of ci.yaml's changes outputs, evaluated from ci.yaml itself: full-ci, the
       # lane labels and a label that names nothing. After the fetch above: the filter names are the
       # computed filters'.
+      # prepush: check
       - name: Test the router outputs' label terms
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_router_outputs_test"')
         env:
@@ -558,6 +638,7 @@ jobs:
       # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work pins the same
       # version, so the check switches no toolchain. After the harnesses above are queued, so they
       # run beside its download rather than after it.
+      # prepush: check
       - name: Check that every checksum a root workspace download needs is committed
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
         run: .github/scripts/check-go-work-sum.sh
@@ -582,6 +663,7 @@ jobs:
       # 137338546977), against a median 178 s run alone over 412 pull-request runs of 2026-11-22,
       # before the harnesses above ran beside it. app-logins.test.ts's rows, 32.5 s in that run, are
       # one file in one worker, the floor of the step at any worker count.
+      # prepush: out-of-scope: behavior
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the GitHub ingress bridge, the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
         run: .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
@@ -595,6 +677,7 @@ jobs:
       # rather than `always()`: the runner signals a running step on a cancel only when its
       # condition no longer holds, and the wait answers that signal by naming each harness still
       # running with its log so far; `exec`, so the signal reaches the wait itself.
+      # prepush: completion
       - id: harness-wait
         name: Wait for the script harnesses and judge them
         if: ${{ !cancelled() }}
@@ -602,10 +685,12 @@ jobs:
 
       # A job cancelled, or past its timeout, before the step above began: name each harness it
       # queued as it is, with its log so far, rather than lose them with the job.
+      # prepush: completion
       - name: Name the script harnesses a cancelled job left
         if: cancelled() && steps.harness-wait.outcome == 'skipped'
         run: .github/scripts/harness-pool.sh wait --allow-none --now
 
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
@@ -621,6 +706,7 @@ jobs:
       # pool records may change what a test run decides: a failed upload is a red mark on this step
       # alone, the job and its ci-ok report keep the harnesses' verdict, and the reader reports the
       # lost record as UNKNOWN.
+      # prepush: out-of-scope: transport
       - name: Upload the harness case times
         if: always()
         continue-on-error: true
@@ -628,6 +714,7 @@ jobs:
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -647,13 +734,16 @@ jobs:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
 
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # prepush: prepare
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      # prepush: prepare
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -661,17 +751,20 @@ jobs:
       # that job would refuse fails this job, and with it the required ci-ok, instead of merging
       # and then failing every release. What it builds and checks:
       # packages/claude-envoy/scripts/verify-build.sh.
+      # prepush: out-of-scope: behavior
       - name: Build, check and pack the Claude Code plugin as the release does
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
 
       # release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers scripts/build-inputs.txt, so a build input
       # missing from it is one no release bumps a version for.
+      # prepush: out-of-scope: behavior
       - name: Check the Claude Code plugin's build input list covers what the build reads
         run: ../../.github/scripts/bun_test_run.py build-inputs bun test tests/build-inputs.test.ts
         working-directory: packages/claude-envoy
 
       # The step below renders this checkout's own fragments with changie.
+      # prepush: prepare
       - uses: ./.github/actions/install-changie
 
       # Nothing renders a changelog fragment between the merge and the release that first ships
@@ -679,6 +772,7 @@ jobs:
       # after it, until a fix merges. This renders every fragment of every listed package here
       # instead, inside a required check. It runs in this job rather than beside fold-orphans in
       # lint because this job installs changie.
+      # prepush: check
       - name: Check every changelog fragment renders
         run: |
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
@@ -689,41 +783,50 @@ jobs:
       # step has a filter of its own, guide_layout, naming the six guides the test reads and
       # the checker it spawns: no other step of this job reads one of them, so a run that
       # changed none of them skips this step.
+      # prepush: check
       - name: Check the guides' semantic line breaks
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"guide_layout"')
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts
 
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
+      # prepush: check
       - name: Lint the Dispatch census script
         run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/dispatch
 
       # scripts/dispatch is no workspace; the root package pins its TypeScript and Bun types.
+      # prepush: check
       - name: Typecheck the Dispatch census script
         run: bunx tsc --noEmit -p scripts/dispatch
 
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
+      # prepush: check
       - name: Lint the GitHub App registration script
         run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/github-apps
 
       # scripts/github-apps is no workspace either; the root package pins its TypeScript and Bun types.
+      # prepush: check
       - name: Typecheck the GitHub App registration script
         run: bunx tsc --noEmit -p scripts/github-apps
 
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
+      # prepush: check
       - name: Lint the session message-wait script
         run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/sessions
 
       # scripts/sessions is no workspace either; the root package pins its TypeScript and Bun types.
       # The suite itself is .github/workflows/ci-job-sessions-script.yaml's: it creates a
       # session-store database of its own and refuses without one.
+      # prepush: check
       - name: Typecheck the session message-wait script
         run: bunx tsc --noEmit -p scripts/sessions
 
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
+      # prepush: check
       - name: Lint the approval-eval statistics
         run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/approval-eval
 
       # scripts/approval-eval is no workspace either; the root package pins its TypeScript and Bun types.
+      # prepush: check
       - name: Typecheck the approval-eval statistics
         run: bunx tsc --noEmit -p scripts/approval-eval
 
@@ -734,15 +837,18 @@ jobs:
       # the plan ratings read and the step records read are typed to the contract. The root
       # package pins their TypeScript and Bun types. The tests themselves run in the test job's
       # bun test of scripts/e2e/lib.
+      # prepush: check
       - name: Typecheck the e2e scripts and their tests
         run: bunx tsc --noEmit -p scripts/e2e/lib
 
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

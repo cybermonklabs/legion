@@ -1,8 +1,9 @@
 # Notes for the envoy-go job's steps
 
-Derivations of `.github/workflows/ci-job-envoy-go.yaml`. Two of its steps, the unit step and the
-backend count, point here: each one's `# why:` line names the section below that holds the
-derivation it rests on. The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or
+Derivations of `.github/workflows/ci-job-envoy-go.yaml`. Three of its steps, the unit step, the
+backend count and the run of what the race build cannot run, point here: each one's `# why:`
+line names the section below that holds the derivation it rests on. The workflow's other
+`# why:` lines name `.github/ci-notes/ci.md` or
 `docs/testing.md`. A value's own arithmetic stays beside the value. The legs themselves, and the
 rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
 
@@ -48,3 +49,41 @@ that names its store's kind (`source.withSettings`), all in `./cmd/cipher/`; and
 passes of each on every store the registry's files name, so a test whose half on one store was
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.
+
+## What the race build cannot run
+
+The tests the race detector makes impossible that measure no time, which the race job of each of
+these packages therefore cannot make, so envoy-go keeps a plain run of exactly them: internal/bus
+counts HoldsSeed's allocations, which the race runtime's own allocations would be counted into;
+the API's priorities read's four tests run over a corpus of production's counts (13,298 issues,
+678,943 events), whose seed is heavy work, and the bound's test prints read times, which the
+detector stretches; and the documents package measures the heap a room keeps, which the
+detector's shadow memory and instrumentation move. Those are out of the race build altogether
+(//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
+(raceEnabled), so this is their full-size run. The API's line runs the four on the Postgres the
+step before it starts (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's
+database time from pg_stat_statements, which a server loads only at its start, and the service
+starts on the one command line every Postgres service is held to, which preloads nothing. The
+four assert no time: the bound's test holds the answers of the reads it times and their shape
+under each plan (the statements, the round trips and the event probes) and prints their times,
+which c-both-forms' step, outside CI, holds to the bound, and the other three hold answers, walks
+and buffer ratios on clones of the corpus the first of them builds once per test binary
+(storetest.OpenFrom), so they run in its go test, on the same server. On a four-CPU build pod
+(c4d-highmem-8, INFRA-5791), the bound's test (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan)
+took 47.1 s for the corpus's build and its 840 reads,
+TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 1.4 s,
+TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 1.3 s and
+TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 4.5 s, 54.4 s for the package's run. The
+documents package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as
+envoy-go-race-docs' run of the rest of it does, since it is the one package that registers a
+cleanup (ci_job_reads.py's CLEANUP_DETECTOR), and with -v, so its TestMain's count of services
+left alive prints. The rows of that run that measure time (the xid window tests, the xid rig, the
+API's issue-list bound and the auth service's restart storm) run alone in envoy-go-alone. The
+API's mention sender claim model is out of the race build too, and runs in a job of its own,
+envoy-go-claim-model; the API's source guards, and one_expression_guard_test.go beside them, carry
+that tag as well and are deliberately not here: they read the module's source, the text-check job
+runs their tests by name, and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave
+exactly those tests out of this step rather than have each of them run twice. The -run lists are
+derived in .github/scripts/ci_job_reads.py from the race lane's own packages and those files'
+//go:build !race and raceEnabled, so a test added to either and missing here fails the ci-filters
+job naming this step. 10 minutes each is ample.

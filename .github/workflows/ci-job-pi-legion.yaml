@@ -94,20 +94,25 @@ jobs:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
         ports: ["4222:4222"]
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-jj
       # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp).
+      # prepush: out-of-scope: behavior
       - uses: ./.github/actions/install-omp
       # scripts/skill-scenarios/rig.test.ts runs rig.sh judge-omp's container with the runner's own
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
       # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run` inside packages/daemon.
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -117,6 +122,7 @@ jobs:
           cache: false
       # go-daemon, shared with typecheck, daemon-go, plugin-pack and step-models-chain.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -124,20 +130,25 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: out-of-scope: behavior
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts
+      # prepush: out-of-scope: behavior
       - name: Test pi-legion
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/pi-legion
         env:
           LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -163,14 +174,19 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
+      # prepush: prepare
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts
+      # prepush: check
       - name: Typecheck pi-legion
         run: bun run typecheck
         working-directory: packages/pi-legion
@@ -179,6 +195,7 @@ jobs:
       # so a pull request runs it here rather than leave it to pi-legion's suite in the merge queue
       # (.github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build). It runs before the pack,
       # which rewrites package.json.
+      # prepush: check
       - name: Check the skills against their guard
         run: ../../.github/scripts/bun_test_run.py skills-guard bun test src/skills-guard.test.ts
         working-directory: packages/pi-legion
@@ -190,6 +207,7 @@ jobs:
       # its skills. The manifest declares this tree's daemon API contract as
       # `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every pack writes it: the
       # committed manifest names none, and the daemon built from this tree requires it.
+      # prepush: out-of-scope: behavior
       - name: Pack pi-legion
         run: |
           contract=$(bash ../../scripts/daemon-contract.sh)
@@ -211,15 +229,18 @@ jobs:
             fi
           done
         working-directory: packages/pi-legion
+      # prepush: out-of-scope: transport
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-legion-pr
           path: out/pr-artifacts/*.tgz
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

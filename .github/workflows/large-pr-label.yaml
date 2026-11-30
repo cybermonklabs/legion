@@ -53,10 +53,12 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # prepush: out-of-scope: reads pull requests from GitHub
       - name: Label the pull request large-pr when it is large, and take the label off when it is not
         env:
           GH_TOKEN: ${{ github.token }}

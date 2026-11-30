@@ -26,26 +26,34 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 360 # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - run: bun install --frozen-lockfile
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
+      # prepush: check
       - name: Lint the conflict measurement script
         run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/conflicts
       # scripts/conflicts is no workspace; the root package pins its TypeScript and Bun types.
+      # prepush: check
       - name: Typecheck the conflict measurement script
         run: bunx tsc --noEmit -p scripts/conflicts
+      # prepush: out-of-scope: behavior
       - name: Test the conflict measurement script
         run: .github/scripts/bun_test_run.py scripts-conflicts bun test scripts/conflicts
 
+      # prepush: out-of-scope: transport
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

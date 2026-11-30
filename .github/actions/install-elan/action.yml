@@ -14,6 +14,7 @@ description: >-
 runs:
   using: composite
   steps:
+    # prepush: prepare
     - name: Install elan
       shell: bash
       run: |

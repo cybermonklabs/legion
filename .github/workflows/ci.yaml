@@ -217,12 +217,14 @@ jobs:
       ref_is_main: ${{ steps.ref.outputs.is_main }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
+      # prepush: prepare
       - name: Read whether this run's ref is exactly refs/heads/main
         id: ref
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      # prepush: prepare
       - name: Read whether this run selects every job
         id: scope
         timeout-minutes: 1
@@ -243,30 +245,36 @@ jobs:
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
         with:
           path: .git
           key: changes-git-${{ runner.os }}-${{ runner.arch }}
       # why: .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
           persist-credentials: false
       # why: .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs (no Go cache)
+      # prepush: prepare
       - name: Install the Go packages/daemon/go.mod names
         continue-on-error: true
         timeout-minutes: 3
         run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
+      # prepush: prepare
       - name: Setup Bun
         continue-on-error: true
         timeout-minutes: 3
         uses: ./.github/actions/setup-bun
+      # prepush: prepare
       - name: Install dependencies
         continue-on-error: true
         timeout-minutes: 3
         run: bun install --frozen-lockfile
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      # prepush: prepare
       - name: Find the commit this run's change is measured against
         id: base
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
@@ -277,12 +285,14 @@ jobs:
       # The base's filters as the push of that commit to main computed them, which the generation
       # reads rather than generating the base tree again.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
+      # prepush: out-of-scope: transport
       - if: github.event.merge_group.base_sha || steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
         with:
           path: ${{ runner.temp }}/ci-filters-base
           key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+      # prepush: prepare
       - name: Compute every filter from what each job reads
         id: generate
         timeout-minutes: 9
@@ -290,6 +300,7 @@ jobs:
           CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
           CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
         run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
+      # prepush: prepare
       - name: Keep the filters this run computed
         timeout-minutes: 3
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -298,6 +309,7 @@ jobs:
           path: ${{ runner.temp }}/ci-filters.computed.yaml
           retention-days: 7
       # why: .github/ci-notes/ci.md#what-the-filter-step-diffs-on-a-dispatched-run
+      # prepush: prepare
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         timeout-minutes: 3
@@ -308,6 +320,7 @@ jobs:
           base: ${{ github.event_name == 'workflow_dispatch' && 'main' || '' }}
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
       # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
+      # prepush: out-of-scope: reporting
       - name: Say what decided each slow suite on this run
         if: ${{ !steps.scope.outputs.two_builds_alone }}
         continue-on-error: true
@@ -355,14 +368,17 @@ jobs:
     steps:
       # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and
       # the ci-ok-report action, so the .github cone is the whole checkout it needs.
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # prepush: out-of-scope: reads pull requests from GitHub
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/priority-conflicts.sh
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -1050,6 +1066,7 @@ jobs:
       pull-requests: read
     steps:
       # why: .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
+      # prepush: out-of-scope: merge queue
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
         env:
@@ -1059,6 +1076,7 @@ jobs:
           exit 1
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
+      # prepush: out-of-scope: transport
       - if: github.event_name != 'workflow_dispatch'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1066,6 +1084,7 @@ jobs:
           persist-credentials: false
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
+      # prepush: out-of-scope: reads pull requests from GitHub
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         if: github.event_name != 'workflow_dispatch'
         env:
@@ -1084,10 +1103,12 @@ jobs:
     permissions:
       contents: read
     steps:
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # prepush: check
       - name: Warn about added changelog fragments
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
@@ -1105,10 +1126,12 @@ jobs:
       actions: write
     steps:
       # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # prepush: out-of-scope: merge queue
       - env:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
@@ -1186,12 +1209,14 @@ jobs:
       checks: write
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-reconcilesh-and
+      # prepush: out-of-scope: transport
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
 
       # why: .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step
+      # prepush: out-of-scope: transport
       - name: Refuse a draft pull request
         if: ${{ github.event.pull_request.draft }}
         run: |
@@ -1199,6 +1224,7 @@ jobs:
           exit 1
 
       # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
+      # prepush: out-of-scope: transport
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
         env:
@@ -1208,6 +1234,7 @@ jobs:
           exit 1
 
       # why: .github/ci-notes/ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
+      # prepush: out-of-scope: transport
       - name: Judge every job of this run
         id: verdict
         timeout-minutes: 10
@@ -1223,6 +1250,7 @@ jobs:
         run: .github/scripts/ci-ok.sh
 
       # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
+      # prepush: out-of-scope: transport
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
         timeout-minutes: 175
@@ -1238,6 +1266,7 @@ jobs:
         run: .github/scripts/ci-ok-hold.sh
 
       # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
+      # prepush: out-of-scope: transport
       - name: Set every other ci-ok on this head to this job's conclusion
         if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10

@@ -128,12 +128,14 @@ jobs:
       # and does the same between them. With the checkout this small, the job's last step finds
       # ./.github/actions/ci-ok-report in it even when the history fetch fails, so a failing
       # merge group is reported at once.
+      # prepush: out-of-scope: transport
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
+      # prepush: out-of-scope: behavior
       - name: End the git processes and the workspace a first attempt cut at its budget leaves
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 2
@@ -144,12 +146,14 @@ jobs:
           while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
           pgrep -a git || echo "no git process is left"
           find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+      # prepush: out-of-scope: transport
       - name: Check out again, after a first attempt that did not complete
         if: steps.checkout.outcome != 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         with:
           persist-credentials: false
+      # prepush: out-of-scope: behavior
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
         run: |
@@ -170,6 +174,7 @@ jobs:
           done
           echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
           exit 1
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -177,11 +182,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         if: inputs.dispatch_two_builds_go == 'true'
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -189,12 +196,15 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      # prepush: prepare
       - run: bun install --frozen-lockfile
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
       # carries, for the reader of this log.
+      # prepush: out-of-scope: behavior
       - name: Resolve the previous build's commit
         id: previous
         env:
@@ -214,6 +224,7 @@ jobs:
       # cache (25 entries, 12.2 GB on 2026-11-23) and evicted entries other jobs read. A run whose
       # release main has not built yet (a release tagged since the last push to main) builds it below.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - name: Restore the previous build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -223,6 +234,7 @@ jobs:
       # A restored directory holds the complete build of that commit, which the script leaves as it
       # is. The runner context is not available in a job's env, so each step that reads the build's
       # directory names it in its own.
+      # prepush: out-of-scope: behavior
       - name: Build the previous build
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
@@ -235,6 +247,7 @@ jobs:
       # every previous release from legion-envoy-v30.21.0 on registers its numbers. This step fails
       # when the release's tag names another commit than the pin. Its output is the pin, which the
       # restore below and ci-caches.yaml's dispatch-builds job both key the entry on.
+      # prepush: out-of-scope: behavior
       - name: Resolve the first-rollout build's commit
         id: first-rollout
         run: |
@@ -246,21 +259,25 @@ jobs:
           echo "commit=$FIRST_ROLLOUT_COMMIT" >> "$GITHUB_OUTPUT"
       # Restored only, as the previous build is: ci-caches.yaml's dispatch-builds job fills it on main.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - name: Restore the first-rollout build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
+      # prepush: out-of-scope: behavior
       - name: Build the first-rollout build
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # Only what the twobuild tag adds: envoy-go's unit step runs ./cmd/dispatch's untagged tests,
@@ -268,6 +285,7 @@ jobs:
       # source at run time. The assignment is a line of its own: under bash -e it carries the
       # script's exit status, so an empty or refused list fails the step instead of running
       # -run "", which matches every test.
+      # prepush: out-of-scope: behavior
       - name: Two-build tests of the Dispatch server
         if: inputs.dispatch_two_builds_go == 'true'
         env:
@@ -286,6 +304,7 @@ jobs:
       # job's one contracts build: the browser steps below run `e2e:multiprocess:run`, not
       # `e2e:multiprocess`, whose build:contracts would make it again
       # (packages/dispatch/package.json).
+      # prepush: out-of-scope: behavior
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
@@ -297,15 +316,18 @@ jobs:
       # tree, and no step sets DISPATCH_BUILD, so its build id is GITHUB_SHA in each
       # (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`). B's is not this tree's: both
       # steps name a B build's own web/ on DISPATCH_E2E_WEB_DIST_B, so this job builds no web/dist-b.
+      # prepush: out-of-scope: behavior
       - name: Build the dashboard
         run: bun run build:web
         working-directory: packages/dispatch
+      # prepush: out-of-scope: behavior
       - name: Build the Dispatch server
         # Dispatch A's; run-server.sh builds it too, inside the harness's boot wait for each server
         # (e2e/harness-start.ts, bounded by the listener's bootMs); built here, A finds it current
         # and starts in seconds.
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
+      # prepush: out-of-scope: behavior
       - name: Install Playwright Chromium
         # No apt in this step: Playwright's `chromium` entry in its ubuntu24.04-x64 table adds no
         # package this image lacks, and this job's one spec runs headless Chromium and compares no
@@ -321,6 +343,7 @@ jobs:
       # dispatch-browser.yaml's multiprocess job reads it, for the reason that job's head gives:
       # each browser step below runs on the harness's own Postgres (e2e/harness-postgres.ts),
       # which every stack starts for itself, rather than on the service.
+      # prepush: out-of-scope: behavior
       - name: Read the connections the two-build stack's Postgres must allow
         id: connections
         timeout-minutes: 2
@@ -329,6 +352,7 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # prepush: out-of-scope: behavior
       - name: Browser-test each build's page against the other build's server
         # B is the previous build, which serves on the socket the harness holds for it, as A does,
         # so this step names no port for it.
@@ -350,6 +374,7 @@ jobs:
       # reads version 0 while B is live, and pageWritable then reads each direction's rule from the
       # registry. Its Postgres is a new one the harness starts, so this run starts from what the
       # step above started from.
+      # prepush: out-of-scope: behavior
       - name: Browser-test each build's page against the first-rollout build's server
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
@@ -361,6 +386,7 @@ jobs:
             DISPATCH_E2E_FIRST_ROLLOUT_COMMIT="$FIRST_ROLLOUT_COMMIT" \
             bun run e2e:multiprocess:run -- cross-build.multiprocess
         working-directory: packages/dispatch
+      # prepush: out-of-scope: transport
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
@@ -369,12 +395,14 @@ jobs:
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always() && (inputs.dispatch_two_builds_go == 'true')
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -436,12 +464,14 @@ jobs:
       # build-dispatch-build.sh refuses a commit older than its floor release, which it reads by
       # its tag. Bounded and tried again as the job above's checkout and history are, for the
       # reasons its comment gives.
+      # prepush: out-of-scope: transport
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
+      # prepush: out-of-scope: behavior
       - name: End the git processes and the workspace a first attempt cut at its budget leaves
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 2
@@ -452,12 +482,14 @@ jobs:
           while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
           pgrep -a git || echo "no git process is left"
           find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+      # prepush: out-of-scope: transport
       - name: Check out again, after a first attempt that did not complete
         if: steps.checkout.outcome != 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         with:
           persist-credentials: false
+      # prepush: out-of-scope: behavior
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
         run: |
@@ -478,6 +510,7 @@ jobs:
           done
           echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
           exit 1
+      # prepush: prepare
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -485,10 +518,12 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # prepush: prepare
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # prepush: out-of-scope: transport
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -496,22 +531,28 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # prepush: prepare
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      # prepush: prepare
       - run: bun install --frozen-lockfile
       # No cache: the head is a new commit in every run.
+      # prepush: out-of-scope: behavior
       - name: Build this tree as the previous build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         run: packages/envoy/scripts/build-dispatch-build.sh --commit HEAD --out "$DISPATCH_PREVIOUS_BUILD"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
+      # prepush: out-of-scope: behavior
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # prepush: out-of-scope: behavior
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The job above's Go step, its -run read the same way, against this tree's own build.
+      # prepush: out-of-scope: behavior
       - name: Two-build tests of the Dispatch server against its own build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
@@ -522,12 +563,14 @@ jobs:
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      # prepush: out-of-scope: transport
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # prepush: out-of-scope: transport
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
