@@ -551,7 +551,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			{Context: "test", State: CommitStatusSuccess, CreatedAt: updatedAt.Add(-2 * time.Minute), Head: "b1c2d3"}},
 		Snapshot: "snapshot-4", Pushes: pushes, Moves: []Move{{Before: "9f8e7d", SHA: "a0b1c2"},
 			{Before: "a0b1c2", SHA: "b1c2d3", Pushed: true, Repeats: []ClassifiedPush{{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true}, {SHA: "b1c2d3", Before: "a0b1c2", Sender: "legion-implement[bot]"}}}},
-		State: PullRequestMerged, MergeSHA: "d4e5f6",
+		State: PullRequestMerged, MergeSHA: "d4e5f6", MergedAt: updatedAt.Add(time.Minute),
 		// Every column pullRequestColumns selects is written here and compared by
 		// samePullRequest: a field the store persists and the comparison passes over is a field
 		// this test cannot fail for, whatever the store does with it. The base and the push onto
@@ -1109,6 +1109,7 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.Statuses, want.Statuses) &&
 		reflect.DeepEqual(got.Pushes, want.Pushes) && reflect.DeepEqual(got.Moves, want.Moves) &&
 		reflect.DeepEqual(got.Run, want.Run) && got.MergeSHA == want.MergeSHA &&
+		got.MergedAt.Equal(want.MergedAt) &&
 		got.ReviewSeen.ID == want.ReviewSeen.ID && got.ReviewSeen.SubmittedAt.Equal(want.ReviewSeen.SubmittedAt) &&
 		got.State == want.State &&
 		got.Mergeability == want.Mergeability && got.MergeState == want.MergeState &&

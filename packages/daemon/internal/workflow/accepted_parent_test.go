@@ -297,7 +297,8 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			return ""
 		}},
 		{"pr-merged into a stacked base", true, func(*testing.T) string {
-			return mergedIntoOtherBase(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"}, &record.PullRequest{Number: 41, Base: "legion/LEGION-208"})
+			return mergedIntoOtherBase(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"},
+				&record.PullRequest{Number: 41, Base: "legion/LEGION-208"}, stackedCheckPath{waitFor: "legion/LEGION-208"})
 		}},
 		{"children-first", false, func(*testing.T) string {
 			return ChildrenFirstNotice(record.ChildWait{Parent: "LEGION-208", Open: []record.OpenChild{{Key: "LEGION-209", Status: "triage"}}}).Reason

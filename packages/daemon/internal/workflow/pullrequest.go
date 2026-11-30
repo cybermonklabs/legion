@@ -432,8 +432,8 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // and the merge closes the issue once it reaches merging (transition). While the issue is not
 // done, a merge into a known base that is not the default branch only records the merge and tells
 // the architect once (mergedIntoOtherBase): it closes nothing, moves no phase and settles no
-// review round. Under R10 of dispatch://INFRA-5581/spec, a merge into the default branch opens
-// the checks of already done issues whose stacked merges it carries, after its own close work.
+// review round. In either case, a merge advances production checks waiting for its branch:
+// they open when the change reaches the default branch.
 // A redelivered merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
@@ -470,7 +470,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		pr.Pushes = nil
 	}
-	pr.State, pr.MergeSHA = record.PullRequestMerged, fact.MergeSHA
+	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
 	if fact.Base != "" {
 		pr.Base = fact.Base
 	}
@@ -482,8 +482,15 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, err
 	}
 	if issue.Phase != phase.Done && mergedIntoNonDefaultBase(*issue, pr) {
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
-			Reason: mergedIntoOtherBase(*issue, pr)})
+		path, err := e.stackedMergePath(ctx, tx, *issue, pr)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
+			Reason: mergedIntoOtherBase(*issue, pr, path)}); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
 	if awaitsMerge(*issue) {
 		if err := e.closeMergedTelling(ctx, tx, *issue, pr); err != nil {
@@ -498,10 +505,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 	}
-	if pr.Base != "" && pr.Base == issue.DefaultBranch {
-		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
-	}
-	return intake.Result{}, nil
+	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
 // mergedIntoNonDefaultBase reports whether a recorded merge reached a known non-default branch.
@@ -510,61 +514,76 @@ func mergedIntoNonDefaultBase(issue record.Issue, pr *record.PullRequest) bool {
 	return pr.Base != "" && issue.DefaultBranch != "" && pr.Base != issue.DefaultBranch
 }
 
-// stackedMergeCarrier follows the base of a merged stacked pull request to the merge into the
-// default branch that R10 of dispatch://INFRA-5581/spec checks. A missing or unmerged link, an
-// unknown base or a walk of more than 64 links (including cycles) has no recorded carrier.
-func (e *Engine) stackedMergeCarrier(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (*record.PullRequest, error) {
-	base := pr.Base
-	for range 64 {
-		next, err := e.store.PullRequestRowByBranch(ctx, tx, pr.Repo, base)
-		if err != nil {
-			return nil, err
-		}
-		if next == nil || next.State != record.PullRequestMerged || next.Base == "" {
-			return nil, nil
-		}
-		if next.Base == issue.DefaultBranch {
-			return next, nil
-		}
-		base = next.Base
-	}
-	return nil, nil
+type stackedCheckPath struct {
+	carrier *record.PullRequest
+	waitFor string
+	after   time.Time
+	older   string
 }
 
-// openStackedChecks opens the production checks that waited for carrier under R10 of
-// dispatch://INFRA-5581/spec. The stack follows recorded branches, not the issue tree, so look
-// for done issues of the project and read their pull requests together. openCheck leaves an
-// existing check of this merge alone.
-func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, carrier *record.PullRequest) error {
-	if e.checkRole() == "" || carrier.Branch == "" {
+// stackedMergePath follows consecutive, later merges until one reaches the default branch or
+// a branch still needs to merge. Strictly increasing merge times also stop a cycle.
+// An already merged branch without a provably later merge cannot carry the change.
+func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
+	for pr.Base != "" && !pr.MergedAt.IsZero() {
+		if pr.Base == issue.DefaultBranch {
+			return stackedCheckPath{carrier: pr}, nil
+		}
+		next, err := e.pullRequestRowByBranch(ctx, tx, pr.Repo, pr.Base)
+		if err != nil {
+			return stackedCheckPath{}, err
+		}
+		if next == nil || next.State != record.PullRequestMerged {
+			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt}, nil
+		}
+		if !next.MergedAt.IsZero() && next.MergedAt.Before(pr.MergedAt) {
+			return stackedCheckPath{older: pr.Base}, nil
+		}
+		if !next.MergedAt.After(pr.MergedAt) {
+			break
+		}
+		pr = next
+	}
+	return stackedCheckPath{}, nil
+}
+
+// openStackedChecks advances only closes waiting for the branch that merged. An intermediate
+// merge can move the wait to another branch; a merge into the default branch spends it.
+func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
+	if merged.Branch == "" || merged.Base == "" {
 		return nil
 	}
-	issues, err := e.store.Issues(ctx, tx)
+	waits, err := e.store.StackedCheckWaits(ctx, tx, merged.Repo, merged.Branch)
 	if err != nil {
 		return err
 	}
-	var done []string
-	for _, issue := range issues {
-		if issue.Project == project && issue.Phase == phase.Done && issue.Status == record.DoneStatus &&
-			issue.DefaultBranch == carrier.Base {
-			done = append(done, issue.Key)
-		}
-	}
-	prs, err := e.store.PullRequestsOf(ctx, tx, done)
-	if err != nil {
-		return err
-	}
-	for _, issue := range issues {
-		pr, ok := prs[issue.Key]
-		if !ok || pr.State != record.PullRequestMerged || !strings.EqualFold(pr.Repo, carrier.Repo) ||
-			!mergedIntoNonDefaultBase(issue, &pr) {
-			continue
-		}
-		found, err := e.stackedMergeCarrier(ctx, tx, issue, &pr)
+	if other, ok := e.cfg.RepositoryRenames.Partner(merged.Repo); ok {
+		also, err := e.store.StackedCheckWaits(ctx, tx, other.String(), merged.Branch)
 		if err != nil {
 			return err
 		}
-		if found == nil || found.Issue != carrier.Issue {
+		waits = append(waits, also...)
+	}
+	for _, wait := range waits {
+		issue, err := e.store.Issue(ctx, tx, wait.Issue)
+		if err != nil {
+			return err
+		}
+		if issue != nil && issue.Project != project {
+			continue
+		}
+		var path stackedCheckPath
+		if issue != nil && issue.Phase == phase.Done && issue.Status == record.DoneStatus && issue.DefaultBranch != "" &&
+			e.sameRepository(issue.GitHubRepo, merged.Repo) && merged.MergedAt.After(wait.After) {
+			path, err = e.stackedMergePath(ctx, tx, *issue, merged)
+			if err != nil {
+				return err
+			}
+		}
+		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, path.waitFor, path.after); err != nil {
+			return err
+		}
+		if path.carrier == nil {
 			continue
 		}
 		wake := false
@@ -574,7 +593,7 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 				return err
 			}
 		}
-		if err := e.openCheck(ctx, tx, issue, *carrier, wake); err != nil {
+		if err := e.openCheck(ctx, tx, *issue, *path.carrier, wake); err != nil {
 			return err
 		}
 	}
@@ -591,19 +610,28 @@ func waitingForTree(issue string, number int, waiting []string) string {
 		number, issue, strings.Join(waiting, ", "), issue) + " " + endChildWords
 }
 
-// mergedIntoOtherBase is what the architect is told when the pull request merges into a known
-// base other than the default branch: the merge closes nothing and the change reaches the
-// default branch only when that base merges into it. It says how the issue then leaves the
-// workflow: a person closes a root, or the architect ends a child by its own status write
-// (record.EndChildRule) once the daemon has taken it (record.StatusNotTakenYet).
-func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest) string {
-	const reason = "Pull request #%d merged into `%s`. The change reaches the default branch `%s` only when `%s` merges into it. This merge closes nothing and moves no phase."
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return fmt.Sprintf(reason+" Then a person closes the root issue. `close_root` refuses it once its phase has started.",
-			pr.Number, pr.Base, issue.DefaultBranch, pr.Base)
+// mergedIntoOtherBase tells the architect what the merge means for the production check and
+// how the issue leaves the workflow. A child's departure does not depend on the base merging.
+func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stackedCheckPath) string {
+	reason := fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
+	switch {
+	case path.carrier != nil:
+		reason += fmt.Sprintf(" The production check uses pull request #%d's merge into the default branch `%s`.",
+			path.carrier.Number, issue.DefaultBranch)
+	case path.waitFor != "":
+		reason += fmt.Sprintf(" The production check waits for `%s` to merge into the default branch `%s`, directly or through later base merges.",
+			path.waitFor, issue.DefaultBranch)
+	case path.older != "":
+		reason += fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
+			issue.DefaultBranch, path.older)
+	default:
+		reason += fmt.Sprintf(" Legion cannot confirm that this change reaches the default branch `%s` through the recorded merges.",
+			issue.DefaultBranch)
 	}
-	return fmt.Sprintf(reason+" Once `%s` merges into `%s`, end the child. %s",
-		pr.Number, pr.Base, issue.DefaultBranch, pr.Base, pr.Base, issue.DefaultBranch, endChildWords)
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return reason + " A person closes the root issue. `close_root` refuses it once its phase has started."
+	}
+	return reason + " " + endChildWords
 }
 
 // closeMergedTelling closes issue on its merged pull request (closeMerged) and, when the close

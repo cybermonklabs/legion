@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,8 +18,8 @@ import (
 
 // leave is an issue leaving the workflow for status (done, backlog, icebox, or triage). A root
 // takes its tree with it into linger.
-// Under R10 of dispatch://INFRA-5581/spec, a close on a stacked merge uses the merge that carried
-// it to the default branch and waits if that merge has not happened.
+// A stacked merge does not delay the close. Only its production check waits for the merge
+// that carries the change to the default branch.
 // The root's production check (openCheckIfMerged) opens behind the linger's rows: the root's own
 // IssueSuspend finishes without acting on the check's start (store.IssueSuspension's restarted
 // fence), and the start resumes the checking role in the still-live pod. A child ends only itself:
@@ -99,6 +100,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 	}
+	if status != record.DoneStatus {
+		if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, "", time.Time{}); err != nil {
+			return err
+		}
+	}
 	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
 		return err
 	}
@@ -165,7 +171,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		return e.openCheckIfMerged(ctx, tx, issue, mergedPR, false)
+		path, err := e.checkPathAtClose(ctx, tx, issue, mergedPR)
+		if err != nil {
+			return err
+		}
+		return e.openCheckIfMerged(ctx, tx, issue, mergedPR, path, false)
 	}
 	// The child's retro is decided as it stands, before the leave writes it done.
 	plan, err := e.retroAtClose(ctx, tx, issue, status)
@@ -183,6 +193,13 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
+	var path stackedCheckPath
+	if merged {
+		path, err = e.checkPathAtClose(ctx, tx, issue, pr)
+		if err != nil {
+			return err
+		}
+	}
 	op := record.SuperviseOp("suspend")
 	if status == "done" {
 		op = "issue_close"
@@ -191,7 +208,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// child, the agent of the retro the close starts or keeps, and the agent of a retro after an
 	// earlier close that is still open.
 	var spared []claim.Role
-	if merged && e.checkRole() != "" {
+	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
 		spared = append(spared, e.checkRole())
 	}
 	if plan.kind != retroCloseNone {
@@ -271,7 +288,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	return e.openCheckIfMerged(ctx, tx, issue, pr, lingers)
+	return e.openCheckIfMerged(ctx, tx, issue, pr, path, lingers)
 }
 
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done
@@ -383,28 +400,29 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.leave(ctx, tx, root, root.Status)
 }
 
-// openCheckIfMerged opens a done issue's production check if it has a merged pull request.
-// Under R10 of dispatch://INFRA-5581/spec, a stacked merge waits for its carrier into the default
-// branch (stackedMergeCarrier), and the check reads that merge, never the issue's own stacked
-// merge. With no carrier yet, the carrier's merge will open the check (openStackedChecks).
-// A project that checks nothing opens none (openCheck).
-func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, wake bool) error {
+// checkPathAtClose finds what the check will use or wait for before the close retires claims.
+func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
 	if pr == nil || pr.State != record.PullRequestMerged {
-		return nil
+		return stackedCheckPath{}, nil
 	}
 	if mergedIntoNonDefaultBase(issue, pr) {
-		carrier, err := e.stackedMergeCarrier(ctx, tx, issue, pr)
-		if err != nil {
-			return err
-		}
-		if carrier == nil {
-			e.logOnCommit(ctx, "workflow: production check waits for the pull request's base to merge into the default branch",
-				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch)
-			return nil
-		}
-		pr = carrier
+		return e.stackedMergePath(ctx, tx, issue, pr)
 	}
-	return e.openCheck(ctx, tx, issue, *pr, wake)
+	return stackedCheckPath{carrier: pr}, nil
+}
+
+// openCheckIfMerged opens the production check on the merge that reached the default branch.
+// If that merge is still owed, it records the branch the check waits for instead.
+func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, path stackedCheckPath, wake bool) error {
+	if path.waitFor != "" && e.checkRole() != "" {
+		e.logOnCommit(ctx, "workflow: production check waits for the pull request's base to merge into the default branch",
+			"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
+		return e.store.SetStackedCheckWait(ctx, tx, issue.Key, path.waitFor, path.after)
+	}
+	if path.carrier == nil {
+		return nil
+	}
+	return e.openCheck(ctx, tx, issue, *path.carrier, wake)
 }
 
 // closeCheckOfARunThatLeft closes issue's open production check as not run when issue ran again
