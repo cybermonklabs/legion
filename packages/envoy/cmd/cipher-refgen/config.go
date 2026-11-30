@@ -157,12 +157,7 @@ func readConfig(root string) ([]variable, error) {
 		for _, elt := range vs.Values[0].(*ast.CompositeLit).Elts {
 			row := elt.(*ast.CompositeLit)
 			name, _ := strLit(row.Elts[0])
-			reason, ok := strLit(row.Elts[1])
-			if !ok {
-				if id, isIdent := row.Elts[1].(*ast.Ident); isIdent {
-					reason, ok = cfg.stringConst(id.Name)
-				}
-			}
+			reason, ok := stringValue(cfg, cfg.fileOf(row), row.Elts[1])
 			if name == "" || !ok {
 				return nil, fmt.Errorf("%s: a removedVars row is {name, reason}", cfg.at(row))
 			}
@@ -188,10 +183,7 @@ func readConfig(root string) ([]variable, error) {
 					inner, ok := x.Args[0].(*ast.CallExpr)
 					// The default is a literal, or another package's string constant, such as the
 					// store registry's name for the store a deployment that names none runs on.
-					def, ok2 := strLit(x.Args[1])
-					if !ok2 {
-						def, ok2 = constOf(cfg, cfg.fileOf(x), x.Args[1])
-					}
+					def, ok2 := stringValue(cfg, cfg.fileOf(x), x.Args[1])
 					if ok && ok2 && len(inner.Args) == 1 {
 						if name, ok := strLit(inner.Args[0]); ok {
 							read(cfg, name, x)

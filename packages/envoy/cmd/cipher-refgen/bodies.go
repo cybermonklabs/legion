@@ -158,15 +158,11 @@ func (g *graph) storeSettingsFields(tag, where string) ([]jsonField, error) {
 		}
 		out = append(out, fields...)
 	}
-	kinds, err := registryIDs(g.src.root, identityRegistryDir, "boot.go")
+	providers, err := g.providerPackages()
 	if err != nil {
 		return nil, err
 	}
-	for _, kind := range kinds {
-		provider, err := g.pkg(identityDir + kind)
-		if err != nil {
-			return nil, err
-		}
+	for _, provider := range providers {
 		ts, gd := provider.typeSpec("SettingsFields")
 		if ts == nil {
 			continue
