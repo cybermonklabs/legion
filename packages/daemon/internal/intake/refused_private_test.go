@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -380,5 +381,218 @@ func TestAHoldWaitsOnAPrivateFilterTheDaemonCannotRead(t *testing.T) {
 	}
 	if position.Unread || position.CatchUpPending || !position.Reached(target) {
 		t.Fatalf("the position that released the root = %+v, want caught up to target %d", position, target)
+	}
+}
+
+// A later target may include a private filter that a standing hold's target omitted.
+// Admission can still be holding at its original target. It must wait for that filter's
+// events to be applied, including an event the later target found after the first reading.
+func TestASecondTargetKeepsTheStandingHoldsCatchUp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		secondTarget bool
+	}{
+		{name: "control: no second target reading", secondTarget: false},
+		{name: "a second target reading while the hold stands", secondTarget: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRefusedRig(t, heldWithout(t, privateConsumer), intake.GrantWithout(t, nil))
+			connection := &refusedConnection{JetStream: rig.connect(t, 0)}
+			rig.spec.ProbeConn = connection
+			consumers, err := intake.OpenConsumers(t.Context(), connection, rig.pool, rig.spec)
+			if err != nil {
+				t.Fatalf("OpenConsumers with every private create and probe refused: %v\n%s", err, rig.logs)
+			}
+			private := rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-1")
+			target := rig.target(t, consumers)
+			if target != 0 {
+				t.Fatalf("first target = %d, want zero with the private probe refused", target)
+			}
+			rig.reconcile(t, consumers, target)
+			if position := rig.release(t, consumers, "release-unread"); !position.Unread || !rig.admission.Held() {
+				t.Fatalf("released or failed to report the filter unread at %+v", position)
+			}
+			later := rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-2")
+			connection.JetStream = rig.connect(t, 1)
+			if row.secondTarget {
+				second := rig.target(t, consumers)
+				if second != int64(later.Sequence) || rig.admission.Target() != target {
+					t.Fatalf("second target = %d, admission target = %d; want %d and %d", second, rig.admission.Target(), later.Sequence, target)
+				}
+			}
+			position := rig.release(t, consumers, "release-after")
+			if !rig.admission.Held() && !rig.applied(t, "dispatch-private-1") {
+				t.Fatalf("the hold was released at %+v while the private event stored before its reading (seq %d) is not applied", position, private.Sequence)
+			}
+			if position.Unread || !position.CatchUpPending || position.Reached(target) || !rig.admission.Held() {
+				t.Fatalf("readable private filter with intake stopped = %+v, held = %v; want catch-up pending and held", position, rig.admission.Held())
+			}
+			defer intake.GrantRun(t, consumers, refusedHandler{})()
+			testwait.Eventually(t, "both private events applied", func() bool {
+				return rig.applied(t, "dispatch-private-1") && rig.applied(t, "dispatch-private-2")
+			})
+			var reads int
+			testwait.Eventually(t, "the admission hold released", func() bool {
+				reads++
+				position = rig.release(t, consumers, fmt.Sprintf("release-caught-up-%d", reads))
+				return !rig.admission.Held()
+			})
+			if !position.Reached(target) {
+				t.Fatalf("the position that released the hold = %+v, want caught up to target %d", position, target)
+			}
+		})
+	}
+}
+
+// If a later target omits a filter again, catching up to its first confirmed sequence
+// does not release the hold. The next confirmed probe must cover the newly stored event.
+func TestASecondOmissionWaitsForANewPrivateProbe(t *testing.T) {
+	t.Parallel()
+	_, privateDispatch := privateRows(t)
+	rig := newRefusedRig(t, heldWithout(t, privateConsumer), intake.GrantWithout(t, nil))
+	refused, allowed := rig.connect(t, 0), rig.connect(t, 1)
+	connection := &refusedConnection{JetStream: refused}
+	rig.spec.ProbeConn = connection
+	secondWaiting, applySecond := make(chan struct{}), make(chan struct{})
+	var prepared atomic.Int32
+	// Pause the second event outside its transaction so the hold poll can still apply.
+	rig.spec.AckWait = testwait.Remaining(t)
+	rig.spec.PrepareRepository = func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+		switch prepared.Add(1) {
+		case 1:
+			return issue, nil
+		case 2:
+			close(secondWaiting)
+		}
+		select {
+		case <-applySecond:
+			return issue, nil
+		case <-ctx.Done():
+			return issue, ctx.Err()
+		}
+	}
+	consumers, err := intake.OpenConsumers(t.Context(), connection, rig.pool, rig.spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v\n%s", err, rig.logs)
+	}
+	first := rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-1")
+	target := rig.target(t, consumers)
+	if target != 0 {
+		t.Fatalf("first target = %d, want zero with the private probe refused", target)
+	}
+	rig.reconcile(t, consumers, target)
+	connection.JetStream = allowed
+	if position := rig.release(t, consumers, "release-first-confirmation"); position.Unread || !position.CatchUpPending || !rig.admission.Held() {
+		t.Fatalf("position with the first event confirmed = %+v, held = %v; want catch-up pending and held", position, rig.admission.Held())
+	}
+
+	second := rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-2")
+	connection.JetStream = refused
+	if got := rig.target(t, consumers); got != target {
+		t.Fatalf("second target = %d, want %d with the private probe refused again", got, target)
+	}
+	unread := rig.release(t, consumers, "release-second-omission")
+	connection.JetStream = allowed
+	defer intake.GrantRun(t, consumers, refusedHandler{})()
+	testwait.Receive(t, "the second private event waiting in preparation", secondWaiting)
+	stream, err := rig.admin.Stream(t.Context(), intake.GrantStream)
+	if err != nil {
+		t.Fatalf("read the test stream: %v", err)
+	}
+	testwait.Eventually(t, "the first private event acknowledged", func() bool {
+		return intake.GrantConsumerInfo(t, stream, privateDispatch.Name).AckFloor.Stream == first.Sequence
+	})
+	if !rig.applied(t, "dispatch-private-1") || rig.applied(t, "dispatch-private-2") {
+		t.Fatal("want only the first private event applied while the second waits")
+	}
+	position := rig.release(t, consumers, "release-at-first-sequence")
+	if position.Unread || !position.CatchUpPending || position.Reached(target) || !rig.admission.Held() {
+		t.Fatalf("position with the second event still waiting = %+v, held = %v; want catch-up pending and held", position, rig.admission.Held())
+	}
+	if !unread.Unread || unread.Reached(target) {
+		t.Fatalf("position after the second omission with the probe refused = %+v; want unread and behind target %d", unread, target)
+	}
+	close(applySecond)
+	intake.GrantAssertAcknowledged(t, stream, privateDispatch.Name, second)
+	if !rig.applied(t, "dispatch-private-2") {
+		t.Fatal("the second private event was acknowledged without being applied")
+	}
+	if position := rig.release(t, consumers, "release-at-second-sequence"); !position.Reached(target) || rig.admission.Held() {
+		t.Fatalf("position after the second event applied = %+v, held = %v; want the target reached and the hold released", position, rig.admission.Held())
+	}
+}
+
+// hangingPrivateProbes holds the private Dispatch probe until its context ends when hang is set.
+type hangingPrivateProbes struct {
+	jetstream.JetStream
+	subject string
+	hang    bool
+}
+
+func (h *hangingPrivateProbes) NewInbox() string { return h.Conn().NewInbox() }
+
+func (h *hangingPrivateProbes) RequestMsgWithContext(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	if h.hang && msg.Subject == h.subject {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return h.Conn().RequestMsgWithContext(ctx, msg)
+}
+
+// A private probe can time out on its own while the target reading still has time left.
+// The reading then omits the filter. If the reading itself times out, it returns an error
+// and leaves catch-up tracking unchanged.
+func TestATargetWhoseContextEndsDuringAPrivateProbeIsAnError(t *testing.T) {
+	// Not parallel: its rows order the reading's own bound, 800 ms or 6 s, against the private probe's 2 s bound (probeBound), wall-clock bounds the load of tests beside it can cross.
+	_, privateDispatch := privateRows(t)
+	for _, row := range []struct {
+		name    string
+		bound   time.Duration
+		wantErr bool
+	}{
+		{name: "control: the probe's own bound ends it", bound: 6 * time.Second, wantErr: false},
+		{name: "the reading's context ends first", bound: 800 * time.Millisecond, wantErr: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRefusedRig(t, heldWithout(t, privateConsumer), intake.GrantWithout(t, nil))
+			js := rig.connect(t, 0)
+			probes := &hangingPrivateProbes{JetStream: js, subject: privateDispatch.ProbeCreateSubject(), hang: true}
+			rig.spec.ProbeConn = probes
+			consumers, err := intake.OpenConsumers(t.Context(), js, rig.pool, rig.spec)
+			if err != nil {
+				t.Fatalf("OpenConsumers: %v\n%s", err, rig.logs)
+			}
+			public := rig.publishIssue(t, refusedPublicIssue, "dispatch-public-1")
+			read, cancel := context.WithTimeout(t.Context(), row.bound)
+			target, err := consumers.DispatchTarget(read)
+			cancel()
+			warnings := rig.lines("level=WARN", "the reconcile target omits its filter")
+			if row.wantErr {
+				if err == nil {
+					t.Fatalf("DispatchTarget answered target %d with no error from a reading whose context ended during the private probe", target)
+				}
+				if !errors.Is(err, intake.ErrTargetUnconfirmed) || !errors.Is(err, context.DeadlineExceeded) ||
+					!strings.Contains(err.Error(), privateDispatch.Probe) || target != 0 || warnings != 0 {
+					t.Fatalf("DispatchTarget = %d, %v with %d omit warnings, want no target, an unconfirmed private probe deadline error, and no omit warning", target, err, warnings)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("DispatchTarget = %v, want the private filter left out and a target", err)
+				}
+				if target != int64(public.Sequence) || warnings != 1 {
+					t.Fatalf("DispatchTarget = %d with %d omit warnings, want the public sequence %d and one omit warning", target, warnings, public.Sequence)
+				}
+			}
+
+			// Restore only the probe so the private event cannot be applied during the next reading.
+			probes.JetStream = rig.connect(t, 1)
+			probes.hang = false
+			rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-1")
+			position := rig.release(t, consumers, "read-after-target")
+			if position.Unread || position.CatchUpPending != !row.wantErr {
+				t.Fatalf("readable private filter with its consumer unopened = %+v, want catch-up pending = %v", position, !row.wantErr)
+			}
+		})
 	}
 }

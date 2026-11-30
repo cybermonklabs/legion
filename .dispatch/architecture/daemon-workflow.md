@@ -39,8 +39,8 @@ The probe has the same filter, starts at the last matching message and has no de
 The stream leader answers the create with the probe's position and pending count.
 The daemon reads the last sequence from that answer, without calling the stream API.
 After listing Dispatch issues, reconcile uses the largest last stored sequence among the Dispatch filters it can read.
-An unconfirmed probe of an open consumer makes the boot retry reconcile.
-For a private consumer that is not open, an unconfirmed probe causes reconcile to omit the filter from the target and log a warning.
+If the reconcile context ends with a probe unconfirmed, the boot retries reconcile rather than using the reading.
+If the context is still active and the probe of an unopened private consumer does not confirm, reconcile omits the filter and logs a warning.
 The boot starts intake and applies public events while the admission hold waits.
 
 For an open consumer, the daemon reads its pending counts and acknowledgement floor (`CONSUMER.INFO`).
@@ -51,7 +51,9 @@ For a private consumer that is not open, a probe that finds a message counts it 
 A confirmed empty filter counts as idle.
 An unread filter blocks release even when the target is zero.
 The first confirmed probe of an omitted filter sets its own catch-up sequence.
-That filter stops blocking release when it is idle or its acknowledgement floor reaches that sequence.
+A later reconcile can raise that sequence but cannot clear the filter's catch-up entry.
+If reconcile omits the filter again, the daemon waits for a new confirmation without lowering the sequence.
+Only a position reading that finds the consumer idle or its acknowledgement floor at or past that sequence clears the entry.
 The hold ends when no filter is unread or still catching up and the remaining filters are idle or have reached the target.
 The daemon uses the notification retention limit compiled into Envoy's stream configuration, rather than reading stream info.
 

@@ -775,9 +775,10 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // DispatchConsumerPosition is one measurement of the Dispatch consumer's own position: its ack
 // floor as a stream sequence — the point before which every matching message is acknowledged,
 // redeliveries and naks included — and whether it is idle, nothing pending or unacknowledged at
-// all. Unread says a Dispatch filter could not be read (a private consumer not open whose probe is
-// unconfirmed), and CatchUpPending that a filter the target left out has not yet applied every
-// message to the last stored sequence its first confirmed reading found (Consumers.DispatchPosition).
+// all. Unread says a private Dispatch filter still needs a confirmed probe. CatchUpPending says
+// a filter omitted from a target needs its consumer to apply through the catch-up sequence.
+// The first confirmed reading sets that sequence. A later target or confirmation can raise it,
+// but never lower it.
 // The daemon's boot-owned poll reads one (Consumers.DispatchPosition) for Reconcile, and again on a
 // ticker while admission holds anything back, applying each changed reading through ApplyFact as a
 // synthetic fact — never decoded from a real Dispatch event. Admission is the only handler that

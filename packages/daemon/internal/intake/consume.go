@@ -298,20 +298,95 @@ type Consumers struct {
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
-	mu      sync.Mutex
-	repos   []ghrepo.Repository
-	omitted map[*tableConsumer]*dispatchCatchUp
+	mu       sync.Mutex
+	repos    []ghrepo.Repository
+	catchUps catchUps
 }
 
-// dispatchCatchUp is what a position reading keeps of one Dispatch filter the last DispatchTarget
-// left out: the filter's last stored sequence as its probe read it the first time it confirmed
-// after that target (last, confirmed). Every message of the filter stored before the hold's
-// reading is at or before that sequence, so the consumer has applied them once its ack floor
-// reaches it or it is idle. Consumers.mu guards both fields; a new target replaces the map, never
-// an entry an older reading still holds.
-type dispatchCatchUp struct {
-	last      lastStored
-	confirmed bool
+type targetReading struct {
+	last    lastStored
+	omitted bool
+}
+
+// catchUps tracks filters omitted from a reconcile target until a position reading finds their
+// consumers caught up. A later target can raise the sequence a consumer must acknowledge, even
+// if admission keeps its original target.
+type catchUps struct {
+	mu      sync.Mutex
+	next    uint64
+	entries map[*tableConsumer]catchUp
+}
+
+// catchUp holds the highest sequence confirmed by a probe. Each omission needs a new
+// confirmation without lowering that sequence. The generation keeps a position reading
+// in flight from confirming or clearing a newer omission.
+type catchUp struct {
+	generation uint64
+	seq        uint64
+	confirmed  bool
+}
+
+func (e catchUp) tracked() bool { return e.generation != 0 }
+
+func (e catchUp) reached(floor int64) bool { return e.confirmed && floor >= int64(e.seq) }
+
+// merge records a complete target reading without discarding or lowering any entry.
+func (s *catchUps) merge(table []*tableConsumer, readings []targetReading) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, reading := range readings {
+		consumer := table[i]
+		entry := s.entries[consumer]
+		switch {
+		case reading.omitted:
+			if s.entries == nil {
+				s.entries = make(map[*tableConsumer]catchUp)
+			}
+			s.next++
+			entry.generation = s.next
+			entry.confirmed = false
+			s.entries[consumer] = entry
+		case !reading.omitted && entry.tracked():
+			entry.seq = max(entry.seq, reading.last.seq)
+			entry.confirmed = true
+			s.entries[consumer] = entry
+		}
+	}
+}
+
+func (s *catchUps) snapshot(consumer *tableConsumer) catchUp {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.entries[consumer]
+}
+
+// observe applies a position reading to the entry it read for. If a concurrent reading changes
+// the entry during the read, the next position reading checks that entry.
+func (s *catchUps) observe(consumer *tableConsumer, before catchUp, reading dispatchReading) DispatchConsumerPosition {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	position := reading.DispatchConsumerPosition
+	entry := s.entries[consumer]
+	if !entry.tracked() {
+		return position
+	}
+	if entry == before {
+		if !entry.confirmed && reading.confirmed {
+			entry.seq = max(entry.seq, reading.last.seq)
+			entry.confirmed = true
+			s.entries[consumer] = entry
+		}
+		if entry.confirmed && (position.Idle || entry.reached(position.AckFloorStream)) {
+			delete(s.entries, consumer)
+			// Messages beyond the catch-up sequence do not block this hold.
+			position.Idle = true
+			return position
+		}
+	}
+	position.Idle = false
+	position.Unread = !entry.confirmed
+	position.CatchUpPending = entry.confirmed
+	return position
 }
 
 // tableConsumer is one consumer of the project's table as Consumers keeps it: the table's row,
@@ -683,64 +758,49 @@ func checkStart(consumer jetstream.Consumer, logger *slog.Logger, durable string
 // probes' creates alone. The filters are read together, so probes that go unanswered cost the
 // reading one probeBound, not one each.
 //
-// A private Dispatch consumer that is not open yet (openPrivate) counts through its probe as an
-// open one does: nats-server answers a direct consumer's create whatever the consumer cap. Where
-// its probe is unconfirmed too (its create refused, as a grant that lacks the private consumers'
-// creates refuses their probes' as well, or unanswered within probeBound), the reading leaves that
-// filter out, says so at warn, and keeps it as left out until the next DispatchTarget (omitted):
-// the reconcile then goes on, the intake starts and applies the public events, and the position
-// holds the hold back for that filter on its own (positionOf), so a refused or slow private probe
-// delays the hold alone. The probe of an open consumer that is unconfirmed is tried again, every
-// probeRetry, until it is confirmed or ctx ends; at ctx's end the error wraps ErrTargetUnconfirmed
-// and no target is answered, so no reading that left an open filter unread becomes a hold's target
-// (admit's Admission.target only grows).
+// A private Dispatch consumer that is not open counts through its probe. If that probe is
+// unconfirmed while ctx is still active, the reading omits the filter, logs a warning and tracks
+// the filter for catch-up. Intake can apply public events while the hold waits for that filter.
+// An unconfirmed probe of an open consumer is tried again every probeRetry until it confirms or
+// ctx ends. If ctx ends with a probe unconfirmed, the error wraps ErrTargetUnconfirmed and the
+// reading changes neither the target nor the tracked filters.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 	group, ctx := errgroup.WithContext(ctx)
-	var mu sync.Mutex
-	var target uint64
-	var omitted map[*tableConsumer]*dispatchCatchUp
-	for _, consumer := range c.table {
+	readings := make([]targetReading, len(c.table))
+	for i, consumer := range c.table {
 		if !consumer.Dispatch {
 			continue
 		}
 		group.Go(func() error {
-			last, unread, err := c.targetOf(ctx, consumer)
+			last, omitted, err := c.targetOf(ctx, consumer)
 			if err != nil {
 				return err
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if unread {
-				if omitted == nil {
-					omitted = make(map[*tableConsumer]*dispatchCatchUp)
-				}
-				omitted[consumer] = &dispatchCatchUp{}
-			} else if last.stored {
-				target = max(target, last.seq)
-			}
+			readings[i] = targetReading{last: last, omitted: omitted}
 			return nil
 		})
 	}
 	if err := group.Wait(); err != nil {
 		return 0, err
 	}
-	c.mu.Lock()
-	c.omitted = omitted
-	c.mu.Unlock()
+	c.catchUps.merge(c.table, readings)
+	var target uint64
+	for _, reading := range readings {
+		target = max(target, reading.last.seq)
+	}
 	return int64(target), nil
 }
 
-// targetOf is last(filter) of consumer, a Dispatch consumer, for DispatchTarget, and whether the
-// reading leaves the filter out: a private consumer that is not open and whose one probe, within
-// probeBound, is unconfirmed is left out, logged at warn; the probe of any other consumer is tried
-// again every probeRetry until it is confirmed or ctx ends.
+// targetOf reads the filter's last stored sequence and reports whether the target omits the
+// filter. An unopened private consumer gets one probe. Other consumers retry unconfirmed probes
+// every probeRetry. If ctx ends with no confirmed reading, no filter is omitted.
 func (c *Consumers) targetOf(ctx context.Context, consumer *tableConsumer) (lastStored, bool, error) {
 	for {
 		last, err := c.probes.last(ctx, consumer.DaemonConsumer)
 		if err == nil {
 			return last, false, nil
 		}
-		if consumer.Private && consumer.open() == nil {
+		if ctx.Err() == nil && consumer.Private && consumer.open() == nil {
 			c.spec.Logger.Warn("intake: a private Dispatch consumer is not open and its probe is unconfirmed, so the reconcile target omits its filter",
 				"consumer", consumer.Name, "probe", consumer.Probe, "project", c.spec.Project, "error", err)
 			return lastStored{}, true, nil
@@ -779,10 +839,10 @@ func (c *Consumers) targetOf(ctx context.Context, consumer *tableConsumer) (last
 // idle where its filter stores nothing, and not idle at ack floor 0 where it stores a message, so
 // a hold waits while its opener tries again, and the consumer, once open, starts at its filter's
 // first stored message. Where its probe is unconfirmed too, the daemon can read nothing of its
-// filter: the reading is Unread, which no target reaches, and says so at warn. A filter the last
-// DispatchTarget left out is CatchUpPending from its first confirmed reading until its consumer
-// has applied every message to the last stored sequence that reading found (dispatchCatchUp), and
-// no target is reached while it is.
+// filter: the reading is Unread, which no target reaches, and says so at warn. An omitted filter
+// is CatchUpPending once a probe confirms its sequence. A later omission makes it Unread again
+// without lowering its sequence. Only a position that sees the consumer idle or acknowledging
+// through its confirmed sequence clears the entry.
 //
 // The probe of an open consumer can be unconfirmed: its create's bound passes on a loaded server or
 // with no stream leader, or the daemon's user lacks it (NATS refuses by not answering, so it too
@@ -806,12 +866,8 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 // dispatchPosition is the reading DispatchPosition and ReconcilePosition share (positionOf for
 // each Dispatch consumer, read together): the lowest ack floor of the consumers that are not idle,
 // or the highest of all when every one is, Unread when any filter is, and CatchUpPending when any
-// filter left out of the target has not caught up.
+// omitted from a target has not caught up.
 func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
-	c.mu.Lock()
-	omitted := c.omitted
-	c.mu.Unlock()
-
 	group, ctx := errgroup.WithContext(ctx)
 	var mu sync.Mutex
 	position := DispatchConsumerPosition{Idle: true}
@@ -821,20 +877,22 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 			continue
 		}
 		group.Go(func() error {
-			reading, err := c.positionOf(ctx, consumer, reconcile, omitted[consumer])
+			before := c.catchUps.snapshot(consumer)
+			reading, err := c.positionOf(ctx, consumer, reconcile, before)
 			if err != nil {
 				return err
 			}
+			one := c.catchUps.observe(consumer, before, reading)
 			mu.Lock()
 			defer mu.Unlock()
-			position.Unread = position.Unread || reading.Unread
-			position.CatchUpPending = position.CatchUpPending || reading.CatchUpPending
-			if reading.Idle {
-				idleFloor = max(idleFloor, reading.AckFloorStream)
+			position.Unread = position.Unread || one.Unread
+			position.CatchUpPending = position.CatchUpPending || one.CatchUpPending
+			if one.Idle {
+				idleFloor = max(idleFloor, one.AckFloorStream)
 			} else {
 				position.Idle = false
-				if busyFloor < 0 || reading.AckFloorStream < busyFloor {
-					busyFloor = reading.AckFloorStream
+				if busyFloor < 0 || one.AckFloorStream < busyFloor {
+					busyFloor = one.AckFloorStream
 				}
 			}
 			return nil
@@ -850,84 +908,55 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 	return position, nil
 }
 
-// positionOf is one Dispatch consumer's reading for dispatchPosition: its ack floor and idle, and
-// Unread or CatchUpPending. A consumer that is not open is read through its probe; where that probe
-// is unconfirmed, it is Unread (or CatchUpPending, once a reading after the target confirmed it),
-// logged at warn. An open consumer whose counts say idle and whose probe is unconfirmed is idle
-// where reconcile is false and not idle where it is true, logged at warn either way. A consumer the
-// last target left out (catchUp) records its filter's last stored sequence at its first confirmed
-// reading, is CatchUpPending until it is idle or its ack floor reaches that sequence, and then
-// counts as idle for the hold, whatever arrived after.
-func (c *Consumers) positionOf(ctx context.Context, consumer *tableConsumer, reconcile bool, catchUp *dispatchCatchUp) (DispatchConsumerPosition, error) {
-	var position DispatchConsumerPosition
-	var info *jetstream.ConsumerInfo
-	if consumer.open() != nil {
+// dispatchReading is a consumer's position and the last stored sequence if a probe confirmed it.
+type dispatchReading struct {
+	DispatchConsumerPosition
+	last      lastStored
+	confirmed bool
+}
+
+// positionOf reads one Dispatch consumer. An unopened consumer needs its probe to read as idle.
+// An open consumer needs both idle counts and a confirming probe, except that the hold poller
+// can use the counts alone for a filter that needs no catch-up.
+func (c *Consumers) positionOf(ctx context.Context, consumer *tableConsumer, reconcile bool, entry catchUp) (dispatchReading, error) {
+	var reading dispatchReading
+	opened := consumer.open() != nil
+	countedIdle := true
+	var delivered uint64
+	if opened {
 		handle, err := c.js.Consumer(ctx, notificationStream, consumer.Name)
 		if err != nil {
-			return position, fmt.Errorf("read Dispatch consumer %s's info: %w", consumer.Name, err)
+			return reading, fmt.Errorf("read Dispatch consumer %s's info: %w", consumer.Name, err)
 		}
-		info = handle.CachedInfo()
-		position.AckFloorStream = int64(info.AckFloor.Stream)
+		info := handle.CachedInfo()
+		reading.AckFloorStream = int64(info.AckFloor.Stream)
+		countedIdle = info.NumPending == 0 && info.NumAckPending == 0
+		delivered = info.Delivered.Stream
 	}
-	countedIdle := info == nil || (info.NumPending == 0 && info.NumAckPending == 0)
-	var confirmed bool
-	if catchUp != nil {
-		c.mu.Lock()
-		last := catchUp.last
-		confirmed = catchUp.confirmed
-		c.mu.Unlock()
-		if confirmed {
-			if !last.stored || (info != nil && info.AckFloor.Stream >= last.seq) {
-				position.Idle = true
-				return position, nil
-			}
-			if info == nil || !countedIdle {
-				position.CatchUpPending = true
-				return position, nil
-			}
-		}
-	} else if !countedIdle {
-		return position, nil
+	if entry.reached(reading.AckFloorStream) || (!countedIdle && (!entry.tracked() || entry.confirmed)) {
+		return reading, nil
 	}
 
 	last, err := c.probes.last(ctx, consumer.DaemonConsumer)
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return position, fmt.Errorf("read the probe of the Dispatch consumer %s: %w", consumer.Name, err)
-	case err != nil && (info == nil || catchUp != nil):
+		return reading, fmt.Errorf("read the probe of the Dispatch consumer %s: %w", consumer.Name, err)
+	case err != nil && (!opened || entry.tracked()):
 		c.spec.Logger.Warn("intake: a private Dispatch consumer's probe is unconfirmed, so an admission hold waits for a confirmed reading and the consumer to catch up; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
 			"consumer", consumer.Name, "probe", consumer.Probe, "project", c.spec.Project, "error", err)
-		position.Unread = !confirmed
-		position.CatchUpPending = confirmed
+		reading.Unread = !opened
 	case err != nil && reconcile:
 		c.spec.Logger.Warn("intake: the Dispatch consumer's probe is unconfirmed, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
 			"consumer", consumer.Name, "probe", consumer.Probe, "error", err)
 	case err != nil:
 		c.spec.Logger.Warn("intake: the Dispatch consumer's probe is unconfirmed, so its idle is its own count alone, which can miss a message the server stored and has not counted yet; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
 			"consumer", consumer.Name, "probe", consumer.Probe, "error", err)
-		position.Idle = true
+		reading.Idle = true
 	default:
-		if info == nil {
-			position.Idle = !last.stored
-		} else {
-			position.Idle = countedIdle && !last.after(info.Delivered.Stream)
-		}
-		if catchUp != nil {
-			c.mu.Lock()
-			if !catchUp.confirmed {
-				catchUp.last, catchUp.confirmed = last, true
-			}
-			caughtThrough := catchUp.last
-			c.mu.Unlock()
-			if info == nil {
-				position.Idle = !caughtThrough.stored
-			} else {
-				position.Idle = position.Idle || !caughtThrough.stored || info.AckFloor.Stream >= caughtThrough.seq
-			}
-			position.CatchUpPending = !position.Idle
-		}
+		reading.last, reading.confirmed = last, true
+		reading.Idle = countedIdle && !last.after(delivered)
 	}
-	return position, nil
+	return reading, nil
 }
 
 const (

@@ -266,8 +266,8 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 //   - a private consumer not open with nothing stored on its filter: idle;
 //   - with a message stored on it: not idle, at ack floor 0, and its sequence the target;
 //   - with its probe unconfirmed too: the target omits it after one bounded probe, and both
-//     position readings report it unread, short of even target zero. Its first confirmed reading
-//     holds it back while it catches up. A fresh target discards that separate catch-up check;
+//     position readings report it unread, short of even target zero. Once the probe confirms,
+//     the hold waits for catch-up even if a later target includes the filter;
 //   - an unconfirmed probe of an open consumer in the target: tried again until the call's context
 //     ends, then an error wrapping ErrTargetUnconfirmed and no target;
 //   - an unconfirmed probe of an open consumer in a position reading: a reconcile's reading is not
@@ -428,8 +428,8 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 		if target != int64(applied.Sequence) {
 			t.Fatalf("DispatchTarget after the probe confirms = %d, want %d", target, applied.Sequence)
 		}
-		if position := r.position(t, false); position.Unread || position.CatchUpPending || position.Reached(target) {
-			t.Fatalf("position after the next target includes %s = %+v, want behind target %d without separate catch-up",
+		if position := r.position(t, false); position.Unread || !position.CatchUpPending || position.Reached(target) {
+			t.Fatalf("position after the next target includes %s = %+v, want catch-up pending and behind target %d",
 				privateDispatch, position, target)
 		}
 	})
