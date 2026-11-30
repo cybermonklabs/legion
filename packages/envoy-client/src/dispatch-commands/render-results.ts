@@ -330,13 +330,16 @@ function headsWithoutPassText(pass: CheckPassStands | undefined): string {
 }
 
 /** The case of the run that derived `result`, read at the result's own head. `ci` is the read at
- *  the newest head alone, and pass_stands carries the read at each head, each naming the result it
- *  derived. A server that names no commit in `ci` read one head, so its case is the result's. */
+ *  one head — the newest, or on a read at a named commit (`at`) that commit's — and pass_stands
+ *  carries the read at each head, each naming the result it derived. Where no read names this
+ *  result, an older server's answer for one head names no commit in `ci` and its state is the
+ *  result's verdict, so its case is the result's; a `ci` that names no commit because it reached
+ *  no head derived no result, so it lends its case to none. */
 function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): string | undefined {
   const reads = [ci, ...(check.pass_stands?.subjects ?? []).map((subject) => subject.ci)];
   const own = reads.find((read) => read?.result === result.id);
   if (own !== undefined) return own.case;
-  return ci.commit === undefined ? ci.case : undefined;
+  return ci.commit === undefined && ci.state === result.verdict ? ci.case : undefined;
 }
 
 /** A check CI proves, which Dispatch marks with `ci`: no role records its result, so the check and
@@ -437,8 +440,9 @@ function checkLines(
  *  check with no result says so, and an issue with no Verification document says that instead of
  *  printing an empty list: Dispatch answers `verification_artifact_id` "" for such an issue, never
  *  null, so that is what is compared. At a cut (`asOf`) what GitHub and the deploys say now is
- *  left out. A read at a named commit (`at`) headlines each check CI proves from that commit's own
- *  read, not the newest derived result of any head (`ciCheckLines`). */
+ *  left out. A read at a named commit (`at`) headlines the result that commit's read names, or
+ *  where it names none the first result `pass_stands` names, not the newest derived result of any
+ *  head (`ciCheckLines`). */
 export function formatCheckResults(
   results: IssueCheckResults,
   {

@@ -273,9 +273,9 @@ const namedBasis: CheckResult["commit_stands"] = {
 const noneAtNamed: CheckCI = {
   run,
   state: "no_result",
-  case: "no_head",
-  detail: `No CI run named ${run} is on ${named} in ${repo}.`,
-  line: `- Check gone (before_merge): CI run ${run} has no result (no_head)`,
+  case: "absent",
+  detail: `No CI run named ${run} is on ${named} in ${repo}, the commit the read names.`,
+  line: `- Check gone (before_merge): CI run ${run} has no result (absent)`,
   commit: named,
   repo,
 };
@@ -297,6 +297,50 @@ test("a named read headlines the deciding result a linked repository derived, no
         {
           ...check,
           ci: noneAtNamed,
+          results: [linkedFail],
+          pass_stands: { answer: "no", reason: "fail", results: ["ci-run:15"], commit: named },
+        },
+      ],
+    },
+    { at: named }
+  );
+  expect(output).toBe(
+    [
+      "Checks of DSP-1:",
+      "",
+      `- gone (before_merge): fail at ${named} by ci (CI run ${run}), that commit is the commit you named. The unit tests pass.`,
+      "  A pass stands: no.",
+      `  Pull request line: - Check gone (before_merge): CI run ${run} has no result (absent)`,
+      "  Reading: conclusion: failure",
+      `https://github.com/${linkedRepo}/actions/runs/3/job/15`,
+    ].join("\n")
+  );
+});
+
+// A read at a named commit where the issue resolves to no repository, so Dispatch has no repository
+// to read the named commit's runs in and sends `ci` as its real no_head shape: state no_result,
+// case no_head, no commit, no repo, no result (results_ci.go ciNamedHead, ciUnconcluded with no
+// head). A linked repository's pull request still has its head at the named commit and derives a
+// result that `pass_stands` names, so that result is the headline. That read reached no verdict of
+// its own, so no case prints beside the result: the `no_head` case is the empty read's, not this
+// result's.
+const noHeadNamed: CheckCI = {
+  run,
+  state: "no_result",
+  case: "no_head",
+  detail: `DSP-1 resolves to no repository, so Dispatch read no check run at ${named}, the commit the read names.`,
+  line: `- Check gone (before_merge): CI run ${run} has no result (no_head)`,
+};
+
+test("a named read whose issue resolves to no repository headlines a linked result with no case beside it", () => {
+  const output = formatCheckResults(
+    {
+      issue: "DSP-1",
+      verification_artifact_id: "verification",
+      checks: [
+        {
+          ...check,
+          ci: noHeadNamed,
           results: [linkedFail],
           pass_stands: { answer: "no", reason: "fail", results: ["ci-run:15"], commit: named },
         },
