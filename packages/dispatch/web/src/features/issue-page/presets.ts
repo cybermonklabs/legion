@@ -11,11 +11,14 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
  *
  * A filter draws as rows its own kinds and no other (R2): Spec the requirements; Verification
  * each requirement as context with the checks under it and their results; Plan the plan tasks;
- * Decisions the asks and the decisions. The issue itself is no row of a filter. A requirement
- * is one only where it is a statement of the spec (`isStatement`), and a check only where it is
- * a check of the Verification document (`isCheck`): a `requirement` or `check` block of any
- * other document is a block and nothing more, which no filter draws or counts as its kind
- * (`kindOf`). Every other parent of a drawn node - an ask,
+ * Decisions the asks and the decisions. A component, a part of the software or an interface
+ * between two parts that statements are about, is a row of the conversation and of no filter. A
+ * conclusion, what a change found, is a row of the conversation and of no filter. The issue
+ * itself is no row of a filter.
+ * A requirement is one only where it is a statement of the spec (`isStatement`), and a check
+ * only where it is a check of the Verification document (`isCheck`): a `requirement` or `check`
+ * block of any other document is a block and nothing more, which no filter draws or counts as
+ * its kind (`kindOf`). Every other parent of a drawn node - an ask,
  * a comment, a message, a requirement under Plan - is one line on its child's row
  * (`TreeNode.parentLine`), never a row: a drawn node whose parent is no row is drawn where that
  * parent stood, under the nearest drawn node above it, or at the top. A check serves several

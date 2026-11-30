@@ -34,8 +34,8 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	for index, typ := range schema.Types {
 		names[index] = typ.Name
 	}
-	if schema.Version != 11 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check"}) {
-		t.Fatalf("schema = version %d, types %v; want version 11 and callout, ask, requirement, plan_task, check", schema.Version, names)
+	if schema.Version != 12 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check", "component", "conclusion"}) {
+		t.Fatalf("schema = version %d, types %v; want version 12 and callout, ask, requirement, plan_task, check, component, conclusion", schema.Version, names)
 	}
 	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
@@ -59,5 +59,27 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	if merges, declared := schema.Types[3].Attributes.Lookup("merges"); !declared || merges.Kind != pmdoc.BlockAttributeEnum ||
 		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
+	}
+	// The fields of a change request of The Spec, each read from version 12 and created from
+	// version 13: a statement's kind, a check's statement, and a conclusion, what a change found,
+	// with the approved statement it concludes about, which of the four kinds of difference it
+	// found, and whether it names no statement.
+	if kind, declared := schema.Types[2].Attributes.Lookup("kind"); !declared || kind.Kind != pmdoc.BlockAttributeEnum ||
+		!slices.Equal(kind.Choices, []string{"behavior", "structure", "property"}) || kind.Since != 12 || kind.CreatableSince != 13 {
+		t.Fatalf("requirement attribute kind = %+v (declared %v), want an enum of behavior, structure and property, read from version 12 and created from 13", kind, declared)
+	}
+	if statement, declared := schema.Types[4].Attributes.Lookup("statement"); !declared || statement.Kind != pmdoc.BlockAttributeString || statement.Since != 12 || statement.CreatableSince != 13 {
+		t.Fatalf("check attribute statement = %+v (declared %v), want a string read from version 12 and created from 13", statement, declared)
+	}
+	conclusion := schema.Types[6]
+	if difference, declared := conclusion.Attributes.Lookup("difference"); !declared || difference.Kind != pmdoc.BlockAttributeEnum ||
+		!slices.Equal(difference.Choices, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}) {
+		t.Fatalf("conclusion attribute difference = %+v (declared %v), want an enum of the four kinds of difference", difference, declared)
+	}
+	if statement, declared := conclusion.Attributes.Lookup("statement"); !declared || statement.Kind != pmdoc.BlockAttributeString {
+		t.Fatalf("conclusion attribute statement = %+v (declared %v), want a string", statement, declared)
+	}
+	if none, declared := conclusion.Attributes.Lookup("no_statement"); !declared || none.Kind != pmdoc.BlockAttributeBool {
+		t.Fatalf("conclusion attribute no_statement = %+v (declared %v), want a bool", none, declared)
 	}
 }

@@ -1833,7 +1833,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8) and `owner` (read from 8, created from 9).
-  It reads `plan_task`'s `merges` from version 11 and creates it from version 12, so it refuses a write that adds `merges` to a document that does not already hold it.
+  This build reads and creates `plan_task`'s `merges` (read from version 11, created from 12).
+  It reads, from version 12, the fields of a change request of The Spec, which version 13 creates: `requirement`'s `kind`, `under`, `supports`, `about`, `base` and `removes`, `check`'s `statement`, `procedure`, `runner`, `selector`, `job`, `time_limit`, `base` and `removes`, and the block types `component` and `conclusion`; so it refuses a write that adds any of them to a document that does not already hold it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -4670,6 +4671,10 @@ It requires `btree_gin` to be applied first, as `20261127114415` does.
 Migration `20261129030553` requires `20261128205540` to be applied first.
 It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
 This makes `owner` creatable without changing its node.
+Migration `20261130044849` requires `20261129030553` to be applied first.
+It adds the attribute nodes of a change request (`requirement`'s `kind`, `under`, `supports`, `about`, `base` and `removes`, `check`'s `statement`, `procedure`, `runner`, `selector`, `job`, `time_limit`, `base` and `removes`), makes `component` a block type with its attribute nodes `name`, `kind`, `under`, `joins`, `base` and `removes`, adds the block type `conclusion` with its attribute nodes `statement`, `difference` and `no_statement`, each read from version 12 and created from version 13, and moves every block type to version 12.
+This makes `merges` creatable without changing its node.
+It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
 
 ### The view over the store
 

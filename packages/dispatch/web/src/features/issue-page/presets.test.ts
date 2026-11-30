@@ -164,6 +164,41 @@ test("Spec draws the requirements as rows, the issue as none, and the ask above 
   });
 });
 
+// R2: Spec draws the statements and counts them alone. Block schema version 12 adds two kinds of
+// block, and neither is a statement: a `component` holds a part of the software, or an interface
+// between two parts, that statements of The Spec are about, and a `conclusion` records what a
+// change found. So Spec draws neither, and the conversation draws each where it stands. A
+// component is drawn in the conversation: the Spec tab (`spec-filter/spec-decided-by.ts`) groups
+// the statements alone and draws every other row it is given below all of them.
+test("Spec draws no component and no conclusion, and the conversation draws each where it stands", () => {
+  const read = node("spec#b-read", "component", [], { text: "The tree read." });
+  const root = node(issue().id, "issue", [
+    statement("spec#b-names", [], { text: "The page names each component." }),
+    node("spec#b-page", "component", [], { text: "The issue page." }),
+    node("comment-parts", "comment", [read], { text: "Which parts does this change touch?" }),
+    node("notes#b-found", "conclusion", [], { text: "The files differ from the approved spec." }),
+  ]);
+  const view = presetView(root, "spec", "");
+  expect(drawn(root, "spec")).toEqual(["spec#b-names"]);
+  expect(view.matches).toBe(1);
+  expect(filterSignals(root, "").spec).toEqual({ count: 1 });
+  expect(drawn(root, "spec", "tree read")).toEqual([]);
+  // The conversation draws both at their places, folded to the frontier: the component under a
+  // comment is under that comment's row, and the words filter finds it there.
+  expect(drawn(root, "conversation")).toEqual([
+    "CORE-1",
+    "spec#b-names",
+    "spec#b-page",
+    "comment-parts",
+    "notes#b-found",
+  ]);
+  expect(drawn(root, "conversation", "tree read")).toEqual([
+    "CORE-1",
+    "comment-parts",
+    "spec#b-read",
+  ]);
+});
+
 test("Verification draws each requirement as context with its checks under it and their results", () => {
   const root = issue();
   const view = presetView(root, "verification", "");

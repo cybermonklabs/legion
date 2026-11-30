@@ -76619,6 +76619,12 @@
         {
           "type": "requirement",
           "attrs": {
+            "kind": null,
+            "under": null,
+            "supports": null,
+            "about": null,
+            "base": null,
+            "removes": null,
             "blockId": "r1"
           },
           "content": [
@@ -76639,6 +76645,12 @@
         {
           "type": "requirement",
           "attrs": {
+            "kind": null,
+            "under": null,
+            "supports": null,
+            "about": null,
+            "base": null,
+            "removes": null,
             "blockId": "r2"
           },
           "content": [
@@ -76724,6 +76736,14 @@
             "negative_control": "Draw the asks unsorted and watch this fail.",
             "subject": null,
             "program": null,
+            "statement": null,
+            "procedure": null,
+            "runner": null,
+            "selector": null,
+            "job": null,
+            "time_limit": null,
+            "base": null,
+            "removes": null,
             "blockId": "k1"
           },
           "content": [
@@ -76750,6 +76770,14 @@
             "when": "after_merge",
             "subject": null,
             "program": null,
+            "statement": null,
+            "procedure": null,
+            "runner": null,
+            "selector": null,
+            "job": null,
+            "time_limit": null,
+            "base": null,
+            "removes": null,
             "blockId": "k2"
           },
           "content": [
