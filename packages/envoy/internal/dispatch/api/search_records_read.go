@@ -28,12 +28,14 @@ import (
 // Every name an item carries is theirs to read, so each is the record's own column's where it has
 // one.
 //
-// Every signed-in caller reads each record's words, filters, caller and client, as every
-// signed-in caller reads every other record. A record's results and opened hits are each a kind and
-// an id, which the read resolves for the caller as the reference graph resolves a node for its
-// reader (refs.TargetNodes) and holds to the projects the caller sees (access.Resolve): an item is
-// named only where both admit it, and every other, a deleted post's among them, is listed by its
-// rank alone.
+// A reader reads a record under the rules that hold every other record of Dispatch
+// (searchRecordSeenSQL): by the projects its filters name, or as a row of no project, and by its
+// caller where that caller is a person or a session. A record the reader may not see is neither
+// listed nor counted. A listed record shows its words, filters, caller and client. Its results and
+// opened hits are each a kind and an id, which the read resolves for the caller as the reference
+// graph resolves a node for its reader (refs.TargetNodes) and holds to the projects the caller
+// sees (access.Resolve): an item is named only where both admit it, and every other, a deleted
+// post's among them, is listed by its rank alone.
 //
 // A search's caller is told a real one - a person, an agent session or the answerer - by
 // realCallerSQL, the one statement of that rule, which both the real_callers filter and each
@@ -65,6 +67,33 @@ func realCallerSQL(alias string) string {
 		clauses = append(clauses, "starts_with("+alias+".client, "+store.QuoteLiteral(prefix)+")")
 	}
 	return "(" + strings.Join(clauses, " or ") + ")"
+}
+
+// searchRecordSeenSQL is the reader rule over the search_records row alias names, for the viewer
+// viewerParam binds as the visibility argument (access.VisibilityArgument): true for a record the
+// reader may see, under the rules that hold every other record.
+//
+// The projects a record's filters name are the projects it keeps (at most searchRecordProjectKeys
+// of them, the keys the record shows) and its number_project. A record that names some is seen
+// when the reader sees each of them (access.ProjectClause), or, as an open reader, when the key
+// names no private project it does not see (access.HiddenPrivateProjectClause), as for a key no
+// project holds. A record that names none belongs to no project, so only an open reader sees it
+// (access.OpenClause), never a restricted member. A record whose caller is a person is seen only
+// by a reader the person rule lets see that person (access.PersonClause), and one whose caller is a
+// session only by a reader the session rule lets see that session (access.SessionClause); any
+// other caller kind adds no rule.
+func searchRecordSeenSQL(alias, viewerParam string) string {
+	open := access.OpenClause(viewerParam)
+	named := `(select key from jsonb_array_elements_text(coalesce(` + alias + `.filters->'projects', '[]'::jsonb)) as projects (key)
+		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
+	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
+		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
+		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
+		else ` + open + ` end)
+	and (case ` + alias + `.caller_kind
+		when ` + store.QuoteLiteral(accesslog.KindUser) + ` then ` + access.PersonClause(alias+".caller_id", viewerParam) + `
+		when ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + access.SessionClause(alias+".caller_id", viewerParam) + `
+		else true end))`
 }
 
 // searchRecordsList is the read's page: 100 records where a request names no limit, and 500 at
@@ -242,10 +271,11 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 }
 
 // listSearchRecords answers GET /api/v1/search-records and its /api/v2 path: one page of the
-// records the window and the filters keep, by position (pageOfSearchRecords), each with its results
-// and opened hits as the caller may see them (readSearchRecordItems), and the exact total of the
-// records the window and the filters keep, whatever the position. An after above the newest record
-// is refused, as every log refuses one above the last position it has written.
+// records the window and the filters keep and the caller may see, by position
+// (pageOfSearchRecords), each with its results and opened hits as the caller may see them
+// (readSearchRecordItems), and the exact total of those records, whatever the position. What the
+// caller sees is resolved once, from its credential (access.Resolve), for both. An after above the
+// newest record is refused, as every log refuses one above the last position it has written.
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -273,12 +303,17 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	records, total, err := s.pageOfSearchRecords(r.Context(), query, after, before)
+	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.readSearchRecordItems(r.Context(), caller, records); err != nil {
+	records, total, err := s.pageOfSearchRecords(r.Context(), query, after, before, viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.readSearchRecordItems(r.Context(), caller, viewer, records); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -305,7 +340,8 @@ func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedP
 
 // searchRecordsKept is the predicate over a search_records row, r, of the records a read keeps:
 // inside the window ($1 and $2) and every filter it names ($3 to $9), each left out as a null or,
-// for real_callers, false.
+// for real_callers, false, and seen by the reader its visibility argument $16 binds
+// (searchRecordSeenSQL).
 var searchRecordsKept = `($1::timestamptz is null or r.searched_at >= $1)
 	and ($2::timestamptz is null or r.searched_at < $2)
 	and ($3::text is null or r.caller_kind = $3)
@@ -314,7 +350,8 @@ var searchRecordsKept = `($1::timestamptz is null or r.searched_at >= $1)
 	and ($6::boolean is null or r.keywords_only = $6)
 	and ($7::text is null or r.fallback_reason is not distinct from nullif($7, 'none'))
 	and ($8::text is null or r.status = $8)
-	and (not $9::boolean or ` + realCallerSQL("r") + `)`
+	and (not $9::boolean or ` + realCallerSQL("r") + `)
+	and ` + searchRecordSeenSQL("r", "$16")
 
 // searchRecordsPage is the read of one page in direction (asc or desc): the count of every record
 // searchRecordsKept keeps, beside the page of them past the positions ($10 and $11 after, $12 and
@@ -348,11 +385,11 @@ var (
 	searchRecordsNewestFirst = searchRecordsPage("desc")
 )
 
-// pageOfSearchRecords reads one page of the records query keeps, past after and before, and the
-// count of every record its window and filters keep. The page comes oldest first, as a reader of a
-// day pages it forward from the last item it read (after), and newest first from a before that
-// comes alone, whose page ends at it.
-func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQuery, after, before *searchedPosition) ([]searchRecordRead, int, error) {
+// pageOfSearchRecords reads one page of the records query keeps and viewer may see, past after and
+// before, and the count of every such record its window and filters keep. The page comes oldest
+// first, as a reader of a day pages it forward from the last item it read (after), and newest first
+// from a before that comes alone, whose page ends at it.
+func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQuery, after, before *searchedPosition, viewer model.Viewer) ([]searchRecordRead, int, error) {
 	statement := searchRecordsOldestFirst
 	if before != nil && after == nil {
 		statement = searchRecordsNewestFirst
@@ -368,7 +405,7 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 	rows, err := s.deps.Store.Pool.Query(ctx, statement,
 		query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
 		query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
-		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset)
+		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the search records: %w", err)
 	}
@@ -453,10 +490,9 @@ const searchRecordOpenedHits = `
 
 // readSearchRecordItems adds to records the hits opened from each, and then holds every result and
 // opened hit of the page to what caller may see (searchRecordReading.shown), the page's items
-// resolved in one batch: one statement of opened hits for the page, one per kind of item for the
-// nodes (refs.TargetNodes), and one for the projects caller sees (access.Resolve), which a page of
-// no item skips.
-func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, records []searchRecordRead) error {
+// resolved in one batch: one statement of opened hits for the page and one per kind of item for
+// the nodes (refs.TargetNodes), with viewer the projects caller sees (access.Resolve).
+func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, viewer model.Viewer, records []searchRecordRead) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -481,7 +517,7 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the opened hits of the search records: %w", err)
 	}
-	reading, err := s.readSearchRecordTargets(ctx, caller, records)
+	reading, err := s.readSearchRecordTargets(ctx, caller, viewer, records)
 	if err != nil {
 		return err
 	}
@@ -505,12 +541,11 @@ type searchRecordReading struct {
 	viewer model.Viewer
 }
 
-// readSearchRecordTargets resolves every item records name, results and opened hits, for caller,
-// the request's caller with its credential: their nodes in one batch for the reader the record of
-// a write stores (model.Actor.Recorded), whose author rule a node reserved for its author reads,
-// and the projects caller sees, which only its credential tells (access.Resolve). A page that
-// names no item reads neither.
-func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor, records []searchRecordRead) (searchRecordReading, error) {
+// readSearchRecordTargets resolves every item records name, results and opened hits, for caller:
+// their nodes in one batch for the reader the record of a write stores (model.Actor.Recorded),
+// whose author rule a node reserved for its author reads, beside viewer, the projects caller sees.
+// A page that names no item reads none.
+func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor, viewer model.Viewer, records []searchRecordRead) (searchRecordReading, error) {
 	seen := map[refs.Target]bool{}
 	var targets []refs.Target
 	for _, record := range records {
@@ -533,10 +568,6 @@ func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor
 	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, caller.Recorded(), targets, s.deps.Origins)
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
-	}
-	viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
-	if err != nil {
-		return searchRecordReading{}, err
 	}
 	return searchRecordReading{nodes: nodes, viewer: viewer}, nil
 }

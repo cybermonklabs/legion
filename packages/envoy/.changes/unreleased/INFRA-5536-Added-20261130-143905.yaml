@@ -15,7 +15,9 @@ body: |-
   may ignore. `POST /api/v1/search-records/{id}/opened-hits`, and its `/api/v2` path, stores a hit
   the caller opened from its own search at its rank, and refuses `404 SEARCH_RECORD_NOT_FOUND`,
   `403 SEARCH_RECORD_NOT_YOURS` and `409 OPENED_HIT_NOT_AT_RANK`. `GET /api/v1/search-records`,
-  and `GET /api/v2/search-records`, gives every signed-in caller the records of a window of at
+  and `GET /api/v2/search-records`, gives a signed-in caller the records it may see, under the
+  rules that hold every other record (by the projects a record's filters name, and by its caller
+  where that is a person or a session), of a window of at
   most 24 hours, which `from` and `to` name and without which it refuses
   `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`,
   page by page from a position on `searched_at,id`, each with the hits opened from it, kept by

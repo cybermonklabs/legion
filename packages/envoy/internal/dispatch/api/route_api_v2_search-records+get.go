@@ -39,8 +39,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for " +
 			"the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), " +
 			"owner {project, issue_key} and title; any other, and one gone since the search, a post its author " +
-			"deleted among them, names its rank alone. Every signed-in caller reads every record's words, " +
-			"filters, caller and client. real_caller is true for a search of the answerer, of a person " +
+			"deleted among them, names its rank alone. A record is listed, and counted in total, only where the " +
+			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
+			"caller who sees each of them, a record that names none only to a caller that is not a restricted " +
+			"member, and a record of a person or a session only to a caller who may see that person or session; " +
+			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
 			"(caller_kind user) or of a client that starts with " + strings.Join(realCallerClientPrefixes, ", ") +
 			", and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, " +
 			"compared as written), source, keywords_only, fallback_reason (none keeps the searches that did not " +

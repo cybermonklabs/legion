@@ -78,6 +78,14 @@ func searchRecordIDs(answer searchRecordsAnswer) []string {
 	return ids
 }
 
+// searchRecordsTotal is answer's total as a failure message names it: its count, or "no total".
+func searchRecordsTotal(answer searchRecordsAnswer) string {
+	if answer.Total == nil {
+		return "no total"
+	}
+	return fmt.Sprint(*answer.Total)
+}
+
 // searchRecordPosition is the position of item, as a page names the next one after or before it:
 // its searched_at and its id.
 func searchRecordPosition(item searchRecordAnswer) string {
@@ -99,6 +107,8 @@ type seededSearchRecord struct {
 	keywordsOnly                         bool
 	fallback, status                     string
 	kinds, ids                           []string
+	// words default to "seeded words", and filters, a JSON object, to none.
+	words, filters string
 }
 
 // seedSearchRecords writes records into database, in order, and answers their ids.
@@ -118,12 +128,12 @@ func seedSearchRecords(t *testing.T, database *store.Store, records ...seededSea
 			insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 				keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 				fallback_reason, steps, total_us, status, http_status, pipeline_version, words_cut)
-			values (gen_random_uuid(), $1, $2, $3, $4, $5, 'seeded words', '{}', $6, 20, 0, cardinality($7::text[]), false,
+			values (gen_random_uuid(), $1, $2, $3, $4, $5, $11, $12::jsonb, $6, 20, 0, cardinality($7::text[]), false,
 				'keyword', $7::text[], $8::text[], nullif($9, ''), '[]', 1000, $10, 200, 'seeded', false)
 			returning id::text`,
 			at, cmpOr(record.source, "/api/v1/search"), cmpOr(record.callerKind, "user"), record.callerID,
 			cmpOr(record.client, "Mozilla/5.0 (X11; Linux x86_64)"), record.keywordsOnly, kinds, results,
-			record.fallback, cmpOr(record.status, "ok")).Scan(&ids[index]); err != nil {
+			record.fallback, cmpOr(record.status, "ok"), cmpOr(record.words, "seeded words"), cmpOr(record.filters, "{}")).Scan(&ids[index]); err != nil {
 			t.Fatalf("seed the search record %+v: %v", record, err)
 		}
 	}
@@ -250,7 +260,7 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			answer := readSearchRecords(t, handler, window(row.query), "bob")
 			if got := searchRecordIDs(answer); !slices.Equal(got, row.want) || answer.Total == nil || *answer.Total != len(inside) {
-				t.Errorf("%v answered %v and total %v, want %v and 7", row.query, got, answer.Total, row.want)
+				t.Errorf("%v answered %v and total %s, want %v and 7", row.query, got, searchRecordsTotal(answer), row.want)
 			}
 			if row.query == nil && answer.Limit != 100 {
 				t.Errorf("a read naming no limit answered limit %d, want 100", answer.Limit)
@@ -371,22 +381,24 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 			}
 			answer := readSearchRecords(t, handler, "/api/v2/search-records?"+query.Encode(), "bob")
 			if got := searchRecordIDs(answer); !slices.Equal(got, want) || answer.Total == nil || *answer.Total != len(want) {
-				t.Errorf("%v answered %v and total %v, want %v and %d", row.query, got, answer.Total, want, len(want))
+				t.Errorf("%v answered %v and total %s, want %v and %d", row.query, got, searchRecordsTotal(answer), want, len(want))
 			}
 		})
 	}
 }
 
-// Every signed-in caller reads every record's words, filters, caller and client, and each result
-// and opened hit only where it may see it, by the node rule of the reference graph and the
-// project rule both: alice's search for marrowquill answers an issue of SEEN, a project carol is
-// on, an issue of HIDDEN, a private project she is not on, a comment alice keeps to herself (a node
-// reserved for its author), and a comment bob deletes once the search has answered; alice opens
-// the two issues. Carol, a restricted member, reads the record with alice's words, caller and
-// client, the issue of SEEN with its kind, id, address, owner and title, in the results and as an
-// opened hit, and each of the other three by its rank alone, with no kind, id, address or owner.
-// Alice, who owns HIDDEN and wrote the private comment, reads those two with all four, and the
-// deleted comment by its rank alone, as everyone does: it is gone.
+// A reader who may see a record reads its words, filters, caller and client, and each result and
+// opened hit only where it may see it, by the node rule of the reference graph and the project rule
+// both: alice's search for marrowquill, which names no project, answers an issue of SEEN, a public
+// project, an issue of HIDDEN, a private project of alice's, a comment alice keeps to herself (a
+// node reserved for its author), and a comment bob deletes once the search has answered; alice
+// opens the two issues. Bob, a full member, so an open reader who sees SEEN and not HIDDEN, reads
+// the record with alice's words, caller and client, the issue of SEEN with its kind, id, address,
+// owner and title, in the results and as an opened hit, and each of the other three by its rank
+// alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private comment,
+// reads those two with all four, and the deleted comment by its rank alone, as everyone does: it
+// is gone. Carol, a restricted member whom SEEN's access list names, does not read the record at
+// all, since it names no project, and the page's total does not count it.
 func TestAReaderSeesEveryRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
@@ -398,8 +410,11 @@ func TestAReaderSeesEveryRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	deleted := createThreadComment(t, handler, seen.Key, map[string]any{"body": "A marrowquill remark its author deletes."}, "bob")
 	awaitBackgroundWrites(t, served)
 
-	// carol is a restricted member whom SEEN's access list names; HIDDEN is alice's and private.
+	// carol is a restricted member whom SEEN's access list names, bob a full member; HIDDEN is
+	// alice's and private.
 	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
+	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
+		on conflict (email) do update set member_kind = excluded.member_kind`)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the access writes: %v", err)
@@ -465,7 +480,7 @@ func TestAReaderSeesEveryRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		login string
 		sees  []string
 	}{
-		{carol, []string{seenHit}},
+		{"bob", []string{seenHit}},
 		{"alice", []string{seenHit, hiddenHit, privateHit}},
 	} {
 		t.Run(reader.login, func(t *testing.T) {
@@ -510,6 +525,82 @@ func TestAReaderSeesEveryRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 				requireSearchRecordItem(t, reader.login+"'s opened hit "+hit, item, rank[hit], hit, true, openedShown, seen.Key)
 			}
 		})
+	}
+
+	t.Run(carol, func(t *testing.T) {
+		now := time.Now().UTC()
+		answer := readSearchRecords(t, handler, "/api/v2/search-records?"+url.Values{
+			"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode(), carol)
+		if len(answer.Items) != 0 || answer.Total == nil || *answer.Total != 0 {
+			t.Errorf("carol reads %v and total %s, want no record and a total of 0: alice's search names no project",
+				searchRecordIDs(answer), searchRecordsTotal(answer))
+		}
+	})
+}
+
+// A record is listed, and counted, only to a reader who may see it as it may see every other
+// record. One window holds four records: one whose filters name HIDDEN, a private project of
+// alice's; one that names no project; one of dave, a restricted member on no project, whose filters
+// name SEEN; and one of a session that acted in HIDDEN, whose filters name SEEN. Carol, a
+// restricted member whom SEEN's access list names, so sees SEEN, reads none of the four, and a
+// total of 0. Alice, an open member who owns HIDDEN, reads the first two with their words, and a
+// total that counts every record she reads.
+func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	const carol, dave = "carol@example.com", "dave@example.com"
+	createInteractionIssue(t, handler, "SEEN", "Lanternwick roster", "Notes on the roster.")
+	createInteractionIssue(t, handler, "HIDDEN", "Lanternwick ledger", "Notes on the ledger.")
+	seedExec(t, database, "carol and dave, restricted members",
+		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the access writes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: "alice"}
+	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
+		t.Fatalf("name carol on SEEN's access list: %v", err)
+	}
+	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
+		t.Fatalf("give HIDDEN to alice: %v", err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make HIDDEN private: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the access writes: %v", err)
+	}
+	seedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
+	seedExec(t, database, "a session that acted in HIDDEN",
+		`insert into session_projects (session_id, project_key) values ('session-in-hidden', 'HIDDEN')`)
+
+	const ofHidden, ofNoProject = "the hidden ledger", "anything at all"
+	ids := seedSearchRecords(t, database,
+		seededSearchRecord{callerID: "alice", words: ofHidden, filters: `{"projects": ["HIDDEN"], "project_count": 1}`},
+		seededSearchRecord{callerID: "alice", words: ofNoProject},
+		seededSearchRecord{callerID: dave, words: "dave on the roster", filters: `{"projects": ["SEEN"], "project_count": 1}`},
+		seededSearchRecord{callerKind: "session", callerID: "session-in-hidden", words: "a session on the roster",
+			filters: `{"projects": ["SEEN"], "project_count": 1}`},
+	)
+	now := time.Now().UTC()
+	window := "/api/v2/search-records?" + url.Values{
+		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+
+	if answer := readSearchRecords(t, handler, window, carol); len(answer.Items) != 0 || answer.Total == nil || *answer.Total != 0 {
+		t.Errorf("carol reads %v and total %s, want none of the four records and a total of 0", searchRecordIDs(answer), searchRecordsTotal(answer))
+	}
+	answer := readSearchRecords(t, handler, window, "alice")
+	words := map[string]string{}
+	for _, item := range answer.Items {
+		words[item.ID] = item.Words
+	}
+	if words[ids[0]] != ofHidden || words[ids[1]] != ofNoProject {
+		t.Errorf("alice reads the words %v, want the record of HIDDEN, %q, and the record of no project, %q", words, ofHidden, ofNoProject)
+	}
+	if answer.Total == nil || *answer.Total != len(answer.Items) {
+		t.Errorf("alice reads %d records and a total of %s, want the total to count each", len(answer.Items), searchRecordsTotal(answer))
 	}
 }
 
