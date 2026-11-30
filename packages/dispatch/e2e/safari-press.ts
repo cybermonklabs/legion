@@ -18,9 +18,18 @@ const FOCUS_AT_CLICK = "data-safari-press-focus";
  * `mousedown` then makes the walk: it focuses the closest element above the button with a
  * `tabindex`, and takes the focus off to the body only where no element has one. It checks that
  * the focus was on that element, or on the body, as the click began, so a press that did not
- * reach Safari's state fails here rather than passing.
+ * reach Safari's state fails here rather than passing. The click is read at the document, which
+ * it passes before any element: a held fieldset's capture stops a click bound for a control in
+ * it, the composer's while its send is out, and the press is still made and checked there.
+ *
+ * `force` presses a control that Playwright reads as disabled, as it reads one inside a held
+ * fieldset (`aria-disabled`), which a reader can still press: Playwright would wait for it to be
+ * enabled.
  */
-export async function safariPress(button: Locator): Promise<void> {
+export async function safariPress(
+  button: Locator,
+  options: { readonly force?: boolean } = {}
+): Promise<void> {
   const page = button.page();
   await button.evaluate((element, mark) => {
     let walkedTo: HTMLElement | null = null;
@@ -34,9 +43,12 @@ export async function safariPress(button: Locator): Promise<void> {
       },
       { once: true }
     );
-    element.addEventListener(
+    const recording = new AbortController();
+    document.addEventListener(
       "click",
-      () => {
+      (event) => {
+        if (!(event.target instanceof Node) || !element.contains(event.target)) return;
+        recording.abort();
         const belongs = walkedTo ?? document.body;
         const active = document.activeElement ?? document.body;
         document.documentElement.setAttribute(
@@ -46,10 +58,10 @@ export async function safariPress(button: Locator): Promise<void> {
             : `on ${active.tagName.toLowerCase()}, not on ${belongs.tagName.toLowerCase()}`
         );
       },
-      { capture: true, once: true }
+      { capture: true, signal: recording.signal }
     );
   }, FOCUS_AT_CLICK);
-  await button.click();
+  await button.click({ force: options.force === true });
   const root = page.locator("html");
   await expect(
     root,

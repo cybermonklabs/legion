@@ -10,6 +10,7 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/cont
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -176,6 +177,7 @@ import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
+import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
@@ -2472,6 +2474,100 @@ test("Show more whose page lands after a live update took away the control the r
       })
       .toBeLessThan(oldestDrawn);
     await expectStillOnBody(page, offsets, before, "Show more's page landed");
+  } finally {
+    pageGoes.resolve();
+    await context.close();
+  }
+});
+
+// Safari focuses no button a pointer press lands on: its press walks up from the button to the
+// first element above it that takes a mouse focus, here the history's own box (`<section
+// tabIndex={-1}>`, `historyBox` in `IssueHistory.tsx`), and focuses that. A press of Show more
+// while the page an earlier press of it reads is out joins that read and keeps the earlier
+// press's hold, and the walk's focus on the box is the press's own, on an element that holds the
+// control pressed (`watchFocusLeaving`): the hold stays live, and once the page lands the history
+// hands the focus to the first control of the first entry it drew, as it does after the keyboard
+// press alone. A hold that took the walk's focus for a move of the reader's would end there, and
+// the page would land with no hand-on, the focus left on the box. Here the reader presses Show
+// more by keyboard, every read of the next page is held, and the reader then presses Show more
+// with the pointer, as Safari makes that press (`safariPress`), since Playwright's WebKit on Linux
+// focuses a pressed button. `@webkit` for Safari's press, which the `webkit` project lists: the
+// press is the row's own, so the row fails in every engine where the walk's focus on the box ends
+// the press's hold.
+// SLOW(>=2s): 205 status moves written, one load of the history read down to its last page, and
+// that page held open across a second press of Show more.
+test("a pointer press of Show more, as Safari makes it, while its page is read keeps the hand-on to the first entry the page draws @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  // Five more than the log's 200-event page (`IssueHistory.tsx`), so Show more reads a second one.
+  const issue = await seedStatusMoves("Show more pressed twice", 205);
+  const events = await allEvents(issue.key);
+
+  const context = await reader(browser, "alice");
+  const pageGoes = Promise.withResolvers<void>();
+  try {
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${issue.key}/activity`);
+    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    await newestHistoryEntry(page);
+    await readHistoryDown(
+      page,
+      issue.key,
+      events.length,
+      (control) => control.dispatchEvent("click"),
+      "reads"
+    );
+    // Every read of the log's next page is held until the row lets them go.
+    let pageReads = 0;
+    await page.route(
+      (url) => isOlderPageRead(url, issue.key),
+      async (route) => {
+        pageReads += 1;
+        await pageGoes.promise;
+        // A read the page ended meanwhile has nothing left to answer.
+        await route.fallback().catch(() => undefined);
+      }
+    );
+    // The entries drawn as the press is made: the page the press reads draws the next under them.
+    const drawn = await historyEntries(page).count();
+    await historyNextPage(page).focus();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => pageReads, { message: "Show more read no next page" })
+      .toBeGreaterThan(0);
+    // Show more reads busy while its page is read, which changes its name, so it is found by that.
+    const reading = historyPanel(page).locator('button[aria-busy="true"]');
+    await expect(reading, "Show more lost the focus while its page was read").toBeFocused();
+
+    await safariPress(reading);
+    await expect(
+      historyPanel(page),
+      "Safari's press of Show more left the focus off the history's box"
+    ).toBeFocused();
+
+    pageGoes.resolve();
+    await expect
+      .poll(() => historyEntries(page).count(), {
+        message: `${CONTROL_LABELS.show_more} drew no entry once its page landed`,
+      })
+      .toBeGreaterThan(drawn);
+    await expect
+      .poll(
+        () =>
+          historyEntries(page)
+            .nth(drawn)
+            .evaluate(
+              (entry, controls) =>
+                (entry.querySelector(controls) ?? entry) === document.activeElement,
+              ENTRY_CONTROLS
+            ),
+        {
+          message:
+            "a pointer press of Show more, as Safari makes it, while its page was read left the focus off the first control of the first entry the page drew",
+        }
+      )
+      .toBe(true);
   } finally {
     pageGoes.resolve();
     await context.close();

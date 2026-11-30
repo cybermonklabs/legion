@@ -1147,6 +1147,70 @@ test.describe("agents page", () => {
     }
   });
 
+  // A press of Send while the composer's own send is out is still the reader's press inside the
+  // composer's form. The held fieldset refuses it: its capture stops the click, so nothing more is
+  // sent (`MentionComposer`). Safari's press of it still walks the focus up to the Planner's row
+  // (`<article tabIndex={-1}>`), the first element above Send that takes a mouse focus, and that
+  // focus is the walk of a press inside the form, which the send's watch takes for the press's own
+  // (`watchFocusLeaving`): the watch, begun as Ctrl+Enter sent from the field, stays live, and the
+  // send landing gives the focus back to the field. A watch that took the walk's focus on the row
+  // for a move of the reader's would end there, and the landing would leave the focus on the row.
+  // The press is made as Safari makes it (`safariPress`), forced, since Playwright reads a control
+  // in the held fieldset as disabled. `@webkit` for Safari's press, which the `webkit` project
+  // lists: the press is the row's own, so the row fails in every engine where the walk's focus on
+  // the row ends the send's watch.
+  // SLOW(>=2s): the seed and the page's first load, then a send held open across a refused press
+  // of Send, and let land.
+  test("a pointer press of Send, as Safari makes it, while a send is out keeps the field's hand-back when the send lands @webkit", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+
+      // Hold the send open, as a slow server would, so Send is pressed while the send is out.
+      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Status please");
+      await page.keyboard.press("Control+Enter");
+      await expect.poll(send.posts, "the send never went out").toBe(1);
+      // The composer draws the send out, which begins its watch: the Issue toggle is held for it.
+      await expect(planner.getByRole("button", { name: "Choose issue" })).toBeDisabled();
+      await expect(composer, "Ctrl+Enter took the focus off the field").toBeFocused();
+
+      // Send is held while its send is out, and names that send.
+      const held = planner.getByRole("button", { exact: true, name: "Sending…" });
+      await expect(held).toBeDisabled();
+      await safariPress(held, { force: true });
+      await expect(
+        planner,
+        "Safari's press of the held Send left the focus off the Planner's row"
+      ).toBeFocused();
+
+      send.release();
+      // The composer clears only once the server has taken the message.
+      await expect(composer).toHaveValue("");
+      await expect(
+        composer,
+        "a pointer press of Send, as Safari makes it, while the send was out left the focus off the field once the send landed"
+      ).toBeFocused();
+      await send.settled();
+      expect(send.posts(), "the held fieldset let the press of Send send the message again").toBe(
+        1
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
   // A send's watch is of its own composer's form, not of the whole box the composer stands in,
   // which draws the session's other sends too, each with controls of its own. Here a send of the
   // session's from its live view is out past its deadline, so the Planner's row draws it with its
