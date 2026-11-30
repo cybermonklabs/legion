@@ -1421,6 +1421,7 @@ What the two processes share, and what each keeps to itself:
 
 - A delivery a process left behind is sent by another.
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
+  A send that a bound of the server's ends while its caller waits - its wait for a write slot past 15 seconds, the 45-second write-request bound, a keyed run's ten minutes or the shutdown - is answered `201` with the stored message and its attempt still pending, which the delivery sweep sends once it is owed, rather than a `503` that would have the caller store the message again.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
 
@@ -5097,7 +5098,7 @@ While it runs it renews its key's 60 s lease every 20 s, until its ten minutes a
 only a run whose process died is taken over, once its lease lapses.
 A write Dispatch takes longer to finish than its client waits still lands once, within one bound the run keeps:
 its document work, what the write does through the document service, and its waits for owners' locks and its project's document lock before that work still end 45 seconds after its request arrived (`docs.WriteRequestBound`), and a retry's 45 seconds after the retry arrived, since the run keeps its request's start.
-That bound is the caller's, so the work a run hands on as the server's own takes it off where that work starts (`store.WithoutCallerWriteDeadline`), and a broadcast's delivery, a question's answering run, the store of display trees and a close's ask sweep wait on bounds of their own alone, the sweep's transaction ending 45 seconds after it begins.
+That bound is the caller's, so the work a run hands on as the server's own takes it off where that work starts (`store.WithoutCallerWriteDeadline`), and a broadcast's delivery, a question's answering run, the store of display trees, an architecture sync and a close's ask sweep wait on bounds of their own alone, the sweep's transaction ending 45 seconds after it begins.
 A repeat while the first still runs is never spooled, so a retried upload is never written to disk while its first attempt runs:
 its body is read off the connection and discarded, hashed on the way, and once it has arrived the key is read again and judged by that digest.
 The first still running is `KEY_IN_FLIGHT`;
@@ -5177,6 +5178,7 @@ Neither send route takes a body `idempotency_key` any more.
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (Routes, below).
 A repeat of one that finished answers its `200` from the point, with each entry's `issue`, and the answer's `issue`, as its step's write answered it.
 A repeat that claims the key of one that stopped before it marked the point finished runs only the writes that the point does not hold, and its `changed` lists the point's entries first.
+A `2xx` that a status change answered beside a point with no mark, a call whose finish a bound of the server's ended (`unwritten`), is taken over the same way by its next repeat, which writes the comment and the mark, while a `2xx` beside a finished point or with no point is replayed as before.
 
 A delivery a dead process left owed is made whether anyone asks again or not.
 Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
@@ -5190,6 +5192,7 @@ and the first attempt of a keyed send whose process died between committing its 
 An attempt that cannot be sent never takes a place in a send batch.
 A send to one session answers once its own attempt has settled, which keeps a person's sends to one session in the order they pressed them;
 a broadcast answers once its messages are committed, with its deliveries behind the answer.
+A send whose message is stored and that a bound of the server's ends while its caller waits answers the message with its attempt still pending, for the delivery sweep to send.
 
 The layer reads a keyed body before its handler runs, spooling at most the route's own limit:
 26 MiB for the upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts`, `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`), 1,576,960 bytes for the handoff write (`POST /api/v1/issues/{key}/handoffs/{phase}`, `POST /api/v2/issues/{key}/handoffs`), 1 MiB for every other.
@@ -6662,6 +6665,8 @@ Each item below names a path with its method and identity, then its purpose.
     So the stored `last_seq` can be past the answer's, and a client that sends the answer's `last_seq` as `expected_sequence` can get `409 ISSUE_CHANGED`: it reads the issue again before a write that the sequence fences.
     `changed` has one entry `{key, status, parent, previous_last_seq, issue}` for each issue whose status or parent the call changed, the issue itself included, in the order of the writes.
     `status` and `parent` are what the call left, `previous_last_seq` is the issue's `last_seq` as its own write read it under its lock, and `issue` is that issue as its write answered it.
+    A call whose finish, the comment on the issue it names and for a keyed call its recovery point's mark, a bound of the server's ended after every write committed (the 45-second write-request bound on its owner's lock or its document work, its wait for a write slot, a keyed run's ten minutes or the shutdown) is answered `200` with what its writes stored and `unwritten`, each part it did not write: `comment` and, keyed, `recovery_mark`.
+    A repeat under the same key writes both, and an uncut call's answer carries no `unwritten`.
     With `dry_run` the call writes no issue, event or comment, and answers the same shape: each entry holds the status and the parent that the call would leave and the issue's `last_seq` now, and no `issue`.
 
   A keyed call keeps its progress in its request key's recovery point, so a repeat finishes what its first attempt left (Keyed writes, above).
@@ -8192,6 +8197,7 @@ Each item below names a status and code, then its meaning.
   A caller that closes its request while it waits is answered this code too, and its line reads `499`, as for any request its client closed.
   Refused at its entry, the request wrote nothing.
   Refused at one of its transactions, it keeps what its earlier transactions committed: a status change runs each step in a transaction of its own and lists the steps that committed in its refusal's `changed`.
+  A message's send that finds no slot by that bound after its message was stored is answered `201` with the message and its attempt still pending instead, which the delivery sweep sends.
   The caller sends the request again.
 
 - `503 BODY_STALLED`
@@ -8353,6 +8359,7 @@ Each item below names a status and code, then its meaning.
 
   The document service could not serve the call in time: a room or store that could not serve the document, whatever failed it, so a retry once the room is evicted meets the document itself.
   A call whose own context ended is answered it too - its client gone, the server shutting down, or a keyed write's run past its ten minutes - and so is a caller's write still waiting for an owner's lock or its project's document lock before its document work, or still running its document operations, 45 seconds after its request arrived (`docs.WriteRequestBound`), which ends that wait or those operations there, so the transaction they run in commits nothing; a request that committed an earlier transaction keeps it.
+  A message stored before its send is not refused when one of these bounds ends that send: it is answered `201` with its attempt still pending, which the delivery sweep sends, while a Retry of a delivery (`POST /api/v1/messages/{id}/deliveries`, `POST /api/v1/comments/{id}/deliveries`) that the 45 seconds end stores nothing and is answered this code.
   None of these is a fault of the server's, which `500 INTERNAL` would name.
   The call is sent again, never rebuilt.
 

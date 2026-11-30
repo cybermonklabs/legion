@@ -50,7 +50,10 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // retryMessageDelivery opens or resumes a delivery attempt of the targeted message the path's {id}
 // names, in mode delivery, for actor, once the route has read its body and resolved who acts: the
 // work of POST /api/v1/messages/{id}/deliveries and POST /api/v2/messages/{id}/deliveries. It
-// answers 201 the attempt as it settled, or the refusal.
+// answers 201 the attempt as it settled, or the refusal. A bound of the server's that ends its
+// wait for the issue's owner lock ends it before its attempt commits (recordPendingMessageDelivery),
+// so it is refused 503 DOC_SERVICE_UNAVAILABLE as any write that bound ends is, with nothing of it
+// stored, unlike a stored message whose send such a bound ends (storedMessageSendCut).
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
 	if !validDelivery(delivery) {
 		writeError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")

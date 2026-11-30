@@ -14,14 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// dispatch://INFRA-6200, spec v4 R2. A keyed write - every write the `dispatch` command sends -
-// runs its handler on a context the keyed layer detaches from the request and bounds by its own
-// run limit (keyedWrites: context.WithoutCancel of the request, then a deadline of ten minutes),
-// which is the shape of the server's own detached work with a deadline of its own. It is still a
-// caller's write, so its wait for its owner's lock ends at the caller's write-request bound, from
-// its request's arrival, and not at that run limit or when the lock's holder lets the lock go: the
-// edit is answered 503 DOC_SERVICE_UNAVAILABLE while the lock is still held, nothing changes, and
-// the key, which keeps no 5xx, takes the same edit again once the lock is free.
+// A keyed write - every write the `dispatch` command sends - runs its handler on a context the
+// keyed layer detaches from the request and bounds by its own run limit (keyedWrites:
+// context.WithoutCancel of the request, then a deadline of ten minutes). Under the role rule that
+// run is the caller's write, whatever the shape of its context, so it keeps the caller's mark and
+// its wait for its owner's lock ends at the caller's write-request bound, from its request's
+// arrival, and not at that run limit or when the lock's holder lets the lock go: the edit is
+// answered 503 DOC_SERVICE_UNAVAILABLE while the lock is still held, nothing changes, and the key,
+// which keeps no 5xx, takes the same edit again once the lock is free.
 //
 // The edit route runs behind the keyed layer on the request's context marked near its bound
 // (docs.CallerRequestSinceForTest), where routeContext would mark it begun now.

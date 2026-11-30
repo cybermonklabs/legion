@@ -1262,7 +1262,10 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 // retryCommentMention opens a new delivery attempt of one mention of the comment the path's {id}
 // names, in the mode input asks, for actor, once the route has read its body and resolved who
 // acts: the work of POST /api/v1/comments/{id}/deliveries and POST /api/v2/comments/{id}/deliveries.
-// It answers the attempt as it settled, or the refusal.
+// It answers the attempt as it settled, or the refusal. A bound of the server's that ends its wait
+// for the issue's owner lock ends it before its attempt commits, so it is refused 503
+// DOC_SERVICE_UNAVAILABLE as any write that bound ends is, with nothing of it stored, unlike a
+// stored message whose send such a bound ends (storedMessageSendCut).
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
 	if !validDelivery(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")

@@ -95,11 +95,13 @@ import (
 //     made in its own transaction - the ids of its events and of the asks it withdrew to the head
 //     on the key's row, and its entry, with its issue as the step answered it, and what a step of
 //     an option changed, as a row of request_key_steps - and once the last step has run the write
-//     marks the point finished, with the answer's issue. A repeat that finds the point finished, or
-//     beside a stored success, is answered from it by the route's keyedReplay. A repeat that finds
-//     no answer and no mark, its holder gone, takes the key over as a new attempt, whatever the
-//     holder committed, and that attempt runs only the steps the point does not hold
-//     (keyedRoute.resumes). A stored answer that is not a success is replayed as it was stored.
+//     marks the point finished, with the answer's issue. A repeat that finds the point finished
+//     is answered from it by the route's keyedReplay. A repeat that finds no answer and no mark,
+//     its holder gone, or a success beside a point with no mark - a call whose finish a bound of
+//     the server's ended after its steps committed - takes the key over as a new attempt,
+//     whatever the holder committed, and that attempt runs only the steps the point does not hold
+//     and finishes the call (keyedRoute.resumes). A success beside no point, and a stored answer
+//     that is not a success, are replayed as they were stored.
 //     Every reader of a point reads it with the steps' entries and their moves (recoveryPointRead).
 //   - Every answer to a keyed request the layer judged carries the key back in the Idempotency-Key
 //     response header, a 5xx included: an earlier Dispatch ignores the header and answers without
@@ -908,7 +910,7 @@ const (
 	keyReused
 	// keyRecovered is a write that committed a recovery point its route replays, answered or
 	// abandoned by its holder: answered by the route's keyedReplay. On a route that resumes, it
-	// is a point beside a stored success, or a point that carries the mark with its holder gone.
+	// is a point that carries the mark, beside a stored success or with its holder gone.
 	keyRecovered
 	// keyAnswered is a key that holds its first answer: status is set.
 	keyAnswered
@@ -919,7 +921,8 @@ const (
 	keyCommitted
 	// keyAbandoned is a key whose holder is gone with nothing committed: taken over. On a route
 	// that resumes, it is a key whose holder is gone with no answer and no mark, whatever the
-	// holder committed: taken over as a new attempt, which runs what the point does not hold.
+	// holder committed, or one that answered a success beside a point with no mark: taken over as
+	// a new attempt, which runs what the point does not hold and finishes the call.
 	keyAbandoned
 )
 
@@ -947,17 +950,24 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 }
 
 // resumedState is state on a route that resumes (keyedRoute.resumes), whose write is made of steps
-// that each commit. A success beside a recovery point is answered from the point, and any other
-// stored answer, a refusal midway among them, as it was stored: a refusal hands a keyedReplay
-// nothing (storedSuccess). A holder still inside its lease is in flight. A holder gone after its
-// point's mark, which follows the last step, is answered from the point too. A holder gone with no
-// answer and no mark, whatever it committed, leaves its key to be taken over: the new attempt runs
-// the steps the point does not hold, since each step decides its write under its own lock and no
-// step's write is made twice.
+// that each commit. A success beside a recovery point that carries the mark is answered from the
+// point, and any other stored answer, a refusal midway among them, as it was stored: a refusal
+// hands a keyedReplay nothing (storedSuccess). A success beside a point with no mark is a call
+// whose finish a bound of the server's ended after its steps committed, answered with what they
+// stored and with the comment and the mark it did not write named (statusChangeRun.answer): its
+// key is taken over as a holder gone with no mark is, so the repeat writes both. A success beside
+// no point is replayed as it was stored. A holder still inside its lease is in flight. A holder
+// gone after its point's mark, which follows the last step, is answered from the point too. A
+// holder gone with no answer and no mark, whatever it committed, leaves its key to be taken over:
+// the new attempt runs the steps the point does not hold, since each step decides its write under
+// its own lock and no step's write is made twice.
 func (held heldRequestKey) resumedState() keyState {
+	success := held.status != nil && *held.status >= 200 && *held.status <= 299
 	switch {
-	case held.status != nil && held.recovery != nil && *held.status >= 200 && *held.status <= 299:
+	case success && held.recovery != nil && held.finished:
 		return keyRecovered
+	case success && held.recovery != nil:
+		return keyAbandoned
 	case held.status != nil:
 		return keyAnswered
 	case !held.lapsed:
@@ -1081,17 +1091,20 @@ func (s *server) claimRequestKey(
 		}
 		// The holder's lease lapsed with nothing committed: its process died before its write did,
 		// so this attempt takes the key over and runs the request. On a route that resumes, the
-		// holder's lease lapsed with no answer and no mark, whatever it committed: this attempt
-		// takes the key over and runs the steps its point does not hold. The update requires the
-		// point to carry no mark still, so a slow holder that wrote the mark since the read leaves
-		// it no row, and the next round answers the key from its point. The row's digest is this
-		// request's, since a row of another request's was answered KEY_REUSED above.
+		// holder's lease lapsed with no answer and no mark, whatever it committed, or it answered a
+		// success beside a point with no mark, a call whose finish a bound of the server's ended
+		// (resumedState): this attempt takes the key over, clearing that answer, and runs the steps
+		// its point does not hold, then finishes the call. The update requires the point to carry
+		// no mark still, so a slow holder that wrote the mark since the read leaves it no row, and
+		// the next round answers the key from its point. The row's digest is this request's, since
+		// a row of another request's was answered KEY_REUSED above.
 		recovery = held.recovery
 		var tag pgconn.CommandTag
 		if route.resumes {
 			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
-				where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+				update request_keys set attempt = attempt + 1, leased_at = now(), status = null, headers = null, response = null
+				where login = $1 and idempotency_key = $2 and attempt = $3
+				  and (status is null or (status between 200 and 299 and recovery is not null))
 				  and (recovery is null or not coalesce((recovery->>'`+pointFinished+`')::boolean, false))
 			`, login, key, held.attempt)
 		} else {

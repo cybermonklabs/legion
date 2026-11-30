@@ -186,9 +186,9 @@ func TestAWriteOfTheServersOwnIsNotRefusedByTheWaitBound(t *testing.T) {
 
 	// The server's own work that takes a deadline of its own is held to that deadline alone
 	// (api's sweepClosedIssueAsksTx).
-	rebound, releaseRebound := context.WithTimeout(own, time.Hour)
-	testcleanup.Add(t, releaseRebound)
-	if WriteRequestBoundPassed(rebound) {
+	ownWithDeadline, releaseOwnWithDeadline := context.WithTimeout(own, time.Hour)
+	testcleanup.Add(t, releaseOwnWithDeadline)
+	if WriteRequestBoundPassed(ownWithDeadline) {
 		t.Fatal("WriteRequestBoundPassed(the server's own work with a deadline of its own) = true, want false")
 	}
 
@@ -219,14 +219,15 @@ func TestAWriteThatWaitsOnItsProjectsDocumentLockEndsAtTheWriteRequestBound(t *t
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	// The lock is an advisory key on the project's key, which needs no row.
+	// The lock is an advisory key on the project's key, which needs no row. The holder takes it
+	// through LockProjectArtifacts on a context with no caller's mark, which no bound ends.
 	const project = "CORE"
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the transaction holding the project's documents' lock: %v", err)
 	}
 	defer holder.Rollback(context.Background())
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
+	if err := LockProjectArtifacts(ctx, holder, project); err != nil {
 		t.Fatalf("hold the project's documents' lock: %v", err)
 	}
 

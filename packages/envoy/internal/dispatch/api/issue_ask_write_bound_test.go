@@ -125,53 +125,104 @@ func TestAnAskRepairAndAClosesSweepWaitingOnTheIssuesLockEndAtTheWriteBound(t *t
 	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
 }
 
-// The close's ask sweep is the server's own work on a keyed close too: the keyed run it follows
-// keeps the caller's mark under a deadline of its own (keyedWrites), and the sweep takes the mark
-// off where it starts (store.WithoutCallerWriteDeadline, sweepClosedIssueAsksTx), so it waits on
-// its own bound alone, from its begin. It runs here on a keyed run's context built as the keyed
-// layer builds it, from a request whose write-request bound passed a second before. A sweep held
-// to that bound would fail at once, before it waited on anything, and AwaitOwnerLockWaiter would
-// get its answer first; this one waits on the issue's owner lock, which another writer's
-// transaction holds, and sweeps the closed issue once that transaction lets the lock go. Its own
-// bound is a minute (issueAskWriteLimit), past anything the test waits for.
+// The server's own work waits on its own context alone wherever it starts, a caller's write whose
+// bound has passed included, since it takes the caller's mark off where it starts
+// (store.WithoutCallerWriteDeadline). Two rows: the close's ask sweep, which follows a keyed close
+// whose run keeps the caller's mark under a deadline of its own (keyedWrites) and takes the mark
+// off at its own start (sweepClosedIssueAsksTx), with a bound of its own of a minute
+// (issueAskWriteLimit), past anything the test waits for; and a pass of the delivery sweep, whose
+// sends take the mark off where the pass starts them (resumeOwedDeliveries), here the send of an
+// issue message's owed attempt, whose claim takes the issue's owner lock
+// (recordPendingMessageDelivery). Each runs on a keyed run's context built as the keyed layer
+// builds it, from a request whose write-request bound passed a second before. Work held to that
+// bound would fail at once, before it waited on anything, and AwaitOwnerLockWaiter would get its
+// answer first; each waits on the issue's owner lock, which another writer's transaction holds,
+// and completes once that transaction lets the lock go: the closed issue swept, and the owed
+// attempt sent through the test's listener stub.
 func TestACloseSweepUnderAKeyedRequestWaitsForAnOwnerLockPastTheCallersBound(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixture(t)
-	served := &server{deps: f.deps, issueAskWriteLimit: time.Minute}
-	issue := createInteractionIssue(t, f.handler, "TEST", "Swept past its caller's bound", "Context\n")
-	awaitSettled(t, f.database, issue.PrimaryArtifactID)
-	closer := repairActor("session-closer")
-	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	// pastTheBound is a row's work: the database it runs on, the issue whose owner lock it
+	// waits on, the work itself, and the check of what it did once it completed.
+	type pastTheBound struct {
+		database  *store.Store
+		issue     string
+		run       func(context.Context) error
+		completed func(t *testing.T)
+	}
+	rows := []struct {
+		name string
+		seed func(t *testing.T) pastTheBound
+	}{
+		{"the keyed close's sweep", func(t *testing.T) pastTheBound {
+			f := newRepairFixture(t)
+			served := &server{deps: f.deps, issueAskWriteLimit: time.Minute}
+			issue := createInteractionIssue(t, f.handler, "TEST", "Swept past its caller's bound", "Context\n")
+			awaitSettled(t, f.database, issue.PrimaryArtifactID)
+			closer := repairActor("session-closer")
+			closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+			return pastTheBound{
+				database: f.database, issue: issue.Key,
+				run: func(ctx context.Context) error {
+					return served.sweepClosedIssueAsksTx(ctx, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+				},
+				completed: func(*testing.T) {},
+			}
+		}},
+		{"a delivery sweep pass", func(t *testing.T) pastTheBound {
+			listener, _ := newBroadcastListener(t, agentSessions)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+			issue := createTestIssue(t, handler, "SWEEP", "Owed past its caller's bound")
+			message := sweepRig{t: t, database: database}.strandMessages(issue, 1, "5 minutes")[0]
+			// Nothing else of the server's waits on the issue's owner lock once it is held, so the
+			// waiter the row sees is the pass's send.
+			awaitNoSettlementOwed(t, database)
+			awaitBackgroundWrites(t, served)
+			return pastTheBound{
+				database: database, issue: issue, run: served.resumeOwedDeliveries,
+				completed: func(t *testing.T) {
+					if state := readMessageDelivery(t, database, message, 1).State; state != "sent" {
+						t.Errorf("the owed attempt is %s after the pass, want it sent", state)
+					}
+				},
+			}
+		}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			work := row.seed(t)
+			ctx := store.WithTransactionTracking(context.Background())
+			holder, err := work.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
+			}
+			defer holder.Rollback(context.Background())
+			if err := store.LockOwner(ctx, holder, store.IssueOwner(work.issue)); err != nil {
+				t.Fatalf("hold the issue's owner lock: %v", err)
+			}
 
-	ctx := store.WithTransactionTracking(context.Background())
-	holder, err := f.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
-	}
-	defer holder.Rollback(context.Background())
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
-		t.Fatalf("hold the issue's owner lock: %v", err)
-	}
-
-	request, endRequest := context.WithCancel(context.Background())
-	defer endRequest()
-	caller := docs.CallerRequestSinceForTest(store.WithTransactionTracking(request), docs.WriteRequestBound+time.Second)
-	if !docs.WriteRequestBoundPassed(caller) {
-		t.Fatal("the caller's request has not spent its write-request bound, so the sweep below tests nothing")
-	}
-	run, stop := context.WithTimeout(context.WithoutCancel(caller), time.Hour)
-	defer stop()
-	swept := make(chan error, 1)
-	go func() {
-		swept <- served.sweepClosedIssueAsksTx(run, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
-	}()
-	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "the keyed close's sweep", swept); answered {
-		t.Fatalf("the keyed close's sweep answered %v before it waited on the issue's owner lock: the caller's bound, which had passed, ended it", early)
-	}
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("let go of the issue's owner lock: %v", err)
-	}
-	if err := testwait.Receive(t, "the keyed close's sweep once the issue's owner lock is free", swept); err != nil {
-		t.Fatalf("the keyed close's sweep, once the issue's owner lock was free, answered %v, want the closed issue swept", err)
+			request, endRequest := context.WithCancel(context.Background())
+			defer endRequest()
+			caller := docs.CallerRequestSinceForTest(store.WithTransactionTracking(request), docs.WriteRequestBound+time.Second)
+			if !docs.WriteRequestBoundPassed(caller) {
+				t.Fatal("the caller's request has not spent its write-request bound, so the work below tests nothing")
+			}
+			run, stop := context.WithTimeout(context.WithoutCancel(caller), time.Hour)
+			defer stop()
+			done := make(chan error, 1)
+			go func() {
+				done <- work.run(run)
+			}()
+			if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, work.database, row.name, done); answered {
+				t.Fatalf("%s answered %v before it waited on the issue's owner lock: the caller's bound, which had passed, ended it", row.name, early)
+			}
+			if err := holder.Rollback(context.Background()); err != nil {
+				t.Fatalf("let go of the issue's owner lock: %v", err)
+			}
+			if err := testwait.Receive(t, row.name+" once the issue's owner lock is free", done); err != nil {
+				t.Fatalf("%s, once the issue's owner lock was free, answered %v, want it completed", row.name, err)
+			}
+			work.completed(t)
+		})
 	}
 }

@@ -80,8 +80,8 @@ func createEvictedDocument(t *testing.T, handler http.Handler, documentService *
 
 // serveRebuild asks the rebuild route, as alice, to rebuild artifactID from its latest version,
 // and answers what the route answered. The request carries a context that ends, as a caller's
-// does (t.Context()); the server's bounds on a caller's write are read off the mark the route's
-// chain puts on it (routeContext, docs' boundCallerWrite), not off that context's Done.
+// does (t.Context()); the server's bounds on a caller's write are measured from the mark the
+// route's chain puts on it (routeContext, docs' boundCallerWrite), whatever that context's end.
 func serveRebuild(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/artifacts/"+artifactID+"/rebuild", strings.NewReader("{}"))
 	request.Header.Set("Content-Type", "application/json")

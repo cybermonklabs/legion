@@ -298,7 +298,8 @@ func newMentionSender(
 	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	release func(context.Context, []mentionClaim) error,
 ) *mentionSender {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(lifetime))
+	// The sender's lanes are the server's own work, so no caller's write bound reaches them.
+	ctx, cancel := context.WithCancel(store.WithoutCallerWriteDeadline(context.WithoutCancel(lifetime)))
 	context.AfterFunc(lifetime, func() { time.AfterFunc(mentionDrainTimeout, cancel) })
 	m := &mentionSender{
 		lifetime: lifetime, ctx: ctx, cancel: cancel, send: send, refresh: refresh, reread: reread, release: release,
@@ -645,8 +646,9 @@ func (m *mentionSender) wait() {
 	clear(m.held)
 	m.mu.Unlock()
 	if len(unstarted) > 0 {
+		// Giving the claims back is the server's own work, so no caller's write bound reaches it.
 		release, cancelRelease := context.WithTimeout(
-			context.WithoutCancel(m.lifetime), mentionReleaseTimeout)
+			store.WithoutCallerWriteDeadline(context.WithoutCancel(m.lifetime)), mentionReleaseTimeout)
 		defer cancelRelease()
 		if err := m.release(release, unstarted); err != nil {
 			slog.Error("dispatch: give back the claims of the comment mentions this sender never started",

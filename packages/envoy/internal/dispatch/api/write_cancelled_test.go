@@ -91,21 +91,51 @@ const editRoute = "POST /api/v1/artifacts/{id}/edits"
 
 // routeServed is a mux serving served's route named route ("<method> <pattern>") alone, its
 // handler wrapped by wrap, so a test serves the route on a request context it marks itself where
-// routeContext would mark it begun now.
+// routeContext would mark it begun now (markedSince).
 func routeServed(t *testing.T, served *server, route string, wrap func(http.HandlerFunc) http.HandlerFunc) *http.ServeMux {
+	t.Helper()
+	return serveRouteAlone(t, served, route, func(row apiRoute) http.HandlerFunc { return wrap(row.Handler) })
+}
+
+// keyedRouteServed is routeServed with the route's handler behind the keyed layer, as
+// routeHandler mounts it (keyedWrites), inside wrap: a request that carries an Idempotency-Key is
+// judged by its key, and its run keeps the mark wrap puts on its context.
+func keyedRouteServed(t *testing.T, served *server, route string, wrap func(http.HandlerFunc) http.HandlerFunc) *http.ServeMux {
+	t.Helper()
+	return serveRouteAlone(t, served, route, func(row apiRoute) http.HandlerFunc {
+		return wrap(served.keyedWrites(row, row.Handler))
+	})
+}
+
+// serveRouteAlone is a mux serving served's route named route alone, through the handler mount
+// builds from its row.
+func serveRouteAlone(t *testing.T, served *server, route string, mount func(apiRoute) http.HandlerFunc) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()
 	mounted := false
 	for _, row := range served.routes() {
 		if row.Method+" "+row.Pattern == route {
 			mounted = true
-			mux.HandleFunc(route, wrap(row.Handler))
+			mux.HandleFunc(route, mount(row))
 		}
 	}
 	if !mounted {
 		t.Fatalf("the server serves no %s", route)
 	}
 	return mux
+}
+
+// markedSince is a wrap of routeServed: the route's handler inside compressAnswers, on the
+// request's context with its transaction tracking and marked as a caller's request begun ago
+// (docs.CallerRequestSinceForTest), where routeContext would mark it begun now. A test takes a
+// request to or near its write-request bound by that mark rather than by the clock.
+func markedSince(ago time.Duration) func(http.HandlerFunc) http.HandlerFunc {
+	return func(handler http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(r.Context()), ago)
+			compressAnswers(handler)(w, r.WithContext(marked))
+		}
+	}
 }
 
 // serveWhileCancelled serves request on a context the caller ends: it starts the request, waits
@@ -273,12 +303,7 @@ func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailabl
 	_, artifactID := seedCancelledWriteIssue(t, handler, served)
 	before := databaseFingerprint(t, database)
 
-	pastTheBound := routeServed(t, served, editRoute, func(handler http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(r.Context()), docs.WriteRequestBound)
-			compressAnswers(handler)(w, r.WithContext(marked))
-		}
-	})
+	pastTheBound := routeServed(t, served, editRoute, markedSince(docs.WriteRequestBound))
 	logged := captureLog(t)
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()

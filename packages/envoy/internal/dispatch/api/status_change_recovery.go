@@ -217,7 +217,7 @@ func queueStatusChangeStep(
 }
 
 // replayStatusChange answers a repeat of a keyed status change from its recovery point: a call
-// whose point carries the mark, or one that answered a success beside its point. It answers the
+// whose point carries the mark, whether or not it answered a success beside it. It answers the
 // 200 of the call with what the point stores, the entries as their steps answered them and the
 // answer's issue the mark was written with, and reads nothing. No step and no fence runs again, so
 // a later write of an issue the call changed, its close's ask sweep among them, changes no answer

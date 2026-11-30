@@ -1,0 +1,265 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// A write that committed before the caller's write-request bound ended its wait is answered with
+// what it stored, not refused: a message stored before its send, whose send waits on the issue's
+// owner lock past the bound, is answered 201 with the message and its delivery attempt still
+// pending, which the delivery sweep sends once it is owed (storedMessageSendCut). A 503 there
+// would tell its caller to make the write again, and an unkeyed caller that did would store the
+// message twice. A write the bound ends before anything of it committed is refused 503
+// DOC_SERVICE_UNAVAILABLE as before: a Retry of a message's delivery and of a comment mention's,
+// each of which opens its attempt under the issue's owner lock (recordPendingMessageDelivery,
+// deliverResolvedCommentMention), leave the database as it was.
+//
+// In each row another transaction holds the issue's owner lock past the bound, and the request
+// is marked as begun the bound less left ago (markedSince), so it queues on the lock with that
+// much of the bound ahead: the answer comes while the lock is still held, no earlier than the
+// bound, which a wait that ended with the lock could not give.
+func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *testing.T) {
+	t.Parallel()
+	// What is left of the bound when a request is marked: time for it to commit what it stores
+	// and reach the lock on a runner the package's parallel tests load.
+	const left = 10 * time.Second
+	const messages = "POST /api/v1/issues/{key}/messages"
+	send := map[string]any{"body": "Status?", "target": "session:s1", "delivery": "steer"}
+
+	t.Run("createStoredMessage: a message to a session on an issue", func(t *testing.T) {
+		t.Parallel()
+		// The listener stub holds the send's session lookup, which runs once the message's own
+		// transaction has committed and before the send's claim takes the issue's owner lock
+		// (deliverMessageResuming): the holder takes the lock there, so the message's own
+		// transaction never waits on it.
+		var armed atomic.Bool
+		looking := make(chan struct{}, 1)
+		locked, lock := heldUntilReleased(t)
+		listener, _ := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") && armed.CompareAndSwap(true, false) {
+				looking <- struct{}{}
+				<-locked
+			}
+			return false
+		})
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+		issue := createTestIssue(t, handler, "SEND", "A message whose send the bound ends")
+		posts := routeServed(t, served, messages, markedSince(docs.WriteRequestBound-left))
+		// Nothing else of the server's waits on the issue's owner lock once it is held, so the
+		// waiter the row sees is the send's.
+		awaitNoSettlementOwed(t, database)
+		awaitBackgroundWrites(t, served)
+
+		armed.Store(true)
+		responses := make(chan *httptest.ResponseRecorder, 1)
+		marking := time.Now()
+		serveInBackground(t, posts, newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", send, "alice"), responses)
+		testwait.Until(t, "the message's send to look its session up once the message committed", func() (struct{}, bool) {
+			select {
+			case early := <-responses:
+				t.Fatalf("the message was answered %d %s before its send looked its session up", early.Code, early.Body.String())
+			case <-looking:
+				return struct{}{}, true
+			default:
+			}
+			return struct{}{}, false
+		})
+		holder := holdIssueOwnerLock(t, database, issue)
+		lock()
+
+		response := answerWhileTheLockIsHeld(t, database, "the message's send", responses, marking, left)
+		message := requireStoredWithItsAttemptPending(t, "the message whose send the bound ended", response, database, issue)
+		if replayed(response) {
+			t.Errorf("the message was answered as a replay, want the request's own answer")
+		}
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("let go of %s's owner lock: %v", issue, err)
+		}
+		requireOneMessageWithAttemptPending(t, database, issue, message.ID)
+	})
+
+	t.Run("sendHeldMessageOn: a repeat of a keyed message an earlier attempt stored", func(t *testing.T) {
+		t.Parallel()
+		listener, _ := newBroadcastListener(t, agentSessions)
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+		issue := createTestIssue(t, handler, "SEND", "A repeat whose send the bound ends")
+		const key = "held-send"
+		path := "/api/v1/issues/" + issue + "/messages"
+		first := keyedRequest(t, handler, http.MethodPost, path, send, "alice", key)
+		if first.Code != http.StatusCreated {
+			t.Fatalf("the first post: status=%d body=%s", first.Code, first.Body.String())
+		}
+		// Its sender died between its send and its settle: the attempt is pending under a claim
+		// that lapsed, so the repeat owes it (sendHeldMessageOn, owedMessageAttempts).
+		stored := decodeBody[model.Message](t, first)
+		strandMessageAttempt(t, database, stored.ID)
+		repeats := keyedRouteServed(t, served, messages, markedSince(docs.WriteRequestBound-left))
+		awaitNoSettlementOwed(t, database)
+		awaitBackgroundWrites(t, served)
+		holder := holdIssueOwnerLock(t, database, issue)
+
+		repeat := newDispatchRequest(t, http.MethodPost, path, send, "alice")
+		repeat.Header.Set(contracts.IdempotencyKeyHeader, key)
+		responses := make(chan *httptest.ResponseRecorder, 1)
+		marking := time.Now()
+		serveInBackground(t, repeats, repeat, responses)
+		response := answerWhileTheLockIsHeld(t, database, "the repeat's send", responses, marking, left)
+		message := requireStoredWithItsAttemptPending(t, "the repeat whose send the bound ended", response, database, issue)
+		if !replayed(response) || message.ID != stored.ID {
+			t.Errorf("the repeat answered message %s replayed=%v, want the stored %s replayed", message.ID, replayed(response), stored.ID)
+		}
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("let go of %s's owner lock: %v", issue, err)
+		}
+		requireOneMessageWithAttemptPending(t, database, issue, stored.ID)
+	})
+
+	t.Run("retryMessageDelivery: a Retry of a message's delivery", func(t *testing.T) {
+		t.Parallel()
+		listener, _ := newBroadcastListener(t, agentSessions)
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+		issue := createTestIssue(t, handler, "SEND", "A Retry the bound ends")
+		message := createIssueMessage(t, handler, issue, send, "alice")
+		retries := routeServed(t, served, "POST /api/v1/messages/{id}/deliveries", markedSince(docs.WriteRequestBound-left))
+		requireRefusedWithNothingChanged(t, database, served, issue, retries, "the Retry of the message's delivery", left,
+			newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
+	})
+
+	t.Run("retryCommentMention: a Retry of a comment mention's delivery", func(t *testing.T) {
+		t.Parallel()
+		listener, _ := newBroadcastListener(t, agentSessions)
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+		issue := createTestIssue(t, handler, "SEND", "A mention's Retry the bound ends")
+		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue, map[string]any{
+			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
+		}))
+		settledCommentDeliveries(t, database, comment.ID)
+		retries := routeServed(t, served, "POST /api/v1/comments/{id}/deliveries", markedSince(docs.WriteRequestBound-left))
+		requireRefusedWithNothingChanged(t, database, served, issue, retries, "the Retry of the comment mention's delivery", left,
+			newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+				"target": "session:s1", "delivery": "steer",
+			}, "alice"))
+	})
+}
+
+// serveInBackground serves request on handler from a goroutine of its own, on a context of the
+// test's that only the test's end cancels, and puts the answer on responses.
+func serveInBackground(t *testing.T, handler http.Handler, request *http.Request, responses chan<- *httptest.ResponseRecorder) {
+	t.Helper()
+	request = request.WithContext(t.Context())
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		responses <- recorder
+	}()
+}
+
+// holdIssueOwnerLock opens a transaction that holds issue's owner lock, as another writer of the
+// issue holds it, and rolls it back when the test ends if the test has not.
+func holdIssueOwnerLock(t *testing.T, database *store.Store, issue string) pgx.Tx {
+	t.Helper()
+	holder, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("open the transaction holding %s's owner lock: %v", issue, err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := store.LockOwner(context.Background(), holder, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("hold %s's owner lock: %v", issue, err)
+	}
+	return holder
+}
+
+// answerWhileTheLockIsHeld waits for what, a call on responses, to wait on an owner lock the test
+// holds, and answers what it is answered while the lock is still held, failing t unless that
+// answer comes no earlier than left after marking, when the request's write-request bound passed.
+func answerWhileTheLockIsHeld(
+	t *testing.T, database *store.Store, what string, responses <-chan *httptest.ResponseRecorder, marking time.Time, left time.Duration,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, what, responses); answered {
+		t.Fatalf("%s was answered %d %s before it waited on the issue's owner lock", what, early.Code, early.Body.String())
+	}
+	response := testwait.Receive(t, what+"'s answer while the issue's owner lock is still held", responses)
+	if since := time.Since(marking); since < left {
+		t.Fatalf("%s was answered %s after its request was marked, before the %s of its write-request bound left then: something other than that bound ended its wait", what, since, left)
+	}
+	return response
+}
+
+// requireStoredWithItsAttemptPending fails t unless response is the 201 of one message stored on
+// issue, answered with its one attempt pending as the store holds it, and answers that message.
+func requireStoredWithItsAttemptPending(
+	t *testing.T, what string, response *httptest.ResponseRecorder, database *store.Store, issue string,
+) model.Message {
+	t.Helper()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("%s answered status=%d body=%s, want 201 with the message it stored", what, response.Code, response.Body.String())
+	}
+	message := decodeBody[model.Message](t, response)
+	if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 || message.Deliveries[0].State != "pending" {
+		t.Errorf("%s answered the attempts %+v, want attempt 1 pending", what, message.Deliveries)
+	}
+	requireOneMessageWithAttemptPending(t, database, issue, message.ID)
+	return message
+}
+
+// requireOneMessageWithAttemptPending fails t unless issue holds one message, id, whose one
+// delivery attempt is pending.
+func requireOneMessageWithAttemptPending(t *testing.T, database *store.Store, issue, id string) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select m.id::text || ' ' || coalesce(d.attempt::text || ' ' || d.state, 'no attempt')
+		from messages m left join message_deliveries d on d.message_id = m.id
+		where m.issue_key = $1 order by m.id, d.attempt
+	`, issue)
+	if err != nil {
+		t.Fatalf("read %s's messages: %v", issue, err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read %s's messages: %v", issue, err)
+	}
+	if want := []string{id + " 1 pending"}; !slices.Equal(stored, want) {
+		t.Errorf("%s stores the messages and attempts %q, want %q: one message, its one attempt pending", issue, stored, want)
+	}
+}
+
+// requireRefusedWithNothingChanged sends request on handler with issue's owner lock held from
+// before it, and fails t unless it is answered 503 DOC_SERVICE_UNAVAILABLE while the lock is
+// still held, no earlier than its write-request bound, and leaves the database as it was.
+func requireRefusedWithNothingChanged(
+	t *testing.T, database *store.Store, served *server, issue string, handler http.Handler, what string, left time.Duration,
+	request *http.Request,
+) {
+	t.Helper()
+	awaitNoSettlementOwed(t, database)
+	awaitBackgroundWrites(t, served)
+	before := databaseFingerprint(t, database)
+	holder := holdIssueOwnerLock(t, database, issue)
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	marking := time.Now()
+	serveInBackground(t, handler, request, responses)
+	response := answerWhileTheLockIsHeld(t, database, what, responses, marking, left)
+	requireDocServiceUnavailable(t, what+" that waited on the issue's owner lock past its write-request bound", response)
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("let go of %s's owner lock: %v", issue, err)
+	}
+	awaitBackgroundWrites(t, served)
+	assertUnchanged(t, what, before, databaseFingerprint(t, database))
+}

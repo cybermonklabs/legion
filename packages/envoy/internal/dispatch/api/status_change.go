@@ -38,6 +38,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -89,11 +90,28 @@ type statusChangeInput struct {
 }
 
 // statusChangeAnswer is the 200 answer of the route: the issue the call names, as the PATCH
-// answers it, and each issue the call changed.
+// answers it, and each issue the call changed. Unwritten names each part of the call's finish
+// (statusChangeRun.finish) it did not write because a bound of the server's ended that finish
+// after the steps committed (statusChangeRun.answer): the comment on the issue the call names,
+// and for a keyed call its recovery point's mark, which a repeat under the same key then writes
+// (resumedState). An uncut call's answer leaves it out.
 type statusChangeAnswer struct {
-	Issue   model.Issue         `json:"issue"`
-	Changed []statusChangeEntry `json:"changed"`
+	Issue     model.Issue         `json:"issue"`
+	Changed   []statusChangeEntry `json:"changed"`
+	Unwritten []statusChangePart  `json:"unwritten,omitempty" enum:"comment,recovery_mark"`
 }
+
+// statusChangePart is a part of a status change's finish (statusChangeRun.finish), as an answer
+// whose finish a bound of the server's ended names it (statusChangeAnswer.Unwritten).
+type statusChangePart string
+
+const (
+	// partComment is the comment on the issue the call names (statusChangeRun.namedComment).
+	partComment statusChangePart = "comment"
+	// partRecoveryMark is the mark of a keyed call's recovery point that every step ran
+	// (markStatusChangeFinished).
+	partRecoveryMark statusChangePart = "recovery_mark"
+)
 
 // statusChangeEntry is one issue whose status or parent the call changed, in the order of the
 // writes: the status and the parent the call left it with, its last_seq as its own write read it
@@ -645,19 +663,29 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 
 // answer ends the attempt, refused by err or not, with ran the entries of its own steps. After the
 // last step it takes the answer's issue (namedIssue) and finishes the call with it (finish): the
-// comment on the named issue, and the mark of the call's recovery point. Then it runs the ask sweep
-// of the named issue's close (sweep), since a close that committed is owed its sweep whatever the
-// answer, and answers changed: the entries of the point it resumed, as their steps answered them,
-// followed by ran. An attempt whose key another attempt took over sweeps nothing: the attempt that
-// holds the key sweeps instead.
+// comment on the named issue, and the mark of the call's recovery point. A finish that a bound of
+// the server's ended (cutByABound, as a stored message's send is judged) comes after every step
+// committed, so the call is answered 200 with what they stored, as an uncut call is, and names
+// what the finish did not write (unwritten); any other failure of the finish refuses the call.
+// Then it runs the ask sweep of the named issue's close (sweep), since a close that committed is
+// owed its sweep whatever the answer, and answers changed: the entries of the point it resumed, as
+// their steps answered them, followed by ran. An attempt whose key another attempt took over
+// sweeps nothing: the attempt that holds the key sweeps instead.
 func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran []statusChangeEntry, err error) {
 	s := run.server
 	var issue model.Issue
+	var unwritten []statusChangePart
 	if err == nil {
 		issue, err = run.namedIssue()
 	}
 	if err == nil {
-		err = run.finish(issue)
+		if err = run.finish(issue); err != nil && s.cutByABound(r.Context(), err) {
+			unwritten, err = run.unwritten(), nil
+			// The line names nothing of the error, whose chain can carry the caller's identity
+			// (writeHandlerError's WARN line).
+			slog.Warn("dispatch: a bound of the server's ended a status change's finish; its answer names what it did not write",
+				"issue", run.key, "unwritten", unwritten)
+		}
 	}
 	if !errors.Is(err, errRequestKeyTakenOver) {
 		run.sweep()
@@ -671,7 +699,22 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed, Unwritten: unwritten})
+}
+
+// unwritten is each part of the finish a finish that a bound of the server's ended did not write,
+// since its one transaction rolled back: the comment on the named issue, where the options
+// changed an issue (namedComment), and the mark of the call's recovery point, where the request
+// key holds one (pointed).
+func (run *statusChangeRun) unwritten() []statusChangePart {
+	var parts []statusChangePart
+	if run.namedComment() != "" {
+		parts = append(parts, partComment)
+	}
+	if run.pointed {
+		parts = append(parts, partRecoveryMark)
+	}
+	return parts
 }
 
 // namedIssue is the answer's issue, the named issue as its own step answered it, as the

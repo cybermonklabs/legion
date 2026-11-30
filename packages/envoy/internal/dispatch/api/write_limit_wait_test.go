@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -92,7 +91,7 @@ func TestATransactionThatFindsEverySlotHeldIsRefusedAtTheRequestsWaitBound(t *te
 
 	// The server's own work, handed on by a request already past the bound, waits for a slot, and
 	// takes the first one given back.
-	detached := store.WithoutCallerWriteDeadline(context.WithoutCancel(docs.CallerRequestSinceForTest(request, docs.WriteWaitBound+time.Second)))
+	detached := detachedFrom(docs.CallerRequestSinceForTest(request, docs.WriteWaitBound+time.Second))
 	own := make(chan error, 1)
 	go func() {
 		tx, err := served.begin(detached)
@@ -105,12 +104,12 @@ func TestATransactionThatFindsEverySlotHeldIsRefusedAtTheRequestsWaitBound(t *te
 	// back fails here, and one that comes later fails below.
 	select {
 	case err := <-own:
-		t.Fatalf("the detached continuation did not wait for a slot: it was answered %v with every slot held", err)
+		t.Fatalf("the server's own work did not wait for a slot: it was answered %v with every slot held", err)
 	case <-time.After(left):
 	}
 	slots.Release(1)
 	held--
-	if err := testwait.Receive(t, "the detached continuation's transaction once a slot is given back", own); err != nil {
-		t.Fatalf("the detached continuation, given a slot, was answered %v", err)
+	if err := testwait.Receive(t, "the server's own work's transaction once a slot is given back", own); err != nil {
+		t.Fatalf("the server's own work, given a slot, was answered %v", err)
 	}
 }

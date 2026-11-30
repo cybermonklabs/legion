@@ -44,10 +44,12 @@ func withdrawnReason(issueKey string) string {
 // ctx must not end when the client goes away (outlivingTheClient): a settlement runs to its end
 // whether or not the client waits for the close, as the settlement it stands in for would. On a
 // keyed request it still ends at the keyed run's bound (keyedRunLimit). The close waits for it
-// before it answers, so it is the caller's write and keeps the caller's mark: its owner locks and
-// its document work end at the caller's write-request bound (docs.WriteRequestBound), on an
-// unkeyed close's context with the client's cancellation taken off as on a keyed run's.
-// issueSettleBudget (docs.SettleIssueDocuments) bounds only the waits for the rooms' durable
+// before it answers, so it is the caller's write and keeps the caller's mark: the issue's owner
+// lock each settlement takes (docs' lockArtifactOwner) waits no later than the caller's
+// write-request bound (docs.WriteRequestBound), on an unkeyed close's context with the client's
+// cancellation taken off as on a keyed run's. Its document work runs on a ledger of its own
+// (docs/settlement.go), not through Join, so that bound does not end the work once the lock is
+// held. issueSettleBudget (docs.SettleIssueDocuments) bounds only the waits for the rooms' durable
 // appends and whether a retry starts, not a settlement already running.
 func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {

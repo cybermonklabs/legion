@@ -401,6 +401,16 @@ const (
 // (TestAServerCancelStillAnswers500WithItsErrorLine). A nil r - a test hook's acknowledgement,
 // which answers for no request (runTestHook) - leaves only the server's lifetime to read.
 func (s *server) endedWithACancelledContext(r *http.Request, err error) callEnd {
+	var call context.Context
+	if r != nil {
+		call = r.Context()
+	}
+	return s.endOfCall(call, err)
+}
+
+// endOfCall is endedWithACancelledContext for the call whose context is call, the one r carries,
+// and nil for none.
+func (s *server) endOfCall(call context.Context, err error) callEnd {
 	deadline := errors.Is(err, context.DeadlineExceeded)
 	if !deadline && !errors.Is(err, context.Canceled) {
 		return callLive
@@ -408,10 +418,9 @@ func (s *server) endedWithACancelledContext(r *http.Request, err error) callEnd 
 	if s.lifetime != nil && s.lifetime.Err() != nil {
 		return callShutdown
 	}
-	if r == nil {
+	if call == nil {
 		return callLive
 	}
-	call := r.Context()
 	_, keyed := call.Value(requestKeyClaimKey{}).(requestKeyClaim)
 	switch {
 	case keyed && call.Err() != nil:
@@ -426,6 +435,24 @@ func (s *server) endedWithACancelledContext(r *http.Request, err error) callEnd 
 		return callRequestEnded
 	}
 	return callLive
+}
+
+// cutByABound reports whether err ended work of the call whose context is call by a bound of the
+// server's on what that caller waits for: the write limit's refusal of a slot the work waited for
+// (errWriteLimitFull), or the shutdown, the keyed run's limit or the call's write-request bound, as
+// endedWithACancelledContext reads them. The request's own end is no such bound. A call whose
+// write committed before that work began is answered with what it stored when such a bound ends
+// the work: a stored message whose send it ended (createStoredMessage, sendHeldMessageOn), and a
+// status change whose finish it ended (statusChangeRun.answer).
+func (s *server) cutByABound(call context.Context, err error) bool {
+	if errors.Is(err, errWriteLimitFull) {
+		return true
+	}
+	switch s.endOfCall(call, err) {
+	case callShutdown, callKeyedRunLimit, callWriteBound:
+		return true
+	}
+	return false
 }
 
 // errorAnswer records what an error writer (writeHandlerError, writeAuthenticationError) writes:
