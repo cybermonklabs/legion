@@ -268,6 +268,8 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
 		serverImportsNone},
 	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{"internal/dispatch/cmd/seed-issue-shape/", "the issue-shape seeder, which fills a database with one issue of a shape file's counts, and its children, before a server runs on it, and which no request reaches"},
+	{"internal/dispatch/refs/refstest/link_seed.go", "the backlink count's link seed: it seeds synthetic issues, with a parent, into a test database for the refs and api tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 }
 
 // serverImportsNone ends the reason of each writer of statusLabelsOrParentWriters that no request

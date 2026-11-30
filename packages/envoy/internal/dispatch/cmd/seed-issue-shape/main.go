@@ -30,6 +30,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -219,6 +221,9 @@ func seed(ctx context.Context, databaseURL string, migrate bool, shape Shape) (R
 			return Report{}, fmt.Errorf("%s: %w", step.what, err)
 		}
 	}
+	if err := openAsks(ctx, tx, shape.OpenAsks); err != nil {
+		return Report{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Report{}, fmt.Errorf("commit the seed: %w", err)
 	}
@@ -345,23 +350,35 @@ func steps(shape Shape) []step {
 	all = append(all, itemSteps("comment", "comments", "body", "comment_blocks", "comment_block_refs", true, shape.Comments)...)
 	all = append(all, itemSteps("message", "messages", "body", "message_blocks", "message_block_refs", false, shape.Messages)...)
 	all = append(all, itemSteps("ask", "asks", "question", "ask_blocks", "ask_block_refs", true, shape.Asks)...)
-	return append(all,
-		// The issue's own open asks, each with the event that opened it, which the issue read
-		// reads an open ask's identity from.
-		step{"open the issue's asks", `
-			with opened as (
-				insert into asks (issue_key, author, question)
-				select $1, $2::jsonb, 'An open question of the issue ' || n || '?' from generate_series(1, $3) n
-				returning id
-			)
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			select $1, row_number() over (order by id), 'ask.opened', $2::jsonb, jsonb_build_object('id', id::text), false
-			from opened`,
-			[]any{shapeIssue, shapeActor, shape.OpenAsks}},
-		step{"move the issue's sequence past the asks' events", `
-			update issues set last_seq = (select coalesce(max(seq), 0) from events where issue_key = $1) where key = $1`,
-			[]any{shapeIssue}},
-	)
+	return all
+}
+
+// openAsks writes the issue's own open asks, each with the event that opened it, which the issue
+// read reads an open ask's identity from. The events go through the broker, the one writer of the
+// event log (events.Broker.Append), which takes the issue's next sequence under its row lock.
+func openAsks(ctx context.Context, tx pgx.Tx, count int) error {
+	rows, err := tx.Query(ctx, `
+		insert into asks (issue_key, author, question)
+		select $1, $2::jsonb, 'An open question of the issue ' || n || '?' from generate_series(1, $3) n
+		returning id::text`, shapeIssue, shapeActor, count)
+	if err != nil {
+		return fmt.Errorf("open the issue's asks: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("open the issue's asks: %w", err)
+	}
+	broker := events.NewBroker()
+	issue := shapeIssue
+	for _, id := range ids {
+		if _, err := broker.Append(ctx, tx, model.Event{
+			IssueKey: &issue, Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "shape-seed"},
+			Payload: map[string]string{"id": id},
+		}); err != nil {
+			return fmt.Errorf("append the opening of ask %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // itemCites is the text every item the seed writes to cite the issue holds, by which the seed
