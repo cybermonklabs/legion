@@ -15,6 +15,19 @@ const SETTINGS = `INSERT INTO delivery_settings (
      '.github/workflows/pr-checks.yml', ARRAY['octocat'], ARRAY[]::text[], ${SEED_ACTOR}
    )`;
 
+/** The hex digit of each fixture that seeds delivery runs, so that one run id in two fixtures
+ *  (run 501 of the timeline and of the measures) gives two shas. */
+const RUN_SHA_PREFIX = { live: "d", measures: "b", pipeline: "c", timeline: "a" } as const;
+
+/** The head sha of a seeded run: its fixture's hex digit, then its run id in hex, padded with
+ *  zeros to 40 lower-case hex digits in all. A whole commit sha, because the delivery reconcile
+ *  records each production deploy's run under its head sha, and the `deploys` table takes only
+ *  40 lower-case hex there (`deploys_commit_sha_check`): a short sha such as `deadbeef` failed
+ *  every reconcile pass that ran during a row. One run, one sha, shared with no other run. */
+export function seededRunSha(fixture: keyof typeof RUN_SHA_PREFIX, runId: number): string {
+  return RUN_SHA_PREFIX[fixture] + runId.toString(16).padStart(39, "0");
+}
+
 /** The slice 1 timeline's fixture, in 2024-06-01: two population pull requests (#1 shipped by
  *  deploy run 500 and attributed to ACME-1, a P0 issue; #2 waiting, a rework, with no issue),
  *  the deploy run with its jobs, and a failed run (501). */
@@ -36,9 +49,9 @@ export async function seedDeliveryFixture(): Promise<void> {
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
      ) VALUES
-       ('acme/widgets', 500, 'deploy', 'deadbeef', '2024-06-01T01:00:00Z',
+       ('acme/widgets', 500, 'deploy', '${seededRunSha("timeline", 500)}', '2024-06-01T01:00:00Z',
         '2024-06-01T01:30:00Z', '2024-06-01T01:30:00Z', '2024-06-01T01:40:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/500', 'main', 'push'),
-       ('acme/widgets', 501, 'deploy', 'cafef00d', '2024-06-01T03:00:00Z',
+       ('acme/widgets', 501, 'deploy', '${seededRunSha("timeline", 501)}', '2024-06-01T03:00:00Z',
         '2024-06-01T12:00:00Z', '2024-06-01T12:00:00Z', '2024-06-01T12:20:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/501', 'main', 'push')`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
        ('acme/widgets', 500, 'build', '2024-06-01T01:30:00Z', '2024-06-01T01:32:00Z', 'success'),
@@ -141,21 +154,21 @@ export async function seedMeasuresFixture(): Promise<void> {
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
      ) VALUES
-      ('acme/widgets', 501, 'deploy', 'aaa101', '2026-09-05T12:30:00Z', '2026-09-05T12:01:00Z', '2026-09-05T12:01:00Z',
+      ('acme/widgets', 501, 'deploy', '${seededRunSha("measures", 501)}', '2026-09-05T12:30:00Z', '2026-09-05T12:01:00Z', '2026-09-05T12:01:00Z',
         '2026-09-05T13:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/501', 'main', 'push'),
-       ('acme/widgets', 502, 'deploy', 'aaa102', '2026-09-06T13:30:00Z', '2026-09-06T13:35:00Z', '2026-09-06T13:35:00Z',
+       ('acme/widgets', 502, 'deploy', '${seededRunSha("measures", 502)}', '2026-09-06T13:30:00Z', '2026-09-06T13:35:00Z', '2026-09-06T13:35:00Z',
         '2026-09-06T14:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/502', 'main', 'push'),
-       ('acme/widgets', 503, 'deploy', 'aaa103', '2026-09-09T09:30:00Z', '2026-09-09T09:35:00Z', '2026-09-09T09:35:00Z',
+       ('acme/widgets', 503, 'deploy', '${seededRunSha("measures", 503)}', '2026-09-09T09:30:00Z', '2026-09-09T09:35:00Z', '2026-09-09T09:35:00Z',
         '2026-09-09T10:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/503', 'main', 'push'),
-       ('acme/widgets', 504, 'deploy', 'aaa104', '2026-09-13T08:45:00Z', '2026-09-13T08:50:00Z', '2026-09-13T08:50:00Z',
+       ('acme/widgets', 504, 'deploy', '${seededRunSha("measures", 504)}', '2026-09-13T08:45:00Z', '2026-09-13T08:50:00Z', '2026-09-13T08:50:00Z',
         '2026-09-13T09:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/504', 'main', 'push'),
-       ('acme/widgets', 505, 'deploy', 'aaa105', '2026-09-17T07:45:00Z', '2026-09-17T07:50:00Z', '2026-09-17T07:50:00Z',
+       ('acme/widgets', 505, 'deploy', '${seededRunSha("measures", 505)}', '2026-09-17T07:45:00Z', '2026-09-17T07:50:00Z', '2026-09-17T07:50:00Z',
         '2026-09-17T08:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/505', 'main', 'push'),
-       ('acme/widgets', 506, 'deploy', 'aaa106', '2026-09-11T08:00:00Z', '2026-09-11T08:30:00Z', '2026-09-11T08:30:00Z',
+       ('acme/widgets', 506, 'deploy', '${seededRunSha("measures", 506)}', '2026-09-11T08:00:00Z', '2026-09-11T08:30:00Z', '2026-09-11T08:30:00Z',
         '2026-09-11T09:05:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/506', 'main', 'push'),
-       ('acme/widgets', 507, 'deploy', 'aaa107', '2026-09-14T08:30:00Z', '2026-09-14T08:35:00Z', '2026-09-14T08:35:00Z',
+       ('acme/widgets', 507, 'deploy', '${seededRunSha("measures", 507)}', '2026-09-14T08:30:00Z', '2026-09-14T08:35:00Z', '2026-09-14T08:35:00Z',
         '2026-09-14T09:05:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/507', 'main', 'push'),
-       ('acme/widgets', 508, 'deploy', 'aaa108', '2026-09-19T09:50:00Z', '2026-09-19T10:00:00Z', '2026-09-19T10:00:00Z',
+       ('acme/widgets', 508, 'deploy', '${seededRunSha("measures", 508)}', '2026-09-19T09:50:00Z', '2026-09-19T10:00:00Z', '2026-09-19T10:00:00Z',
         null, 'cancelled', 'https://github.com/acme/widgets/actions/runs/508', 'main', 'push')`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, completed_at, conclusion) VALUES
        ('acme/widgets', 501, 'widgets-release / widgets-release', '2026-09-05T13:00:00Z', 'success'),
@@ -201,7 +214,7 @@ function pipelineRun(run: {
   const prNumber = run.kind === "pr_checks" ? "7" : "null";
   const started = Date.parse(run.jobStart);
   return {
-    run: `('acme/widgets', ${run.id}, '${run.kind}', ${prNumber}, 's${run.id}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', 'https://github.com/acme/widgets/actions/runs/${run.id}', ${quote(run.branch)}, '${run.event}')`,
+    run: `('acme/widgets', ${run.id}, '${run.kind}', ${prNumber}, '${seededRunSha("pipeline", run.id)}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', 'https://github.com/acme/widgets/actions/runs/${run.id}', ${quote(run.branch)}, '${run.event}')`,
     jobs: run.jobs.map(
       (job) =>
         `('acme/widgets', ${run.id}, '${job.name}', '${run.jobStart}', '${new Date(started + job.minutes * 60_000).toISOString()}', ${quote(job.conclusion)})`

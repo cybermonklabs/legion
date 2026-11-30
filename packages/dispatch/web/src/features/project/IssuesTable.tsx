@@ -358,6 +358,10 @@ export function IssuesTable({
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
+  // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
+  // the table for a landing of the bar's hand-off (`MarkedList`'s `bar`, below), and where the
+  // press that answers a dialog the bar opened arms that hand-off (`armAtBar`, below).
+  const barRef = useRef<HTMLElement>(null);
   // The bar's hand-off (`useLastMarkedPlace`): the checkbox of the issue marked last while the
   // table lists it, drawing its row first where the window has not (`drawRow`, below), out of
   // sight or not. After a press that took that issue out of the view - off the list, or out of
@@ -377,6 +381,7 @@ export function IssuesTable({
   // row has gone.
   const leavingNow = useRef<((key: string) => boolean) | undefined>(undefined);
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: (key) =>
       model.layout.scrollRef.current
         ?.querySelector(`[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(key)}"]`)
@@ -408,9 +413,6 @@ export function IssuesTable({
     landAtPlace.land();
     return null;
   };
-  // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): where the press that
-  // answers a dialog the bar opened arms the bar's hand-off (`armAtBar`, below).
-  const barRef = useRef<HTMLElement>(null);
   // A control of the table's head - a column filter, or the list it opened in a portal of its
   // own - goes with the table when a press in it sends the List back to its skeleton. Each notice
   // under the toolbar is a container of its own for this hand-off (`HAND_OFF_CONTAINER`): the

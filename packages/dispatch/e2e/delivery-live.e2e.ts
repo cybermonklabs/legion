@@ -1,7 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import { PIPELINE_AT, seedDeliveryFixture, seedPipelineFixture } from "./delivery-seed";
+import {
+  PIPELINE_AT,
+  seedDeliveryFixture,
+  seededRunSha,
+  seedPipelineFixture,
+} from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
 import { sql } from "./psql";
 import { expect, type Page, type TestInfo, test, type WebSocketRoute } from "./test";
@@ -254,7 +259,7 @@ test("a production job's success shows the deploy before its run ends", async ({
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
      ) VALUES (
-       'acme/widgets', 691, 'deploy', 'live691', now(), now(), null, null,
+       'acme/widgets', 691, 'deploy', '${seededRunSha("live", 691)}', now(), now(), null, null,
        'https://github.com/acme/widgets/actions/runs/691', 'main', 'push'
      )`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
@@ -441,7 +446,7 @@ test("the Pipeline page updates live", async ({ browser }) => {
       `INSERT INTO delivery_runs (
          repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
        ) VALUES (
-         'acme/widgets', 6907, 'deploy', 'pipeline6907', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
+         'acme/widgets', 6907, 'deploy', '${seededRunSha("live", 6907)}', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
          'https://github.com/acme/widgets/actions/runs/6907', 'main', 'push'
        )`,
       `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)

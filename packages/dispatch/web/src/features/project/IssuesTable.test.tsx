@@ -6608,7 +6608,10 @@ test.each([
  * line of an epic by its key (`lineOf`), and `letClose`, which ends once the merge is over and the
  * source's line has gone.
  */
-async function mergeDrawnBeforeClose(user: UserEvent, { drawnLast = false } = {}) {
+async function mergeDrawnBeforeClose(
+  user: UserEvent,
+  { drawnLast = false, extraRows = [] }: { drawnLast?: boolean; extraRows?: IssueSummary[] } = {}
+) {
   const [sourceKey, targetKey] = drawnLast ? ["CORE-2", "CORE-1"] : ["CORE-1", "CORE-2"];
   // `mergeRows("in_progress")`, with the source and the target as `sourceKey` and `targetKey` say.
   const titles: Record<string, string> = { [sourceKey]: "Source", [targetKey]: "Target" };
@@ -6618,6 +6621,7 @@ async function mergeDrawnBeforeClose(user: UserEvent, { drawnLast = false } = {}
     epic("CORE-1"),
     epic("CORE-2"),
     issue("CORE-3", { parent: sourceKey, status: "in_progress" }),
+    ...extraRows,
   ];
   const sent = answerOnRows(rows);
   // A route answered later answers first, so this one takes every `PATCH` from `answerOnRows`'s.
@@ -6685,6 +6689,35 @@ test("an epic group's Merge whose moves the list draws before the source closes 
   // it on the way.
   await afterFrameAndTasks();
   expect(target?.contains(document.activeElement)).toBe(true);
+  const handedOn = landed.slice(landed.indexOf(trigger) + 1);
+  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
+});
+
+// The step inside a line: No epic sorts after both epics, so it is directly after the source
+// when the source is the last epic. Once the source closes, the No epic heading takes its place.
+// That line has no Epic actions or epic link, so its earlier control, the toggle, takes the focus.
+test("merging the last epic group before No epic focuses the No epic heading's toggle", async () => {
+  const user = userEvent.setup();
+  const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user, {
+    drawnLast: true,
+    extraRows: [issue("CORE-4")],
+  });
+  const name = "Collapse No epic, 1 issue";
+  const toggle = screen.getByRole("button", { name });
+  const heading = toggle.closest("tr");
+  if (heading === null) throw new Error("No epic has no heading row");
+  const source = lineOf("CORE-2");
+  if (!source) throw new Error("The source epic has no heading row");
+  expect(source.nextElementSibling?.nextElementSibling).toBe(heading);
+  expect(heading.nextElementSibling).toHaveAttribute("data-issue-row", "CORE-4");
+  const rect = spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 48, 160, 32));
+  restores.push(() => rect.mockRestore());
+
+  await letClose();
+  expect(heading.getAttribute("data-index")).toBe(source.getAttribute("data-index"));
+  await waitFor(() => expect(focusedName()).toBe(name));
+  await afterFrameAndTasks();
+  expect(toggle).toHaveFocus();
   const handedOn = landed.slice(landed.indexOf(trigger) + 1);
   expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
 });
