@@ -730,6 +730,29 @@ func TieSession(ctx context.Context, q Querier, session, login string) error {
 	})
 }
 
+// RecordTokenProjects records projects, the project list of a broker-issued token that proved
+// session, as that session's (session_token_projects), in a statement of its own: the list replaces
+// the one an earlier token recorded, and a list the row holds already is not written again. A nil
+// or empty list is recorded as one that names nothing, never as no list. Where the stored listener
+// answer does not list the session, SessionSeesProjectClause reads this list for the private
+// projects the session is shown, whether a person is tied to the session or not. The statement runs
+// as q runs it: the API writes it on the system store, as the server's own record of a credential
+// it verified, which no viewer narrows.
+func RecordTokenProjects(ctx context.Context, q Querier, session string, projects []string) error {
+	if err := q.QueryRow(ctx, `
+		with written as (
+			insert into session_token_projects (session_id, projects) values ($1, coalesce($2::text[], '{}'))
+			on conflict (session_id) do update set projects = excluded.projects, recorded_at = now()
+				where session_token_projects.projects is distinct from excluded.projects
+			returning 1
+		)
+		select count(*) from written
+	`, session, projects).Scan(nil); err != nil {
+		return fmt.Errorf("record the project list of a session's token: %w", err)
+	}
+	return nil
+}
+
 // NamesPerson reports whether project key's access list names the person email, read in tx: a
 // removal asks it before RemovePrincipal to tell a removal that took a person off the list from one
 // that left it as it was. An email that names nobody is ErrPrincipalInput, as RemovePrincipal

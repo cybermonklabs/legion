@@ -9,11 +9,12 @@ import (
 
 // A session's sight: whether Dispatch may send a session an event of a project. It is the
 // package's one rule read from the session's side: what the people the session acts for see,
-// narrowed by the list of the credential its listener names for it, which is the most its agent may
-// be shown. The outbox asks it of every session an event reaches on its own subject, of a role's
-// holder before a forward, of the holder a kept copy is handed to and of the session a held
-// fallback copy is bound for (outbox: destinations.withheld, withholdUnseenHolders,
-// withholdFromUnseenHolder, fallbackSight).
+// narrowed by the list of its credential, which is the most its agent may be shown: the list its
+// listener names for it, else the list of the broker-issued token that last proved it. The outbox
+// asks it of every session an event reaches on its own subject, of a role's holder before a
+// forward, of the holder a kept copy is handed to and of the session a held fallback copy is bound
+// for (outbox: destinations.withheld, withholdUnseenHolders, withholdFromUnseenHolder,
+// fallbackSight).
 
 // listedProjectsSQL is the listener record's projection (route_roster_session_projects: each
 // session whose listener lists its credential's projects, by id, to that list) while the stored
@@ -34,11 +35,15 @@ const listedProjectsSQL = `(select listener.projects from public.route_roster_se
 //     A session tied to two people is shown what both see. A limited member's person sees only the
 //     projects it is listed on, public ones included, so this limit alone bounds what a limited
 //     member's session is shown.
-//   - The credential limit, read from the session's listener record (listedProjectsSQL): where
-//     that record lists the session's projects, the list covers the project as CredentialCovers
-//     says, every public project and the private ones it names. Where it lists none, a session tied
-//     to a person is bounded by the person limit alone, and a session tied to nobody is a
-//     credential of no person that lists none, which is covered for the public projects alone.
+//   - The credential limit, which decides only which private projects the session is shown, every
+//     public project being covered whatever a list names. Where the session's listener record
+//     (listedProjectsSQL) lists the session's projects, that list covers the project as
+//     CredentialCovers says, every public project and the private ones it names. Where it lists
+//     none - a session stopped or gone, which the listener's answer no longer holds, among them -
+//     the list of the broker-issued token that last proved the session (session_token_projects,
+//     RecordTokenProjects) covers it the same way, whether a person is tied to the session or not.
+//     A session with neither list is a credential that lists none, which is covered for the public
+//     projects alone.
 //
 // So a list decides only which private projects a session is shown (SightListSQL), and with no
 // project private and no limited member every session is shown every project, as before a
@@ -50,7 +55,7 @@ func SessionSeesProjectClause(sessionExpr, projectAlias string) string {
 		and (%[3]s.visibility = 'public'
 			or case when jsonb_typeof(%[4]s -> (%[2]s)) = 'array'
 				then (%[4]s -> (%[2]s)) ? %[3]s.key
-				else exists (select 1 from session_owners tied where tied.session_id = %[2]s offset 0)
+				else coalesce((select %[3]s.key = any(recorded.projects) from session_token_projects recorded where recorded.session_id = %[2]s), false)
 			end))`,
 		everyTiedPersonSees(sessionExpr, projectAlias), sessionExpr, projectAlias, listedProjectsSQL))
 }
@@ -113,8 +118,9 @@ var SessionSightSQL = fragment("SessionSightSQL", `select p.key, s.id, `+
 // sessions that see it (SessionSeesProjectClause). ListExpired is, for each project key, the
 // sessions whose verdict of it could depend on a listener list while the stored listener record
 // held no answer that had not expired (SightListSQL), so the clause judged that pair by the
-// session's ties alone. A reader with no listener to ask again, which lists nothing, judges by the
-// record as it stands and clears ListExpired where it reads the sight.
+// session's ties and its token's recorded list alone. A reader with no listener to ask again,
+// which lists nothing, judges by the record as it stands and clears ListExpired where it reads the
+// sight.
 type SessionSight struct {
 	Sees        map[string]map[string]bool
 	ListExpired map[string]map[string]bool
@@ -131,9 +137,10 @@ const (
 	// SightSees is a session that may be shown the project.
 	SightSees
 	// SightListUnread is a pair whose verdict rests on a listener list the read could not read
-	// (SessionSight.ListExpired), whatever the clause answered by the session's ties alone. It is
-	// no verdict: its reader refreshes the stored listener record and reads again, and judges by
-	// nothing that rests on that list while the pair still reads so.
+	// (SessionSight.ListExpired), whatever the clause answered by the session's ties and its
+	// token's recorded list alone. It is no verdict: its reader refreshes the stored listener
+	// record and reads again, and judges by nothing that rests on that list while the pair still
+	// reads so.
 	SightListUnread
 )
 

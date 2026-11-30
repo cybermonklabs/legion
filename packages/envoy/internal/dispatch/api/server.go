@@ -807,11 +807,12 @@ type server struct {
 	// viewerResolutions counts the viewers withViewer has resolved, one for each request it
 	// serves, which TestEveryRouteResolvesItsViewer reads around each request it sends.
 	viewerResolutions atomic.Int64
-	// sessionTies is each pair of a session and its person this process has recorded in
-	// session_owners (tieSessionToPerson), so a broker-issued token's requests after its first
-	// write nothing. Nothing evicts a pair: it holds one for each session whose token named a
-	// person to this process, until the process restarts.
-	sessionTies sessionTies
+	// sessionRecords is, for each session, the person and the project list of the broker-issued
+	// token this process last recorded for it (recordSessionToken), so a broker-issued token's
+	// requests after its first write nothing until its session's person or list changes. Nothing
+	// evicts an entry: it holds one for each session a broker-issued token proved to this process,
+	// until the process restarts.
+	sessionRecords sessionRecords
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of

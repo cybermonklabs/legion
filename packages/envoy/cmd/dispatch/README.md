@@ -8680,8 +8680,8 @@ Each item below names a status and code, then its meaning.
   a claim in a session's name (`POST /api/v1/issues/{key}/claim`, `PUT /api/v2/issues/{key}/claim`);
   a comment's mention of a session, or of a role whose holder the listener names, on an issue or a document (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments` and their `/api/v2` successors);
   and an issue message whose `target` is a session or a role whose holder is a session, or a person's reply that inherits its thread root's session (`POST /api/v1/issues/{key}/messages`, `POST /api/v2/issues/{key}/messages`).
-  A session sees a project when every person it is tied to sees the project and, while the project is private, the project list its token carries, where the listener has one, names it (`access.SessionSeesProjectClause`).
-  A session tied to no person whose listener lists no projects for it sees only the public projects.
+  A session sees a project when every person it is tied to sees the project and, while the project is private, its token's project list names it (`access.SessionSeesProjectClause`): the list the listener records for the session, else the list of the broker-issued token that last proved the session, which Dispatch records for every such token (`session_token_projects`), one that names a service and no person included.
+  A session with neither list, such as one that never presented a broker-issued token and that the listener does not list, sees only the public projects.
   The message names the session, the project and what proves a session's sight of it; nothing of the write is stored and nothing is sent.
   Each such write is on an issue, an ask or a document the writer reads, read as the writer reads it, so the project it names is one the writer sees; one the writer does not see gets the route's answer for one that does not exist.
   Where the verdict rests on the session's token list and the stored listener record has expired, Dispatch asks the listener again first; when the listener does not answer, the write is `503 ENVOY_UNAVAILABLE`, naming the session and the project, and nothing is written.

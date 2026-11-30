@@ -1,6 +1,6 @@
 package api
 
-// rls_session_writes_test.go holds the write rows, W1-W7, of
+// rls_session_writes_test.go holds the write rows, W1-W8, of
 // TestOutboxAndRoutesWithholdFromHiddenSessions: a write that gives a session work of an issue,
 // or sends it an item, is refused 403 SESSION_OUTSIDE_PROJECT when the session does not see the
 // issue's project, and 503 ENVOY_UNAVAILABLE when the verdict depends on a listener list that has
@@ -35,6 +35,10 @@ const (
 	// writesTied is the session a broker-issued token of rlsListed's names: nothing but that
 	// token's requests ties it to anybody.
 	writesTied = "ses_writes_tied"
+	// writesTokenListed is the session of W8's broker-issued tokens, which act for rlsMember and
+	// which no listener lists: the list of the token that last proved it decides which private
+	// projects it sees.
+	writesTokenListed = "ses_writes_token_listed"
 )
 
 // writesSessions is the stand-in listener's record of the two sessions, live and taking btw.
@@ -185,6 +189,49 @@ func (w *tiedWritesWorld) tieWrites() int {
 		}
 	}
 	return count
+}
+
+// tokenListWritesWorld is W8's world: the people of rls_world_test.go, rlsOpen, public, and
+// rlsHush, private, whose list names rlsMember, a full member, so he sees both. The stand-in broker
+// answers two tokens of rlsMember's own naming writesTokenListed, bound to caller's key:
+// listingOpen, whose list is [rlsOpen], and listingHush, whose list is [rlsHush]. The listener's
+// answer does not list writesTokenListed.
+type tokenListWritesWorld struct {
+	*writesWorld
+	caller                   *brokerCaller
+	listingOpen, listingHush string
+}
+
+func newTokenListWritesWorld(t *testing.T) *tokenListWritesWorld {
+	t.Helper()
+	database := storetest.Open(t)
+	seedRLSPeople(t, database)
+	broker := ciphertokentest.NewStubBroker(t)
+	world := newWritesServer(t, database, rlsServerConfig{broker: broker}, rlsOpen, rlsHush)
+	makeRLSPrivate(t, database, world.deps.Events, rlsHush)
+	listOnProject(t, database, rlsHush, "person", rlsMember)
+	world.awaitWork(t)
+	caller := newBrokerCaller(t)
+	listing := func(token string, projects ...string) string {
+		answer := personScopedTokenAnswer(caller.jkt)
+		answer.Session, answer.Person, answer.Projects = writesTokenListed, rlsMember, projects
+		broker.Says(token, answer)
+		return token
+	}
+	return &tokenListWritesWorld{
+		writesWorld: world, caller: caller,
+		listingOpen: listing("a-broker-token-of-bobs-listing-open", rlsOpen),
+		listingHush: listing("a-broker-token-of-bobs-listing-hush", rlsHush),
+	}
+}
+
+// whoamiUnder makes one request under token, presented by caller, failing t unless it answers 200:
+// a request that records what the token says of its session (recordSessionToken).
+func (w *writesWorld) whoamiUnder(t *testing.T, caller *brokerCaller, token string) {
+	t.Helper()
+	if whoami := w.serve(t, caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); whoami.Code != http.StatusOK {
+		t.Fatalf("whoami under %s: %d %s, want 200", token, whoami.Code, cutBody(whoami.Body.String()))
+	}
 }
 
 // text is the one text a statement answers.
@@ -351,9 +398,18 @@ func (w *writesWorld) requireRefusedOutside(t *testing.T, write sessionWrite) {
 }
 
 // requireRefusedFrom fails t unless write, on hidden's issue and naming session, is refused 403
-// SESSION_OUTSIDE_PROJECT with nothing written and nothing sent, and the same write on seen's
-// issue, which the session sees, is made: the control in the same run.
+// SESSION_OUTSIDE_PROJECT with nothing written and nothing sent (requireRefused), and the same
+// write on seen's issue, which the session sees, is made (requireMade): the control in the same
+// run.
 func (w *writesWorld) requireRefusedFrom(t *testing.T, write sessionWrite, session, hidden, seen string) {
+	t.Helper()
+	w.requireRefused(t, write, session, hidden)
+	w.requireMade(t, write, session, seen)
+}
+
+// requireRefused fails t unless write, on hidden's issue and naming session, is refused 403
+// SESSION_OUTSIDE_PROJECT with nothing written and nothing sent.
+func (w *writesWorld) requireRefused(t *testing.T, write sessionWrite, session, hidden string) {
 	t.Helper()
 	before := w.listener.sent()
 	refused := write.send(t, hidden, session)
@@ -368,6 +424,12 @@ func (w *writesWorld) requireRefusedFrom(t *testing.T, write sessionWrite, sessi
 	if sent := w.listener.sent(); sent != before {
 		t.Errorf("%s on %s was refused and the listener was asked for %d sends", write.what, w.issue[hidden], sent-before)
 	}
+}
+
+// requireMade fails t unless write, on seen's issue and naming session, which sees that issue's
+// project, answers its success code and is written.
+func (w *writesWorld) requireMade(t *testing.T, write sessionWrite, session, seen string) {
+	t.Helper()
 	accepted := write.send(t, seen, session)
 	if accepted.Code != write.ok || !write.written(t, seen, session) {
 		t.Errorf("%s on %s, which %s sees: %d %s, want %d and the write made", write.what, w.issue[seen], session,
@@ -382,8 +444,10 @@ func (w *writesWorld) requireRefusedFrom(t *testing.T, write sessionWrite, sessi
 // issue's project, and 503 ENVOY_UNAVAILABLE when that depends on a listener list the listener
 // does not renew; with no private project and no limited member every such write is made as on
 // main (W6). A broker-issued token's requests tie its session to the person the token names,
-// which bounds what the session sees by that person's sight (W7). The outbox's rows of this name
-// are package outbox's.
+// which bounds what the session sees by that person's sight (W7), and record the token's project
+// list for its session, the newest replacing an earlier one, which decides the private projects a
+// session the listener does not list sees (W8). The outbox's rows of this name are package
+// outbox's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	t.Parallel()
 	t.Run("W1_route_to_a_session_outside_priv_is_refused", func(t *testing.T) {
@@ -451,15 +515,13 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 			return w.text(t, `select count(*)::text from session_owners where session_id = $1 and login = $2`, writesTied, rlsListed)
 		}
 		for range 2 {
-			if whoami := w.serve(t, w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", w.token, nil)); whoami.Code != http.StatusOK {
-				t.Fatalf("whoami under %s's token: %d %s, want 200", writesTied, whoami.Code, cutBody(whoami.Body.String()))
-			}
+			w.whoamiUnder(t, w.caller, w.token)
 		}
 		if tied := ties(); tied != "1" {
 			t.Errorf("after two requests under %s's token, session_owners ties it to %s %s times, want once", writesTied, rlsListed, tied)
 		}
-		// The first request writes the tie, and the process remembers the pair, so the second
-		// sends the system store no write of it.
+		// The first request writes the tie, and the process remembers the session's person and
+		// list, so the second sends the system store no write of it.
 		if writes := w.tieWrites(); writes != 1 {
 			t.Errorf("two requests under %s's token wrote its tie %d times, want once", writesTied, writes)
 		}
@@ -467,5 +529,18 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		// tied to him: a route of rlsOpen's issue to it is refused, and of rlsList's is made, the
 		// control. A session tied to nobody would be shown both.
 		w.requireRefusedFrom(t, w.writeOf(t, writeRoute), writesTied, rlsOpen, rlsList)
+	})
+	t.Run("W8_a_tie_keeps_its_token_list_for_a_session_the_listener_does_not_list", func(t *testing.T) {
+		w := newTokenListWritesWorld(t)
+		route := w.writeOf(t, writeRoute)
+		// rlsMember sees rlsHush, and the listener's answer does not list writesTokenListed, so the
+		// list of the token that last proved it decides which private projects it sees. After a
+		// request under the token listing rlsOpen alone, a route of rlsHush's issue to it is
+		// refused with nothing written; after one under the token listing rlsHush, whose list
+		// replaces the first, the same route is made, the control.
+		w.whoamiUnder(t, w.caller, w.listingOpen)
+		w.requireRefused(t, route, writesTokenListed, rlsHush)
+		w.whoamiUnder(t, w.caller, w.listingHush)
+		w.requireMade(t, route, writesTokenListed, rlsHush)
 	})
 }

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -163,13 +164,8 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that does not state
 // ResultsScope (routeDecl.ResultsScope), ahead of everything else the route does.
 //
-// A verified token that names a person ties its session to that person before the request does
-// anything else (tieSessionToPerson): the outbox and the writes that give a session work judge the
-// session by the sight of every person tied to it (access.SessionSeesProjectClause), and a session
-// tied to nobody is shown every public project, which a limited member does not see. A token that
-// names a service and no person - a machine's, a read entry's, an account entry's naming no
-// person, a job's - ties its session to nobody. A tie Dispatch could not record refuses the
-// request 500 INTERNAL, sound as the token is, and the next request records it again.
+// A verified token's session is recorded with the token's person and project list before the
+// request does anything else (recordSessionToken).
 //
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
@@ -231,7 +227,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 	}
-	if err := s.tieSessionToPerson(r.Context(), caller.Session, caller.Person); err != nil {
+	if err := s.recordSessionToken(r.Context(), caller.Session, caller.Person, caller.Projects); err != nil {
 		return model.Actor{}, false, err
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
@@ -363,50 +359,78 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	return actor, false, nil
 }
 
-// sessionTie is a pair tieSessionToPerson records: a session a broker-issued token proved and the
-// person that token names.
-type sessionTie struct{ session, person string }
-
-// sessionTies is the pairs this process has recorded in session_owners (server.sessionTies). A
-// map under a lock, not a sync.Map, so the lookup each broker-token request makes boxes no key.
-type sessionTies struct {
-	mu      sync.RWMutex
-	written map[sessionTie]struct{}
+// sessionRecord is what recordSessionToken last recorded for one session: the person its token
+// named, "" for a token that names a service and no person, and the token's project list.
+type sessionRecord struct {
+	person   string
+	projects []string
 }
 
-// tieSessionToPerson records that session acts for person (access.TieSession), at most once in
-// this process for each pair: the pair is remembered only after its write returned, so a write
-// that failed is made again by the pair's next request. Two first requests of one pair at once may
-// both write it, and every reader of session_owners reads the pair however many rows hold it. The
-// write runs on the system store, as the server's own record of a credential it verified, whatever
-// the caller sees. A token that names no person ties nothing, and a server with no system store
-// has no database to record a tie in.
+// sessionRecords is, for each session, what this process last recorded of the broker-issued token
+// that proved it (server.sessionRecords). A map under a lock, not a sync.Map, so the lookup each
+// broker-token request makes boxes no key.
+type sessionRecords struct {
+	mu       sync.RWMutex
+	recorded map[string]sessionRecord
+}
+
+// recordSessionToken records what a verified broker-issued token says of the session it names,
+// before the request does anything else: that the session acts for the token's person
+// (access.TieSession, session_owners), and the token's project list (access.RecordTokenProjects,
+// session_token_projects), which replaces the list an earlier token recorded for the session. The
+// outbox and the writes that give a session work judge the session by both
+// (access.SessionSeesProjectClause): it is shown only what every person tied to it sees, and,
+// where the stored listener answer does not list it, as for a session stopped or gone, only the
+// private projects its recorded list names. A token that names a service and no person - a
+// machine's, a read entry's, an account entry's naming no person, a job's - ties its session to
+// nobody and records its list all the same. A session tied to nobody is shown every public
+// project, which a limited member does not see.
+//
+// It writes only what differs from what this process last recorded for the session: the tie where
+// the token names a person other than the one last recorded, and the list where it is not the one
+// last recorded, no list and an empty one being the same list. What it wrote is remembered only
+// after its writes returned, so a write that failed is made again by the session's next request.
+// The tie is written before the list, so a request that fails between the two leaves its session
+// bounded by the new tie and the list recorded before. Two first requests of one session at once
+// may both write: every reader of session_owners reads a pair however many rows hold it, and the
+// table holds the list written last, which this process may not remember until a request with
+// another list writes again. The writes run on the system store, as the server's own record of a
+// credential it verified, whatever the caller sees. A server with no system store has no database
+// to record them in.
 //
 // A write that fails refuses the request, answered 500 INTERNAL as every layer answers a caller
-// that did not resolve with a fault of the server's (writeAuthenticationError). The tie is what
-// bounds what the session is shown: a request that went on without it would have its writes that
-// give its session work, and the outbox's copies to the session, judged as for a session tied to
-// nobody, which is shown every public project whatever its person sees.
-func (s *server) tieSessionToPerson(ctx context.Context, session, person string) error {
+// that did not resolve with a fault of the server's (writeAuthenticationError), sound as the token
+// is: a request that went on without its tie or its list would have its writes that give its
+// session work, and the outbox's copies to the session, judged by what an earlier token recorded,
+// or as for a session tied to nobody, which is shown every public project whatever its person sees.
+func (s *server) recordSessionToken(ctx context.Context, session, person string, projects []string) error {
 	system := s.deps.System
-	if person == "" || system == nil || system.Pool == nil {
+	if system == nil || system.Pool == nil {
 		return nil
 	}
-	pair := sessionTie{session: session, person: person}
-	s.sessionTies.mu.RLock()
-	_, written := s.sessionTies.written[pair]
-	s.sessionTies.mu.RUnlock()
-	if written {
+	s.sessionRecords.mu.RLock()
+	last, seen := s.sessionRecords.recorded[session]
+	s.sessionRecords.mu.RUnlock()
+	tie := person != "" && (!seen || last.person != person)
+	list := !seen || !slices.Equal(last.projects, projects)
+	if !tie && !list {
 		return nil
 	}
-	if err := access.TieSession(ctx, system.Pool, session, person); err != nil {
-		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	if tie {
+		if err := access.TieSession(ctx, system.Pool, session, person); err != nil {
+			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+		}
 	}
-	s.sessionTies.mu.Lock()
-	if s.sessionTies.written == nil {
-		s.sessionTies.written = map[sessionTie]struct{}{}
+	if list {
+		if err := access.RecordTokenProjects(ctx, system.Pool, session, projects); err != nil {
+			return fmt.Errorf("record the project list of the broker-issued token that proved a session: %w", err)
+		}
 	}
-	s.sessionTies.written[pair] = struct{}{}
-	s.sessionTies.mu.Unlock()
+	s.sessionRecords.mu.Lock()
+	if s.sessionRecords.recorded == nil {
+		s.sessionRecords.recorded = map[string]sessionRecord{}
+	}
+	s.sessionRecords.recorded[session] = sessionRecord{person: person, projects: slices.Clone(projects)}
+	s.sessionRecords.mu.Unlock()
 	return nil
 }

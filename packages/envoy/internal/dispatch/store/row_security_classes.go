@@ -273,6 +273,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"session_projects":               {RowSecuritySessions, reasonSession},
 	"session_reached_projects":       {RowSecuritySessions, reasonSession},
 	"session_owners":                 {RowSecuritySessions, reasonSession},
+	"session_token_projects":         {RowSecuritySessions, reasonSession},
 	"session_titles":                 {RowSecuritySessions, reasonSession},
 	"user_agent_state":               {RowSecuritySessions, reasonSession},
 	"user_agent_read":                {RowSecuritySessions, reasonSession},

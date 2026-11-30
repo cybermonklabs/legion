@@ -80,13 +80,13 @@ func sessionSightDescription(subject, owner string) string {
 // sessionOutsideProjectText is SESSION_OUTSIDE_PROJECT's message, with the session, the project,
 // what the write asked of the session, and the project twice more: what proves a session's sight
 // of a project, by access.SessionSeesProjectClause - every person the session is tied to sees it,
-// and, while it is private, the project list its token carries, where the listener has one,
-// names it; a session tied to no person whose listener lists no projects for it sees only the
-// public projects.
+// and, while it is private, the project list of the session's token names it: the list the
+// listener records for the session, else the list of the broker-issued token that last proved it;
+// a session with neither list sees only the public projects.
 const sessionOutsideProjectText = "session %s cannot see project %s, so it cannot %s: " +
-	"every person the session acts for must see %s, and where the session's token lists projects, " +
-	"its list must name %s while that project is private; a session that acts for no person and " +
-	"whose listener lists no projects for it sees only the public projects"
+	"every person the session acts for must see %s, and while %s is private the session's token list " +
+	"must name it: the list its listener records for it, else the list of the last broker-issued token " +
+	"it presented; a session with neither list sees only the public projects"
 
 // sessionSightListExpiredText is the message of sightRefusal's 503 ENVOY_UNAVAILABLE, with the
 // session and the project: the listener did not answer, so nothing was written.

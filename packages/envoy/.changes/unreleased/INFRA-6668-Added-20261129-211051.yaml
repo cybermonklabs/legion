@@ -2,9 +2,9 @@ kind: Added
 body: |-
   Dispatch keeps a project that a session or a person may not see out of the paths that row
   security does not cover. The outbox sends no copy of an event to a session that does not see
-  the event's project (every person tied to the session sees it, and the session's listener list
-  covers it): not to its own subject, not as a role forward, a kept copy's handover or a held
-  fallback copy. Each withheld copy is logged at Info as
+  the event's project (every person tied to the session sees it, and the session's listener list,
+  else its token's recorded list, covers it): not to its own subject, not as a role forward, a kept
+  copy's handover or a held fallback copy. Each withheld copy is logged at Info as
   `dispatch outbox: a destination is withheld`. A write that routes an issue to such a session,
   adds it to an ask's followers, claims in its name, mentions it or a role it holds, or sends it a
   targeted message is refused
@@ -13,13 +13,17 @@ body: |-
   message to such a session settles failed under `withheld:`. A request under a broker-issued
   token that names a person ties the token's session to that person, once in each Dispatch
   process, so a limited member's session is shown only the projects that person sees; a token
-  that names no person ties its session to nobody, and a tie Dispatch cannot record refuses the
-  request `500 INTERNAL`. The listener's `GET /v1/sessions` and `GET /v1/registry/<session_id>`
-  answer each session's `projects`: the list of the broker token it registered with, `[]` for a
-  registration with no broker token, and no key for a session whose entry an earlier listener
-  wrote; an edge listener answers only the projects of the caller's own token. Dispatch shows a
-  session the private projects its list names, and a session whose list is `[]` none of them. The
-  GitHub proxy reads a repository for a person only when a project the person sees maps it or,
+  that names no person ties its session to nobody. Every broker-issued token also records its
+  project list for its session, a later token's list replacing an earlier one, and a tie or a list
+  Dispatch cannot record refuses the request `500 INTERNAL`. The listener's `GET /v1/sessions` and
+  `GET /v1/registry/<session_id>` answer each session's `projects`: the list of the broker token it
+  registered with, `[]` for a registration with no broker token, and no key for a session whose
+  entry an earlier listener wrote; an edge listener answers only the projects of the caller's own
+  token. Dispatch shows a session the private projects its list names, and a session whose list
+  is `[]` none of them. A session the listener's answer does not list, such as a stopped one, is
+  shown the private projects its recorded token list names, and a session with neither list only
+  the public projects. The GitHub proxy reads a repository for a person only when a project the
+  person sees maps it or,
   for a full member, when no issue of any project maps it, answers any other repository as one
   the App is not installed on and asks GitHub nothing for it, and, while a project is private or
   for a limited member, follows no redirect off the repository. The live-event socket sends a

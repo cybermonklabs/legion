@@ -1,6 +1,6 @@
 package outbox
 
-// rls_withhold_test.go holds the outbox rows O1 to O8: before the outbox publishes to a session's
+// rls_withhold_test.go holds the outbox rows O1 to O10: before the outbox publishes to a session's
 // own subject, a role's holder or a held fallback copy, it asks whether the session sees the
 // event's project, and withholds the copy, logged at Info, when it does not. The write rows of the
 // same test name are package api's (rls_session_writes_test.go).
@@ -38,6 +38,9 @@ const (
 	// the projects whose lists name him, public ones included.
 	withholdLimited      = "session-limited"
 	withholdLimitedLogin = "limited@rls.example"
+	// withholdUnlisted is a session tied to nobody, as a session of a token that names a service
+	// and no person is, that no stored listener answer lists.
+	withholdUnlisted = "session-unlisted"
 )
 
 // withholdAlice is the person whose writes the rows' events record.
@@ -55,7 +58,9 @@ func withholdExec(t *testing.T, database *store.Store, statements ...string) {
 
 // seedWithholdProject is seedIssue's T-1, routed to route, of TT made private, with
 // withholdOutsider a full member whom TT's list names when visible, and withholdSession tied to
-// that person, as a broker token that proved the session records it (session_owners).
+// that person with a token list that names TT, as a broker token that proved the session records
+// both (session_owners, session_token_projects): no listener lists the session, so its person's
+// sight alone decides whether it sees TT.
 func seedWithholdProject(t *testing.T, route *string, visible bool) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -65,11 +70,22 @@ func seedWithholdProject(t *testing.T, route *string, visible bool) *store.Store
 		`insert into people (email, member_kind) values ('`+withholdOutsider+`', 'full')`,
 		`insert into session_owners (session_id, login) values ('`+withholdSession+`', '`+withholdOutsider+`')`,
 	)
+	recordTokenList(t, database, withholdSession, "TT")
 	if visible {
 		withholdExec(t, database, `insert into project_access (project_key, principal_kind, principal, added_by)
 			values ('TT', 'person', '`+withholdOutsider+`', '{"kind":"user","id":"alice"}')`)
 	}
 	return database
+}
+
+// recordTokenList records projects as the list of the broker-issued token that last proved
+// session (access.RecordTokenProjects), replacing the one recorded before, as the API records it
+// on the token's request.
+func recordTokenList(t *testing.T, database *store.Store, session string, projects ...string) {
+	t.Helper()
+	if err := access.RecordTokenProjects(context.Background(), database.Pool, session, projects); err != nil {
+		t.Fatalf("record %s's token list %v: %v", session, projects, err)
+	}
 }
 
 // listenerRecord stores the listener's answer listing TT for withholdListed, expired a minute ago
@@ -277,7 +293,10 @@ func eachArm(t *testing.T, row func(t *testing.T, visible bool)) {
 // limited member withholds nothing and refreshes nothing (O6). A session tied to a limited member
 // is sent no event of a public project whose list does not name that person (O7), and a session
 // tied to nobody is sent a private project's event only where its listener list names the
-// project, a list of [] naming none (O8). The write rows of this name are package api's.
+// project, a list of [] naming none (O8). Where the stored listener answer does not list a
+// session, the list its broker-issued token recorded decides which private projects it is sent,
+// for a session tied to a person who sees the project (O9) as for one tied to nobody (O10), and a
+// session with neither list is sent none. The write rows of this name are package api's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	follower, others := withholdDestinations()
@@ -296,6 +315,7 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 			route := "role:reviewer"
 			database := seedWithholdProject(t, &route, visible)
 			withholdExec(t, database, `insert into session_owners (session_id, login) values ('`+roleHolder+`', '`+withholdOutsider+`')`)
+			recordTokenList(t, database, roleHolder, "TT")
 			broker := events.NewBroker()
 			_, event := commentOnT1(t, database, broker)
 			publisher := &recordingPublisher{}
@@ -450,8 +470,8 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		// TT, the control, and not where its list is [], the list of a session registered with no
 		// broker token. For a session tied to nobody [] and no list are judged alike, so the third
 		// arm is the one where [] must not be read as no list: a session tied to a full member whom
-		// TT's list names, listed [], which with no list would be sent the event by its person's
-		// sight alone (O1's visible arm).
+		// TT's list names, listed [], which with no listener list would be sent the event by its
+		// token's recorded list, which names TT (O1's visible arm). The listener's list decides.
 		for _, arm := range []struct {
 			name     string
 			session  string
@@ -473,21 +493,89 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 				_, event := commentOnT1(t, database, broker)
 				publisher := &recordingPublisher{}
 				scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker})
-				reached := sentOn(publisher, contracts.LegacyAgentSubject(arm.session))
-				published, _ := eventOutcome(t, database, event.ID)
-				switch {
-				case arm.sent && reached != 1:
-					t.Fatalf("%s, listed %s, was sent TT's event %d times, want once: the row proves nothing", arm.session, arm.projects, reached)
-				case !arm.sent && reached != 0:
-					t.Errorf("%s, listed %s, was sent TT's event %d times, want it withheld", arm.session, arm.projects, reached)
-				case !arm.sent && !withheldLogged(recorder, arm.session, "TT"):
-					t.Errorf("the withheld copy logged no Info line naming %s and TT", arm.session)
-				case !published || !ownerTopicSent(publisher):
-					t.Errorf("TT's event was published %v, its owner's topic sent %v; want both", published, ownerTopicSent(publisher))
-				}
+				requireListArm(t, arm.session+", listed "+arm.projects, arm.session, arm.sent, recorder, publisher, database, event)
 			})
 		}
 	})
+	t.Run("O9_a_tied_session_the_listener_does_not_list_is_held_to_its_token_list", func(t *testing.T) {
+		// TT is private. withholdSession is tied to a full member whom TT's list names, and the
+		// stored listener answer, fresh, lists another session and not it, as the answer leaves
+		// out a session that stopped. Its broker-issued token's recorded list decides which
+		// private projects it is sent: listing [PUB], it is not sent TT's event though its person
+		// sees TT; listing TT, it is sent it, the control. Each list replaces the one
+		// seedWithholdProject recorded.
+		for _, arm := range []struct {
+			name     string
+			projects []string
+			sent     bool
+		}{
+			{name: "token_list_names_TT_is_sent", projects: []string{"TT"}, sent: true},
+			{name: "token_list_names_PUB_is_withheld", projects: []string{"PUB"}},
+		} {
+			t.Run(arm.name, func(t *testing.T) {
+				recorder := &logtest.Recorder{}
+				logtest.SetDefault(t, recorder)
+				route := "session:" + withholdSession
+				database := seedWithholdProject(t, &route, true)
+				recordTokenList(t, database, withholdSession, arm.projects...)
+				listenerRecord(t, database, false)
+				broker := events.NewBroker()
+				_, event := commentOnT1(t, database, broker)
+				publisher := &recordingPublisher{}
+				scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker})
+				requireListArm(t, withholdSession+", "+arm.name, withholdSession, arm.sent, recorder, publisher, database, event)
+			})
+		}
+	})
+	t.Run("O10_an_untied_session_the_listener_does_not_list_is_held_to_its_token_list", func(t *testing.T) {
+		// TT is private. withholdUnlisted is tied to nobody, as a session of a token that names a
+		// service and no person is, and the stored listener answer, fresh, lists another session
+		// and not it, as the answer leaves out a session whose pod was released. Its token's
+		// recorded list naming TT, it is sent TT's event; with no recorded list, it is not.
+		for _, arm := range []struct {
+			name     string
+			projects []string
+			sent     bool
+		}{
+			{name: "token_list_names_TT_is_sent", projects: []string{"TT"}, sent: true},
+			{name: "no_token_list_is_withheld"},
+		} {
+			t.Run(arm.name, func(t *testing.T) {
+				recorder := &logtest.Recorder{}
+				logtest.SetDefault(t, recorder)
+				route := "session:" + withholdUnlisted
+				database := seedWithholdProject(t, &route, false)
+				if arm.projects != nil {
+					recordTokenList(t, database, withholdUnlisted, arm.projects...)
+				}
+				listenerRecord(t, database, false)
+				broker := events.NewBroker()
+				_, event := commentOnT1(t, database, broker)
+				publisher := &recordingPublisher{}
+				scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker})
+				requireListArm(t, withholdUnlisted+", "+arm.name, withholdUnlisted, arm.sent, recorder, publisher, database, event)
+			})
+		}
+	})
+}
+
+// requireListArm fails t unless the batch that read event sent it to session's subject once where
+// sent, the control, and, where not, sent the session nothing and logged the line naming it and TT
+// at Info; either way the event is published to its owner's topic. what names the arm.
+func requireListArm(t *testing.T, what, session string, sent bool, recorder *logtest.Recorder, publisher *recordingPublisher, database *store.Store, event model.Event) {
+	t.Helper()
+	reached := sentOn(publisher, contracts.LegacyAgentSubject(session))
+	published, _ := eventOutcome(t, database, event.ID)
+	switch {
+	case sent && reached != 1:
+		t.Fatalf("%s: was sent TT's event %d times, want once: the row proves nothing", what, reached)
+	case !sent && reached != 0:
+		t.Errorf("%s: was sent TT's event %d times, want it withheld", what, reached)
+	case !sent && !withheldLogged(recorder, session, "TT"):
+		t.Errorf("%s: the withheld copy logged no Info line naming %s and TT", what, session)
+	case !published || !ownerTopicSent(publisher):
+		t.Errorf("%s: TT's event was published %v, its owner's topic sent %v; want both", what, published, ownerTopicSent(publisher))
+	}
 }
 
 // countedRefresh is a refresh of the API's, as cmd/dispatch binds it once the API is registered,
