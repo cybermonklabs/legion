@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The task relay's interval and lookup wait in these rows: short, so a row that waits for the
@@ -67,15 +68,18 @@ func newTaskRigOn(t *testing.T, url, machineID string, readInterval time.Duratio
 }
 
 // newTaskRigAs is newTaskRigOn with its session relays and task relay started under edge, an edge
-// listener's grant (edgeGrant), or nil for every other listener, as main starts them.
-func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duration, edge *edgeGrant) *taskRig {
+// listener's grant (edgeGrant), or nil for every other listener, as main starts them. Every
+// connection it opens, the listener's main and session-consumer connections and the test's view of
+// the session consumers, connects with credentials: the NATS user the listener connects as on a
+// server that names its users, or none on a server with no users.
+func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duration, edge *edgeGrant, credentials ...bus.ConnectOption) *taskRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, credentials...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	consumers := newSessionConsumerRigOn(t, client, url)
+	consumers := newSessionConsumerRigWithConnections(t, client, url, url, credentials, credentials)
 	config := consumers.harness.config
 	config.machineID = machineID
 	config.edge = edge
@@ -870,6 +874,65 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 			t.Fatalf("the refused lookup was also logged as another failure %d times", lines)
 		}
 	})
+}
+
+// The task relay opens and watches the bucket under the grant a hub renders for the listener's own
+// NATS user (natsgrant.Listener), and relays a claim's value to the session holding its role, on a
+// server where every client connects as a user of its own. The listener's main and
+// session-consumer connections and the test's view of the session consumers connect as a user
+// holding Listener's allow lists; the daemon, which creates the bucket and writes the value, as a
+// user holding natsgrant.Daemon's; and the session, which takes its frames on its relay subject,
+// as a user holding its own grant (natsgrant.Session). The other rows that relay a value run on a
+// server with no users, so a subject that the relay's open (bus.OpenKeyValue) or its watch
+// (kvwatch) needs to relay a value and Listener lacks fails here alone: the server refuses it, the
+// relay logs the refusal, and the session is relayed nothing.
+func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
+	t.Parallel()
+	const machineID, sessionID = "test-machine", "ses_task_granted"
+	claim := "legion-infra-infra-2811-1-implementer"
+	listenerSeed, listenerKey := testnats.User(t)
+	daemonSeed, daemonKey := testnats.User(t)
+	sessionSeed, sessionKey := testnats.User(t)
+	listener, daemon := natsgrant.Listener(machineID), natsgrant.Daemon()
+	own, err := natsgrant.Session(sessionID)
+	if err != nil {
+		t.Fatalf("natsgrant.Session(%q): %v", sessionID, err)
+	}
+	_, url := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
+		testnats.StaticUser{NKey: daemonKey, Publish: daemon.Publish, Subscribe: daemon.Subscribe},
+		testnats.StaticUser{NKey: sessionKey, Publish: own.Publish, Subscribe: own.Subscribe},
+	), []string{"-js"}, false)
+	// connect is a NATS connection as the user whose seed is seed, closed when the test ends.
+	connect := func(who, seed string) *natsgo.Conn {
+		t.Helper()
+		conn, err := testnats.ConnectSeed(t, url, seed)
+		if err != nil {
+			t.Fatalf("connect as the %s: %v", who, err)
+		}
+		t.Cleanup(conn.Close)
+		return conn
+	}
+
+	// The listener connects with its seed, as main does with NATS_NKEY_SEED, read from a lookup of
+	// the test's own rather than the process environment, so the row runs beside the others.
+	rig := newTaskRigAs(t, url, machineID, taskRelayReadInterval, nil, bus.WithEnvironment(testnats.SeedOnly(listenerSeed)))
+	rig.relays.setOwned(true)
+	js, err := jetstream.New(connect("daemon", daemonSeed))
+	if err != nil {
+		t.Fatalf("open JetStream as the daemon: %v", err)
+	}
+	kv := createTaskBucketOn(t, js)
+	session := startTaskStandInOn(t, connect("session", sessionSeed), sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	claimTaskRole(t, rig.sessionConsumerRig, sessionID, claim)
+
+	revision := putTask(t, kv, claim, 4)
+	session.next(t, 10*time.Second).require(t, claim, legiontasks.OpPut, taskEpoch(t, js), revision, encodedTask(t, 4))
+	logs := rig.harness.logs.String()
+	if refused, failed := logRecords(logs, taskRelayRefusedLine, anyRecord), logRecords(logs, taskRelayFailedLine, anyRecord); refused != 0 || failed != 0 {
+		t.Fatalf("the task relay logged %d refusals and %d other failures of its open or watch, want none:\n%s", refused, failed, logs)
+	}
 }
 
 // A bucket the Legion daemons have not created yet is waited for quietly: one INFO line, no
