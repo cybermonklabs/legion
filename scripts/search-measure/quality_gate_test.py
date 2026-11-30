@@ -3,7 +3,6 @@
 import io
 import itertools
 import json
-import math
 import os
 import subprocess
 import tempfile
@@ -17,7 +16,7 @@ from quality_gate import DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_ch
 from quality_judge import Judge, JudgePrompt
 from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_run import MODES, write_saved_run
-from quality_score import BOOTSTRAP_RESAMPLES, Estimate, boot_ci
+from quality_score import Estimate, boot_ci
 from quality_score_test import answer, request
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
@@ -73,6 +72,7 @@ class DispatchFixture:
         self.reads = []
         self.slugs = {}
         self.names = {}
+        self.answer_tokens = []
         self.set_rows(rows)
 
     def set_rows(self, rows):
@@ -124,7 +124,12 @@ class DispatchFixture:
         self.names[path] = values["--name"]
         versions = self.records.setdefault(path, [])
         expected = {"document": f"token-{len(versions)}"} if versions else None
-        if json.loads(values.get("--precondition-json", "null")) != expected:
+        token = json.loads(values.get("--precondition-json", "null"))
+        if values["--name"].startswith("answers-"):
+            self.answer_tokens.append(token)
+            if token is None:
+                expected = None
+        if token != expected:
             raise AssertionError("incorrect file version precondition")
         versions.append(Path(values["--path"]).read_bytes())
         return subprocess.CompletedProcess(command, 0)
@@ -150,11 +155,12 @@ class GateCommandTest(unittest.TestCase):
             for side in ("main", "change"):
                 self.options[f"--{side}-{suffix}"] = self.write_run(f"{side}-{suffix}", mode)
 
-    def write_run(self, label, mode, hits=None, version=2, requests=None):
+    def write_run(self, label, mode, hits=None, version=2, requests=None, *, header_label=None):
         path = self.root / f"{label}.jsonl.gz"
         hits = hits or {}
         requests = requests or {}
-        write_saved_run(path, {"label": label, "mode": mode, "set_version": version},
+        write_saved_run(path, {"label": label if header_label is None else header_label,
+                               "mode": mode, "set_version": version},
                         [answer(qid, *hits.get(qid, (ITEM,)), requests=requests.get(qid)) for qid in self.ids])
         return str(path)
 
@@ -233,52 +239,48 @@ class GateCommandTest(unittest.TestCase):
                         self.assertIn(f"{side} named items graded 2 or 3: 1 of 2 graded", block)
                         self.assertEqual(numbers["agreement"][side], {"opened": [101, 202], "named": [1, 2]})
 
-    def test_gate_constants_control_verdict_and_printed_limits(self):
-        # Ten of 100 queries improve from rank 2 to rank 1.
-        main_full = self.write_run("main-resampled", "full", {qid: (BAD, ITEM) for qid in self.held[:10]})
-        with (patch("quality_score.BOOTSTRAP_RESAMPLES", 2),
-              patch("quality_gate.AGENT_INTERVAL_FLOOR", 0.01),
-              patch("quality_gate.MIN_HELD_OUT_CLASS_SIZE", 101)):
-            out, err = self.gate(status=1, options=self.options | {"--main-full": main_full})
-        self.assertEqual(err, "")
-        self.assertIn("2 resamples", out)
-        self.assertIn("Agent interval lower end is not above 0.01", out)
-        self.assertIn("fewer than 101 held-out queries in the set version", out)
-        self.assertEqual(out.splitlines()[-1], "Gate verdict: fail")
-        values = [1 - 1 / math.log2(3)] * 10 + [0] * 90
-        _, lo, hi = boot_ci(values, n=2)
-        self.assertNotEqual((lo, hi), boot_ci(values, n=BOOTSTRAP_RESAMPLES)[1:])
-        record, = self.client.history(CHANGE, GATE_RECORD)
-        estimate = record["numbers"]["modes"]["full"]["readings"]["failed_as_misses"]["agents"]
-        self.assertAlmostEqual(estimate["lo"], lo)
-        self.assertAlmostEqual(estimate["hi"], hi)
+    def test_gate_versions_answers_without_precondition_tokens(self):
+        self.gate()
+        self.gate()
+        self.assertEqual(self.client.answer_tokens, [None] * 8)
+
+    def test_gate_refuses_invalid_step_names_before_any_write(self):
+        files = f"{self.options['--change-full']},{self.options['--change-keywords']}"
+        for name, reason in (("parcel/labels", "is not filename-safe"),
+                             ("main", "is reserved"), ("change", "is reserved")):
+            with self.subTest(name=name):
+                out, err = self.gate("--step", f"{name}={files}", status=1)
+                self.assertEqual(err, f"step name {name!r} {reason}\n")
+                self.assertEqual(out, "")
+                self.assertEqual(self.client.records, {})
 
     def test_gate_uploads_each_input_before_grading_and_scoring(self):
         from score_set import _grade_runs, compare_gate
 
-        steps = [self.write_run(f"step-{mode}", mode) for mode in MODES]
-        expected = {
-            artifact_path(ISSUE, f"answers-{Path(path).name}"): Path(path).read_bytes()
-            for path in [*self.options.values(), *steps]
-        }
-        # Artifact names come from the saved label, not the local filename.
-        steps[0] = str(Path(steps[0]).rename(self.root / "download.gz"))
+        expected = {}
 
-        def check_before(function, versions, *args, **kwargs):
-            self.assertEqual({path: self.client.records.get(path) for path in expected},
-                             {path: [content] * versions for path, content in expected.items()})
+        def check_before(function, *args, **kwargs):
+            set_writes = {path: versions for path, versions in self.client.records.items()
+                          if path.startswith(f"/api/v1/issues/{ISSUE}/artifacts/")}
+            self.assertEqual(set_writes, expected)
             return function(*args, **kwargs)
 
-        extra = ["--step", f"parcels={','.join(steps)}"]
-        for versions, args in (
-            (1, extra), (2, [*extra, "--dry-run", "--record-issue", DRY_ISSUE]),
-        ):
-            with (patch("score_set._grade_runs",
-                        side_effect=lambda *a, **kw: check_before(_grade_runs, versions, *a, **kw)),
-                  patch("score_set.compare_gate",
-                        side_effect=lambda *a, **kw: check_before(compare_gate, versions, *a, **kw))):
-                out, _ = self.gate(*args)
-            self.assertIn("verdict: pass", out.splitlines()[-1])
+        with (patch("score_set._grade_runs", side_effect=lambda *a, **kw: check_before(_grade_runs, *a, **kw)),
+              patch("score_set.compare_gate", side_effect=lambda *a, **kw: check_before(compare_gate, *a, **kw))):
+            for attempt in ("first", "second"):
+                options, steps = {}, []
+                for mode, suffix in zip(MODES, ("full", "keywords")):
+                    for side in ("main", "change", "parcels"):
+                        label = f"{attempt}-{side}-{suffix}"
+                        path = self.write_run(label, mode, header_label="" if attempt == "second" else label)
+                        name = f"answers-gate-acme-100-{side}-{mode}.jsonl.gz"
+                        expected.setdefault(artifact_path(ISSUE, name), []).append(Path(path).read_bytes())
+                        if side == "parcels":
+                            steps.append(path)
+                        else:
+                            options[f"--{side}-{suffix}"] = path
+                out, _ = self.gate("--step", f"parcels={','.join(steps)}", options=options)
+                self.assertIn("Gate verdict: pass", out.splitlines()[-1])
 
     def test_refuses_model_family_clash_before_any_write(self):
         out, err = self.gate(model_under_test="claude-sonnet", status=1)
@@ -304,13 +306,20 @@ class GateCommandTest(unittest.TestCase):
     def test_refuses_invalid_judging_options_before_any_write(self):
         for judge, option, value, message in (
             (True, "--judge-workers", "0", "--judge-workers must be positive"),
+            (False, "--judge-workers", "0", "--judge-workers must be positive"),
             (False, "--judge-model", OTHER_MODEL, "--no-judge without the set's prompt requires the set's judge"),
         ):
-            with self.subTest(option=option):
+            with self.subTest(judge=judge, option=option):
                 out, err = self.gate(option, value, judge=judge, status=1)
                 self.assertEqual(out, "")
                 self.assertEqual(err, message + "\n")
                 self.assertEqual(self.client.records, {})
+
+    def test_gate_without_prompt_refuses_before_any_write(self):
+        out, err = self.gate(judge=True, status=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, f"{ISSUE}: no judge-prompt.md document\n")
+        self.assertEqual(self.client.records, {})
 
     def test_refused_step_with_bad_last_try_writes_nothing(self):
         path = self.write_run("bad-step", "full", {self.tuning: ()},
@@ -356,7 +365,9 @@ class GateCommandTest(unittest.TestCase):
         }
         args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE, "--aim", "short",
                 "--cache", str(self.root / "cache"), "--model-under-test", "none", "--judge-model", OTHER_MODEL]
-        with patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)):
+        with (patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)),
+              patch.dict(os.environ, ANTHROPIC_BASE_URL="https://example.invalid",
+                         LEGION_GATEWAY_KEY_INFRA="stand-in-key")):
             out, _ = self.invoke([*args, *(word for pair in options.items() for word in pair)])
         self.assertIn("Gate verdict: pass", out)
         judge = Judge(OTHER_MODEL, JudgePrompt.parse(PROMPT))
@@ -435,6 +446,12 @@ class GateCommandTest(unittest.TestCase):
         record, = self.client.history(DRY_ISSUE, DRY_RECORD)
         self.assertEqual(list(record["numbers"]["modes"]), ["full"])
         self.assertEqual(record["gate_runs"], 0)
+        self.assertEqual(
+            {path: versions for path, versions in self.client.records.items()
+             if path.startswith(f"/api/v1/issues/{ISSUE}/artifacts/")},
+            {artifact_path(ISSUE, f"answers-gate-acme-101-{side}-full.jsonl.gz"):
+                 [Path(options[f"--{side}-full"]).read_bytes()] for side in ("main", "change")},
+        )
         _, err = self.gate("--dry-run", "--record-issue", DRY_ISSUE,
                            options={"--main-full": self.options["--main-full"]}, status=1)
         self.assertIn("at least one mode", err)

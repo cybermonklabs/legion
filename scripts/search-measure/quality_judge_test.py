@@ -422,6 +422,19 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
 
+    def test_bedrock_versions_regions_and_provider_aliases(self):
+        for model, family in (
+            ("bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0", "anthropic"),
+            ("bedrock/us.anthropic.claude-3-5-sonnet-20240620-v1:0", "anthropic"),
+            ("bedrock/eu.anthropic.claude-3-5-sonnet-20240620-v1:0", "anthropic"),
+            ("bedrock/apac.anthropic.claude-3-5-sonnet-20240620-v1:0", "anthropic"),
+            ("bedrock/qwen.qwen3-32b-v1:0", "alibaba"),
+        ):
+            with self.subTest(model=model):
+                self.assertEqual(model_family(model), family)
+        with self.assertRaisesRegex(ScoreRefused, "unknown Bedrock provider"):
+            model_family("bedrock/us.parcel.model-v1:0")
+
     def test_other_judge_keeps_unjudged_first_hit_at_its_rank_and_retries_it(self):
         self.put("set-v1.jsonl.gz", data(agent("A003", pool={ITEM: 3}, opened=[ITEM]),
                                         meta={**header(), "judge_model": SET_MODEL}))
@@ -741,6 +754,7 @@ class GatewayDownTest(unittest.TestCase):
 
     def setUp(self):
         self.down = True
+        self.unauthorized = False
         self.truncate_once = False
         self.users = []
         test = self
@@ -749,6 +763,10 @@ class GatewayDownTest(unittest.TestCase):
             def do_POST(self):
                 user = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][1]["content"]
                 test.users.append(user)
+                if test.unauthorized:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
                 if test.truncate_once:
                     test.truncate_once = False
                     self.send_response(200)
@@ -797,14 +815,14 @@ class GatewayDownTest(unittest.TestCase):
 
         query_set = read_set(data(agent()), ISSUE)
         candidates = {("A001", item): None for item in items}
+        gateway = quality_judge._gateway_settings(self.url, KEY_ENV)
         return quality_judge._grade(Judge(SET_MODEL, JudgePrompt.parse(PROMPT)), Artifacts(), Items(),
                                     {query.id: query for query in query_set.queries}, candidates, {},
-                                    self.url, KEY_ENV, workers)
+                                    gateway, workers)
 
     def test_a_call_that_fails_ends_the_run_with_its_error_while_other_calls_wait(self):
-        # Ten calls on two workers, and every call fails at once: no key. The calls that were still
-        # queued are cancelled, and the run must end with the error rather than wait on them.
-        os.environ.pop(KEY_ENV)
+        # The gateway refuses every call. The run must not wait for the cancelled calls.
+        self.unauthorized = True
         outcome = []
 
         def run():
@@ -817,7 +835,7 @@ class GatewayDownTest(unittest.TestCase):
         worker.start()
         worker.join(timeout=10)
         self.assertFalse(worker.is_alive(), "the judging run did not end after its first call failed")
-        self.assertEqual(outcome, [f"set the gateway key environment variable {KEY_ENV}"])
+        self.assertEqual(outcome, ["judge gateway HTTP 401"])
         self.assertEqual(self.written, [])
 
     def test_a_gateway_that_stays_down_stops_the_run_after_writing_the_grades_made(self):

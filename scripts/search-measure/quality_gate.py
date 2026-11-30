@@ -1,6 +1,7 @@
 """Compare saved search runs and keep the gate history on the change's issue."""
 
 import json
+import re
 import tempfile
 from collections import Counter
 from dataclasses import asdict
@@ -8,6 +9,7 @@ from pathlib import Path
 
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts, write_artifact
+from quality_run import RunRefused
 from quality_score import (Estimate, ScoreRefused, format_failed_counts, group_failure_counts, paired_differences,
                            print_run_details, query_half_summary, score_runs)
 from quality_set import CLASSES
@@ -18,6 +20,15 @@ METRIC = "nDCG@10"
 AGENT_INTERVAL_FLOOR = -0.05
 MIN_HELD_OUT_CLASS_SIZE = 20
 NO_ESTIMATE = Estimate(0, None, None, None)
+RUN_LABEL = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def check_step_name(name):
+    """Refuse a step name that cannot name a gate answers artifact."""
+    if not isinstance(name, str) or not RUN_LABEL.fullmatch(name):
+        raise RunRefused(f"step name {name!r} is not filename-safe")
+    if name in ("main", "change"):
+        raise RunRefused(f"step name {name!r} is reserved")
 
 
 def aimed_classes(classes, *, required=True):

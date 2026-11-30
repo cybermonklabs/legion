@@ -310,6 +310,35 @@ class ScoreCommandTest(unittest.TestCase):
             with self.assertRaisesRegex(KeyError, "nDCG@10"):
                 main(["production", "--model-under-test", "none"])
 
+    def test_score_refuses_a_family_clash_before_item_metadata_reads(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        set_path.write_bytes(data(agent()))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [answer("A001", f"doc:{DOC}")])
+        listing = "/api/v1/issues/ACME-10/artifacts"
+        client = FixtureReads({
+            listing: [{"kind": "doc", "name": "judge-prompt.md", "id": "rubric"}],
+            "/api/v1/artifacts/rubric/text": {
+                "markdown": "## System\n```\nGrade relevance.\n```\n"
+                            "## User\n```\n{query} {project} {context} {item_text}\n```\n",
+            },
+            f"/api/v1/artifacts/{DOC}": {"issue_key": "ACME-1"},
+        })
+        out, err = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("score_set.reference_tree", return_value={"ACME-10"}),
+              patch.dict(os.environ, PARCEL_KEY="stand-in-key"),
+              redirect_stdout(out), redirect_stderr(err)):
+            status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--run", f"trial={run_path}", "--cache", str(directory / "cache"),
+                           "--model-under-test", "claude-sonnet", "--gateway-url", "https://example.invalid",
+                           "--gateway-key-env", "PARCEL_KEY"])
+        self.assertEqual(status, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue(),
+                         f"judge {header()['judge_model']} shares the anthropic family with a model under test\n")
+        self.assertNotIn(f"/api/v1/artifacts/{DOC}", client.paths)
+
     def test_baseline_labels_in_the_report_match_the_reader(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, baseline = directory / "set.gz", directory / "baseline.gz"

@@ -106,6 +106,18 @@ class OutcomeTest(unittest.TestCase):
         self.assertIn(f"Judge {SET_MODEL}@", out)
         self.assertNotIn(self.artifacts, self.client.paths)
 
+    def test_outcome_refuses_a_family_clash_before_item_metadata_reads(self):
+        write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, self.clean)
+        with patch("score_set.ReadOnlyDispatch", return_value=self.client):
+            out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
+                                    "--baseline", str(self.baseline), "--later-full", str(self.later["full"]),
+                                    "--later-keywords", str(self.later["keywords_only"]), "--no-judge",
+                                    "--model-under-test", "claude-sonnet", "--cache", str(self.directory / "cache")],
+                                   expected=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, f"judge {SET_MODEL} shares the anthropic family with a model under test\n")
+        self.assertEqual(self.client.paths, [])
+
     def test_production_keeps_finished_mode_when_second_mode_stops(self):
         slug = "set-v1-jsonl-gz"
         self.client.routes[self.artifacts] = [{"kind": "file", "slug": slug, "versions": [{"number": 1}]}]
@@ -278,13 +290,15 @@ class OutcomeTest(unittest.TestCase):
             self.client.routes[f"/api/v1/issues/ACME-{index}"].update(title=f"Parcel {index}", status="todo")
         called = set()
 
-        def grade(judge, prompt, _url, _key_env):
+        def grade(judge, prompt, _url, _key):
             called.add((judge.model, prompt))
             irrelevant = "Parcel A02" in prompt or ("Parcel A03" in prompt and "Issue ACME-1 " in prompt)
             score = 1 if irrelevant else 2
             return {"grade": score}, 1
 
-        with patch("quality_judge._gateway_grade", side_effect=grade), patch("quality_judge.write_artifact"):
+        with (patch("quality_judge._gateway_grade", side_effect=grade), patch("quality_judge.write_artifact"),
+              patch.dict(os.environ, ANTHROPIC_BASE_URL="https://example.invalid",
+                         LEGION_GATEWAY_KEY_INFRA="stand-in-key")):
             out = self.outcome(self.clean, "--judge-model", OTHER_MODEL, "--judge-workers", "1", judge=True)
         prompts = [prompt for model, prompt in called if model == OTHER_MODEL]
         for key in ("ACME-71", "ACME-72"):
@@ -316,6 +330,35 @@ class OutcomeTest(unittest.TestCase):
         self.assertEqual(err, f"judge {SET_MODEL} shares the anthropic family with a model under test\n")
         self.assertEqual(len(server.requests), 0)
         write.assert_not_called()
+
+    def test_production_refuses_bad_gateway_settings_before_search_or_write(self):
+        slug = "set-v1-jsonl-gz"
+        self.client.routes.update({
+            self.artifacts: [
+                {"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+                {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
+            ],
+            f"{self.artifacts}/{slug}/versions/1": self.set_file.read_bytes(),
+            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+        })
+        for gateway_env, message in (
+            ({"ANTHROPIC_BASE_URL": "https://example.invalid"},
+             "set the gateway key environment variable PARCEL_KEY"),
+            ({"PARCEL_KEY": "stand-in-key"},
+             "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
+        ):
+            env = dict(gateway_env, DISPATCH_URL="https://example.invalid",
+                       DISPATCH_TOKEN_FILE=str(self.directory / "bearer"))
+            with (self.subTest(gateway_env=tuple(gateway_env)), patch.dict(os.environ, env, clear=True),
+                  patch("score_set.ReadOnlyDispatch", return_value=self.client),
+                  patch("score_set.run_set", side_effect=RunRefused("unexpected search")) as search,
+                  patch("score_set.write_artifact") as write):
+                out, err = self.invoke(["production", "--set-issue", ISSUE, "--model-under-test", "none",
+                                        "--gateway-key-env", "PARCEL_KEY"], expected=1)
+                search.assert_not_called()
+                write.assert_not_called()
+                self.assertEqual(out, "")
+                self.assertEqual(err, message + "\n")
 
     def start_search_server(self):
         server = HTTPServer(("127.0.0.1", 0), SearchHandler)
@@ -350,11 +393,11 @@ class OutcomeTest(unittest.TestCase):
         self.client.token = "stand-in-token"
         written = {}
 
-        def upload(issue, name, path, *, token, omit_env):
+        def upload(issue, name, path, *, omit_env, token=None):
             self.assertEqual(issue, ISSUE)
             saved = read_saved_run(path)
             self.assertEqual(name, names[saved.mode])
-            self.assertEqual(token, f"token:{saved.mode}")
+            self.assertIsNone(token)
             written[name] = saved
 
         with patch.dict(os.environ, DISPATCH_URL=f"http://127.0.0.1:{server.server_port}",
