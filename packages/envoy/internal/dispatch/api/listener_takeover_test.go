@@ -246,13 +246,6 @@ func (c *listenerCalls) holding() func() {
 	}
 }
 
-// counts is how many calls the stand-in is serving and how many of those it is holding.
-func (c *listenerCalls) counts() (open, held int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.open, len(c.held)
-}
-
 // heldUnderLocked reports whether at was pending on the server's clock as the stand-in took one of
 // the calls it still holds. The caller holds c.mu.
 func (c *listenerCalls) heldUnderLocked(at time.Time) bool {

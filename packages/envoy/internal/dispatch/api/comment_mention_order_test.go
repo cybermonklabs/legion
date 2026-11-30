@@ -252,11 +252,7 @@ func orderOfTheAPISend(t *testing.T) {
 			"want the next park's alone, at %s: the retry parks the send behind event 1 again", armed, next.Format(time.RFC3339Nano))
 	}
 
-	rig.view.refuseTopics(false)
-	// Event 1's back-off ends now on the database's clock, which the outbox's scan reads it due by
-	// (next_attempt_at), and the outbox is woken, so the scan publishes event 1 now rather than at
-	// the end of the back-off its refused sends earned.
-	rig.endEventWait(t, rig.first, "end event 1's back-off")
+	rig.endFirstBackOff(t)
 	rig.wakeOutbox(t)
 	// The mention's send is still parked behind event 1, its second park's timer pending on
 	// senderClock. Once event 1 is published the fake moves to that timer's deadline: the lane
@@ -351,11 +347,7 @@ func orderOfTheFallbackCopy(t *testing.T) {
 	rig.wakeOutbox(t)
 	awaitFallbackReleased(t, rig.database, mention, contracts.LegacyAgentSubject("s1"))
 
-	rig.view.refuseTopics(false)
-	// Event 1's back-off ends now on the database's clock, which the outbox's scan reads it due by
-	// (next_attempt_at), and the outbox is woken, so the scan publishes event 1 now rather than at
-	// the end of the back-off its refused sends earned.
-	rig.endEventWait(t, rig.first, "end event 1's back-off")
+	rig.endFirstBackOff(t)
 	// The fallback row's wait, which the pass that held the copy back gave it, ends too, so the
 	// fallback pass that follows the woken scan - after event 1 is published - decides the row on
 	// this wake rather than once that wait has passed.
@@ -514,6 +506,16 @@ func (rig *orderRig) endEventWait(t *testing.T, id int64, what string) {
 	}
 }
 
+// endFirstBackOff lets the stream take the topic family again and ends event 1's back-off now on
+// the database's clock, which the outbox's scan reads it due by (next_attempt_at), so the next
+// woken scan publishes event 1 now rather than at the end of the back-off its refused sends
+// earned.
+func (rig *orderRig) endFirstBackOff(t *testing.T) {
+	t.Helper()
+	rig.view.refuseTopics(false)
+	rig.endEventWait(t, rig.first, "end event 1's back-off")
+}
+
 // endIssueWaits is endEventWait for every event of the issue the outbox has not published.
 func (rig *orderRig) endIssueWaits(t *testing.T, what string) {
 	t.Helper()
@@ -537,14 +539,11 @@ func (rig *orderRig) makeFallbackDue(t *testing.T, mention, what string) {
 	}
 }
 
-// attemptsSettled reports whether no attempt of comment mention is still pending.
+// attemptsSettled reports whether no attempt of comment mention is still pending, read once
+// (attemptsSettled over the attempts the comment committed with).
 func (rig *orderRig) attemptsSettled(t *testing.T, mention string) bool {
 	t.Helper()
-	settled := true
-	for _, attempt := range waitForCommentDeliveries(t, rig.database, mention, "the mention's attempts", func([]model.CommentDelivery) bool { return true }) {
-		settled = settled && attempt.State != "pending"
-	}
-	return settled
+	return attemptsSettled(waitForCommentDeliveries(t, rig.database, mention, "the mention's attempts", func([]model.CommentDelivery) bool { return true }))
 }
 
 // attemptsAndCopiesSettled reports whether no attempt of comment mention is still pending and the
