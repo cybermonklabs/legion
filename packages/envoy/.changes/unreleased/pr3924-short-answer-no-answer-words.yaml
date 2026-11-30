@@ -4,6 +4,8 @@ body: |-
   says only that Dispatch holds no answer to the question, and never that a read, a count or other
   work is still going on or will come later, since it answers after every read it made has ended.
   Where the question asks for counts that a read it made holds, it gives those counts in digits.
+  A question about what an agent, a session or a role such as the planner is doing is answered
+  from the roster read, with that session's state, claims, last activity and open asks.
   The answer is checked against the read that fills the block drawn beside it. Where the run made
   that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or a
   progress block, one that gives none of the counts that read holds, is refused. Where the run has
@@ -17,11 +19,13 @@ body: |-
   or a progress block, or for a count, an answer that writes a whole number that is none of the
   counts and totals the reads the run made returned is refused, whatever block it draws: a number
   no read returned, or one worked out from them, such as a difference of two counts. A number
-  inside an issue key, a date or a time is no such number. Where the words ask for a chart or a
-  table, so is an answer that names a chart, a graph, a plot or a table beside no block the server
-  draws. Each of these two is asked to make a read that returns the counts the words ask for where
-  the run can still make one, and otherwise to answer without such a number and without naming a
-  chart or a table. The model is asked for a refused answer once more. The short answer to words
+  inside an issue key, a date, a time, a priority such as P1 or a link is no such number, nor is
+  one the words themselves write, such as the 7 of "closed in the last 7 days". Where the words
+  ask for a chart or a table, so is an answer that names a chart, a graph, a plot or a table
+  beside no block the server draws. Each of these two is asked to make a read that returns the
+  counts the words ask for where the run can still make one, and otherwise to answer without such
+  a number and without naming a chart or a table. The model is asked for a refused answer once
+  more. The short answer to words
   that ask for a chart, a table, a metric, a progress block or a count reaches the reader whole once
   its reply is checked, so a refused reply of such words reaches no reader. Every other short
   answer, but one that opens with "Dispatch holds no answer", streams as the model writes it;

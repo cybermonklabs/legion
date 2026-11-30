@@ -65,6 +65,8 @@ const answerQuotaShare = 0.25
 //
 // The rules have the model say only that Dispatch holds no answer where what it was given holds
 // none, and never that a read goes on, since every read it made has returned before it answers;
+// answer a question about what a session or a role is doing from the roster, whose rows hold each
+// session's role, claims, last activity and open asks, rather than say Dispatch holds no answer;
 // and give in its words the counts a read it made holds where the question asks for them, since a
 // block beside the answer draws them and says none. The server fills a block after the answer by
 // running the read its spec names, whether or not the run made that read, so the structured call
@@ -78,8 +80,9 @@ Name each item you link by its key as the link's text: an issue by its key, the 
 Never link anything else, and write no bare web address, host or email address in your words: a link to any other target reaches the reader as its own visible text alone, with the target dropped, and a word a reader's renderer would make a link of on its own is dropped from the answer whole, with the reader told the answer was changed.
 Call %s to search Dispatch again when the items you have do not answer the question. It takes q, the words to search for.
 Call the other tools to read the counts, the progress, the roster, the activity and the delivery figures Dispatch holds when the question needs them. Every number you write comes from an item or a read you were given.
+A question about what an agent, a session or a role - a planner, an implementer, a tester, a reviewer - is doing or working on is answered from %s: a session's title and roles name its role, and its claims name the issues it works on. Answer with what the roster holds of that session - its state, its claims, its last activity and its open asks - and say that Dispatch holds no answer only where the roster holds no such session.
 When the question asks for counts that a read you made holds, give those counts in your answer, in digits: a block drawn beside your answer shows them but does not say them.`,
-	contracts.GoingAnswerWordMax, contracts.GoingSearchTool)
+	contracts.GoingAnswerWordMax, contracts.GoingSearchTool, ReadRoster)
 
 // noAnswerWords are the words answerRules has an answer say where what the model was given holds
 // no answer. The structured call's check refuses them, in any case, beside a block that a read
@@ -111,8 +114,8 @@ const (
 	noCountBesideUnread    = "Your answer gives no count, and the block you drew is filled by %s with %s, a read you have not made in this run: call %[1]s with those arguments, then write the answer with the counts it holds, or, where it holds none, say so and write block kind none."
 	noAnswerBeforeRead     = "Your answer says Dispatch holds no answer, but the words ask for a %s, which %s fills, and you have made no such read in this run: call the read the question needs, then write the answer from what it holds, or, where it holds none, say so."
 	noAnswerBeforeAnyRead  = "Your answer says Dispatch holds no answer, and you have made no read in this run: call the read the question needs, of %s, then write the answer from what it holds, or, where it holds none, say so."
-	countsBeforeRead       = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, never one you work out from them. Call %s, then write the answer with the counts it holds, or, where it holds none, say so."
-	countsWithoutRead      = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
+	countsBeforeRead       = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Call %s, then write the answer with the counts it holds, or, where it holds none, say so."
+	countsWithoutRead      = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
 	chartBeforeRead        = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: call %s, then write the answer with the counts it holds, and draw a block that read fills or write the answer without naming one."
 	chartWithoutRead       = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: write the answer without naming one, and without a number that no read you made in this run returned."
 )
@@ -129,9 +132,10 @@ var countedKinds = []string{BlockChart, BlockMetric, BlockProgress}
 var chartKinds = []string{BlockChart, BlockTable}
 
 // checkedKinds are the kinds of block whose card the check holds every whole number of to the
-// counts and totals the run's reads returned (answerRun.givesAnUnreturnedNumber): a chart and a
-// table (chartKinds), and each kind that draws counts (countedKinds). The answer to words that name
-// one reaches the filter only once its reply is accepted, fed whole by Run (answerRun.attempt).
+// counts and totals the run's reads returned and the numbers the words write
+// (answerRun.givesAnUnreturnedNumber): a chart and a table (chartKinds), and each kind that draws
+// counts (countedKinds). The answer to words that name one reaches the filter only once its reply
+// is accepted, fed whole by Run (answerRun.attempt).
 var checkedKinds = slices.Concat(chartKinds, countedKinds)
 
 // ChartTerms are the words a reply names a chart, a graph, a plot or a table by: each a whole
@@ -326,6 +330,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		runesLeft: contracts.GoingRequestRuneMax,
 		pacer:     a.pacer,
 		named:     KindsNamed(request.Words),
+		asked:     slices.Collect(answerNumbers(request.Words)),
 		started:   started,
 		steps:     make([]answerStep, 0, answerStepRoom),
 	}
@@ -566,8 +571,10 @@ type answerRun struct {
 	// with what it answered (readCall); a source read again keeps its last answer. check reads
 	// it under mu.
 	made map[readSource]madeRead
-	// named is the kinds of block the words name (KindsNamed), found once for the run.
+	// named is the kinds of block the words name (KindsNamed), and asked each whole number the
+	// words write on their own (answerNumbers), both found once for the run.
 	named []string
+	asked []int64
 	// input is the question with its items, as both calls are asked it; the structured call
 	// is asked it with the blocks it may draw besides (blockText).
 	input string
@@ -954,10 +961,12 @@ func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 //     the one the question needs (noAnswerBeforeAnyRead);
 //   - the words name a chart, a table or a kind of block that draws counts (checkedKinds), and
 //     the answer writes a whole number (answerNumbers) that is none of the counts and totals the
-//     reads the run made returned (givesAnUnreturnedNumber), whatever block the reply draws or
-//     does not draw: a number no read returned, or one the model worked out from them, such as a
-//     difference of two counts, which the reader would take for Dispatch's. A number inside an
-//     issue key, a date or a time is no such number;
+//     reads the run made returned and none of the numbers the words write
+//     (givesAnUnreturnedNumber), whatever block the reply draws or does not draw: a number no read
+//     returned, or one the model worked out from them, such as a difference of two counts, which
+//     the reader would take for Dispatch's. A number inside an issue key, a date or a time is no
+//     such number, nor is one the words write on their own, such as the 7 of "closed in the last
+//     7 days", which the reader wrote;
 //   - the words name a chart or a table (chartKinds), the server draws no block beside the reply
 //     (no block, a block whose spec does not parse, one of a kind the words do not name, one
 //     filled by a read the request does not hold, or one the read the run made cannot fill:
@@ -1072,13 +1081,13 @@ func (r *answerRun) madeOneOf(tools []string) bool {
 
 // unbacked is check's refusal of a reply the other rules pass, for what no read or block of the run
 // backs: where the words name a chart, a table or a kind of block that draws counts
-// (checkedKinds), an answer that writes a whole number none of the reads the run made returned
-// (givesAnUnreturnedNumber); and where they name a chart or a table (chartKinds) and the server
-// draws no block beside the reply, as drawn says, an answer that names one (ChartTerms). The
-// sentence names the reads the request holds that fill a kind of block among checkedKinds the
-// words name and asks for one, where the run has a read left (countsBeforeRead, chartBeforeRead),
-// and otherwise asks for the answer without such a number and without naming a chart or a table
-// (countsWithoutRead, chartWithoutRead); nil where neither holds.
+// (checkedKinds), an answer that writes a whole number that no read the run made returned and the
+// words do not write (givesAnUnreturnedNumber); and where they name a chart or a table
+// (chartKinds) and the server draws no block beside the reply, as drawn says, an answer that names
+// one (ChartTerms). The sentence names the reads the request holds that fill a kind of block among
+// checkedKinds the words name and asks for one, where the run has a read left (countsBeforeRead,
+// chartBeforeRead), and otherwise asks for the answer without such a number and without naming a
+// chart or a table (countsWithoutRead, chartWithoutRead); nil where neither holds.
 func (r *answerRun) unbacked(answer string, drawn bool) error {
 	counts := r.names(checkedKinds) && r.givesAnUnreturnedNumber(answer)
 	chart := !drawn && r.names(chartKinds) && ChartTerms.MatchString(answer)
@@ -1104,8 +1113,10 @@ func (r *answerRun) names(kinds []string) bool {
 }
 
 // givesAnUnreturnedNumber reports whether text writes a whole number on its own (answerNumbers)
-// that is none of the counts and totals the reads the run made returned (madeRead.counts): a
-// number no read returned, or one worked out from those, such as a difference of two counts.
+// that is none of the counts and totals the reads the run made returned (madeRead.counts) and
+// none of the numbers the words write on their own (asked): a number no read returned, or one
+// worked out from those, such as a difference of two counts. A number the words write, such as
+// the 7 of "closed in the last 7 days", is the reader's own, which the answer may repeat.
 func (r *answerRun) givesAnUnreturnedNumber(text string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1118,7 +1129,7 @@ func (r *answerRun) givesAnUnreturnedNumber(text string) bool {
 		return false
 	}
 	for number := range answerNumbers(text) {
-		if !returned(number) {
+		if !slices.Contains(r.asked, number) && !returned(number) {
 			return true
 		}
 	}
@@ -1181,12 +1192,12 @@ func (r *answerRun) withheld(answer string) bool {
 	return strings.EqualFold(lead[:n], noAnswerWords[:n])
 }
 
-// answerNumbers is each whole number text writes on its own, in order: a run of digits, its
-// thousands grouped by commas or not, that no letter, digit, underscore, hyphen, slash, full stop
-// or colon comes right before, and that no letter, digit or underscore comes right after, nor a
-// hyphen, a full stop or a colon with a digit after it. So the 7 of DEMO-7, the 1 of P1, a number
-// in an href, either part of 2.5, and every part of a date such as 2026-11-30 or of a time such as
-// 07:31 or 07:31Z are none.
+// answerNumbers is each whole number text - an answer, or the words it answers - writes on its
+// own, in order: a run of digits, its thousands grouped by commas or not, that no letter, digit,
+// underscore, hyphen, slash, full stop or colon comes right before, and that no letter, digit or
+// underscore comes right after, nor a hyphen, a full stop or a colon with a digit after it. So the
+// 7 of DEMO-7, the 1 of P1, a number in an href, either part of 2.5, and every part of a date such
+// as 2026-11-30 or of a time such as 07:31 or 07:31Z are none.
 func answerNumbers(text string) iter.Seq[int64] {
 	return func(yield func(int64) bool) {
 		digit := func(at int) bool { return at < len(text) && '0' <= text[at] && text[at] <= '9' }

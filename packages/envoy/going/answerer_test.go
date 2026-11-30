@@ -725,14 +725,15 @@ func TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted(t *testing.T) {
 
 // TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart is every way the short
 // answer to a chart, a table or a count question can end, as one table: every number the card
-// gives is a count or a total a read the run made returned - a number inside an issue key, a date
-// or a time is none - or the chart beside it that such a read fills draws it, and the card never
-// says that a read goes on, that Dispatch holds no answer, or that a chart is drawn where the
-// server draws none. A reply that does, or that writes a number no read returned, a count after
-// one a read returned or a difference the model worked out from two among them, is asked for once
-// more, in the same conversation: where the run can make a read that fills the block the words
-// ask for, with a sentence that names that read and asks for the answer with the counts it holds,
-// and otherwise with one that asks for the answer without a number no read returned and without
+// gives is a count or a total a read the run made returned, or a number the question's words write
+// on their own - a number inside an issue key, a date or a time is none - or the chart beside it
+// that such a read fills draws it, and the card never says that a read goes on, that Dispatch
+// holds no answer, or that a chart is drawn where the server draws none. A reply that does, or
+// that writes a number neither a read returned nor the question writes, a count after one a read
+// returned or a difference the model worked out from two among them, is asked for once more, in
+// the same conversation: where the run can make a read that fills the block the words ask for,
+// with a sentence that names that read and asks for the answer with the counts it holds, and
+// otherwise with one that asks for the answer without a number no read returned and without
 // naming a chart. The answer to words that name a chart, a table or a count waits whole until its
 // reply is checked, so the reader is shown the reply the run accepts, no word of a refused one,
 // and no replace frame. An answer of no answer beside a chart whose read holds the answer is the
@@ -748,8 +749,8 @@ func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *test
 		// read: DEMO held 42 issues.
 		card = "backlog 4, todo 6, in progress 5, done 3, and cancelled 2. The bar chart draws those five status counts."
 		// The sentences each refusal asks again with.
-		countsToRead      = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, never one you work out from them. Call read_progress, then write the answer with the counts it holds, or, where it holds none, say so."
-		countsWithoutRead = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
+		countsToRead      = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Call read_progress, then write the answer with the counts it holds, or, where it holds none, say so."
+		countsWithoutRead = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
 		chartToRead       = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: call read_progress, then write the answer with the counts it holds, and draw a block that read fills or write the answer without naming one."
 		chartWithoutRead  = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: write the answer without naming one, and without a number that no read you made in this run returned."
 	)
@@ -941,6 +942,23 @@ func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *test
 			askedAt:  -1,
 			answer:   "DEMO-12 closed on 2026-11-30 at 07:31Z and DEMO has 10 issues done.",
 			shown:    `DEMO\-12 closed on 2026\-11\-30 at 07\:31Z and DEMO has 10 issues done\.`,
+			reads:    1,
+		},
+		{
+			name:     "a count a read returned beside the question's own 7 passes",
+			question: "how many DEMO issues were closed in the last 7 days",
+			replies:  []goingtest.Reply{read, reply("DEMO closed 10 issues in the last 7 days.", none)},
+			askedAt:  -1,
+			answer:   "DEMO closed 10 issues in the last 7 days.",
+			reads:    1,
+		},
+		{
+			name:     "beside the question's own 7, a number neither a read returned nor the question writes is asked to read",
+			question: "how many DEMO issues were closed in the last 7 days",
+			replies:  []goingtest.Reply{read, reply("DEMO closed 10 issues in the last 7 days, 3 of them bugs.", none), reply("DEMO closed 10 issues in the last 7 days.", none)},
+			askedAt:  2,
+			again:    countsToRead,
+			answer:   "DEMO closed 10 issues in the last 7 days.",
 			reads:    1,
 		},
 		{
