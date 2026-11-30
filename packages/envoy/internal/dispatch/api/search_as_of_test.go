@@ -82,8 +82,16 @@ func newSearchAtCutWorld(t *testing.T, project, title, spec string) *searchAtCut
 // a nil tracer leaves the pool untraced.
 func newSearchAtCutWorldOn(t *testing.T, tracer pgx.QueryTracer, project, title, spec string) *searchAtCutWorld {
 	t.Helper()
+	return newSearchAtCutWorldWith(t, testServerOptions{tracer: tracer}, project, title, spec)
+}
+
+// newSearchAtCutWorldWith is newSearchAtCutWorld on a server built with options, whose embedder
+// is the world's own.
+func newSearchAtCutWorldWith(t *testing.T, options testServerOptions, project, title, spec string) *searchAtCutWorld {
+	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: tracer})
+	options.embedder = embedder
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, project, title, spec)
 	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key}
 }

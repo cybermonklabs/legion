@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1361,5 +1363,619 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 				t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
 			}
 		}
+	}
+}
+
+// searchTraceEvent is one statement a traced pool started or ended (searchTrace): the backend it
+// ran on (conn.PgConn().PID()), its text, and at its end the error it ended with.
+type searchTraceEvent struct {
+	ended bool
+	pid   uint32
+	sql   string
+	err   error
+}
+
+// String is the event as a failure prints it: its text cut to its first 60 characters, since a
+// search statement runs to kilobytes.
+func (e searchTraceEvent) String() string {
+	what, text := "start", strings.Join(strings.Fields(e.sql), " ")
+	if e.ended {
+		what = "end"
+	}
+	if len(text) > 60 {
+		text = text[:60] + "…"
+	}
+	if e.err != nil {
+		return fmt.Sprintf("%s on %d of %q: %v", what, e.pid, text, e.err)
+	}
+	return fmt.Sprintf("%s on %d of %q", what, e.pid, text)
+}
+
+// searchTraceKey carries a statement's start from TraceQueryStart to its TraceQueryEnd, which pgx
+// calls with the context TraceQueryStart answered.
+type searchTraceKey struct{}
+
+// searchTraceHold is a hold searchTrace makes on the goroutine that runs a statement: the first
+// statement to reach it says so (reached), and every statement it holds goes on once the test
+// releases it, or once the test ends.
+type searchTraceHold struct {
+	arrived, gate chan struct{}
+	arrive, open  sync.Once
+}
+
+func newSearchTraceHold(t *testing.T) *searchTraceHold {
+	hold := &searchTraceHold{arrived: make(chan struct{}), gate: make(chan struct{})}
+	t.Cleanup(hold.release)
+	return hold
+}
+
+// reached is closed once a statement has reached the hold.
+func (h *searchTraceHold) reached() <-chan struct{} { return h.arrived }
+
+// wait marks the hold reached and waits until it is released.
+func (h *searchTraceHold) wait() {
+	h.arrive.Do(func() { close(h.arrived) })
+	<-h.gate
+}
+
+// release lets every statement the hold holds, and every later one, go on.
+func (h *searchTraceHold) release() { h.open.Do(func() { close(h.gate) }) }
+
+// searchTrace records, in the order the pool's connections ran them, every statement started and
+// ended on the pool it traces (testServerOptions.tracer). It can hold, on the goroutine that runs
+// it, each statement of a text the test names at its start, before pgx sends it (holdStart), and
+// the rollback that ends the transaction a statement of a named text ran in, once Postgres has
+// rolled that transaction back and before its caller hears so (holdRollbackAfter): the caller
+// then waits for its statement's answer as it would for a slow statement, while Postgres holds no
+// lock or backend of it. A held start is recorded once it goes on, so the starts are recorded in
+// the order Postgres received them.
+type searchTrace struct {
+	mu         sync.Mutex
+	events     []searchTraceEvent
+	starts     map[string]*searchTraceHold
+	rollbacks  map[string]*searchTraceHold
+	rollbackOf map[uint32]*searchTraceHold
+}
+
+func (s *searchTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	started := searchTraceEvent{pid: conn.PgConn().PID(), sql: data.SQL}
+	s.mu.Lock()
+	hold := s.starts[data.SQL]
+	if rollback := s.rollbacks[data.SQL]; rollback != nil {
+		s.rollbackOf[started.pid] = rollback
+	}
+	s.mu.Unlock()
+	if hold != nil {
+		hold.wait()
+	}
+	s.mu.Lock()
+	s.events = append(s.events, started)
+	s.mu.Unlock()
+	return context.WithValue(ctx, searchTraceKey{}, started)
+}
+
+func (s *searchTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	started, _ := ctx.Value(searchTraceKey{}).(searchTraceEvent)
+	var hold *searchTraceHold
+	if strings.EqualFold(strings.TrimSpace(started.sql), "rollback") {
+		s.mu.Lock()
+		hold = s.rollbackOf[started.pid]
+		delete(s.rollbackOf, started.pid)
+		s.mu.Unlock()
+	}
+	if hold != nil {
+		hold.wait()
+	}
+	s.mu.Lock()
+	s.events = append(s.events, searchTraceEvent{ended: true, pid: started.pid, sql: started.sql, err: data.Err})
+	s.mu.Unlock()
+}
+
+// holdStart holds each statement of text sql at its start, before pgx sends it.
+func (s *searchTrace) holdStart(t *testing.T, sql string) *searchTraceHold {
+	t.Helper()
+	hold := newSearchTraceHold(t)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.starts == nil {
+		s.starts = map[string]*searchTraceHold{}
+	}
+	s.starts[sql] = hold
+	return hold
+}
+
+// holdRollbackAfter holds the rollback of each transaction that runs a statement of text sql, at
+// the rollback's end: Postgres has ended that transaction, and the code that rolled it back waits.
+func (s *searchTrace) holdRollbackAfter(t *testing.T, sql string) *searchTraceHold {
+	t.Helper()
+	hold := newSearchTraceHold(t)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rollbacks == nil {
+		s.rollbacks, s.rollbackOf = map[string]*searchTraceHold{}, map[uint32]*searchTraceHold{}
+	}
+	s.rollbacks[sql] = hold
+	return hold
+}
+
+// recorded is a copy of what s has recorded so far.
+func (s *searchTrace) recorded() []searchTraceEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.events)
+}
+
+// searchTraceAt is the position in events of the first start of a statement of text sql, or of
+// its first end where ended is true, and -1 where there is none.
+func searchTraceAt(events []searchTraceEvent, sql string, ended bool) int {
+	return slices.IndexFunc(events, func(event searchTraceEvent) bool { return event.sql == sql && event.ended == ended })
+}
+
+// searchTimeoutBefore is the statement_timeout the transaction of the statement whose start is at
+// position at of events ran under: the newest setting (store.StatementTimeoutSetting) its own
+// backend started before it, which beginSearchScan sends after each begin, alone at a cut and
+// first of a list at the present. False where events hold none.
+func searchTimeoutBefore(events []searchTraceEvent, at int) (time.Duration, bool) {
+	const setting = "set local statement_timeout = "
+	for earlier := at - 1; earlier >= 0; earlier-- {
+		event := events[earlier]
+		if event.ended || event.pid != events[at].pid || !strings.HasPrefix(event.sql, setting) {
+			continue
+		}
+		milliseconds, _, _ := strings.Cut(strings.TrimPrefix(event.sql, setting), ";")
+		value, err := strconv.ParseInt(milliseconds, 10, 64)
+		return time.Duration(value) * time.Millisecond, err == nil
+	}
+	return 0, false
+}
+
+// searchBackendState is the state pg_stat_activity shows for backend pid of the test's own
+// database, with whether it waits on a lock (lockwaittest.Waiting); gone where no such backend is
+// left. The read runs on a connection of the server's own pool, which can be pid's once the
+// server has let it go: that backend then runs the read itself, and shows reading.
+func searchBackendState(t *testing.T, database *store.Store, pid uint32) (state string, waiting bool) {
+	t.Helper()
+	err := database.Pool.QueryRow(context.Background(), `
+		select case when $1 = pg_backend_pid() then 'reading'
+		            else coalesce((select coalesce(state, '') from pg_stat_activity where datname = current_database() and pid = $1), 'gone') end,
+		       exists (select from pg_stat_activity where datname = current_database() and pid = $1 and pid <> pg_backend_pid() and `+lockwaittest.Waiting+`)`,
+		int64(pid)).Scan(&state, &waiting)
+	if err != nil {
+		t.Fatalf("read backend %d in pg_stat_activity: %v", pid, err)
+	}
+	return state, waiting
+}
+
+// hedgeQuery is the word a hedge world's searches send: the issue's title holds it, so the keyword
+// statement finds the issue, and its query embedding is the issue's nearest, so the meaning
+// statement finds the issue too.
+const hedgeQuery = "navigation"
+
+// hedgeWorld is a server whose searches of the present hedge after hedgeAfter
+// (Deps.SearchHedgeAfter, DISPATCH_SEARCH_HEDGE_AFTER; zero is none, the deployment that has not
+// set it), on a pool its trace records, with one issue that hedgeQuery finds by keywords and by
+// meaning.
+type hedgeWorld struct {
+	handler  http.Handler
+	database *store.Store
+	served   *server
+	trace    *searchTrace
+	issue    string
+}
+
+func newHedgeWorld(t *testing.T, hedgeAfter time.Duration) *hedgeWorld {
+	t.Helper()
+	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		hedgeQuery:                      queryVector(),
+	}}
+	trace := &searchTrace{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, searchHedgeAfter: hedgeAfter})
+	issue := createInteractionIssue(t, handler, "HEDGE", title, spec)
+	processAllPending(t, database, embedder)
+	return &hedgeWorld{handler: handler, database: database, served: served, trace: trace, issue: issue.Key}
+}
+
+// hedgeStatements are the two texts a hedge world's search runs: the meaning statement over every
+// project and the keyword statement, each of the set that names no kind.
+func hedgeStatements() (meaning, keyword string) {
+	statements := searchKinds(0).statements()
+	return statements.meaningEvery, statements.keyword
+}
+
+// search serves the world's search of hedgeQuery on ctx, on a goroutine of its own, and answers
+// the channel its answer comes on.
+func (w *hedgeWorld) search(ctx context.Context) <-chan *httptest.ResponseRecorder {
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		w.handler.ServeHTTP(recorder, aliceSearch(ctx, "/api/v1/search", "q="+hedgeQuery))
+		answered <- recorder
+	}()
+	return answered
+}
+
+// keywordWaitsOrSearchAnswers waits until the backend that runs the world's keyword statement,
+// among the statements recorded from mark on, waits on a lock, and answers that backend; or until
+// the search answers on answered first, and answers its answer.
+func (w *hedgeWorld) keywordWaitsOrSearchAnswers(t *testing.T, mark int, answered <-chan *httptest.ResponseRecorder) (uint32, *httptest.ResponseRecorder) {
+	t.Helper()
+	_, keyword := hedgeStatements()
+	var pid uint32
+	var answer *httptest.ResponseRecorder
+	testwait.Until(t, "the keyword statement to wait on a lock, or the search to answer", func() (string, bool) {
+		select {
+		case answer = <-answered:
+			return "the search answered", true
+		default:
+		}
+		events := w.trace.recorded()[mark:]
+		at := searchTraceAt(events, keyword, false)
+		if at < 0 {
+			return "it has not begun", false
+		}
+		pid = events[at].pid
+		state, waiting := searchBackendState(t, w.database, pid)
+		return fmt.Sprintf("backend %d runs it, %s, waiting on a lock: %t", pid, state, waiting), waiting
+	})
+	return pid, answer
+}
+
+// requireSearchAnswered fails the test unless answer is a 200 holding issue, marked degraded (""
+// for a full answer).
+func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degraded, issue string) {
+	t.Helper()
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the search answered %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	result := decodeBody[model.SearchResponse](t, answer)
+	found := slices.ContainsFunc(result.Results, func(hit model.SearchResult) bool { return hit.ID == issue })
+	if result.Degraded != degraded || !found {
+		t.Fatalf("the search answered degraded=%q results=%+v, want degraded %q and the issue %s", result.Degraded, result.Results, degraded, issue)
+	}
+}
+
+// searchFallbackOn is the search_fallback the one request line logged holds past its first before
+// lines names, empty where it names none.
+func searchFallbackOn(t *testing.T, logged *logBuffer, before int) string {
+	t.Helper()
+	lines := accessLines(t, logged)[before:]
+	if len(lines) != 1 {
+		t.Fatalf("the search wrote %d request lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	if shape, _ := horizontest.Field(lines[0], "search_shape"); shape != searchShapeMeaningEvery {
+		t.Errorf("the request line names search_shape=%q, want %q, the meaning statement's: %s", shape, searchShapeMeaningEvery, lines[0])
+	}
+	fallback, _ := horizontest.Field(lines[0], "search_fallback")
+	return fallback
+}
+
+// A hedged search of the present whose meaning statement runs past the hedge and past its bound
+// answers its keyword hits, marked meaning_timeout, within its bound: the hedge started the keyword
+// statement while the meaning statement still ran, in a transaction whose statement_timeout ends
+// it by the meaning statement's bound, and the search answers once Postgres has ended the meaning
+// statement, whose backend no longer runs it when the answer comes. The request line names the
+// meaning statement's shape and search_fallback=keyword.
+//
+// The meaning statement is held (holdMeaningStatements), so its bound ends it; the keyword
+// statement is not, and answers once the hedge sends it, milliseconds into the 1.9 s between the
+// hedge and the bound. Without the hedge the keyword statement starts only after the meaning
+// statement ended (TestASearchWithNoHedgeRunsTodaysFallback), which the order of the statements
+// read here fails.
+func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound(t *testing.T) {
+	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt),
+	// and it swaps the default logger (captureLog, logtest.SetDefault).
+	const hedge, bound = 100 * time.Millisecond, 2 * time.Second
+	w := newHedgeWorld(t, hedge)
+	meaning, keyword := hedgeStatements()
+	logged := captureLog(t)
+	endSearchStatementsAt(t, bound)
+	release := holdMeaningStatements(t, w.database)
+	mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
+	answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
+	events := w.trace.recorded()[mark:]
+	meaningStarted, meaningEnded := searchTraceAt(events, meaning, false), searchTraceAt(events, meaning, true)
+	if meaningStarted < 0 || meaningEnded < 0 || !searchStatementEnded(events[meaningEnded].err) {
+		release()
+		t.Fatalf("the search's meaning statement did not run until its bound ended it: %+v", events)
+	}
+	if state, _ := searchBackendState(t, w.database, events[meaningStarted].pid); state == "active" {
+		t.Errorf("the meaning statement's backend %d is %s once the search answered its keyword hits, want it no longer running the statement",
+			events[meaningStarted].pid, state)
+	}
+	release()
+	keywordStarted, keywordEnded := searchTraceAt(events, keyword, false), searchTraceAt(events, keyword, true)
+	if keywordStarted < 0 || keywordStarted > meaningEnded {
+		t.Fatalf("the keyword statement started at %d of the search's statements and the meaning statement ended at %d, "+
+			"want the keyword statement started while the meaning statement still ran: %+v", keywordStarted, meaningEnded, events)
+	}
+	if timeout, set := searchTimeoutBefore(events, keywordStarted); !set || timeout > bound-hedge {
+		t.Errorf("the keyword statement ran under statement_timeout %s (set %t), want at most %s, what the %s bound leaves after the %s hedge",
+			timeout, set, bound-hedge, bound, hedge)
+	}
+	if keywordEnded < 0 || events[keywordEnded].err != nil {
+		t.Fatalf("the keyword statement ended at %d of the search's statements, want it answered: %+v", keywordEnded, events)
+	}
+	requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.issue)
+	if fallback := searchFallbackOn(t, logged, before); fallback != searchFallbackKeyword {
+		t.Errorf("the request line names search_fallback=%q, want %q", fallback, searchFallbackKeyword)
+	}
+}
+
+// A hedged search of the present whose meaning statement answers after the hedge has started the
+// keyword statement, and before its bound, answers the full meaning answer, unmarked, and cancels
+// the keyword statement: the backend that ran it, read in pg_stat_activity, no longer runs it. The
+// request line names search_fallback=keyword-cancelled.
+//
+// The meaning statement's answer is held from the search (searchTrace.holdRollbackAfter) once
+// Postgres has run it and rolled its transaction back, so the search waits for it as for a slow
+// statement while Postgres holds nothing of it. The keyword statement is held at its start
+// (searchTrace.holdStart) until messages, which it reads, is held (holdKeywordStatements), and
+// then waits on that lock, which is how the test sees in Postgres that the hedge started it. The
+// meaning answer is then let go. The bound is an hour, so no bound ends either statement however
+// long a loaded machine takes over these steps.
+//
+// The control row is the same search on a server that leaves the losing keyword read running
+// (server.keepLosingKeywordRead): there the backend still waits on the lock once the search has
+// answered, so a row that reads it stopped reads the cancel and not the test's own release.
+func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead(t *testing.T) {
+	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt),
+	// and it swaps the default logger (captureLog, logtest.SetDefault).
+	for _, row := range []struct {
+		name string
+		keep bool
+	}{
+		{"the keyword read is cancelled", false},
+		{"the control: the keyword read is left running", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newHedgeWorld(t, 100*time.Millisecond)
+			w.served.keepLosingKeywordRead = row.keep
+			meaning, keyword := hedgeStatements()
+			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
+			requireSearchAnswered(t, healthy, "", w.issue)
+			endSearchStatementsAt(t, time.Hour)
+			logged := captureLog(t)
+
+			answerHeld := w.trace.holdRollbackAfter(t, meaning)
+			startHeld := w.trace.holdStart(t, keyword)
+			mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
+			answered := w.search(t.Context())
+			testwait.Receive(t, "the meaning statement's transaction to end, its answer held from the search", answerHeld.reached())
+			testwait.Receive(t, "the hedge to start the keyword statement", startHeld.reached())
+			releaseKeyword := holdKeywordStatements(t, w.database)
+			startHeld.release()
+			pid, early := w.keywordWaitsOrSearchAnswers(t, mark, answered)
+			if early != nil {
+				t.Fatalf("the search answered %d %s before its meaning answer was let go", early.Code, early.Body.String())
+			}
+			answerHeld.release()
+			answer := testwait.Receive(t, "the search to answer", answered)
+			requireSearchAnswered(t, answer, "", w.issue)
+			if fallback := searchFallbackOn(t, logged, before); fallback != searchFallbackKeywordCancelled {
+				t.Errorf("the request line names search_fallback=%q, want %q", fallback, searchFallbackKeywordCancelled)
+			}
+			if row.keep {
+				if state, waiting := searchBackendState(t, w.database, pid); state != "active" || !waiting {
+					t.Errorf("the keyword statement's backend %d is %s (waiting on a lock: %t) once the search answered, with nothing to "+
+						"cancel it, want it still waiting: a row that reads it stopped would read the test's release, not a cancel", pid, state, waiting)
+				}
+			} else {
+				testwait.Until(t, "the cancelled keyword statement's backend to stop running it", func() (string, bool) {
+					state, waiting := searchBackendState(t, w.database, pid)
+					return fmt.Sprintf("backend %d is %s, waiting on a lock: %t", pid, state, waiting), state != "active"
+				})
+			}
+			releaseKeyword()
+		})
+	}
+}
+
+// keywordStatementHeldPastTheFallback is how long
+// TestAHedgedSearchGivesItsKeywordStatementTheSecondsTodaysFallbackCutsOff holds the keyword
+// statement once Postgres shows it waiting: 3 s, past the 1 s today's fallback gives it
+// (searchTimeoutFallbackBudget) and inside the 6 s the hedge leaves it there. A broad word's
+// keyword statement took 3.7 s on production.
+const keywordStatementHeldPastTheFallback = 3 * time.Second
+
+// A hedged search gives its keyword statement the time its bound has left after the hedge, which
+// outlasts a keyword statement that takes seconds; today's fallback after the whole bound gives it
+// 1 s. Both rows run the same search with its meaning statement held past its bound
+// (holdMeaningStatements) and its keyword statement held, once Postgres shows it waiting on
+// messages (holdKeywordStatements), keywordStatementHeldPastTheFallback longer or until the search
+// answers. The bound is the hedge plus the 6 s keyword share a search at a cut keeps
+// (searchKeywordBudgetAtACut). The hedged search answers the keyword hits marked meaning_timeout;
+// the control, a server with no hedge (Deps.SearchHedgeAfter unset), cuts its 1 s fallback off and
+// answers 503 SEARCH_TIMEOUT naming the meaning statement's bound.
+func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTodaysFallbackCutsOff(t *testing.T) {
+	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt).
+	const hedge = 100 * time.Millisecond
+	bound := hedge + searchKeywordBudgetAtACut
+	if keywordStatementHeldPastTheFallback <= searchTimeoutFallbackBudget || keywordStatementHeldPastTheFallback >= bound-hedge {
+		t.Fatalf("the keyword statement is held %s, want longer than today's %s fallback and shorter than the %s the hedge leaves",
+			keywordStatementHeldPastTheFallback, searchTimeoutFallbackBudget, bound-hedge)
+	}
+	for _, row := range []struct {
+		name       string
+		hedgeAfter time.Duration
+		marked     bool
+	}{
+		{"the hedge", hedge, true},
+		{"the control: no hedge, today's 1 s fallback after the bound", 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newHedgeWorld(t, row.hedgeAfter)
+			endSearchStatementsAt(t, bound)
+			releaseMeaning := holdMeaningStatements(t, w.database)
+			releaseKeyword := holdKeywordStatements(t, w.database)
+			mark := len(w.trace.recorded())
+			answered := w.search(context.Background())
+			_, answer := w.keywordWaitsOrSearchAnswers(t, mark, answered)
+			if answer == nil {
+				// The statement waits: hold it the fixed time, or until the search answers, then
+				// let it run.
+				select {
+				case answer = <-answered:
+				case <-time.After(keywordStatementHeldPastTheFallback):
+				}
+			}
+			releaseKeyword()
+			if answer == nil {
+				answer = testwait.Receive(t, "the search to answer", answered)
+			}
+			releaseMeaning()
+			if !row.marked {
+				requireSearchTimedOut(t, answer, bound, w.issue)
+				return
+			}
+			requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.issue)
+		})
+	}
+}
+
+// A search on a server that sets no hedge (Deps.SearchHedgeAfter zero, DISPATCH_SEARCH_HEDGE_AFTER
+// unset, as every deployment that has not set it) does what it did before the setting existed.
+//
+// A meaning statement its bound ends is followed by one keyword statement, which starts only once
+// the meaning statement has ended, under today's 1 s (searchTimeoutFallbackBudget), and whose hits
+// are answered marked meaning_timeout, the request line naming search_fallback=keyword.
+//
+// A meaning answer that is slow runs no second statement: the search's meaning answer is held
+// (searchTrace.holdRollbackAfter), and the same search on a hedged server, started after it with
+// its answer held the same way, is waited on until its hedge starts its keyword statement
+// (searchTrace.holdStart). The search with no hedge has then waited for its meaning answer longer
+// than the hedged one had when its hedge started, and has started no keyword statement; let go, it
+// answers in full, having run the meaning statement alone.
+func TestASearchWithNoHedgeRunsTodaysFallback(t *testing.T) {
+	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt),
+	// and it swaps the default logger (captureLog, logtest.SetDefault).
+	meaning, keyword := hedgeStatements()
+	t.Run("a meaning statement its bound ends", func(t *testing.T) {
+		w := newHedgeWorld(t, 0)
+		logged := captureLog(t)
+		endSearchStatementsAt(t, 100*time.Millisecond)
+		release := holdMeaningStatements(t, w.database)
+		mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
+		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
+		release()
+		requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.issue)
+		events := w.trace.recorded()[mark:]
+		meaningEnded, keywordStarted := searchTraceAt(events, meaning, true), searchTraceAt(events, keyword, false)
+		if meaningEnded < 0 || keywordStarted < meaningEnded {
+			t.Fatalf("the meaning statement ended at %d of the search's statements and the keyword statement started at %d, "+
+				"want the keyword statement started only after the meaning statement ended: %+v", meaningEnded, keywordStarted, events)
+		}
+		if timeout, set := searchTimeoutBefore(events, keywordStarted); !set || timeout > searchTimeoutFallbackBudget {
+			t.Errorf("the keyword statement ran under statement_timeout %s (set %t), want at most today's %s", timeout, set, searchTimeoutFallbackBudget)
+		}
+		if fallback := searchFallbackOn(t, logged, before); fallback != searchFallbackKeyword {
+			t.Errorf("the request line names search_fallback=%q, want %q", fallback, searchFallbackKeyword)
+		}
+	})
+	t.Run("a slow meaning answer", func(t *testing.T) {
+		still, hedged := newHedgeWorld(t, 0), newHedgeWorld(t, 100*time.Millisecond)
+		endSearchStatementsAt(t, time.Hour)
+		stillAnswer := still.trace.holdRollbackAfter(t, meaning)
+		mark := len(still.trace.recorded())
+		stillAnswered := still.search(t.Context())
+		testwait.Receive(t, "the meaning answer of the search with no hedge to be held", stillAnswer.reached())
+		hedgedAnswer := hedged.trace.holdRollbackAfter(t, meaning)
+		hedgedStart := hedged.trace.holdStart(t, keyword)
+		hedgedAnswered := hedged.search(t.Context())
+		testwait.Receive(t, "the hedged search's hedge to start its keyword statement", hedgedStart.reached())
+		if started := searchTraceAt(still.trace.recorded()[mark:], keyword, false); started >= 0 {
+			t.Errorf("the search with no hedge started its keyword statement while its meaning answer was held")
+		}
+		hedgedAnswer.release()
+		hedgedStart.release()
+		requireSearchAnswered(t, testwait.Receive(t, "the hedged search to answer", hedgedAnswered), "", hedged.issue)
+		stillAnswer.release()
+		requireSearchAnswered(t, testwait.Receive(t, "the search with no hedge to answer", stillAnswered), "", still.issue)
+		ran := map[string]int{}
+		for _, event := range still.trace.recorded()[mark:] {
+			if !event.ended && (event.sql == meaning || event.sql == keyword) {
+				ran[event.sql]++
+			}
+		}
+		if want := map[string]int{meaning: 1}; !maps.Equal(ran, want) {
+			t.Errorf("the search with no hedge ran its meaning statement %d times and its keyword statement %d times, want the meaning statement once alone",
+				ran[meaning], ran[keyword])
+		}
+	})
+}
+
+// A hedged search whose meaning statement answers before the hedge runs no second statement: on a
+// server whose hedge starts a second before the bound, a search answers in full having run its
+// meaning statement once and no keyword statement.
+func TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement(t *testing.T) {
+	t.Parallel()
+	w := newHedgeWorld(t, SearchStatementBound-time.Second)
+	meaning, keyword := hedgeStatements()
+	mark := len(w.trace.recorded())
+	answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
+	requireSearchAnswered(t, answer, "", w.issue)
+	ran := map[string]int{}
+	for _, event := range w.trace.recorded()[mark:] {
+		if !event.ended && (event.sql == meaning || event.sql == keyword) {
+			ran[event.sql]++
+		}
+	}
+	if want := map[string]int{meaning: 1}; !maps.Equal(ran, want) {
+		t.Errorf("the search ran its meaning statement %d times and its keyword statement %d times, want the meaning statement once alone",
+			ran[meaning], ran[keyword])
+	}
+}
+
+// A search at a cut keeps its split of the bound (searchBoundsAtACut) on a server that sets the
+// hedge, however soon the hedge would start: its meaning statement runs under its share and, once
+// that share has ended it, its keyword statement at the cut runs after it, under the keyword share,
+// and answers its hits marked meaning_timeout. The hedge is 1 ms and the meaning share 100 ms, so a
+// search at a cut that hedged would start its keyword statement while its meaning statement still
+// ran, which the order of the statements read here fails.
+func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
+	// Not parallel: it writes the package variables searchStatementBound and
+	// searchKeywordBudgetAtACut (splitSearchStatementsAtACut).
+	trace := &searchTrace{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: trace, searchHedgeAfter: time.Millisecond},
+		"CUTHEDGE", "Tend the herb garden", "The gardener's notes.")
+	comment := w.comment(t, "The marigold bed needs water.")
+	cut := w.cut(t)
+	w.fill(t, cut)
+	// A search of one word with no kind and no filter ranks first (ranksFirstAtACut).
+	versions := store.TextVersions{Cut: cut.Time()}
+	keywordAtTheCut, err := asof.Bind(searchAsOfQuery(versions, true, searchKinds(0).exclusion()), cut)
+	if err != nil {
+		t.Fatalf("bind the keyword statement to the cut: %v", err)
+	}
+	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0).exclusion()), cut)
+	if err != nil {
+		t.Fatalf("bind the meaning statement to the cut: %v", err)
+	}
+	const meaningShare = 100 * time.Millisecond
+	splitSearchStatementsAtACut(t, meaningShare, searchKeywordBudgetAtACut)
+	release := holdMeaningStatements(t, w.database)
+	mark := len(trace.recorded())
+	query := url.Values{"q": {"marigold"}, asOfParameter: {cut.String()}}.Encode()
+	answered := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search/results", query))
+	release()
+	if answered.Code != http.StatusOK || answered.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+		t.Fatalf("the search at the cut answered %d %s=%q %s, want 200 at the cut %s", answered.Code,
+			contracts.DispatchAsOfHeader, answered.Header().Get(contracts.DispatchAsOfHeader), answered.Body.String(), cut)
+	}
+	at := searchAnswer{SearchResponse: decodeBody[model.SearchResponse](t, answered)}
+	if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
+		t.Fatalf("the search at the cut answered %+v (degraded %q), want the comment %s marked %q",
+			at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
+	}
+	events := trace.recorded()[mark:]
+	meaningEnded, keywordStarted := searchTraceAt(events, meaningAtTheCut, true), searchTraceAt(events, keywordAtTheCut, false)
+	if meaningEnded < 0 || keywordStarted < meaningEnded {
+		t.Fatalf("the meaning statement at the cut ended at %d of the search's statements and the keyword statement at the cut "+
+			"started at %d, want the keyword statement started only after the meaning statement ended", meaningEnded, keywordStarted)
+	}
+	if timeout, set := searchTimeoutBefore(events, keywordStarted); !set || timeout <= meaningShare || timeout > searchKeywordBudgetAtACut {
+		t.Errorf("the keyword statement at the cut ran under statement_timeout %s (set %t), want the keyword share, at most %s",
+			timeout, set, searchKeywordBudgetAtACut)
 	}
 }
