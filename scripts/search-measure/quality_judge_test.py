@@ -339,11 +339,37 @@ class JudgeTest(unittest.TestCase):
         for args in commands:
             for options in ((), ("--model-under-test", "none", "--model-under-test", "gemini-2")):
                 with self.subTest(command=args[0], options=options):
-                    out, err = self.command(*args, *options, expected=2)
+                    out, err = self.command(*args, *options, expected=1)
                     self.assertEqual(out, "")
                     self.assertIn("--model-under-test", err)
                     self.assertIn("none", err)
+                    self.assertEqual(len(err.splitlines()), 1)
         self.assertEqual(self.reads, [])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+
+    def test_public_model_check_normalizes_names_and_refuses_conflicts(self):
+        check = quality_judge.check_models_under_test
+        self.assertEqual(check(SET_MODEL, ["none"]), ())
+        self.assertEqual(check(SET_MODEL, ["gemini-2", "cohere-rerank"]), ("gemini-2", "cohere-rerank"))
+        self.assertEqual(check(SET_MODEL, ["gpt-4"], second_model="gemini-2"), ("gpt-4",))
+        for judge, tested, second, reason in (
+            (SET_MODEL, [], None, r"--model-under-test.*none"),
+            (SET_MODEL, ["none", "gemini-2"], None, "do not combine"),
+            (SET_MODEL, ["bedrock/anthropic.claude-sonnet"], None, "judge .* shares the anthropic family"),
+            (SET_MODEL, ["none"], "claude-sonnet", "second judge .* with judge"),
+            (SET_MODEL, ["cohere-rerank"], "cohere/second", "second judge .* shares the cohere family"),
+            (SET_MODEL, ["gpt-4"], None, "second judge .* shares the openai family"),
+            (OTHER_MODEL, ["claude-sonnet"], None, "second judge .* shares the anthropic family"),
+        ):
+            with self.subTest(judge=judge, tested=tested, second=second):
+                with self.assertRaisesRegex(ScoreRefused, reason):
+                    check(judge, tested, second_model=second)
+
+    def test_no_judge_also_checks_the_default_second_judge(self):
+        (self.directory / f"{ISSUE}.1.judge2-sample-v1.jsonl").unlink()
+        _, err = self.score("--no-judge", models=("gpt-4",), expected=1)
+        self.assertRegex(err, "second judge .* shares the openai family")
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
 

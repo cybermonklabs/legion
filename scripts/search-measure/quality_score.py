@@ -7,9 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import islice
 
-from quality_dispatch import item_owner
 from quality_run import standing_request
-from quality_set import CLASSES, item_key
+from quality_set import CLASSES, item_key, item_owner
 
 TOP = 10
 GAINS = (0, 1, 3, 7)

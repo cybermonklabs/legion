@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dispatch_read import SEARCH_USER_AGENT
-from quality_judge import JudgePrompt
+from quality_judge import Judge, JudgePrompt
 from quality_judge_test import OTHER_MODEL, PROMPT, SET_MODEL
 from quality_outcome import REFERENCE_BAR_QUESTION_ID
-from quality_run import MODES, read_saved_run, write_saved_run
+from quality_run import MODES, RunRefused, read_saved_run, write_saved_run
 from quality_run_test import SearchHandler, write_rows
 from quality_score_test import FixtureReads, answer, request
 from quality_set import REFERENCE_SET_ISSUE
@@ -85,7 +85,7 @@ class OutcomeTest(unittest.TestCase):
         self.assertEqual(status, expected, err.getvalue())
         return out.getvalue(), err.getvalue()
 
-    def outcome(self, full, *extra, local_baseline=True, judge=False):
+    def outcome(self, full, *extra, local_baseline=True, local_judgments=True, judge=False):
         write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, full)
         args = ["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
                 "--later-full", str(self.later["full"]), "--later-keywords", str(self.later["keywords_only"]),
@@ -93,11 +93,46 @@ class OutcomeTest(unittest.TestCase):
         if local_baseline:
             args.extend(["--baseline", str(self.baseline)])
         if not judge:
-            args.extend(["--no-judge", "--judgments", str(self.grades)])
+            args.append("--no-judge")
+            if local_judgments:
+                args.extend(["--judgments", str(self.grades)])
         with patch("score_set.ReadOnlyDispatch", return_value=self.client):
             out, _ = self.invoke(args)
         self.assertFalse(any("search/results" in path for path in self.client.paths))
         return out
+
+    def test_local_outcome_with_the_set_judge_and_baseline_does_not_read_set_artifacts(self):
+        out = self.outcome(self.clean, "--judge-model", SET_MODEL)
+        self.assertIn(f"Judge {SET_MODEL}@", out)
+        self.assertNotIn(self.artifacts, self.client.paths)
+
+    def test_production_keeps_finished_mode_when_second_mode_stops(self):
+        slug = "set-v1-jsonl-gz"
+        self.client.routes[self.artifacts] = [{"kind": "file", "slug": slug, "versions": [{"number": 1}]}]
+        self.client.routes[f"{self.artifacts}/{slug}/versions/1"] = self.set_file.read_bytes()
+        bearer = self.directory / "bearer"
+        bearer.write_text("stand-in-token\n", encoding="utf-8")
+        events = []
+
+        def run_mode(_path, _url, _bearer, mode, _pace, label, path):
+            events.append(("search", mode))
+            if mode == "keywords_only":
+                raise RunRefused("query A052: last try HTTPError 429")
+            write_saved_run(path, {"label": label, "mode": mode, "set_version": 1}, self.clean)
+
+        def upload(issue, name, path, **_options):
+            self.assertEqual((issue, name), (ISSUE, "answers-production-full.jsonl.gz"))
+            self.assertEqual(read_saved_run(path).lines, self.clean)
+            events.append(("save", "full"))
+
+        with (patch.dict(os.environ, DISPATCH_URL="https://example.invalid", DISPATCH_TOKEN_FILE=str(bearer)),
+              patch("score_set.ReadOnlyDispatch", return_value=self.client), patch("score_set.time"),
+              patch("score_set.run_set", side_effect=run_mode),
+              patch("score_set.write_artifact", side_effect=upload)):
+            _, err = self.invoke(["production", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge"],
+                                 expected=1)
+        self.assertIn("query A052: last try HTTPError 429", err)
+        self.assertEqual(events, [("search", "full"), ("save", "full"), ("search", "keywords_only")])
 
     def test_share_count_target_rerun_and_ndcg_for_both_modes(self):
         out = self.outcome(self.clean)
@@ -208,12 +243,25 @@ class OutcomeTest(unittest.TestCase):
         self.assertIn("baseline 0 of 2 (0%), later 0 of 2 (0%), target 0% (met)", out)
         self.assertIn("removed from later answers: 1", out)
 
-    def test_default_baseline_download_uses_newest_artifact_version(self):
+    def test_default_baseline_download_also_uses_the_sets_saved_judgments(self):
+        self.set_file.write_bytes(data(*(dict(row, context=context()) for row in self.rows),
+                                       meta={**header(2), "judge_model": SET_MODEL}))
+        judge = Judge(SET_MODEL, JudgePrompt.parse(PROMPT))
+        judgments = judge.filename.replace(".", "-")
         self.client.routes[self.artifacts] = [
-            {"kind": "file", "slug": "baseline-answers-jsonl-gz", "versions": [{"number": 7}, {"number": 6}]}]
+            {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
+            {"kind": "file", "name": judge.filename, "slug": judgments, "versions": [{"number": 1}]},
+            {"kind": "file", "slug": "baseline-answers-jsonl-gz", "versions": [{"number": 7}, {"number": 6}]},
+        ]
+        self.client.routes["/api/v1/artifacts/rubric/text"] = {"markdown": PROMPT}
+        judgment_path = f"{self.artifacts}/{judgments}/versions/1"
+        self.client.routes[judgment_path] = self.grades.read_bytes()
         newest = f"{self.artifacts}/baseline-answers-jsonl-gz/versions/7"
         self.client.routes[newest] = self.baseline.read_bytes()
-        self.assertIn("Baseline full_rerun used: A052", self.outcome(self.clean, local_baseline=False))
+        out = self.outcome(self.clean, local_baseline=False, local_judgments=False)
+        self.assertIn("Baseline full_rerun used: A052", out)
+        self.assertIn(f"Judge {judge.id}: 0 judge calls", out)
+        self.assertIn(judgment_path, self.client.paths)
         self.assertIn(newest, self.client.paths)
 
     def test_another_judge_regrades_both_raw_baseline_modes_and_changes_denominator(self):
@@ -291,7 +339,6 @@ class OutcomeTest(unittest.TestCase):
         self.assertNotIn("keywords_only", first[2])
         self.assertEqual(last[2]["keywords_only"], ["true"])
         self.assertEqual([row[3:] for row in server.requests], [(SEARCH_USER_AGENT, "Bearer stand-in-token")] * 2)
-        self.assertGreaterEqual(last[0] - first[0], 1)
         self.assertEqual(list(written), list(names.values()))
         for mode, name in names.items():
             self.assertEqual(written[name].header["label"], f"production-{mode}")

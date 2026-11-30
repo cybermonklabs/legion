@@ -1,8 +1,11 @@
 """Score hand-written rankings and check the item reads used for exclusions."""
 
+import gzip
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,10 +15,10 @@ from unittest.mock import patch
 
 from dispatch_read import DispatchRefused
 from quality_dispatch import ItemMetadata, ItemReads, read_seeded_items, reference_tree, write_artifact
-from quality_run import SavedRun, write_saved_run
+from quality_run import SavedRun, baseline_label, read_baseline_answers, write_saved_run
 from quality_score import MEASURES, Estimate, ScoreRefused, paired_differences, score_runs
 from quality_set import Query, QuerySet
-from quality_set_test import agent, data
+from quality_set_test import agent, data, header
 from score_set import main
 
 STAMP = "2026-01-01T00:00:00Z"
@@ -53,6 +56,17 @@ def judgments(query_set, extra=None):
 
 
 class ScoreTest(unittest.TestCase):
+    def test_scoring_removes_owners_without_the_dispatch_client(self):
+        result = subprocess.run([sys.executable, "-B", "-c", """
+import sys
+sys.modules["quality_dispatch"] = None
+from quality_score import keep_items
+kept = keep_items([], {"ACME-1", "ACME-2"}, {"doc:parcel": "ACME-2"}.get)
+print([key for key in ("issue:ACME-1", "doc:parcel", "issue:ACME-3") if kept(key)])
+"""], cwd=Path(__file__).resolve().parent, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "['issue:ACME-3']\n")
+
     def test_each_measure_interval_and_paired_difference_by_part_class_and_half(self):
         queries, a, b = [], [], []
         for part in "abc":
@@ -272,6 +286,47 @@ class DispatchTest(unittest.TestCase):
 
 
 class ScoreCommandTest(unittest.TestCase):
+    def test_missing_dispatch_settings_are_named_on_stderr(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bearer = directory / "bearer"
+        bearer.write_text(" \n", encoding="utf-8")
+        local = directory / "set.gz"
+        local.write_bytes(data(agent()))
+        for env, missing in (
+            ({}, "DISPATCH_URL"),
+            ({"DISPATCH_URL": "https://example.invalid"}, "DISPATCH_TOKEN"),
+            ({"DISPATCH_URL": "https://example.invalid", "DISPATCH_TOKEN_FILE": str(bearer)}, "DISPATCH_TOKEN_FILE"),
+        ):
+            with self.subTest(setting=missing), patch.dict(os.environ, env, clear=True):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    self.assertEqual(main(["read-set", "--file", str(local), "--show-prompt", "A001"]), 1)
+                self.assertRegex(stderr.getvalue(), rf"^{missing}\b[^\n]*\n$")
+
+    def test_key_error_is_not_reported_as_a_refusal(self):
+        with patch("score_set._production", side_effect=KeyError("nDCG@10")):
+            with self.assertRaisesRegex(KeyError, "nDCG@10"):
+                main(["production", "--model-under-test", "none"])
+
+    def test_baseline_labels_in_the_report_match_the_reader(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, baseline = directory / "set.gz", directory / "baseline.gz"
+        set_path.write_bytes(data(agent(pool={"issue:ACME-1": 2}, opened=[])))
+        rows = [{"id": "A001", "mode": mode, "ts": STAMP, "status": 200, "took_ms": 1,
+                 "degraded": None, "results": [["issue:ACME-1", "ACME-1"]]}
+                for mode in ("full", "keywords_only")]
+        baseline.write_bytes(gzip.compress("".join(json.dumps(row) + "\n" for row in rows).encode()))
+        full, keywords = (run.header["label"] for run in read_baseline_answers(baseline).values())
+        self.assertEqual((full, keywords), tuple(map(baseline_label, ("full", "keywords_only"))))
+        client = FixtureReads({})
+        stdout = io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("score_set.reference_tree", return_value=set()), redirect_stdout(stdout)):
+            self.assertEqual(main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                                   "--baseline", str(baseline), "--compare", full, keywords,
+                                   "--no-judge", "--model-under-test", "none"]), 0)
+        self.assertIn(f"Paired difference: {keywords} minus {full}", stdout.getvalue())
+
     def test_saves_normal_runs_only_after_grading(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, a_path, b_path, grades_path = [
@@ -297,7 +352,7 @@ class ScoreCommandTest(unittest.TestCase):
             with grades_path.open("w", encoding="utf-8") as stream:
                 for key in ("issue:ACME-2", "issue:ACME-3"):
                     stream.write(json.dumps({"query": "A001", "item": key, "grade": 0,
-                                             "model": "judge-one", "prompt": "000000000000", "at": STAMP}) + "\n")
+                                             "model": header()["judge_model"], "prompt": "000000000000", "at": STAMP}) + "\n")
             arguments += ["--judgments", str(grades_path), "--compare", "a", "b", "--seed", "17"]
             stdout = io.StringIO()
             with redirect_stdout(stdout):
@@ -312,11 +367,7 @@ class ScoreCommandTest(unittest.TestCase):
             ])
 
     def test_a_query_that_failed_on_both_tries_is_named_and_counted_beside_each_measure(self):
-        # SC2 of INFRA-6680's spec v12: a search whose request failed on both of its tries is scored as
-        # an empty answer, and the program prints their number beside each measure. Outside a production
-        # run it names only such queries of the tuning half and gives only the count for the held-out
-        # half. Under the fixtures' held-out rule A001 and A002 are held out and A003 is in the tuning
-        # half. (Corrected by the tester for spec v12, dispatch://INFRA-6680/comment/42c20a23-5a97-4273-a6d7-1e2b9de1cb85.)
+        # Two 5xx answers count as a failed search. A001 and A002 are held out and A003 is tuning.
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, run_path = directory / "set.gz", directory / "run.gz"
         set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
@@ -345,10 +396,7 @@ class ScoreCommandTest(unittest.TestCase):
         self.assertIn("success@3 0.333", whole)
 
     def test_a_run_with_no_answer_for_a_query_of_the_set_does_not_score_it_as_a_silent_miss(self):
-        # SC2 of INFRA-6680's spec v12: the program runs every query of a set version, and a query
-        # that got no answer is named (in the tuning half) and counted. A saved run that holds no line
-        # for A003 (tuning half) scored it as an empty answer with "failed 0" on every line and named
-        # nothing. The program either refuses the run naming A003 or names and counts A003 as failed.
+        # The saved run has no line for A003. It is not an empty answer from a completed search.
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, run_path = directory / "set.gz", directory / "run.gz"
         set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
@@ -369,10 +417,8 @@ class ScoreCommandTest(unittest.TestCase):
             self.assertIn("trial: degraded 0, failed 1", out)
 
     def test_a_saved_run_whose_last_try_is_not_a_5xx_is_refused_by_name(self):
-        # SC2 of INFRA-6680's spec v12: only an answer of Dispatch with a 5xx status counts as a failed
-        # search, and a 4xx, a redirect or a transport error on the last try is a fault of the run. The
-        # runner stops on one and writes no saved run, so a saved run that holds one is not a run of the
-        # set: score refuses it and names the query, instead of scoring it as a failed search.
+        # The runner does not save a run that ends a query with a 4xx, redirect or transport error.
+        # If a saved run holds one anyway, score refuses it and names the query.
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, run_path = directory / "set.gz", directory / "run.gz"
         set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
@@ -394,9 +440,7 @@ class ScoreCommandTest(unittest.TestCase):
                 self.assertRegex(stderr.getvalue(), r"\bA003\b")
 
     def test_a_saved_run_missing_many_queries_is_refused_naming_each_one(self):
-        # SC2 of INFRA-6680's spec v13 refuses a saved run that has no line for a query "and names each
-        # such query"; the architect ruled that each one is named, with no cap
-        # (dispatch://INFRA-6680/comment/6e1999ca-77b2-4398-9a8e-2959824b16cc). Here 21 queries have no line.
+        # Twenty-one queries have no line. The refusal must name all of them.
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, run_path = directory / "set.gz", directory / "run.gz"
         ids = [f"A{number:03d}" for number in range(1, 23)]

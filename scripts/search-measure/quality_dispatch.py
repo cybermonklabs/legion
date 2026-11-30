@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key, read_set, read_set_header
+from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key, item_owner, jsonl_object_lines, read_set, read_set_header
 
 
 class SetArtifacts:
@@ -135,17 +135,6 @@ def jsonl_objects(path, label):
         yield from jsonl_object_lines(stream, label, SetRefused)
 
 
-def jsonl_object_lines(lines, label, refused):
-    for number, line in enumerate(lines, 1):
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            raise refused(f"{label} line {number}: invalid JSON") from None
-        if not isinstance(row, dict):
-            raise refused(f"{label} line {number}: expected an object")
-        yield number, row
-
-
 def read_seeded_items(path):
     items = {}
     for number, row in jsonl_objects(path, "items"):
@@ -160,12 +149,6 @@ def read_seeded_items(path):
             raise SetRefused(f"items line {number}: duplicate {key}")
         items[key] = row
     return items
-
-
-def item_owner(key, lookup):
-    """An issue owns itself. Resolve every other item's owner through lookup."""
-    kind, _, identifier = key.partition(":")
-    return identifier if kind == "issue" else lookup(key)
 
 
 @dataclass(frozen=True)

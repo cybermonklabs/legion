@@ -18,10 +18,10 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
 from dispatch_read import NoRedirect
-from quality_dispatch import jsonl_object_lines, write_artifact
+from quality_dispatch import write_artifact
 from quality_run import standing_request
 from quality_score import TOP, ScoreRefused, merge_candidate, query_half_summary, weighted_kappa
-from quality_set import item_key
+from quality_set import item_key, jsonl_object_lines
 
 DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
@@ -70,22 +70,37 @@ def model_family(model):
     raise ScoreRefused(f"unknown model name: {model}")
 
 
-def check_judge_family(model, models_under_test, *, workers=None):
-    family = model_family(model)
-    tested_families = {model_family(tested) for tested in models_under_test}
-    if workers is not None and workers < 1:
-        raise ScoreRefused("--judge-workers must be positive")
+def parse_models_under_test(models_under_test):
+    """Validate the model selection before either judge is known."""
+    models = tuple(models_under_test or ())
+    if not models:
+        raise ScoreRefused("specify --model-under-test at least once. Use --model-under-test none if testing no model.")
+    if "none" in models:
+        if any(model != "none" for model in models):
+            raise ScoreRefused("do not combine --model-under-test none with a model name")
+        return ()
+    return models
+
+
+def _default_second_judge(family):
+    return OPENAI_SECOND_JUDGE if family == "openai" else SECOND_JUDGE
+
+
+def check_models_under_test(judge_model, models_under_test, second_model=None):
+    """Check the CLI model names against both judges and return the named models as a tuple."""
+    models = parse_models_under_test(models_under_test)
+    family = model_family(judge_model)
+    tested_families = {model_family(model) for model in models}
     if family in tested_families:
-        raise ScoreRefused(f"judge {model} shares the {family} family with a model under test")
-    return family, tested_families
-
-
-def check_second_judge_family(model, family, second_model, tested_families):
+        raise ScoreRefused(f"judge {judge_model} shares the {family} family with a model under test")
+    if second_model is None:
+        second_model = _default_second_judge(family)
     second_family = model_family(second_model)
     if second_family == family:
-        raise ScoreRefused(f"second judge {second_model} shares the {family} family with judge {model}")
+        raise ScoreRefused(f"second judge {second_model} shares the {family} family with judge {judge_model}")
     if second_family in tested_families:
         raise ScoreRefused(f"second judge {second_model} shares the {second_family} family with a model under test")
+    return models
 
 
 def add_judge_arguments(parser):
@@ -388,11 +403,14 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
     return grades, calls, unjudged, refused
 
 
-def read_known_grades(query_set, artifacts, model, extra):
+def read_known_grades(query_set, artifacts, model, extra, *, allow_missing_prompt=False):
     """Load grades without contacting the gateway or writing judgments."""
-    if artifacts is None:
+    prompt_name = query_set.meta["judge_prompt"]
+    if artifacts is None or (allow_missing_prompt and prompt_name not in artifacts.documents):
+        if model != query_set.meta["judge_model"]:
+            raise ScoreRefused("--no-judge without the set's prompt requires the set's judge")
         rows = _read_judgments(extra, model)
-        prompt = next(iter(rows.values()))["prompt"] if rows else query_set.meta["judge_prompt"]
+        prompt = next(iter(rows.values()))["prompt"] if rows else prompt_name
         judge_id = f"{model}@{prompt}"
     else:
         judge = Judge(model, load_prompt(query_set, artifacts))
@@ -404,7 +422,7 @@ def read_known_grades(query_set, artifacts, model, extra):
     grades = _judgment_grades(rows, original)
     unjudged = _pair_reasons(rows, rows, original, model, "unjudged")
     refused = _pair_reasons(rows, rows, original, model, "refused")
-    if artifacts is not None and model == query_set.meta["judge_model"]:
+    if artifacts is not None and prompt_name in artifacts.documents and model == query_set.meta["judge_model"]:
         second_model, sample = sample_grades(artifacts.read_sample(query_set))
         return JudgingResult(judge_id, grades, 0, unjudged, refused, second_model, kappa_text(original, sample))
     return JudgingResult(judge_id, grades, 0, unjudged, refused)
@@ -415,13 +433,14 @@ def grade_runs(query_set, artifacts, items, candidates, *, baseline_runs=(), mod
     """Grade scored candidates, plus the full stored pool and raw baseline top 10 for a new judge."""
     set_model = query_set.meta["judge_model"]
     model = model or set_model
-    family, tested_families = check_judge_family(model, models_under_test, workers=workers)
+    if workers < 1:
+        raise ScoreRefused("--judge-workers must be positive")
 
     use_stored = model == set_model
     original = pool_grades(query_set)
     sample_model, sample = sample_grades(artifacts.read_sample(query_set) if use_stored else None)
-    second_model = sample_model or (OPENAI_SECOND_JUDGE if family == "openai" else SECOND_JUDGE)
-    check_second_judge_family(model, family, second_model, tested_families)
+    check_models_under_test(model, models_under_test, sample_model)
+    second_model = sample_model or _default_second_judge(model_family(model))
 
     prompt = load_prompt(query_set, artifacts)
     judge = Judge(model, prompt)

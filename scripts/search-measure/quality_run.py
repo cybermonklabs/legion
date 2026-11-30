@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
+from quality_set import jsonl_object_lines
 
 MODES = ("full", "keywords_only")
 
@@ -45,14 +46,7 @@ def _valid_last_status(status):
 def _gzip_rows(path, label):
     try:
         with gzip.open(path, "rt", encoding="utf-8") as stream:
-            for number, line in enumerate(stream, 1):
-                try:
-                    row = json.loads(line)
-                except (ValueError, RecursionError):
-                    raise RunRefused(f"{label} line {number}: invalid JSON") from None
-                if not isinstance(row, dict):
-                    raise RunRefused(f"{label} line {number}: expected an object")
-                yield row
+            yield from jsonl_object_lines(stream, label, RunRefused)
     except (EOFError, zlib.error, gzip.BadGzipFile, UnicodeError):
         raise RunRefused(f"{label}: invalid gzipped JSON Lines") from None
 
@@ -65,14 +59,14 @@ def write_saved_run(path, header, lines):
 
 
 def read_saved_run(path) -> SavedRun:
-    rows = iter(_gzip_rows(path, "saved run"))
-    header = next(rows, {}).get("saved_run")
+    rows = _gzip_rows(path, "saved run")
+    header = next(rows, (0, {}))[1].get("saved_run")
     if not isinstance(header, dict) or header.get("mode") not in MODES or type(header.get("set_version")) is not int:
         raise RunRefused("saved run header: expected a saved_run object with a mode and set_version")
     lines = []
     seen = set()
     invalid_statuses = []
-    for number, line in enumerate(rows, 2):
+    for number, line in rows:
         qid = line.get("id")
         if not isinstance(qid, str) or not qid or qid in seen:
             raise RunRefused(f"saved run line {number}: expected a unique query id")
@@ -103,9 +97,13 @@ def read_saved_run(path) -> SavedRun:
     return SavedRun(header, lines)
 
 
+def baseline_label(mode):
+    return f"baseline-{mode}"
+
+
 def read_baseline_answers(path) -> dict[str, SavedRun]:
     by_query = {}
-    for number, row in enumerate(_gzip_rows(path, "baseline"), 1):
+    for number, row in _gzip_rows(path, "baseline"):
         qid, mode = row.get("id"), row.get("mode")
         if not isinstance(qid, str) or mode not in (*MODES, "full_rerun"):
             raise RunRefused(f"baseline line {number}: expected a query id and mode")
@@ -114,7 +112,7 @@ def read_baseline_answers(path) -> dict[str, SavedRun]:
             raise RunRefused(f"baseline query {qid}: duplicate {mode} answer")
         attempts[mode] = row
 
-    runs = {mode: SavedRun({"label": f"baseline-{mode}", "mode": mode, "set_version": 1}, []) for mode in MODES}
+    runs = {mode: SavedRun({"label": baseline_label(mode), "mode": mode, "set_version": 1}, []) for mode in MODES}
     for qid, attempts in by_query.items():
         for mode, run in runs.items():
             first = attempts.get(mode)
@@ -139,14 +137,14 @@ def read_baseline_answers(path) -> dict[str, SavedRun]:
 
 
 def _run_input(path):
-    rows = iter(_gzip_rows(path, "set"))
-    meta = next(rows, {}).get("meta")
+    rows = _gzip_rows(path, "set")
+    meta = next(rows, (0, {}))[1].get("meta")
     version = meta.get("version") if isinstance(meta, dict) else None
     if type(version) is not int or version < 1:
         raise RunRefused("set header: expected a positive integer meta.version")
     queries = []
     seen = set()
-    for number, row in enumerate(rows, 2):
+    for number, row in rows:
         qid, text, filters = row.get("id"), row.get("text"), row.get("filters")
         if not isinstance(qid, str) or not qid or qid in seen:
             raise RunRefused(f"set line {number}: expected a unique query id")
@@ -250,7 +248,10 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             remaining = ready - time.monotonic()
             if remaining > 0:
                 time.sleep(remaining)
-            last_start, request, results = dispatch.search(parameters)
+            try:
+                last_start, request, results = dispatch.search(parameters)
+            except RunRefused as error:
+                raise RunRefused(f"query {qid}: {error}") from None
             last_end = last_start + request["wall_ms"] / 1000
             requests.append(request)
             if request["status"] == 200:

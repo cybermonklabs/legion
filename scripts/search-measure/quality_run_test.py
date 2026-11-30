@@ -13,11 +13,14 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
+from measure_test import FakeClock
+from quality_dispatch import read_seeded_items
 from quality_run import RunRefused, read_baseline_answers, read_saved_run, run_set
 from quality_score import score_runs
-from quality_set import Query, QuerySet
+from quality_set import Query, QuerySet, SetRefused
 
 DOC = "00000000-0000-0000-0000-000000000001"
 
@@ -41,7 +44,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         if status == 302:
             self.send_header("Location", "/unexpected")
         self.end_headers()
-        self.wfile.write(json.dumps(body).encode())
+        self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
 
     def log_message(self, *_args):
         pass
@@ -76,8 +79,15 @@ class RunnerTest(unittest.TestCase):
                                 "rank": 0.75, "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors"}),
             (200, {"results": [], "took_ms": 9}),
         ]
-        live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
-                       commit="example", settings={"rerank": False}, limit=12, retry_wait_s=0.07)
+        clock = FakeClock()
+        origin = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
+
+        def now():
+            return (origin + timedelta(seconds=clock.now)).isoformat().replace("+00:00", "Z")
+
+        with patch("quality_run.time", clock), patch("quality_run._now", now):
+            live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
+                           commit="example", settings={"rerank": False}, limit=12, retry_wait_s=0.07)
         self.assertEqual(read_saved_run(self.out), live)
         with gzip.open(self.out, "rt", encoding="utf-8") as stream:
             raw = stream.read()
@@ -107,7 +117,6 @@ class RunnerTest(unittest.TestCase):
             self.assert_utc(request["at"])
         self.assert_utc(live.header["started_at"])
         self.assert_utc(live.header["ended_at"])
-        self.assertLess(live.header["started_at"], live.header["ended_at"])
         self.assertEqual(len(self.server.requests), 3)
         for _, path, query, agent, bearer in self.server.requests:
             self.assertEqual(path, "/api/v1/search/results")
@@ -115,9 +124,13 @@ class RunnerTest(unittest.TestCase):
             self.assertNotIn("keywords_only", query)
             self.assertEqual(agent, SEARCH_USER_AGENT)
             self.assertEqual(bearer, "Bearer stand-in-token")
-        first_start, retry_start, second_start = [row[0] for row in self.server.requests]
-        self.assertGreaterEqual(retry_start - first_start, 0.065)
-        self.assertGreaterEqual(second_start - retry_start, 0.035)
+        first_start, retry_start, second_start = (
+            datetime.fromisoformat(request["at"]) for request in first["requests"] + second["requests"]
+        )
+        self.assertGreaterEqual(retry_start - first_start, timedelta(seconds=0.07))
+        self.assertGreaterEqual(second_start - retry_start, timedelta(seconds=0.04))
+        self.assertLess(datetime.fromisoformat(live.header["started_at"]),
+                        datetime.fromisoformat(live.header["ended_at"]))
         self.assertEqual([row[2] for row in self.server.requests], [
             {"limit": ["12"], "q": ["find a parcel"], "project": ["ACME"]},
             {"limit": ["12"], "q": ["find a parcel"], "project": ["ACME"]},
@@ -161,9 +174,8 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_a_last_try_that_is_not_a_5xx_stops_the_run_and_names_the_query(self):
-        # SC2 of INFRA-6680's spec v11: only a 5xx answer counts as a failed search. A 4xx answer,
-        # a redirect or a transport error on the last try is a fault of the run, such as an expired
-        # token: the run stops there and names the query by its id, never by its text.
+        # A 4xx, redirect or transport error on the last try stops the run.
+        # The error names the query by ID, not by text.
         third = {"id": "Q3", "text": "a crate", "filters": {}}
         for last in (401, 404, 429, 302, None):
             with self.subTest(last=last):
@@ -194,6 +206,30 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [503, 500])
         self.assertEqual(run.lines[0]["results"], [])
         self.assertEqual([row["id"] for row in run.lines[1]["results"]], ["ACME-1"])
+
+    def test_bad_200_names_the_query_and_leaves_no_run(self):
+        for body, reason in ((b"{", "with invalid JSON"), ([], "without an object")):
+            with self.subTest(body=body):
+                write_rows(self.set_path, self.meta, self.a, self.b)
+                self.server.answers = [(200, {"results": []}), (200, body)]
+                with self.assertRaisesRegex(RunRefused, rf"^query Q2: search answered 200 {reason}$"):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+                self.assertFalse(self.out.exists())
+                self.assertEqual(self.server.answers, [])
+
+    def test_saved_run_and_seeded_items_share_json_lines_diagnostics(self):
+        items = self.directory / "items.jsonl"
+        seed = {"item": "issue:ACME-1", "kind": "issue", "id": "ACME-1", "owner": "ACME-1", "text": "parcel"}
+        header = {"saved_run": {"mode": "full", "set_version": 2}}
+        for bad_line, reason in (("{", "invalid JSON"), ("[]", "expected an object")):
+            with self.subTest(bad_line=bad_line):
+                items.write_text(json.dumps(seed) + "\n" + bad_line + "\n", encoding="utf-8")
+                with gzip.open(self.out, "wt", encoding="utf-8") as stream:
+                    stream.write(json.dumps(header) + "\n" + bad_line + "\n")
+                with self.assertRaisesRegex(SetRefused, rf"^items line 2: {reason}$"):
+                    read_seeded_items(items)
+                with self.assertRaisesRegex(RunRefused, rf"^saved run line 2: {reason}$"):
+                    read_saved_run(self.out)
 
     def test_cli_keyword_mode(self):
         write_rows(self.set_path, self.meta, self.a)

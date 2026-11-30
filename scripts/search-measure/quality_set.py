@@ -110,6 +110,12 @@ def item_key(kind, item_id):
     return f"{prefix}:{item_id}"
 
 
+def item_owner(key, lookup):
+    """An issue owns itself. Resolve every other item's owner through lookup."""
+    kind, _, identifier = key.partition(":")
+    return identifier if kind == "issue" else lookup(key)
+
+
 @dataclass
 class Query:
     id: str
@@ -150,16 +156,27 @@ class QuerySet:
                 query.context = contexts[query.id]
 
 
+def _json_object(line, label, refused):
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        raise refused(f"{label}: invalid JSON") from None
+    if not isinstance(row, dict):
+        raise refused(f"{label}: expected an object")
+    return row
+
+
+def jsonl_object_lines(lines, label, refused):
+    for number, line in enumerate(lines, 1):
+        yield number, _json_object(line, f"{label} line {number}", refused)
+
+
 def _object(line, label, faults):
     try:
-        obj = json.loads(line)
-    except (ValueError, RecursionError):
-        faults.append(f"{label}: invalid JSON")
+        return _json_object(line, label, SetRefused)
+    except SetRefused as error:
+        faults.append(str(error))
         return None
-    if not isinstance(obj, dict):
-        faults.append(f"{label}: expected an object")
-        return None
-    return obj
 
 
 def _meta(line, faults):

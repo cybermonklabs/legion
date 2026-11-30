@@ -240,7 +240,7 @@ def measure(dispatch, case, query, limit, mode, start_search):
     try:
         answer = dispatch.get(path, tries=1)
     except RuntimeError:
-        start_search()
+        started = start_search()
         answer = dispatch.get(path, tries=1)
     wall = (time.monotonic() - started) * 1000
     results = answer.get("results") or []

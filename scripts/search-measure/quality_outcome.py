@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from statistics import mean
 
-from quality_run import MODES, standing_request
+from quality_run import MODES, baseline_label, standing_request
 from quality_score import (TOP, boot_ci, bootstrap_summary, format_failed_counts, prepare_rankings,
                            print_run_details, score_runs)
 from quality_set import item_key
@@ -14,10 +14,6 @@ REFERENCE_BAR_QUESTION_ID = "P28"
 
 def later_label(mode):
     return f"later-{mode}"
-
-
-def baseline_label(mode):
-    return f"baseline-{mode}"
 
 
 def date_exclusions(later, items, keep_item):

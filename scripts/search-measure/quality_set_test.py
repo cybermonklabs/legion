@@ -34,7 +34,7 @@ CLASS_RULE = {
 
 def header(version=1, frozen=True):
     meta = {
-        "version": version, "judge_model": "judge-one", "judge_prompt": "judge-prompt.md",
+        "version": version, "judge_model": "claude-opus-5-5", "judge_prompt": "judge-prompt.md",
         "grades": "0 to 3", "held_out_rule": "sha256('neutral:'+id) even",
         "pool": "search and reference items", "class_rule": CLASS_RULE,
     }
@@ -238,7 +238,7 @@ class DispatchSetTest(unittest.TestCase):
 
         client = ReadOnlyDispatch(base="https://example.invalid", token="stand-in-token",
                                   user_agent=SEARCH_USER_AGENT)
-        with patch("dispatch_read.urllib.request.urlopen", side_effect=answer) as get:
+        with patch.object(client.opener, "open", side_effect=answer) as get:
             artifacts = SetArtifacts(ISSUE, client)
             latest = artifacts.read()
             self.assertEqual(latest.version, 2)
