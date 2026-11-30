@@ -507,8 +507,8 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 // ---- the Envoy listener the run starts ----------------------------------------------------------
 //
 // The run starts the listener this checkout builds as approved-version-news's part two starts it
-// beside each of its runs (approved_version_news_sessions_setup_live_test.go, still built with
-// `-tags e2e`), which takes these helpers from here.
+// beside each of its runs (approved_version_news_sessions_live_test.go); part two and its setup
+// (approved_version_news_sessions_setup_live_test.go) take these helpers from here.
 
 // startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
 // loopback port held for it (ENVOY_LISTEN_FD), and waits for its /healthz to answer healthy. Its

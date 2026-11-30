@@ -1,11 +1,12 @@
 # shellcheck shell=bash
 # The model endpoint a key file's key is for: Anthropic's own, the Anthropic-compatible gateway
 # (a LiteLLM proxy, say) LEGION_E2E_MODEL_BASE_URL names, or a proof's own model stand-in. Sourced
-# by claude-backend-sandbox.sh and clean-session-stop-tmux.sh, whose own note and fail
-# model_key_preflight calls, by lib/install-key-file-model-route.sh, which checks its --base-url
-# with model_base_url_refusal, and by nats-callout-sessions.sh, which holds its model stand-in to
-# the run's key with both preflights: model_key_preflight for the Anthropic Messages route Oh My Pi
-# and Claude Code call, responses_key_preflight for the OpenAI Responses route Codex calls.
+# by claude-backend-sandbox.sh, clean-session-stop-tmux.sh and envoy-session-states.sh, whose own
+# note and fail model_key_preflight calls, by lib/install-key-file-model-route.sh, which checks its
+# --base-url with model_base_url_refusal, and by nats-callout-sessions.sh, which holds its model
+# stand-in to the run's key with both preflights: model_key_preflight for the Anthropic Messages
+# route Oh My Pi and Claude Code call, responses_key_preflight for the OpenAI Responses route Codex
+# calls.
 
 # anthropic_base_url is the endpoint when no base URL is named.
 anthropic_base_url=https://api.anthropic.com

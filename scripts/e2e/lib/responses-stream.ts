@@ -1,10 +1,10 @@
 // The OpenAI Responses API's streamed answer as Codex CLI reads a model turn from it:
 // `response.created`, one `response.output_item.done` for each output item, then
-// `response.completed` with the usage Codex requires of it (measured on Codex CLI 0.154.0). Two
-// stand-ins answer Codex with it and keep no copy of their own: lib/messages-standin.ts, the model
-// a proof's Codex sessions call, and the stand-in model of
-// packages/claude-envoy/tests/codex-real.test.ts. It imports nothing, so that package's own
-// typecheck takes it as it is.
+// `response.completed` with the usage Codex requires of it (measured on Codex CLI 0.154.0). One
+// stand-in imports it: lib/messages-standin.ts, the model a proof's Codex sessions call. The
+// stand-in model of packages/claude-envoy/tests/codex-real.test.ts and
+// packages/dispatch/e2e/acceptance/outside-agent-codex-model.ts write the same events from copies
+// of their own.
 
 /** One output item of a Responses turn: an assistant message or a function call. */
 export type ResponsesItem = Readonly<Record<string, unknown>>;

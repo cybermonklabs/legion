@@ -48,12 +48,13 @@ glob or the path instead, which a grep resolves. at()'s third argument, and a ga
 is the workflow file
 that holds the job's steps, and it is the job's own called file (job_file): ci.yaml's job of
 each gated id keeps the gate and calls .github/workflows/ci-job-<id>.yaml, which holds the
-steps, or, for a job SHARED_FILE names, the file of the job it maps to. Two
+steps, or, for a job SHARED_FILE names, the file of the job it maps to. Three
 gates whose steps are elsewhere name their file themselves: ci.yaml's docs job calls
 docs-site.yaml, whose job carries an id of its own, so that gate stays on ci.yaml, the file its
-own job id is in, and cites docs-site.yaml's build job (at_docs); and ci.yaml's daemon-live job
-holds its own steps, most of them in its composite action, so its gate names ci.yaml and cites
-each step of the action with the action's action.yml as at()'s third argument (action_step). The
+own job id is in, and cites docs-site.yaml's build job (at_docs); and ci.yaml's daemon-live and
+agent-harness jobs hold their own steps, most of them in composite actions (daemon-live's one,
+agent-harness's two), so each of those two gates names ci.yaml and cites each step of an action
+with that action's action.yml as at()'s third argument (action_step). The
 Read lists of the jobs without Go steps (the Bun packages) are as hand-kept as RULES: the check
 proves the filter covers them, not that they are complete.
 
@@ -145,8 +146,9 @@ def action_step(action, step):
     text), written as a token of ci_citations.py's form: in backticks, the action's path, a hash and
     the step. check-ci-filters.sh holds each workflow citation to its file and holds no action file,
     so this holds the step here, when the gate that cites it loads: an action that no longer has
-    exactly one such step is refused, naming both. The daemon-live job's steps are its composite
-    action's (.github/actions/daemon-live), so its gate cites them through this."""
+    exactly one such step is refused, naming both. The daemon-live and agent-harness jobs' steps are
+    their composite actions' (.github/actions/daemon-live; .github/actions/agent-harness and
+    .github/actions/agent-harness/install), so their gates cite them through this."""
     found = [s for s in composite_steps((REPO / action).parent) if step_matches(s, step)]
     if len(found) != 1:
         raise ValueError(f"a why cites step \"{step}\" of the composite action {action}, which has "
@@ -165,8 +167,8 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
     appended here rather than written out on each gate, so a gate's own `reads` say only what is
     its own. The gates that name a file - docs, dispatch_browser and dispatch_browser_pr, whose
-    called workflows carry job ids of their own, and daemon_live, whose job's steps are ci.yaml's
-    own - declare what they read themselves, CI_SELF among it."""
+    called workflows carry job ids of their own, and daemon_live and agent_harness, whose jobs'
+    steps are ci.yaml's own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -1047,14 +1049,14 @@ def two_builds_go_reads():
 
 # ---------------------------------------------------------------- reading a Go file as text
 # The lanes below read Go source as text rather than with a toolchain's listing of each step's
-# build: the holds of PLUGIN_PACK_TESTS, DAEMON_LIVE_TESTS, SESSION_CLIENT_LEFT_TESTS,
-# SUPERVISE_TABLE_TESTS, WEB_FIXTURE_TESTS and UNIT_ALONE_TESTS read the tests a package declares
-# (declared_tests), and the envoy lane finds the tests only a plain run covers
-# (race_impossible_tests_of). Each looks for an identifier the compiler reads, so each blanks what
-# it does not read first. Which files the six holds read is no reading of theirs: `go list -find`
-# says which test files a runner's build
-# compiles (declared_tests, through go_build_tags.compiled), so Go's own constraint grammar,
-# `// +build` lines, file-name suffixes and cgo decide it.
+# build: the holds of PLUGIN_PACK_TESTS, DAEMON_LIVE_TESTS, AGENT_HARNESS_PANE_TESTS,
+# SESSION_CLIENT_LEFT_TESTS, SUPERVISE_TABLE_TESTS, WEB_FIXTURE_TESTS and UNIT_ALONE_TESTS read the
+# tests a package declares (declared_tests), and the envoy lane finds the tests only a plain run
+# covers (race_impossible_tests_of). Each looks for an identifier the compiler reads, so each
+# blanks what it does not read first. Which files the seven holds read is no reading of theirs:
+# `go list -find` says which test files a runner's build compiles (declared_tests, through
+# go_build_tags.compiled), so Go's own constraint grammar, `// +build` lines, file-name suffixes
+# and cgo decide it.
 def go_code_only(text: str) -> str:
     """`text` with every comment, string and rune literal blanked out and its newlines kept, so a
     name found in what is left is an identifier the compiler reads, at its own offset."""

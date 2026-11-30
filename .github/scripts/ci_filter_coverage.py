@@ -4546,7 +4546,7 @@ def check() -> int:
     rules.check_binaries_fill(data.BINARIES_FILLS, problems)
     rules.check_workspace_table(data.WORKSPACES, problems)
     rules.check_one_merge_group_workflow(problems)
-    # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
+    # Rule 28: a job that runs the results action runs go test only as a line of its list. Its
     # line says what it read of the jobs that run the action, zero included.
     report += ci_report_rule.check_report_steps(rules.directory_workflows(), problems)
     # Rule 20: a vet for another platform passes over no file a build tag would compile.

@@ -1335,7 +1335,7 @@ setup-go caches nothing here (`cache: false` on every step, the two check action
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, and pi-legion; the test job restored
+package's test binary under the `e2e` tag, pi-legion, daemon-live and agent-harness; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
@@ -3254,9 +3254,10 @@ There are four legs, not fewer. The source branch (cybermonklabs/legion#4397) me
 drivers' tests at 2.90, 1.83 and 2.38 minutes, envoy-session-delivery.sh at 4.03 minutes, which
 session-scripts runs three times, nats-callout-sessions.sh's leg at 4.62 minutes, and
 clean-session-stop-tmux.sh at 0.39 minutes (dispatch://INFRA-3411's test-value table). The
-clean stop would fit beside the Codex sessions under the 18 minutes a leg may take, but each of
-the three scripts names in its own header the leg that runs it, and a leg of its own keeps one
-script's failure off the other's check run.
+clean stop would fit beside the Codex sessions under the 18 minutes that dispatch://INFRA-3411's
+R10 allows a leg at the 90th percentile of its runs (the legs' timeout-minutes, 40, 20, 30 and 25,
+are longer), but each of the three scripts names in its own header the leg that runs it, and a leg
+of its own keeps one script's failure off the other's check run.
 
 Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, and
 what the legs read beyond it, declared on .github/ci-gates/agent-harness.py: the pane drivers'

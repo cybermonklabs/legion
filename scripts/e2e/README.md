@@ -1484,7 +1484,7 @@ the branch-built daemon links no release plugin pair, so without it the run woul
 It sets `linger_hours: 0.5` (tree 1's linger runs from the close its merge brought on, and holds its production check's first look and suspension, the smoke main's cleanup and the check's bound;
 `close` then waits for the expiry) and `production_check_hours: 0.25` (the check's bound, 14 days by default, brought inside the run:
 15 minutes, after the first look's report, since a look open at the bound defers it by the look's own two-hour bound).
-Its project names no `production_check`, so the role its checks are handed to is the default, the tester, where Stage 3's rig writes the word out.
+Its project names no `production_check`, so the role its checks are handed to is the default, the tester.
 Its instructions tell each look to ask for its next one an hour on, which falls at or past that bound and so names no look of its own:
 the first look and the bound's last are the only two, which is what the root's pod reads between them need.
 
@@ -1736,7 +1736,7 @@ A signal to the whole process group does not stop the removal:
   Every run's cleanup branch is named for its own identity, so the teardown acts only on the branch the run recorded making:
   a run that never reached the cleanup touches none, an earlier run's included, and `done` fails, naming the branch, when one is there before it makes its own, which it then leaves.
   To go on, delete that branch on `sjawhar/legion-smoke`, which also closes a pull request open on it, and run again.
-  Every one of these writes is Stage 3's proof human's: the devbox `gh`, and for the fixture push the git credential helper the same routing installs.
+  Every one of these writes is the proof human's: the devbox `gh`, and for the fixture push the git credential helper the same routing installs.
   So the driver runs from the operator's own Oh My Pi session, and `prerequisites` refuses to start, before it takes the lock, when `gh` acts as anyone but `sjawhar-agent[bot]` ([`require_proof_human`](#libworkflowsh)).
 
 - **Namespace `legion`**: the run's Sandboxes, pods, Secrets and PVCs, its control pods, and its copy of the operator fixture's ConfigMap, `legion-operator-route-legsmoke`, all labelled `legsmoke`.
@@ -3858,7 +3858,7 @@ it returns 0 once VAR is set, 1 when PID exits before FILE is written, and 2 aft
 ## lib/built-from.sh
 
 Prints what a stage proof ran, so a run can be tied to a commit after its scratch directory, and the binary in it, are gone.
-Stage 1, Stage 2, Stage 3, Stage 4a and Stage 4b print it through their own `note`.
+Stage 1 prints it, and Stage 4a, Stage 4b, the Claude Code backend proof and the clean-session-stop proof print it through their own `note`.
 
 ```sh
 bash scripts/e2e/lib/built-from.sh "$root" "$work/legion"
@@ -3990,7 +3990,7 @@ Then:
 
 Steps 2 and 3 run the Oh My Pi `--omp` names, else the one the daemon pins (`.omp-pin`), under `HOME=<home>`, from `<dir>`, as the daemon runs it:
 the build's own `bin/omp` by its absolute path (`mise where <pin>`) under `mise x <pin> --`, never an `omp` looked up on the caller's `PATH`.
-An operator's wrapper there (the devbox's `~/.dotfiles/shims/omp`) reads its own files from `HOME`, which is the run's, and its own setup could rewrite the profile, whose `agent.db` is the operator's login database under the box-login route.
+An operator's wrapper there (the devbox's `~/.dotfiles/shims/omp`) reads its own files from `HOME`, which is the run's, and its own setup could rewrite the profile.
 
 Each step cites its source by what it runs, never by line number: the lines move with every edit above them.
 
@@ -4010,7 +4010,7 @@ Measured on the devbox with OMP 18.2.2: build, pack, install and verify took 2 s
 ## lib/model-gateway-url.sh
 
 Prints `LEGION_E2E_MODEL_GATEWAY_URL`, the model gateway's Anthropic endpoint, once it is one a stage proof can use.
-[`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) (Stage 2 and Stage 3) and Stage 4a read the variable through it.
+Stage 4a, Stage 4b, the Claude Code backend proof and [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) (which Stage 4b and pi-legion's skill-scenario rig run) read the variable through it.
 The repository carries no default: the operator sets it to the `baseUrl` of the `anthropic` provider in their own gateway route (`~/.omp/agent/models.yml`).
 
 ```sh
@@ -4065,8 +4065,8 @@ The harness reads the namespace's ConfigMaps for the pods it enrolls by the same
 ## lib/install-model-gateway.sh
 
 Routes a named OMP profile's model turns to the Hawk model gateway (middleman) on the operator's own hawk login, the route a devbox's agent sessions use when it is configured for the gateway (`~/.omp/agent/models.yml`:
-`X-Api-Key: !hawk-token`), so the tmux stage proofs' panes reach Anthropic with no provider key.
-Stage 2 and Stage 3 run it under the operator's own `HOME`, before they move any XDG directory of their own.
+`X-Api-Key: !hawk-token`), so an Oh My Pi on that profile reaches Anthropic with no provider key.
+Stage 4b runs it for its controller's profile, and pi-legion's skill-scenario rig for each label's profile.
 
 ```sh
 export LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic
@@ -4197,7 +4197,7 @@ the caller does, with its work directory, `<key-dir>` unconditionally and `<dest
 
 ## lib/model-endpoint.sh
 
-The model endpoint a key file's key is for, or a proof's own model stand-in, sourced by [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh) and `clean-session-stop-tmux.sh`, whose own `note` and `fail` it calls, by [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh), and by [`nats-callout-sessions.sh`](#nats-callout-sessionssh), which also holds Codex's route to its key with `responses_key_preflight`.
+The model endpoint a key file's key is for, or a proof's own model stand-in, sourced by [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh), `clean-session-stop-tmux.sh` and `envoy-session-states.sh`, whose own `note` and `fail` it calls, by [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh), and by [`nats-callout-sessions.sh`](#nats-callout-sessionssh), which also holds Codex's route to its key with `responses_key_preflight`.
 `anthropic_base_url` is Anthropic's own endpoint, the one a run with no `LEGION_E2E_MODEL_BASE_URL` calls.
 `model_base_url_refusal URL` prints why `URL` cannot be a model base URL, and nothing when it can:
 an `http://` or `https://` URL of letters, digits and `:/._~-` alone (so it carries no user or password, and stays a plain YAML scalar), ending in neither a colon nor a slash.
@@ -4464,7 +4464,7 @@ Each item below names a function, then what it does.
 
   prints the pid of every process of the run still alive: each that carries the run's mark ([`marked_processes`](#libprocess-treesh)), which the run exports as `LEGION_E2E_RUN=$work` right after its transcript starts, or a daemon pane's `XDG_CONFIG_HOME` under `$work`.
   A process that only works under `$work` or names it on its command line carries neither, so a person's shell `cd`'d there, a `tail -f` of the transcript, an editor on a file under it, or another agent's `grep -r` over it is none of the run's.
-  It prints why and exits 2 when the run's processes could not be read, which the cleanup checkpoint's wait and the two stage proofs' last checks fail on.
+  It prints why and exits 2 when the run's processes could not be read, so no caller reads an unread machine as one with nothing left.
   Each sweep that ends them is `stop_marked_processes "$work"`, which signals only the marked processes
 
 - `real_bin_path DEST NAME…`
@@ -4475,9 +4475,7 @@ Each item below names a function, then what it does.
   tmux also breaks for the daemon itself, which runs it with the pane environment's allow-list alone:
   under the daemon's tmux environment, which moves the XDG directories under the state directory (a relocated `HOME` has the same effect), a shimmed tmux run from a directory under the operator's real `HOME` finds that `HOME`'s mise config as a parent directory's config with no trust record, and exits 1, which the daemon's boot reads as a failed scrub of its private server's environment, not as no server, so boot refuses.
   Every `NAME` must resolve through the caller's own mise configuration; it refuses naming the tool if `mise which` fails.
-  Stage 3 prepends `real_bin_path "$work/realbin" gh jj tmux` to the daemon's own PATH (`start_daemon`), which every pane inherits (`paneEnvAllowList`);
-  Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
-  Stage 2, the 4b.13b acceptance and the Claude Code backend proof, which do not call it, put a link to `mise which tmux` on their daemons' PATH the same way
+  Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise
 
 `lib/run-processes.test.ts` (`bun test scripts/e2e/lib`) runs `run_processes` over the devbox's own `/proc`, under an `ERR` trap that prints, with a `readlink` on `PATH` that records every call and answers nothing and a `grep` that counts its calls:
 it names a process that carries the run's mark and a pane-shaped one whose `XDG_CONFIG_HOME` is under the run's state, leaves a process working in the run's directory, a `tail -f` of its transcript and an unrelated one alone, runs a handful of greps and no `readlink`, and trips no trap.
@@ -4597,7 +4595,7 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
   It signals a pid only while its parent is PARENT (default the calling shell), so a pid the watcher left and another process reused is never hit, and refuses the same pids `stop_pid` does:
   `kill -STOP 0` would freeze the whole driver and a later `kill -KILL 0` end it.
   It and the refusal read only the `/proc` entries of the processes they ask about (`proc_parent`, `proc_group` and `proc_children`), never every process of the machine as `ps -p` and `pgrep -P` do.
-  Stage 3's and Stage 4b's watchers are stopped with it.
+  Stage 4b's watchers are stopped with it.
   `proc_descendants` prints `PID START` for every process below PID, each parent held to its process and not to its pid: with START, the parent's start must read START before its children are read and again after each child's parent check, and each child, taken only while its parent is that pid and its start reads the same before and after the check, has its own children walked held to its start; so a stranger that took a reaped pid under a running parent, and the stranger's children, are left out.
   `kill_frozen` ends a process a caller has stopped and held to its start and its mark (`freeze_if … STOP`) with every process under it, each child through `stop_tree` held to it as the parent, without reading its own parent again: a parent that exits after the freeze cannot leave it stopped and alive.
   `kill_held` reads `PID START` lines on stdin and ends each through `freeze_if … STOP` and `kill_frozen` while it is still that process and still carries one of the NAMEs under DIR.
@@ -4623,7 +4621,7 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 
   succeeds once PID's environment holds a variable.
   Linux names the program an exec starts in `/proc/<pid>/exe` before it lays out that program's arguments and environment: the command line reads empty until the environment's bounds are first set, and the environment until its end is, so `env_of`, `env_has` and `env_length` answer 2 there for a process that will run with a full environment.
-  A caller that found PID by the program it runs (`launched`, a wait on `/proc/<pid>/exe`) waits on this before it reads the environment, as the Stage 3 pane watchers do: an Oh My Pi found in that window is read again at the next poll, not counted as a violation.
+  A caller that found PID by the program it runs (`launched`, a wait on `/proc/<pid>/exe`) waits on this before it reads the environment, as the rows of `lib/process-tree.test.ts` do.
   It fails, too, for a process that has gone and for one started with an empty environment
 
 - `names_dir DIR NAME… PID`, `procs_naming DIR NAME…`
@@ -4642,13 +4640,13 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 - `proc_describe PID…`
 
   prints one line for each PID that runs, with its parent, process group, session, start time (from `/proc/stat`'s `btime`) and command line, the fields of `ps -o pid,ppid,pgid,sid,lstart,args -p`, and nothing for one that has ended.
-  The parked-decision proof's cleanup wait names each survivor with it when it fails
+  No proof calls it; `lib/process-tree.test.ts` runs it
 
 - `record_pid_sh`
 
   the POSIX sh a tmux pane's command runs as `sh -c "$record_pid_sh" record-pid FILE COMMAND…`:
   it writes its own pid and start time to FILE through a rename and execs COMMAND, so FILE names COMMAND's own process.
-  The controller, parked-decision and Stage 4b proofs start each `legion controller start` this way, and the Dispatch user-turn proof its session's Oh My Pi
+  Stage 4b starts its `legion controller start` this way, `envoy-session-states.sh` each agent it stalls, and the docs site's broker recorder its agent machine's helper
 
 - `recorded_pid FILE EXE`
 
@@ -4658,7 +4656,7 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 
   prints the one process below PID that runs one of the EXEs, going below no process that does: below a pane, the agent past its `sh -c`, its `legion worker-shim` and the `mise x` that execs, whatever helper the shim runs beside it (agent-secrets' keygen and renew).
   It refuses none and more than one, naming them, and on none it names each process it passed and the program it runs.
-  The controller, Stage 2, Stage 3, the 4b.13b acceptance, the Claude Code backend and the clean-session-stop proofs find their agents with it
+  Stage 4b's controller checkpoint and the clean-session-stop proof find their agents with it
 
 - `child_of PID`
 
@@ -4668,14 +4666,13 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 
   prints the one child of PID itself that runs EXE, refusing none and more than one:
   a pane's `legion worker-shim` is its process's child that runs the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
-  The Claude Code backend proof reads a pane's backend this way before it looks for the agent, so an Oh My Pi that Claude Code runs as a tool is never taken for the agent.
-  It takes Claude Code as the bridge's one child once that child runs the program the run's `claude` ends in (its own path when it is the program itself, else the first `claude` on PATH that is, which a devbox's dotfiles wrapper hands the call to), never while it is the bridge's own fork or the interpreter of any wrapper on the way
+  No proof calls it; `lib/process-tree.test.ts` runs it
 
 - `native_program FILE`
 
   prints FILE's real path, and refuses a script (`#!`) and a mise shim: a script's process runs its interpreter and a mise shim execs the version mise picks, so no process runs either by the kernel's record.
   `launched`, `child_running` and `omp_program` take their programs through it.
-  The clean-session-stop proof refuses an Oh My Pi named in `LEGION_TEST_OMP` that is either
+  The clean-session-stop proof refuses an Oh My Pi named in `LEGION_TEST_OMP` that is either a script or a mise shim, since it kills the agent's own process, which it knows by the program the kernel records it runs
 
 - `omp_program PIN`
 
@@ -4685,7 +4682,7 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 the pid file names the process the command execs into and nothing once it ends; a pid running another program, and one of the same program with another start time, are refused;
 `launched` finds a program below `bash` and `sh -c`, and beside a helper child of its parent, which `child_of` refuses as two children, and refuses two matches, none, and a tree where only another program runs;
 and the processes of the rows that start a line or a helper are gone when they end.
-Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, the cleanup wait's failure names each survivor that runs with its command line and none that has ended, and none of them starts any of the three.
+Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, `proc_parent`, `proc_group`, `proc_children` and `proc_describe` print nothing for a pid that runs nothing, and none of them starts any of the three.
 Where `strace` is on the host, a traced row holds that they open no other process's `/proc` entry, list no directory but the asked processes' `task` directories, and read no other `/proc` file than `/proc/stat` and bash's own `/proc/self/maps`; against the helpers before them each row fails.
 
 ## lib/nats-image.sh
@@ -4693,7 +4690,7 @@ Where `strace` is on the host, a traced row holds that they open no other proces
 Sets `nats_image` to the NATS server image every live proof that starts its own server runs: `testnats.HubImage`, the constant `packages/envoy/internal/testnats/nats.go` declares, which is the hub's `nats:2.15.1-alpine` (`.github/ci-images.yaml`).
 The listener and the Legion daemon refuse a nats-server below the floor `packages/envoy/natsversion` holds, every 2.10 among them, so a proof on any older image never brings its stack up; reading the Go tests' own constant keeps the two from drifting.
 Needs `$root`; ends the script when it cannot read the constant, and says so on stderr under `set -e` too.
-Stage 2, Stage 3, both Claude backend proofs, the controller-start, user-turns, parked-decision and verifiers proofs, the operator walkthrough's `record-casts.sh` and pi-legion's skill-scenario rig source it.
+The Claude Code backend and verifiers proofs, the operator walkthrough's `record-casts.sh` and pi-legion's skill-scenario rig source it.
 `lib/nats-image.test.ts` scans every tracked shell script, and holds each one with a `docker run` line that passes `-js` to starting `"$nats_image"` and sourcing this helper; the drivers above are a floor under that scan.
 It also scans every tracked text file but dated plans and changelogs for the nats-server module's path followed by `@` and a version, in any command (`go install`, `go run`, `go get`), a literal version or `@$name` with a literal `name=<version>` in the same file, and fails on any version the floor refuses.
 It holds no copy of the floor: it builds `packages/envoy/natsversion/cmd/natsfloor` once and asks it, so the verdict is `natsversion.Refusal`'s, the rule the listener and the daemon refuse a server by, and so it needs `go` on `PATH`.
@@ -4754,11 +4751,11 @@ They are that session's id, the mark Oh My Pi puts on the shells its bash tool s
 
 A driver that dies with no chance to clean up (SIGKILL, a crashed host) leaves its daemon, listener, agents and containers running.
 `refuse_leftovers PREFIX` is how the next run of the same stage notices:
-Stage 2 (`legion-e2e2`), Stage 3 (`legion-e2e3`), Stage 4b (`legion-e2e4b`) and the controller proof (`legion-e2e-controller`) run it before they start anything.
+Stage 4b (`legion-e2e4b`) and the Claude Code backend proof (`legion-e2eccs`) run it before they start anything.
 
 ```sh
 . "$root/scripts/e2e/lib/leftovers.sh"     # sourced, never run
-refuse_leftovers legion-e2e3
+refuse_leftovers legion-e2e4b
 ```
 
 Everything a run starts carries its driver's pid:
@@ -4766,7 +4763,7 @@ each container is named `<prefix>-<role>-<pid>`, and every process of the run ho
 The check fails, through the caller's `fail`, naming each container and process whose driver is no longer alive and the command that removes it (`docker rm -f -v <name>`, `kill <pid>`).
 A driver counts as alive only while its pid is a live, non-zombie process that started no later than the container or process it would own, since pids are reused.
 Only processes in the caller's own pid namespace are read, since a pid means nothing across namespaces (an agent box's run is its own).
-What a live run started is left alone, since Stages 2 and 3 take no lock and two lanes may run one at once.
+What a live run started is left alone, since the Claude Code backend proof takes no lock and two Stage 4b runs on different projects, each under a lock of its own, may run at once.
 It reads `${proc_root:-/proc}` (a test points `proc_root` at a proc root of its own, [`lib/proc-root.ts`](#libproc-rootts)), each process's command line and environment in the shell itself and the working directories of the processes neither names a run in through one `find`, so it starts no program for each process.
 A proc root that lists no process, and a `find` that failed, that a signal ended or that is too old for `-files0-from`, are reported through `fail`, naming them, with 2, also from an `EXIT` trap after `exit 0`; a working directory of another user's process, or of one that ended during the walk, is no complaint ([`proc_walk_complaint`](#libprocess-treesh)).
 `lib/leftovers.test.ts` holds each, and the reading of each of the three places a process names its run
@@ -4775,7 +4772,7 @@ A proc root that lists no process, and a `find` that failed, that a signal ended
 
 The vocabulary of a stage proof that drives Dispatch issues through the Go daemon's workflow with real agents:
 Dispatch, the daemon's state, each phase's worker, the smoke repository's pull request under the proof human, the handoffs the daemon accepted, the notices, and the negative controls.
-Stage 3, Stage 4b, the 4b.13b acceptance and the Claude Code backend proof source it after [`lib/rig.sh`](#librigsh).
+Stage 4b and the Claude Code backend proof source it after [`lib/rig.sh`](#librigsh).
 
 ```sh
 . "$root/scripts/e2e/lib/workflow.sh"     # sourced, never run
@@ -4805,7 +4802,7 @@ it fails the check before any call when `dispatch_default_assignee` is unset, 20
 Stage 4b's `scrub` replaces that email, in any case, with `<LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE>` in each of those spellings and as written.
 `dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`;
 `dispatch_agent METHOD PATH BODY` is a write in an agent's name over `dispatch-auth-header`, the agents' bearer, whose body gains the stand-in session `stage3-architect-stand-in` as its `actor` (a bearer caller must name one;
-the stand-in holds no claim), for a proof step whose author must be a session, such as the decision block Stage 3 inserts into the spec as its architect would.
+the stand-in holds no claim), for a proof step whose author must be a session, such as a decision block an architect would write into its spec.
 `lib/ensure-project.test.ts` drives `write_dispatch_header`, `ensure_project` and `dispatch_agent` against a fake `curl`: among its rows, `ensure_project` refuses an unset `LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE` before any call and prints a refusal's body through `scrub`, and Stage 4b's own `scrub`, taken from its text, prints a refusal naming the person in the operator's spelling with the variable's name instead.
 It also holds Stage 4b's refusal of each development switch above the `ensure_project` call that makes that first write.
 
@@ -4900,7 +4897,7 @@ Each item below names an input, then what it names.
   it is their command, run where they ran the script.
   What it prints goes to the run's own `review/key.pem`, mode 0600 in a directory of mode 0700, and the review App's `private_key_command` is `cat -- '<that file>'`, the shape a Legion reviewer pod is configured with (`deploy/kubernetes/daemon/legion.yaml.example`, `private_key_command: cat ./review-app.pem`).
 
-  It is required, with no default and nothing behind it, of every run of the six proofs that drive the review App, this deployment's own included:
+  It is required, with no default and nothing behind it, of every run of the two proofs that drive the review App (Stage 4b and the Claude Code backend proof), this deployment's own included:
   this repository is public (`AGENTS.md`), so a value a live script needs is a required operator input the script refuses to start without, never a name in the script, and no name of the store a deployment keeps that key in belongs here either.
 
   `require_app_inputs review` refuses a value that is unset, empty or whitespace alone.
@@ -4932,7 +4929,7 @@ Two key commands an operator might give, as examples and not as values any scrip
 
 Either prints the PEM on stdout, which is all the run reads of it.
 The run runs that command once, in `prerequisites`, before it writes anything;
-the key file it writes then lasts the whole run, because the daemon runs the `cat` of it at every load of a configuration whose App credentials it resolves, which is every daemon start and not `legion config check` or `legion state --config` (`internal/config`, `Load` and `LoadForValidation`), and three of the six proofs restart their daemon mid-run (Stage 3, the 4b.13b acceptance and Stage 4b), so each start reads that file again.
+the key file it writes then lasts the whole run, because the daemon runs the `cat` of it at every load of a configuration whose App credentials it resolves, which is every daemon start and not `legion config check` or `legion state --config` (`internal/config`, `Load` and `LoadForValidation`), and Stage 4b restarts its daemon mid-run, so each start reads that file again.
 The operator's own command is run neither then nor by the check, so a command that works once in their shell is enough, and no environment of theirs stands between what `check_github_apps` proves and what the daemon loads.
 Under `bridge` the Claude Code sandbox proof writes the key into the App credential directory the daemon's container mounts, since that container can run neither `agent-secrets` nor anything else of the devbox's ([Pod reachability](#pod-reachability));
 the command still runs on the devbox, as it does in every other mode, and only the directory differs.
@@ -5139,7 +5136,7 @@ What a Claude Code backend proof judges in its implementer's transcript, Claude 
 
 The caller defines `transcript_since OFFSET`, which prints the transcript's bytes past OFFSET bytes (OFFSET 0:
 all of it) and fails when it cannot read them:
-the tmux proof `tail`s its local file, the sandbox proof runs the same `tail` in the pod's `roles` container (`roles_exec`).
+its one caller, the sandbox proof, runs `tail` in the pod's `roles` container (`roles_exec`).
 Every predicate here reads the transcript through it alone.
 The caller also sets `issue`, `repo` (the smoke repository), `transcript` (the implementer's transcript, which a failure of `legion_handoff_in` names) and `stall_offset` (the transcript's size when it told the implementer to stall), and defines `note` and `fail`;
 `wait_for_phase`, `role_handoff`, `assert_round_handoff`, `assert_handoff_record` and `smoke_commit_files` are `lib/workflow.sh`'s.

@@ -61,8 +61,10 @@ runs:
     - name: Install gotestsum
       uses: ./.github/actions/install-gotestsum
 
-    # go-daemon, shared with typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion:
-    # the step below compiles the internal/daemon test binary the plugin-pack job's step does.
+    # go-daemon, shared with typecheck, daemon-go, plugin-pack, step-models-chain, agent-harness and
+    # pi-legion: the step below compiles the internal/daemon test binary the plugin-pack job's step
+    # does.
+    # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

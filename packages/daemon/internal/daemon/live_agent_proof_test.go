@@ -2,8 +2,8 @@
 // each reads off the daemon, the run each one is (liveAgentProof) with its reads of a claim, of a
 // pane and of the daemon's own log, the `legion` binary, the plugins and the pane listener a run
 // builds before the daemon boots, the model stand-in each pane talks to, the
-// provider answers those stand-ins write, the overlay writers that point a pane at one, and the
-// log handler those reads of the daemon's own decisions go through. The three are
+// provider answers those stand-ins write, and the overlay writers that point a pane at one. The
+// reads of the daemon's own log go through live_proof_test.go's recordingLog. The three are
 // provider_error_retry_live_test.go, claim_compaction_live_test.go and
 // busy_relaunch_live_test.go, which CI's agent-harness job runs by name (AGENT_HARNESS_PANE_TESTS
 // in .github/scripts/ci_job_reads.py), on the pinned Oh My Pi. What belongs

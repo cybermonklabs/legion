@@ -268,7 +268,7 @@ done
 
 begin prerequisites
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable) the run creates its own database in (the agent-harness job's service in CI)"
+  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable) the run creates its own database in (in CI, the one a step of the agent-harness job starts with .github/actions/ci-postgres)"
 # The DSN itself is read by libpq alone, further down: run_database_url_env reads which host it
 # names, and rebuilds it to name this run's own database.
 [ -n "$omp" ] ||

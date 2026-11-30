@@ -16,7 +16,8 @@
 // log goes to the test's directory under LEGION_TEST_DAEMON_LOG_DIR (liveLogDir).
 //
 // The step prints `== <step>`, what it observed and `ok <step>`, or `FAIL <step> at <assertion>`,
-// naming the assertion it failed at (lookIDLive.fails): next-look, own-id, pending or silent.
+// naming the assertion it failed at (lookIDLive.fails): check-opened, look-id, next-look, own-id,
+// pending or silent.
 //
 // The daemon is booted as this package's other whole-daemon proofs boot it (startDaemonLogging
 // over the fake runtime, liveIssueProof of live_issue_proof_test.go). The fixture is a tree of the

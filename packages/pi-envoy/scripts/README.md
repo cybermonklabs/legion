@@ -7,9 +7,9 @@ resumed a live session's id can neither take, release nor outlast that session's
 (dispatch://INFRA-783), and a soft claim naming a predecessor takes the role only from a
 predecessor that is gone or is the claimant's own client instance (dispatch://INFRA-404, R8 and
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
-listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
-neither a model provider nor a deployment: `go` and `bun` alone, so CI runs it as a step of the
-`envoy-session-stall` job.
+listing name the same holder (dispatch://INFRA-2747).
+It needs neither a model provider nor a deployment, only `go` and `bun`, so CI runs it as a step
+of the `envoy-session-stall` job.
 
 It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
 (`packages/envoy/cmd/listener`) from the checkout and runs both on loopback ports of its own, as
