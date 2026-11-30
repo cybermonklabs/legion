@@ -163,25 +163,13 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 
 // TestPoolIdentityWithNoClientMintsThroughTheDefaultClient: a PoolIdentity with no HTTP makes
 // both of its calls, the security token service's and IAM Credentials' generateIdToken, through
-// http.DefaultClient, the default its nil client stands for, each stand-in receiving its one
-// request, and answers the identity token the mint produced.
+// http.DefaultClient, the default its nil client stands for, which carries those two requests,
+// and answers the identity token the mint produced for the federated access token the security
+// token service answered.
 func TestPoolIdentityWithNoClientMintsThroughTheDefaultClient(t *testing.T) {
-	// Not parallel: its PoolIdentity has no HTTP, so both of its calls go out on http.DefaultClient, whose transport another test's httptest.Server.Close cuts
-	const (
-		federatedToken = "federated-access-token-on-the-default-client"
-		mintedToken    = "google.identity.token.minted.on.the.default.client"
-	)
-	var federations, mints atomic.Int64
-	securityTokenService := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		federations.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"` + federatedToken + `","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}`))
-	})
-	iamCredentials := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		mints.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"token":"` + mintedToken + `"}`))
-	})
+	// Not parallel: it writes http.DefaultClient, the default its PoolIdentity's nil HTTP stands for
+	securityTokenService, _ := federatedExchange(t)
+	iamCredentials, _ := federationIAM(t)
 	external := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(external, []byte("the.credential.this.machine.holds\n"), 0o600); err != nil {
 		t.Fatalf("write the external credential: %v", err)
@@ -194,19 +182,24 @@ func TestPoolIdentityWithNoClientMintsThroughTheDefaultClient(t *testing.T) {
 		SecurityTokenServiceURL: securityTokenService + "/v1/token",
 		IAMCredentialsURL:       iamCredentials,
 	}
+	transport := ownTransport(t)
+	var carried atomic.Int64
+	saved := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		carried.Add(1)
+		return transport.RoundTrip(r)
+	})}
+	t.Cleanup(func() { http.DefaultClient = saved })
 
 	token, _, err := pool.Token(context.Background())
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
-	if token != mintedToken {
-		t.Errorf("Token answered %q, want the identity token generateIdToken minted, %q", token, mintedToken)
+	if token != "robot-identity-token" {
+		t.Errorf("Token answered %q, want robot-identity-token, which generateIdToken mints only for the federated access token the security token service answered", token)
 	}
-	if n := federations.Load(); n != 1 {
-		t.Errorf("the security token service received %d requests, want 1", n)
-	}
-	if n := mints.Load(); n != 1 {
-		t.Errorf("IAM Credentials received %d requests, want 1", n)
+	if n := carried.Load(); n != 2 {
+		t.Errorf("http.DefaultClient carried %d requests, want 2: the security token service's and generateIdToken's", n)
 	}
 }
 

@@ -427,9 +427,10 @@ func corpusSeconds(s float64) time.Duration { return time.Duration(s * float64(t
 // Each retry row proves the loop still waiting to trade again by its reaching the retry wait after
 // the refused trade, which this test's wait hook records and ends with no error, while the control
 // — a refusal that is the broker's final word — returns that refusal before any wait, so its hook
-// never runs. The loop's context gives up at testwait's moment, so a loop that retries without
-// waiting through Client.after fails its row by name there rather than hang to go test's alarm;
-// the rows run beside each other, so one row's give-up leaves the others theirs.
+// never runs. A loop that retries without waiting through Client.after fails its row by name at
+// its second trade, which the stub broker reports and ends the loop at, rather than spin against
+// the stub; one that neither waits nor trades again fails its row by name when the loop's context
+// gives up at testwait's moment, rather than hang to go test's alarm.
 func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -442,15 +443,17 @@ func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			t.Parallel()
-			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
-				return 400, map[string]any{"error": tc.code, "error_description": "the proof was refused"}
-			})
-			// The loop's first wait is its retry wait after the refused trade (Client.sleep), and
-			// the hook records it and ends the loop there; a final refusal returns before it.
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			client := refusalClient(t, broker)
 			var waited atomic.Bool
+			broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+				if n > 0 {
+					t.Errorf("Run on %s traded again without its retry wait (Client.after)", tc.code)
+					cancel()
+				}
+				return 400, map[string]any{"error": tc.code, "error_description": "the proof was refused"}
+			})
+			client := refusalClient(t, broker)
 			client.after = func(time.Duration) <-chan time.Time {
 				waited.Store(true)
 				cancel()
