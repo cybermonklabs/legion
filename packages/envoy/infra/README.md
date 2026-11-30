@@ -1985,7 +1985,9 @@ value is the bearer token every call presents, read at run time as the Azure key
 SecretProviderClass `<hostname>-chat-token` and its own CSI volume, mounted read-only at
 `/var/run/secrets/chat-token`, whose file `token` `DISPATCH_CHAT_TOKEN_FILE` names, under a grant
 of its own (`<hostname>-chat-token-accessor`) the app Deployment waits for. Dispatch re-reads that
-file on every call, so a new token version needs no restart. The two endpoints, the Azure chat
+file on every call, but the CSI driver writes it when a pod starts and the component's cluster
+turns on no Secret Manager rotation, so a new token version reaches Dispatch only when its pods
+restart: after a rotation, roll the Dispatch app Deployment. The two endpoints, the Azure chat
 deployment and the token's secret path are Pulumi inputs and may be another resource's outputs.
 With neither endpoint nothing of this group renders: Dispatch then configures no model, and its
 server starts and says so.

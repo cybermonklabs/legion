@@ -1035,7 +1035,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// That form's bearer token, whose class and volume are named from its entry in secrets,
 		// which mountedSecrets lists with the endpoint answerer alone, so its variable follows the
 		// answerer's own. DISPATCH_CHAT_TOKEN_FILE names the mounted file, which Dispatch re-reads
-		// on every call, so a rotation needs no restart.
+		// on every call; the CSI driver writes it when a pod starts and the cluster turns on no
+		// Secret Manager rotation, so a rotation reaches Dispatch only when its pods restart.
 		appEnv = append(appEnv, valueEnv("DISPATCH_CHAT_TOKEN_FILE", "/var/run/secrets/chat-token/token"))
 		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(token.volume), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
 		appVolumes = append(appVolumes, token.csiVolume(s))
