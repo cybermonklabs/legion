@@ -182,6 +182,9 @@ jobs:
       - name: Test the semantic line-break checker
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
 
+      - name: Test the Kubernetes guide's split
+        run: .github/scripts/bun_test_run.py scripts-kubernetes-guide-entries bun test scripts/kubernetes-guide-entries.test.ts
+
       - name: Test the Bun pin check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_bun_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-version.test.sh .github/scripts/check-bun-version.test.sh

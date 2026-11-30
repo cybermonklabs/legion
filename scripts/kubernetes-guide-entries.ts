@@ -18,12 +18,23 @@
 // to a moved section names that section's file. A guide with nothing to move is left as it is, so a
 // second run changes nothing.
 //
-// `bun scripts/kubernetes-guide-entries.ts [--root <dir>] [--from <file>]` splits <dir>/docs/kubernetes.md
-// (the guide read from <file> with --from) and writes the guide and each file under <dir>, the
-// repository's root by default, naming each file it writes. A pull request that wrote the guide's
-// entries before the split carries them over with it: merge the commit before the split, merge the
-// split, and run this with `--from` naming the branch's guide before that merge.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+// `bun scripts/kubernetes-guide-entries.ts [--root <dir>]` splits <dir>/docs/kubernetes.md and
+// writes the guide and each file under <dir>, the repository's root by default, naming each file it
+// writes.
+//
+// `--carry <commit>` carries a branch that wrote into the old guide over the split. On the branch,
+// merge <commit>, the commit of main before the split, then merge the split; git merges a branch
+// that changed only text the split leaves with no conflict, and needs nothing more. Where the merge
+// stops on the guide, run this with that commit while the merge is open: it splits the guide at
+// <commit> and at the branch's head (HEAD), and merges each file three ways, the first as the base,
+// the second as the branch's side and the split's file (MERGE_HEAD) as the other, so the branch's
+// edits land in the files the split moved them to beside every later edit of the split's. It writes
+// each file, names each one a conflict is left in and then exits 1, and otherwise exits 0; then
+// `git add docs/kubernetes.md docs/kubernetes` and commit the merge.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -51,15 +62,22 @@ const LIST_POINTER =
 const LEDGER_AFTER = "The test runs no way back but the two blocks.";
 const LEDGER_POINTER =
   "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/kubernetes/migrations/`](kubernetes/migrations/).";
-const LEDGER_ENTRY = /^(A rollback of a store that |`\d{14}_[A-Za-z0-9_]+\.up\.sql`, of |#\d+'s release still adds )/;
+const LEDGER_ENTRY =
+  /^(A rollback of a store that |`\d{14}_[A-Za-z0-9_]+\.up\.sql`, of |#\d+'s release still adds )/;
 
 /** The ledger lines that name no migration first, or name another first, and the migration each
  * is about. Every other line is about the first migration it names. */
 const LEDGER_MIGRATION: Array<[string, string]> = [
   ["A rollback of a store that #5285's release migrated", "20261125023100_pod_replacements"],
-  ["A rollback of a store that the release that counts each step's models migrated", "20261125171320_launch_model_totals"],
+  [
+    "A rollback of a store that the release that counts each step's models migrated",
+    "20261125171320_launch_model_totals",
+  ],
   ["#4194's release still adds one statement", "20261126001514_pod_release_give_ups"],
-  ["A rollback of a store that the release that runs a closed issue's retro after its close migrated", "20261126164240_run_retros"],
+  [
+    "A rollback of a store that the release that runs a closed issue's retro after its close migrated",
+    "20261126164240_run_retros",
+  ],
 ];
 
 /** The sections the split of 2026-11-30 moved, whose headings the guide keeps. */
@@ -161,7 +179,8 @@ function relinked(text: string, to: string, moved: ReadonlySet<string>): string 
       path = target.slice(0, hash);
     } else path = target;
     const file = path === "" ? GUIDE : posix.normalize(posix.join(GUIDE_DIR, path));
-    if (file === GUIDE && moved.has(anchor)) return posix.relative(fromDir, `${ROLLBACK_DIR}/${anchor}.md`);
+    if (file === GUIDE && moved.has(anchor))
+      return posix.relative(fromDir, `${ROLLBACK_DIR}/${anchor}.md`);
     if (to === GUIDE) return target;
     if (file === to) return anchor === "" ? target : `#${anchor}`;
     const relative = posix.relative(fromDir, file) + (path.endsWith("/") ? "/" : "");
@@ -173,7 +192,9 @@ function relinked(text: string, to: string, moved: ReadonlySet<string>): string 
       // Even pieces stand outside code spans.
       return line
         .split(/(`+[^`]*`+)/)
-        .map((piece, j) => (j % 2 === 1 ? piece : piece.replace(/\]\(([^)\s]+)\)/g, (_, t) => `](${rewrite(t)})`)))
+        .map((piece, j) =>
+          j % 2 === 1 ? piece : piece.replace(/\]\(([^)\s]+)\)/g, (_, t) => `](${rewrite(t)})`)
+        )
         .join("");
     })
     .join("\n");
@@ -215,7 +236,11 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
     }
     // The blank lines and HTML anchors before the next heading stay with the guide.
     let last = end;
-    while (last > i + 1 && (lines[last - 1].trim() === "" || /^<a id="[^"]*"><\/a>$/.test(lines[last - 1]))) last--;
+    while (
+      last > i + 1 &&
+      (lines[last - 1].trim() === "" || /^<a id="[^"]*"><\/a>$/.test(lines[last - 1]))
+    )
+      last--;
     const body = lines.slice(i + 1, last);
     const text = body.filter((line) => line.trim() !== "");
     const anchor = anchorOf(heading);
@@ -230,7 +255,9 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
       // A kept heading stands over its one line; the blank lines and anchors before the next
       // heading follow it. A section with no heading kept leaves only the anchors.
       const after = lines.slice(last, end);
-      const rest = stubbed.has(heading) ? [lines[i], "", stubOf(anchor), ...after] : after.filter((line) => line.trim() !== "");
+      const rest = stubbed.has(heading)
+        ? [lines[i], "", stubOf(anchor), ...after]
+        : after.filter((line) => line.trim() !== "");
       kept.push(...rest);
       keptFence.push(...rest.map(() => false));
     }
@@ -259,7 +286,10 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
     if (line === LIST_OPENING) {
       let end = i + 1;
       while (end < kept.length && !kept[end].startsWith(LIST_END)) end++;
-      if (end === kept.length) throw new Error(`${GUIDE}: the list after "${LIST_OPENING}" has no line opening "${LIST_END}"`);
+      if (end === kept.length)
+        throw new Error(
+          `${GUIDE}: the list after "${LIST_OPENING}" has no line opening "${LIST_END}"`
+        );
       let current: string[] | null = null;
       for (const entry of kept.slice(i + 1, end)) {
         const name = MIGRATION_ENTRY.exec(entry)?.[0];
@@ -267,7 +297,9 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
           current = entries.get(name) ?? [];
           entries.set(name, current);
         } else if (!current) {
-          throw new Error(`${GUIDE}: the list of the migrations above the phase entry opens on a line naming no migration: ${entry}`);
+          throw new Error(
+            `${GUIDE}: the list of the migrations above the phase entry opens on a line naming no migration: ${entry}`
+          );
         }
         current.push(entry);
       }
@@ -281,8 +313,12 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
       while (k < kept.length && kept[k].trim() !== "") {
         if (LEDGER_ENTRY.test(kept[k])) {
           const named =
-            LEDGER_MIGRATION.find(([opening]) => kept[k].startsWith(opening))?.[1] ?? MIGRATION_NAME.exec(kept[k])?.[0];
-          if (!named) throw new Error(`${GUIDE}: a line of the later ways back names no migration: ${kept[k]}`);
+            LEDGER_MIGRATION.find(([opening]) => kept[k].startsWith(opening))?.[1] ??
+            MIGRATION_NAME.exec(kept[k])?.[0];
+          if (!named)
+            throw new Error(
+              `${GUIDE}: a line of the later ways back names no migration: ${kept[k]}`
+            );
           ledger.push([named, [kept[k]]]);
         } else ledger[ledger.length - 1][1].push(kept[k]);
         k++;
@@ -297,19 +333,111 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
   for (const name of new Set([...entries.keys(), ...ledgerOf.keys()])) {
     const path = `${MIGRATIONS_DIR}/${name}.md`;
     const parts = [entries.get(name), ledgerOf.get(name)].filter((part) => part !== undefined);
-    files.set(path, `${relinked(parts.map((part) => part.join("\n")).join("\n\n"), path, moved)}\n`);
+    files.set(
+      path,
+      `${relinked(parts.map((part) => part.join("\n")).join("\n\n"), path, moved)}\n`
+    );
   }
   return { guide: relinked(out.join("\n"), GUIDE, moved), files };
 }
 
+/** `path` at `rev` in the repository at `root`, or undefined where `rev` holds no such file. */
+function shown(root: string, rev: string, path: string): string | undefined {
+  const result = spawnSync("git", ["-C", root, "show", `${rev}:${path}`], {
+    encoding: "utf8",
+    maxBuffer: 1 << 28,
+  });
+  return result.status === 0 ? result.stdout : undefined;
+}
+
+/** `ours` and `theirs` merged over `base` (git merge-file), an absent file as undefined, and
+ * whether a conflict is left in it. */
+function merged(
+  base?: string,
+  ours?: string,
+  theirs?: string
+): { text?: string; conflict: boolean } {
+  if (ours === theirs || theirs === base) return { text: ours, conflict: false };
+  if (ours === base) return { text: theirs, conflict: false };
+  const directory = mkdtempSync(join(tmpdir(), "kubernetes-guide-carry-"));
+  try {
+    const files = ["ours", "base", "theirs"].map((side) => join(directory, side));
+    for (const [i, text] of [ours, base, theirs].entries()) writeFileSync(files[i], text ?? "");
+    const result = spawnSync(
+      "git",
+      [
+        "merge-file",
+        "-p",
+        "-L",
+        "this branch",
+        "-L",
+        "before the split",
+        "-L",
+        "the split",
+        ...files,
+      ],
+      { encoding: "utf8", maxBuffer: 1 << 28 }
+    );
+    if (result.status === null || result.status < 0)
+      throw new Error(`git merge-file: ${result.stderr}`);
+    return { text: result.stdout, conflict: result.status > 0 };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** The carry over the split (see the header of this file), in the repository at `root`. */
+async function carry(root: string, before: string): Promise<boolean> {
+  if (shown(root, "MERGE_HEAD", GUIDE) === undefined) {
+    throw new Error("--carry runs while a merge of the split is open: git merge <the split>");
+  }
+  const read = (rev: string) => {
+    const guide = shown(root, rev, GUIDE);
+    if (guide === undefined) throw new Error(`${rev} holds no ${GUIDE}`);
+    return splitGuide(guide);
+  };
+  const [base, ours] = [read(before), read("HEAD")];
+  const listed = spawnSync(
+    "git",
+    ["-C", root, "ls-tree", "-r", "--name-only", "MERGE_HEAD", "--", "docs/kubernetes"],
+    { encoding: "utf8" }
+  );
+  const paths = new Set([
+    GUIDE,
+    ...base.files.keys(),
+    ...ours.files.keys(),
+    ...listed.stdout.split("\n").filter(Boolean),
+  ]);
+  let clean = true;
+  for (const path of paths) {
+    const of = (layout: Layout) => (path === GUIDE ? layout.guide : layout.files.get(path));
+    const { text, conflict } = merged(of(base), of(ours), shown(root, "MERGE_HEAD", path));
+    if (text === undefined) {
+      await rm(join(root, path), { force: true });
+      continue;
+    }
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+    if (conflict) {
+      clean = false;
+      process.stderr.write(`kubernetes-guide-entries.ts: ${path}: a conflict is left in it\n`);
+    }
+  }
+  return clean;
+}
+
 async function main() {
   const { values } = parseArgs({
-    options: { root: { type: "string" }, from: { type: "string" } },
+    options: { root: { type: "string" }, carry: { type: "string" } },
     strict: true,
     allowPositionals: false,
   });
   const root = resolve(values.root ?? join(import.meta.dir, ".."));
-  const layout = splitGuide(await readFile(values.from ?? join(root, GUIDE), "utf8"));
+  if (values.carry !== undefined) {
+    if (!(await carry(root, values.carry))) process.exit(1);
+    return;
+  }
+  const layout = splitGuide(await readFile(join(root, GUIDE), "utf8"));
   for (const [path, text] of [[GUIDE, layout.guide] as const, ...layout.files]) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), text);
@@ -319,7 +447,9 @@ async function main() {
 
 if (import.meta.main) {
   main().catch((error) => {
-    process.stderr.write(`kubernetes-guide-entries.ts: ${error instanceof Error ? error.message : error}\n`);
+    process.stderr.write(
+      `kubernetes-guide-entries.ts: ${error instanceof Error ? error.message : error}\n`
+    );
     process.exit(1);
   });
 }

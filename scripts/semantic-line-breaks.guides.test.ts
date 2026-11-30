@@ -1,11 +1,12 @@
 // Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below and the checker it spawns.
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
+import { STUBBED, splitGuide } from "./kubernetes-guide-entries.ts";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -44,6 +45,32 @@ test("the root guide, the contributing guide, the e2e README and the Kubernetes 
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
+});
+
+// What each release adds for a rollback is a file of its own (scripts/kubernetes-guide-entries.ts),
+// so a rollback section written into the Kubernetes doc, which two pull requests would add at the
+// same place, fails here, naming the command that moves it.
+test("the Kubernetes doc holds no rollback section's text: the split moves nothing", () => {
+  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
+  const layout = splitGuide(guide, STUBBED);
+  expect(
+    [...layout.files.keys()],
+    "run `bun scripts/kubernetes-guide-entries.ts`, which moves each"
+  ).toEqual([]);
+  expect(layout.guide).toBe(guide);
+});
+
+// Each section the split moved keeps its heading in the Kubernetes doc over the one line that names
+// its file, so every link to the doc's anchor and every citation of the doc and the section still
+// reaches it, and that file is there.
+test("every heading the split keeps stands in the Kubernetes doc over the file it names", () => {
+  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
+  for (const heading of STUBBED) {
+    const layout = splitGuide(`#### ${heading}\n\nBody.\n`, STUBBED);
+    const [file] = layout.files.keys();
+    expect(guide).toContain(layout.guide);
+    expect(existsSync(resolve(REPO_ROOT, file)), file).toBe(true);
+  }
 });
 
 interface MarkdownNode {
