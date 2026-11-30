@@ -506,8 +506,10 @@ export function isSearchTimeout(error: unknown): boolean {
 }
 
 // A GitHub read of a repository Dispatch holds no GitHub App installation for (`503
-// GITHUB_TOKEN_UNAVAILABLE`): no read changes it until a person installs the App, so a GitHub
-// query asks it neither again on its interval nor in a retry (`GITHUB` in `api/queries.ts`).
+// GITHUB_TOKEN_UNAVAILABLE`): no read changes it until a person installs the App, and each one
+// costs the server an installation lookup on the App's own rate limit. It gets no automatic retry
+// (`isRetryableQueryError`), and a GitHub query asks it no more on its interval (`GITHUB` in
+// `api/queries.ts`).
 export function isGitHubTokenUnavailable(error: unknown): boolean {
   return (
     error instanceof ApiError && error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"
@@ -568,10 +570,11 @@ export function isAgentListRefilling(error: unknown): boolean {
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, or a reference closure or a search cut at its
-// bound is definitive or too costly to send again at once; any other failure (dropped connection,
-// a read past its deadline, 5xx, a document holding content this build cannot read yet) is worth
-// a couple of automatic attempts before surfacing a Retry affordance to the user.
+// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
+// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
+// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
+// document holding content this build cannot read yet) is worth a couple of automatic attempts
+// before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -581,7 +584,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
-    !isSearchTimeout(error)
+    !isSearchTimeout(error) &&
+    !isGitHubTokenUnavailable(error)
   );
 }
 

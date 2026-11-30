@@ -20,7 +20,6 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
 import { liveSocketFor } from "./live-socket";
-import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
@@ -514,17 +513,16 @@ const LIVE = {
  *  (`features/issue/GitHubLink.tsx`) and a reference's GitHub card (`features/refs/Unfurl.tsx`).
  *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
  *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
- *  interval instead, which TanStack runs only while the page is visible. The app's `staleTime`
- *  (`main.tsx`), 30 s like the interval, keeps a remount inside it from asking again. A
- *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is asked neither
- *  on the interval nor in a retry: no read changes it until a person installs the App, and each
- *  read costs an installation lookup on the App's own rate limit. */
+ *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
+ *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again. A
+ *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is not asked
+ *  again on the interval, and the shared retry rule does not retry it (`isRetryableQueryError`):
+ *  no read changes it until a person installs the App, and each read costs an installation
+ *  lookup on the App's own rate limit. */
 const GITHUB = {
   meta: { github: true },
   refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
     isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
-  retry: (failureCount: number, error: unknown) =>
-    !isGitHubTokenUnavailable(error) && queryRetry(failureCount, error),
 } as const;
 
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
