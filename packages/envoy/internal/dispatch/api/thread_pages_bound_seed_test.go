@@ -507,8 +507,8 @@ func settleBoundItems(t *testing.T, database *store.Store) {
 				if owed.kind == refs.ItemAsk {
 					_, err = refs.IndexItemIfOwed(ctx, tx, refs.ItemAsk, item.id, testServerURL)
 				} else {
-					// What the index states is handed over at the sentinel, as cmd/dispatch-seed's
-					// owed pass states it (graphstore.NoEvent).
+					// What the index states is handed over at the sentinel, as cmd/dispatch-seed
+					// states each item's index (stateAtSentinel, graphstore.NoEvent).
 					var indexed graphstore.Uncaused
 					if _, indexed, err = refs.IndexItem(ctx, tx, owed.kind, item.id, item.body, testServerURL, item.at, text.ExtractAt(item.body, testServerURL), nil); err == nil {
 						err = graphstore.Caused(ctx, tx, indexed, graphstore.NoEvent)
