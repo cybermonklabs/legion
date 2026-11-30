@@ -832,8 +832,11 @@ interface StandInSelection {
  * key pressed, the page hearing its keydown first. The element holding the focus is `active`'s
  * and the selection `selection`'s, none unless given. Its font set holds `faces`, none unless
  * given, and `loadingDone` dispatches its `loadingdone`. The page's frames run each time the
- * stand-in of Playwright waits on the page. Answers the globals the init script runs against
- * (`withStandIns`), the stand-in of Playwright's page and the name of what each press reached.
+ * stand-in of Playwright waits on the page. Its mutation observer, which the init script starts
+ * at an act's event (`watchRowsSince`), reports as put in the document each element a selector of
+ * `selected` or `drawn` finds that none found when it last reported, and as taken out each one
+ * none finds now. Answers the globals the init script runs against (`withStandIns`), the
+ * stand-in of Playwright's page and the name of what each press reached.
  */
 function standInBrowser(world: {
   readonly active?: () => StandInElement | null;
@@ -894,6 +897,33 @@ function standInBrowser(world: {
       throw new errors.TimeoutError("no frame of the stand-in page answered");
     },
   };
+  const inDocument = () =>
+    new Set([...world.drawn(), ...Object.values(world.selected).flatMap((select) => select())]);
+  // The elements put in come in one record, under one stand-in node that holds them: what each
+  // selector finds among them is what its `querySelectorAll` answers. Records are handed over
+  // only when taken (`takeRecords`): the stand-in runs no microtask that would hand them over.
+  class StandInMutationObserver {
+    private held = new Set<StandInElement>();
+    observe(): void {
+      this.held = inDocument();
+    }
+    disconnect(): void {}
+    takeRecords() {
+      const now = inDocument();
+      const put = [...now].filter((drawn) => !this.held.has(drawn));
+      const removedNodes = [...this.held].filter((drawn) => !now.has(drawn));
+      this.held = now;
+      if (put.length === 0 && removedNodes.length === 0) return [];
+      const holder = {
+        matches: () => false,
+        nodeType: 1,
+        parentNode: null,
+        querySelectorAll: (selector: string) =>
+          (world.selected[selector]?.() ?? []).filter((found) => put.includes(found)),
+      };
+      return [{ addedNodes: [holder], removedNodes, target: { parentNode: null } }];
+    }
+  }
   const globals = {
     document: {
       get activeElement() {
@@ -912,6 +942,7 @@ function standInBrowser(world: {
       querySelector: (selector: string) => world.selected[selector]?.()[0] ?? null,
       querySelectorAll: (selector: string) => world.selected[selector]?.() ?? [],
     },
+    MutationObserver: StandInMutationObserver,
     requestAnimationFrame: (callback: (time: number) => void) => callbacks.push(callback),
     window: {
       addEventListener: (type: string, listener: (event: unknown) => void) => {

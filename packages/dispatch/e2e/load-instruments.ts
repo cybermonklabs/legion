@@ -25,7 +25,12 @@ import { TYPEFACE } from "./issue-page-typeface";
  * `pointerdown` or `keydown` after the arming, the act's result is looked for in each frame's
  * callback after it, and the act is read to the Element Timing paint of the rows its result drew,
  * or, for a result that draws no rows, to the callback of the first frame that holds it
- * (`actReading`).
+ * (`actReading`). A result of rows is looked for only among the rows of a view the page put in
+ * the document since the event, which a mutation observer started at the event names
+ * (`watchRowsSince`), and the ring's only from the row the focus was on at the event to the next
+ * row drawn: no event and no frame of such an act reads every row of the view, which would be the
+ * instruments' own work inside the window the row reads. Only a row the act acts on that the page
+ * replaced since the act took it is looked for again among every row, by its key (`resolve`).
  *
  * **What the readers take**: plain arrays of those entries, in the shapes the observers give
  * them, serialised (`LoadRecord`), so a load's capture (`LoadCapture`) can be read back from a
@@ -935,16 +940,26 @@ export function instrumentPage(config: PageConfig): void {
     result: number | null;
     rows: number[] | null;
   }
+  // The rows of a view the page put in the document since an event (`watchRowsSince`).
+  interface RowsSince {
+    // Each row found so far, in the order found, a row taken out of the document since among
+    // them: a reader keeps those connected.
+    rows(): ReadonlySet<Element>;
+    stop(): void;
+  }
   interface Armed {
     readonly act: OpenAct;
-    before: WeakSet<Element>;
     focused: { readonly label: string; readonly row: Element } | null;
     readonly index: number;
     // For an indent: the node of the row the focus was in at the event, and the row it is read
     // against there, its sibling above for an Indent and its parent for an Outdent (`rowAbove`).
     moved: { readonly label: string; readonly node: string; readonly row: Element } | null;
-    readonly pressSince: WeakSet<Element> | undefined;
+    // The rows the step before drew since its event, among which a row this step aims at with
+    // `drawn: "since"` is; null where no step before heard its event, which leaves every row.
+    readonly pressSince: RowsSince | null;
     row: { readonly label: string; readonly row: Element } | null;
+    // The rows of a view the page drew since this step's event, null until it.
+    since: RowsSince | null;
     readonly step: ActStep;
   }
 
@@ -1177,6 +1192,52 @@ export function instrumentPage(config: PageConfig): void {
     }
   };
 
+  // The rows of a view the page puts in the document from now on. A mutation observer started at
+  // an act's event hears of each node put in the document after it, so the rows the act draws
+  // are read among those, and no reader takes every row of the view to tell them from the rows
+  // the page held at the event. A node taken out of a part of the document the page held at the
+  // event, and not put in since itself, was in the document at the event: put back, as React puts
+  // back a keyed child it moves among its siblings, it brings no row. The records wait until a
+  // reader asks for the rows (`rows`), so an act that reads none spends nothing on them.
+  const watchRowsSince = (): RowsSince => {
+    const put = new WeakSet<Node>();
+    const held = new WeakSet<Node>();
+    const rows = new Set<Element>();
+    const queued: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) queued.push(record);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+    const putSince = (node: Node | null): boolean => {
+      for (let at = node; at !== null; at = at.parentNode) if (put.has(at)) return true;
+      return false;
+    };
+    const take = (records: readonly MutationRecord[]) => {
+      for (const record of records) {
+        if (record.removedNodes.length > 0 && !putSince(record.target)) {
+          for (const node of record.removedNodes) if (!put.has(node)) held.add(node);
+        }
+        for (const node of record.addedNodes) {
+          if (held.has(node) || node.nodeType !== 1) continue;
+          put.add(node);
+          const added = node as Element;
+          if (added.matches(config.viewRows)) rows.add(added);
+          for (const row of added.querySelectorAll(config.viewRows)) {
+            if (!held.has(row)) rows.add(row);
+          }
+        }
+      }
+    };
+    return {
+      rows: () => {
+        take(queued.splice(0));
+        take(observer.takeRecords());
+        return rows;
+      },
+      stop: () => observer.disconnect(),
+    };
+  };
+
   // The act armed, and what a step that folds leaves for the step after it.
   let armed: Armed | null = null;
   let folded: { readonly label: string; readonly row: Element } | null = null;
@@ -1220,16 +1281,18 @@ export function instrumentPage(config: PageConfig): void {
     }
     return null;
   };
-  // With `drawn: "since"`, choose a row that wasn't drawn at the preceding step's input (for
-  // example, a paging press). Keep that baseline through arming and dispatch. With `sibling`,
-  // choose a row that has a sibling above it among the rows `sibling` finds (`rowAbove`).
-  const aimedRow = (aim: RowAim, before: WeakSet<Element> | undefined): Element | null => {
+  // With `drawn: "since"`, choose a row the preceding step's input drew since its event (for
+  // example, a paging press), every row of a view where that step heard none: a row a step aims
+  // at is a row of a view. Keep that baseline through arming and dispatch. With `sibling`, choose
+  // a row that has a sibling above it among the rows `sibling` finds (`rowAbove`).
+  const aimedRow = (aim: RowAim, since: RowsSince | null): Element | null => {
     const outline = aim.sibling === undefined ? [] : [...document.querySelectorAll(aim.sibling)];
+    const drawn = aim.drawn === "since" && since !== null ? since.rows() : null;
     return (
       [...document.querySelectorAll(aim.row)].find(
         (row) =>
           row.getClientRects().length > 0 &&
-          !(aim.drawn === "since" && before?.has(row)) &&
+          (drawn === null || drawn.has(row)) &&
           (aim.sibling === undefined || rowAbove(row, outline, 1) !== null)
       ) ?? null
     );
@@ -1273,7 +1336,7 @@ export function instrumentPage(config: PageConfig): void {
   const target = (
     aim: ActTarget,
     top: number,
-    before?: WeakSet<Element>
+    since: RowsSince | null = null
   ): {
     readonly control: Element;
     readonly point?: { readonly x: number; readonly y: number };
@@ -1289,7 +1352,7 @@ export function instrumentPage(config: PageConfig): void {
       return row === null || found === null ? null : { control: found, row };
     }
     if (aim.kind === "row") {
-      const row = aimedRow(aim, before);
+      const row = aimedRow(aim, since);
       const point = row === null ? null : wordsPoint(row, aim, top);
       return row === null || point === null ? null : { control: row, point, row };
     }
@@ -1300,8 +1363,8 @@ export function instrumentPage(config: PageConfig): void {
     }
     return null;
   };
-  const pressTarget = (aim: ActTarget, before: WeakSet<Element> | undefined) => {
-    const found = target(aim, foot(), before);
+  const pressTarget = (aim: ActTarget, since: RowsSince | null) => {
+    const found = target(aim, foot(), since);
     if (found === null) return null;
     const box = found.control.getBoundingClientRect();
     if (box.width === 0 || box.height === 0) return null;
@@ -1310,17 +1373,49 @@ export function instrumentPage(config: PageConfig): void {
       row: found.row,
     };
   };
+  // The element after `from` in the document's order, its children first (`step` 1), or the one
+  // before it (`step` -1): the next or the last before it of the elements `querySelectorAll`
+  // lists, in its order. Null past either end.
+  const elementFrom = (from: Element, step: -1 | 1): Element | null => {
+    if (step === -1) {
+      let before = from.previousElementSibling;
+      if (before === null) return from.parentElement;
+      while (before.lastElementChild !== null) before = before.lastElementChild;
+      return before;
+    }
+    if (from.firstElementChild !== null) return from.firstElementChild;
+    for (let at: Element | null = from; at !== null; at = at.parentElement) {
+      if (at.nextElementSibling !== null) return at.nextElementSibling;
+    }
+    return null;
+  };
+  // Whether `row` is a row of a view the page draws, which the ring steps over where it is not.
+  const drawnRow = (row: Element): boolean =>
+    row.matches(config.viewRows) && row.getClientRects().length > 0;
+  // Whether the focus is on the drawn row after (1) or before (-1) the one it was on at the
+  // event, in the viewport under the header. That row is walked to from the row it was on, so
+  // only the rows between them are read; where the focus was on no drawn row, a step forward
+  // lands on the document's first drawn row and a step back on none.
   const ringHolds = (on: Armed, step: -1 | 1, top: number): boolean => {
     const now = document.activeElement?.closest(config.viewRows) ?? null;
     if (now === null) return false;
-    const rows = [...document.querySelectorAll(config.viewRows)].filter(
-      (row) => row.getClientRects().length > 0
-    );
-    const from = on.focused === null ? null : resolve(on.focused);
-    const want =
-      from === null ? (step === 1 ? rows[0] : undefined) : rows[rows.indexOf(from) + step];
     const box = now.getBoundingClientRect();
-    return want === now && box.height > 0 && box.top >= top - 1 && box.top < window.innerHeight;
+    if (!(box.height > 0 && box.top >= top - 1 && box.top < window.innerHeight)) return false;
+    const from = on.focused === null ? null : resolve(on.focused);
+    // The focus still on the row it was on has made no step.
+    if (now === from) return false;
+    let at: Element | null;
+    if (from !== null && drawnRow(from)) at = elementFrom(from, step);
+    else if (step === 1) at = document.documentElement;
+    else return false;
+    for (; at !== null; at = elementFrom(at, step)) if (drawnRow(at)) return at === now;
+    return false;
+  };
+  // Whether a row of a view the page drew since the step's event (`watchRowsSince`) is in the
+  // document and `holds`.
+  const drawnSince = (on: Armed, holds: (row: Element) => boolean): boolean => {
+    for (const row of on.since?.rows() ?? []) if (row.isConnected && holds(row)) return true;
+    return false;
   };
   const resultHolds = (on: Armed, top: number): boolean => {
     const result = on.step.result;
@@ -1332,9 +1427,7 @@ export function instrumentPage(config: PageConfig): void {
       case "view":
         return (
           control(result.current) !== null &&
-          [...document.querySelectorAll(config.viewRows)].some(
-            (row) => !on.before.has(row) && row.closest('[aria-busy="true"]') === null
-          )
+          drawnSince(on, (row) => row.closest('[aria-busy="true"]') === null)
         );
       case "expanded": {
         const row = on.row === null ? null : resolve(on.row);
@@ -1343,7 +1436,7 @@ export function instrumentPage(config: PageConfig): void {
       case "ring":
         return ringHolds(on, result.step, top);
       case "more":
-        return [...document.querySelectorAll(config.viewRows)].some((row) => !on.before.has(row));
+        return drawnSince(on, () => true);
       case "focus": {
         const held = on.row ?? on.focused;
         return held !== null && document.activeElement === resolve(held);
@@ -1400,16 +1493,21 @@ export function instrumentPage(config: PageConfig): void {
     );
   };
   // The rows a result of rows drew (`ActRecord.rows`), read at the frame that found it: the rows
-  // of a view the document did not hold at the event, outside the place a view reads busy, those
-  // of them in the viewport under the header, else all of them; null for a result of no rows.
+  // of a view the page drew since the event (`watchRowsSince`), in the order found, outside the
+  // place a view reads busy, those of them in the viewport under the header, else all of them;
+  // null for a result of no rows.
   const drewRows = (on: Armed, top: number): number[] | null => {
     const result = on.step.result;
     if (result.kind !== "view" && result.kind !== "more") return null;
-    const drawn = [...document.querySelectorAll(config.viewRows)].filter(
-      (row) =>
-        !on.before.has(row) &&
+    const drawn: Element[] = [];
+    for (const row of on.since?.rows() ?? []) {
+      if (
+        row.isConnected &&
         (result.kind === "more" || row.closest('[aria-busy="true"]') === null)
-    );
+      ) {
+        drawn.push(row);
+      }
+    }
     const seen = drawn.filter((row) => inViewport(row.getBoundingClientRect(), top));
     return (seen.length > 0 ? seen : drawn).map((row) => idOf(row));
   };
@@ -1427,6 +1525,9 @@ export function instrumentPage(config: PageConfig): void {
     const named = holder.getAttribute("aria-label") ?? words(holder).slice(0, 48);
     return `${String(holder.tagName).toLowerCase()} "${named}"`;
   };
+  // The rows the act armed last drew since its event, watched until the next act's event: the
+  // step after it may aim at one of them (`Armed.pressSince`).
+  let watching: RowsSince | null = null;
   const input = (happened: Event) => {
     if (!happened.isTrusted || armed === null || armed.act.event !== null) return;
     armed.act.event = {
@@ -1434,9 +1535,11 @@ export function instrumentPage(config: PageConfig): void {
       timeStamp: happened.timeStamp,
       type: happened.type,
     };
+    watching?.stop();
+    watching = watchRowsSince();
+    armed.since = watching;
     const row = document.activeElement?.closest(config.viewRows) ?? null;
     armed.focused = row === null ? null : { label: rowLabel(row), row };
-    armed.before = new WeakSet(document.querySelectorAll(config.viewRows));
     const result = armed.step.result;
     if (result.kind === "indent" && row !== null) {
       const above = rowAbove(row, [...document.querySelectorAll(result.rows)], result.step);
@@ -1496,7 +1599,7 @@ export function instrumentPage(config: PageConfig): void {
       if (armed?.index === index) return true;
       if (when === "view row" && !drawnViewRow) return false;
       if (when === "rows" && !drawnRows) return false;
-      const pressSince = armed?.before;
+      const pressSince = armed?.since ?? null;
       if (step.input.kind === "press" && pressTarget(step.input.target, pressSince) === null) {
         return false;
       }
@@ -1511,12 +1614,12 @@ export function instrumentPage(config: PageConfig): void {
       acts[index] = act;
       armed = {
         act,
-        before: new WeakSet(),
         focused: null,
         index,
         moved: null,
         pressSince,
         row: null,
+        since: null,
         step,
       };
       return true;
@@ -1572,7 +1675,7 @@ export function instrumentPage(config: PageConfig): void {
       const aim = step.input.target;
       if (aim.kind === "folded") return true;
       if (aim.kind === "row") {
-        const row = aimedRow(aim, armed?.before);
+        const row = aimedRow(aim, armed?.since ?? null);
         if (row === null) return false;
         if (wordsPoint(row, aim, foot()) !== null) return true;
         row.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
