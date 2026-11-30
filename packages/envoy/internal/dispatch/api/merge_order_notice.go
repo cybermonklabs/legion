@@ -17,7 +17,8 @@ package api
 // notice wakes no merger. Exactly once means one stored message or ask under the reserved id: a
 // pass that finds one already there - stored by a process that died before it marked the row, or
 // by another process's pass that won the dependent's owner lock - completes the row and stores
-// nothing more.
+// nothing more. A notice on a dependent that has closed is moot, since that issue merges nothing
+// more: the pass ends its row with why and stores nothing (mergeOrderNoticeMoot).
 
 import (
 	"context"
@@ -36,8 +37,8 @@ import (
 // session asked for.
 var mergeOrderNoticeActor = model.Actor{Kind: "system", ID: "merge-order-notice"}
 
-// mergeOrderNoticeBatch bounds the due rows one pass takes, oldest first; a pass that fills it
-// leaves the rest to the next.
+// mergeOrderNoticeBatch bounds the due rows one pass takes, by fewest tries and then oldest; a pass
+// that fills it leaves the rest to the next.
 const mergeOrderNoticeBatch = 100
 
 // mergeOrderAttention is one row of merge_order_attention as the sweep reads it.
@@ -57,22 +58,34 @@ type mergeOrderNoticeRecipient struct {
 }
 
 // runMergeOrderAttention is one pass of the sweep (Background.RunMergeOrderAttention): each due
-// row, oldest first, is stored once as a notice (noticeMergeOrder) and its row marked. A row that
-// no destination took counts its try and keeps the reason, and stays due for the next pass. The
-// mark is taken only by a row still due, so two passes at once count one try and one recipient.
+// row, by fewest tries and then oldest, is stored once as a notice (noticeMergeOrder) and its row
+// marked, or, where the notice is moot, ended with why. A row that no destination took counts its
+// try and keeps the reason, and stays due for the next pass, behind every row tried fewer times,
+// so rows that keep failing never keep a newer one out of a pass. The mark is taken only by a row
+// still due, so two passes at once count one try and one outcome.
 func (s *server) runMergeOrderAttention(ctx context.Context) error {
 	due, err := dueMergeOrderAttention(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return err
 	}
 	for _, row := range due {
-		recipient, noticeErr := s.noticeMergeOrder(ctx, row)
+		recipient, moot, noticeErr := s.noticeMergeOrder(ctx, row)
 		if noticeErr != nil {
 			if _, err := s.deps.Store.Pool.Exec(ctx, `
 				update merge_order_attention set attempts = attempts + 1, last_error = $2
-				where message_id = $1::uuid and delivered_at is null
+				where message_id = $1::uuid and delivered_at is null and ended_at is null
 			`, row.MessageID, noticeErr.Error()); err != nil {
 				return fmt.Errorf("record the failed merge order notice %s: %w", row.MessageID, err)
+			}
+			continue
+		}
+		if moot != "" {
+			if _, err := s.deps.Store.Pool.Exec(ctx, `
+				update merge_order_attention
+				set attempts = attempts + 1, ended_at = now(), ended_reason = $2, last_error = null
+				where message_id = $1::uuid and delivered_at is null and ended_at is null
+			`, row.MessageID, moot); err != nil {
+				return fmt.Errorf("end the moot merge order notice %s: %w", row.MessageID, err)
 			}
 			continue
 		}
@@ -83,7 +96,7 @@ func (s *server) runMergeOrderAttention(ctx context.Context) error {
 		if _, err := s.deps.Store.Pool.Exec(ctx, `
 			update merge_order_attention
 			set attempts = attempts + 1, delivered_at = now(), recipient = $2, last_error = null
-			where message_id = $1::uuid and delivered_at is null
+			where message_id = $1::uuid and delivered_at is null and ended_at is null
 		`, row.MessageID, recorded); err != nil {
 			return fmt.Errorf("mark the merge order notice %s: %w", row.MessageID, err)
 		}
@@ -91,12 +104,13 @@ func (s *server) runMergeOrderAttention(ctx context.Context) error {
 	return nil
 }
 
-// dueMergeOrderAttention reads the due rows, oldest first, at most mergeOrderNoticeBatch.
+// dueMergeOrderAttention reads the due rows - neither delivered nor ended - by fewest tries and
+// then oldest, at most mergeOrderNoticeBatch.
 func dueMergeOrderAttention(ctx context.Context, q queryer) ([]mergeOrderAttention, error) {
 	rows, err := q.Query(ctx, `
 		select dependent, predecessor, relation_created_at, reason, detail, message_id::text
-		from merge_order_attention where delivered_at is null
-		order by created_at, message_id limit $1
+		from merge_order_attention where delivered_at is null and ended_at is null
+		order by attempts, created_at, message_id limit $1
 	`, mergeOrderNoticeBatch)
 	if err != nil {
 		return nil, fmt.Errorf("read the due merge order notices: %w", err)
@@ -108,19 +122,41 @@ func dueMergeOrderAttention(ctx context.Context, q queryer) ([]mergeOrderAttenti
 }
 
 // noticeMergeOrder stores row's notice under its reserved id and answers where it went, or finds
-// the notice already stored there and answers where that one went. It does not mark the row.
-func (s *server) noticeMergeOrder(ctx context.Context, row mergeOrderAttention) (mergeOrderNoticeRecipient, error) {
+// the notice already stored there and answers where that one went, or answers why the notice is
+// moot and stores nothing. It does not mark the row.
+func (s *server) noticeMergeOrder(ctx context.Context, row mergeOrderAttention) (mergeOrderNoticeRecipient, string, error) {
 	if recipient, stored, err := s.storedMergeOrderNotice(ctx, row); err != nil || stored {
-		return recipient, err
+		return recipient, "", err
+	}
+	if moot, err := mergeOrderNoticeMoot(ctx, s.deps.Store.Pool, row.Dependent); err != nil || moot != "" {
+		return mergeOrderNoticeRecipient{}, moot, err
 	}
 	session, err := mergeOrderNoticeSession(ctx, s.deps.Store.Pool, row.Dependent)
 	if err != nil {
-		return mergeOrderNoticeRecipient{}, err
+		return mergeOrderNoticeRecipient{}, "", err
 	}
+	var recipient mergeOrderNoticeRecipient
 	if session != "" {
-		return s.noticeMergeOrderSession(ctx, row, session)
+		recipient, err = s.noticeMergeOrderSession(ctx, row, session)
+	} else {
+		recipient, err = s.noticeMergeOrderPerson(ctx, row)
 	}
-	return s.noticeMergeOrderPerson(ctx, row)
+	return recipient, "", err
+}
+
+// mergeOrderNoticeMoot is why a notice on dependent's merge order is moot, or "" while one is
+// needed: a closed dependent merges nothing more, so no order of its merge holds anything. A
+// notice already stored under the row's id completes its row before this is asked
+// (noticeMergeOrder), so a dependent that closed after its notice was stored still counts it.
+func mergeOrderNoticeMoot(ctx context.Context, q queryer, dependent string) (string, error) {
+	var closed bool
+	if err := q.QueryRow(ctx, `select closed_at is not null from issues where key = $1`, dependent).Scan(&closed); err != nil {
+		return "", fmt.Errorf("read whether %s, the dependent of a merge order notice, is closed: %w", dependent, err)
+	}
+	if closed {
+		return dependent + " is closed, so it merges nothing more and its merge order needs no notice", nil
+	}
+	return "", nil
 }
 
 // mergeOrderNoticeSession is the session a notice on dependent goes to: the closest published
@@ -172,8 +208,9 @@ func (s *server) noticeMergeOrderSession(ctx context.Context, row mergeOrderAtte
 }
 
 // noticeMergeOrderPerson stores row's notice as an open ask on the dependent, waiting on the
-// person its asks wait on. A closed dependent takes no ask, and an ask that would wait on nobody
-// is not opened: either leaves the row due.
+// person its asks wait on. An ask that would wait on nobody is not opened, and an ask on a
+// dependent that closed after the pass read it open is refused: either leaves the row due, and
+// the next pass ends the second as moot.
 func (s *server) noticeMergeOrderPerson(ctx context.Context, row mergeOrderAttention) (mergeOrderNoticeRecipient, error) {
 	ask, _, err := s.storeAsk(ctx, issueOwner(row.Dependent), createAskInput{
 		Question: mergeOrderNoticeQuestion(row),

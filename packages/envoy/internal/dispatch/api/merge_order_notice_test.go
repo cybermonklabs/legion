@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -115,12 +116,28 @@ func (rig *mergeOrderNoticeRig) due(t *testing.T, dependent, reason, detail stri
 	return id
 }
 
-// mergeOrderAttentionRow is a notice's row as the sweep leaves it.
+// dueMany inserts count due notices of dependent's order after the rig's predecessor, each of a
+// link generation of its own, created a millisecond apart from createdAt on, as count posts of the
+// merge window would. tried is how many passes already tried each and found no destination.
+func (rig *mergeOrderNoticeRig) dueMany(t *testing.T, dependent, reason string, count, tried int, createdAt time.Time) {
+	t.Helper()
+	seedExec(t, rig.database, fmt.Sprintf("%d due %s notices of %s", count, reason, dependent), `
+		insert into merge_order_attention (dependent, predecessor, relation_created_at, reason, created_at, attempts, last_error)
+		select $1, $2, now() - make_interval(secs => g), $3, $4::timestamptz + make_interval(secs => g / 1000.0),
+			$6, case when $6 > 0 then 'an earlier pass found no destination' end
+		from generate_series(1, $5::int) g
+	`, dependent, rig.predecessor, reason, createdAt, count, tried)
+}
+
+// mergeOrderAttentionRow is a notice's row as the sweep leaves it: delivered, or ended with no
+// notice and why, or still due.
 type mergeOrderAttentionRow struct {
-	delivered bool
-	recipient *mergeOrderNoticeRecipient
-	attempts  int
-	lastError *string
+	delivered   bool
+	recipient   *mergeOrderNoticeRecipient
+	ended       bool
+	endedReason *string
+	attempts    int
+	lastError   *string
 }
 
 func (rig *mergeOrderNoticeRig) row(t *testing.T, messageID string) mergeOrderAttentionRow {
@@ -128,8 +145,9 @@ func (rig *mergeOrderNoticeRig) row(t *testing.T, messageID string) mergeOrderAt
 	var row mergeOrderAttentionRow
 	var recipient []byte
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select delivered_at is not null, recipient, attempts, last_error from merge_order_attention where message_id = $1::uuid
-	`, messageID).Scan(&row.delivered, &recipient, &row.attempts, &row.lastError); err != nil {
+		select delivered_at is not null, recipient, ended_at is not null, ended_reason, attempts, last_error
+		from merge_order_attention where message_id = $1::uuid
+	`, messageID).Scan(&row.delivered, &recipient, &row.ended, &row.endedReason, &row.attempts, &row.lastError); err != nil {
 		t.Fatalf("read the notice row %s: %v", messageID, err)
 	}
 	if recipient != nil {
@@ -370,23 +388,113 @@ func TestMergeOrderNoticeWithNoAssigneeAsksTheProjectDefault(t *testing.T) {
 	requirePersonNotice(t, rig, id, rig.dependent, "bob")
 }
 
-// A closed dependent with no architect has no destination left: its claim went with the close,
-// and a closed issue takes no ask. The row stays due, each pass counting its try and saying why.
-func TestMergeOrderNoticeWithNoDestinationStaysDue(t *testing.T) {
+// A closed dependent merges nothing more, so a notice on its merge order is moot: the pass stores
+// nothing, sends nothing, and ends the row with why, whether or not a session is left to tell -
+// with no architect its claim went with the close and a closed issue takes no ask, and with one
+// the message would only say an order that holds nothing. The next pass leaves the row alone.
+func TestMergeOrderNoticeOfAClosedDependentEndsWithWhy(t *testing.T) {
+	t.Parallel()
+	for _, destination := range []struct {
+		name      string
+		architect bool
+	}{{"with no session to tell", false}, {"with its architect published", true}} {
+		t.Run(destination.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newMergeOrderNoticeRig(t)
+			if destination.architect {
+				rig.architect(t, rig.parent, "s1")
+			}
+			closeIssue(t, rig.handler, rig.dependent)
+			id := rig.due(t, rig.dependent, "coverage_lost", "", time.Now())
+
+			for try := 1; try <= 2; try++ {
+				pass(t, rig.server)
+				if messages, asks := rig.stored(t, id); messages != 0 || asks != 0 {
+					t.Fatalf("after pass %d: %d message(s) and %d ask(s) under %s, want nothing stored", try, messages, asks, id)
+				}
+				if sends := rig.sends(id); len(sends) != 0 {
+					t.Fatalf("after pass %d the listener took %#v for %s, want nothing", try, sends, id)
+				}
+				row := rig.row(t, id)
+				if row.delivered || row.recipient != nil || !row.ended || row.endedReason == nil ||
+					!strings.Contains(*row.endedReason, rig.dependent+" is closed") || row.attempts != 1 {
+					t.Fatalf("after pass %d the row = %+v (why %v), want it ended after one try, saying %s is closed",
+						try, row, stringValue(row.endedReason), rig.dependent)
+				}
+			}
+		})
+	}
+}
+
+// A row the pass cannot store stays due, each pass counting its try and saying why: here the
+// message id the row reserved already holds another ask on the dependent, which is not this notice.
+func TestMergeOrderNoticeThatCannotBeStoredStaysDue(t *testing.T) {
 	t.Parallel()
 	rig := newMergeOrderNoticeRig(t)
-	closeIssue(t, rig.handler, rig.dependent)
-	id := rig.due(t, rig.dependent, "coverage_lost", "", time.Now())
+	id := createIssueAsk(t, rig.handler, rig.dependent, "Which transport?")
+	seedExec(t, rig.database, "a due notice whose reserved id another ask holds", `
+		insert into merge_order_attention (dependent, predecessor, relation_created_at, reason, message_id)
+		values ($1, $2, now(), 'coverage_lost', $3::uuid)
+	`, rig.dependent, rig.predecessor, id)
 
 	for try := 1; try <= 2; try++ {
 		pass(t, rig.server)
-		if messages, asks := rig.stored(t, id); messages != 0 || asks != 0 {
-			t.Fatalf("after try %d: %d message(s) and %d ask(s) under %s, want nothing stored", try, messages, asks, id)
+		if messages, asks := rig.stored(t, id); messages != 0 || asks != 1 {
+			t.Fatalf("after pass %d: %d message(s) and %d ask(s) under %s, want the other ask alone", try, messages, asks, id)
 		}
 		row := rig.row(t, id)
-		if row.delivered || row.recipient != nil || row.attempts != try || row.lastError == nil || *row.lastError == "" {
-			t.Fatalf("after try %d the row = %+v, want it due with %d tries and the reason it was not delivered", try, row, try)
+		if row.delivered || row.recipient != nil || row.ended || row.attempts != try ||
+			row.lastError == nil || !strings.Contains(*row.lastError, "is not the merge order notice") {
+			t.Fatalf("after pass %d the row = %+v (error %v), want it due with %d tries and why it was not stored",
+				try, row, stringValue(row.lastError), try)
 		}
+	}
+}
+
+// Rows that a pass does not deliver never hold back a newer notice that one would: a pass takes
+// at most mergeOrderNoticeBatch rows, and a full batch of rows older than the new one must not
+// keep it out of a pass for good - neither rows on a dependent that has closed, which no pass can
+// deliver, nor rows earlier passes tried and failed. The new row is on another tree, whose
+// published architect is the listener's live session.
+func TestMergeOrderNoticeRowsNoPassDeliversHoldBackNoNewerOne(t *testing.T) {
+	t.Parallel()
+	for _, stuck := range []struct {
+		name string
+		// strand leaves the dependent as the stuck rows find it.
+		strand func(t *testing.T, rig *mergeOrderNoticeRig)
+		// tried is how many passes already tried each stuck row, passes how many run before the
+		// new row must be delivered, and ended whether the stuck rows must have ended by then.
+		tried, passes int
+		ended         bool
+	}{
+		{name: "a closed dependent's rows", strand: func(t *testing.T, rig *mergeOrderNoticeRig) {
+			closeIssue(t, rig.handler, rig.dependent)
+		}, passes: 3, ended: true},
+		{name: "rows earlier passes tried", strand: func(*testing.T, *mergeOrderNoticeRig) {}, tried: 3, passes: 1},
+	} {
+		t.Run(stuck.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newMergeOrderNoticeRig(t)
+			stuck.strand(t, rig)
+			rig.dueMany(t, rig.dependent, "coverage_lost", mergeOrderNoticeBatch, stuck.tried, time.Now().Add(-time.Hour))
+			other := rig.issue(t, "Another tree", "")
+			rig.architect(t, other, "s1")
+			id := rig.due(t, other, "closed_unmerged", "", time.Now())
+
+			for range stuck.passes {
+				pass(t, rig.server)
+			}
+
+			requireSessionNotice(t, rig, id, other, "s1")
+			if stuck.ended {
+				var ended int
+				if err := rig.database.Pool.QueryRow(context.Background(), `
+					select count(*) from merge_order_attention where dependent = $1 and ended_at is not null and delivered_at is null
+				`, rig.dependent).Scan(&ended); err != nil || ended != mergeOrderNoticeBatch {
+					t.Fatalf("%d of the %d rows of the closed %s ended (%v), want every one", ended, mergeOrderNoticeBatch, rig.dependent, err)
+				}
+			}
+		})
 	}
 }
 
@@ -488,8 +596,8 @@ func TestMergeOrderNoticeStoredBeforeACrashIsCompletedOnceAfterARestart(t *testi
 				t.Fatalf("the due rows = %+v (%v), want the one notice %s", due, err, id)
 			}
 			// The dying process's pass: the notice is stored, and nothing after it runs.
-			if _, err := rig.server.noticeMergeOrder(context.Background(), due[0]); err != nil {
-				t.Fatalf("store the notice before the crash: %v", err)
+			if _, moot, err := rig.server.noticeMergeOrder(context.Background(), due[0]); err != nil || moot != "" {
+				t.Fatalf("store the notice before the crash: %v (moot: %q)", err, moot)
 			}
 			if row := rig.row(t, id); row.delivered || row.attempts != 0 {
 				t.Fatalf("after the crash the row = %+v, want it due and untried", row)

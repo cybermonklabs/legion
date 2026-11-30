@@ -37,7 +37,12 @@
 --   recipient            the destination the sweep chose ({"kind": "session"|"user", "id": ...}),
 --                        null until it chose one.
 --   delivered_at         when the notice was stored; null while it is due.
---   attempts, last_error the sweep's tries and the last reason no destination took it.
+--   ended_at, ended_reason  when the sweep ended the row with no notice, and why: a notice that is
+--                        moot, such as one on a dependent that has closed and merges nothing more.
+--                        Both null while the row is due or delivered, and both set once it ends.
+--   attempts, last_error the sweep's tries and the last reason no destination took it. The sweep
+--                        takes due rows by fewest tries and then oldest, so rows that keep failing
+--                        never keep a newer row out of its pass.
 --
 -- Two new tables: nothing existing is locked or rewritten. The census answers 0.
 create table merge_window_issue_receipts (
@@ -67,8 +72,13 @@ create table merge_order_attention (
     recipient jsonb,
     created_at timestamptz not null default now(),
     delivered_at timestamptz,
+    ended_at timestamptz,
+    ended_reason text,
     attempts integer not null default 0,
     last_error text,
-    primary key (dependent, predecessor, relation_created_at, reason)
+    primary key (dependent, predecessor, relation_created_at, reason),
+    check ((ended_at is null) = (ended_reason is null)),
+    check (delivered_at is null or ended_at is null)
 );
-create index merge_order_attention_due on merge_order_attention (created_at) where delivered_at is null;
+create index merge_order_attention_due on merge_order_attention (attempts, created_at, message_id)
+    where delivered_at is null and ended_at is null;

@@ -307,7 +307,7 @@ const REFUSALS: readonly {
     error: new ApiError(409, {
       code: "MERGE_ORDER_UNAVAILABLE",
       error:
-        "CORE-1 cannot hold a merge order (merge_after): its repository acme/widgets is not one this Dispatch runs a merge window for (DISPATCH_MERGE_WINDOW_REPOS); keep a wait that needs no window as blocked_by",
+        "CORE-1 cannot hold a merge order (merge_after): its repository acme/widgets is not one this Dispatch runs a merge window for (DISPATCH_MERGE_WINDOW_REPOS). Record the wait as blocked_by instead, which holds the issue's start until the other issue is done, and write no more merge_after where no merge window enforces merge order",
     }),
     said: "This issue's repository has no merge window that enforces merge order, so keep the wait in Blocked by.",
     typed: ["CORE-5"],

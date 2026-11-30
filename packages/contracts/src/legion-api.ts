@@ -1640,18 +1640,24 @@ const legionPaused = z.object({
  * `state` is `current` or `unknown`, `unknown` why an unknown one is unknown, the receipt's
  * repository, head, check run, sequence and posting time where Dispatch has one, `waits` each
  * predecessor and reason (never null; empty for an unknown receipt), and `inheritedRank` the
- * ranks it holds from other issues and who lent them, or null. */
+ * ranks it holds from other issues and who lent them, or null. The daemon shows them for display
+ * and no plugin code reads a field of one, so every field is optional (LEGION_ANSWER_READS). */
 const legionIssueMergeWaits = z.object({
-  issue: z.string(),
-  state: z.enum(["current", "unknown"]),
+  issue: z.string().optional(),
+  state: z.enum(["current", "unknown"]).optional(),
   unknown: z.string().optional(),
   repo: z.string().optional(),
   headSha: z.string().optional(),
   checkRunId: z.number().int().optional(),
   receiptSeq: z.number().int().optional(),
   postedAt: z.string().optional(),
-  waits: z.array(z.object({ predecessor: z.string(), reason: z.string() })),
-  inheritedRank: z.object({ ranks: z.array(z.string()), lentBy: z.array(z.string()) }).nullable(),
+  waits: z
+    .array(z.object({ predecessor: z.string().optional(), reason: z.string().optional() }))
+    .optional(),
+  inheritedRank: z
+    .object({ ranks: z.array(z.string()).optional(), lentBy: z.array(z.string()).optional() })
+    .nullable()
+    .optional(),
 });
 
 /** `api.State`, the body of `GET /legion/v1/state`. `controllerLocator` is absent until a session

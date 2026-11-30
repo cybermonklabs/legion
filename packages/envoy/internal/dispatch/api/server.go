@@ -917,10 +917,12 @@ type Background struct {
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// RunMergeOrderAttention is one pass of the merge order notice sweep (runMergeOrderAttention,
-	// merge_order_notice.go): each due row of merge_order_attention, oldest first, is stored once
-	// as a notice under the message id its row reserved, to the closest architect, else the claim
-	// session, else the person the dependent's asks wait on, and its row marked. The maintenance
-	// loop runs it (RunMaintenanceSweep), under the lease that keeps one process's pass at a time.
+	// merge_order_notice.go): each due row of merge_order_attention, by fewest tries and then
+	// oldest, is stored once as a notice under the message id its row reserved, to the closest
+	// architect, else the claim session, else the person the dependent's asks wait on, and its row
+	// marked; a row on a dependent that has closed ends with why, since its notice is moot. The
+	// maintenance loop runs it (RunMaintenanceSweep), under the lease that keeps one process's pass
+	// at a time.
 	RunMergeOrderAttention func(context.Context) error
 }
 

@@ -91,7 +91,7 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 
 ## Recording a wait on other work
 
-Record each wait by what it holds, as `skill://legion-architect/references/waits.md` says: `blocked_by` when the issue needs the other's finished work to start, `merge_after` when only its merge must follow the other's, and no link for a list order alone.
+Record each wait by what it holds, as `skill://legion-architect/references/waits.md` says: `blocked_by` when the issue needs the other's finished work to start, and also when only its merge must follow the other's; `merge_after` for that merge-only wait only where the repository's merge window enforces merge order; and no link for a list order alone.
 
 ## A root with no code of its own
 

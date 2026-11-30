@@ -115,11 +115,18 @@ func (s *server) refuseUnenforcedMergeOrder(ctx context.Context, dependents []me
 		}
 		if why != "" {
 			return errorf(apicode.MergeOrderUnavailable,
-				"%s cannot hold a merge order (merge_after): %s; keep a wait that needs no window as blocked_by", dependent.key, why)
+				"%s cannot hold a merge order (merge_after): %s. %s", dependent.key, why, mergeOrderUnavailableRule)
 		}
 	}
 	return nil
 }
+
+// mergeOrderUnavailableRule is what the 409 MERGE_ORDER_UNAVAILABLE refusal tells its caller to
+// write instead: the wait as blocked_by, which is what main's rule records for a merge-only wait,
+// and no second merge_after that would be refused the same way (the architect prompts and
+// skills/legion-architect/references/waits.md say the same).
+const mergeOrderUnavailableRule = "Record the wait as blocked_by instead, which holds the issue's start until the other issue is done, " +
+	"and write no more merge_after where no merge window enforces merge order"
 
 // refuseUnenforcedMergeOrderOf reads each issue of keys that holds a merge order after the write in
 // tx and refuses the write where its repository's window does not enforce it

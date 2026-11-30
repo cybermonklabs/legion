@@ -111,7 +111,7 @@ func TestMissingConfiguration(t *testing.T) {
 	set := map[string]string{
 		"LEGION_E2E_MODEL_ROUTE":            "gateway",
 		"LEGION_E2E_MODEL_GATEWAY_URL":      "https://gateway.example/anthropic",
-		"SMOKE_UPSTREAM_NATS":               "nats://hub.example.ts.net:4222",
+		"SMOKE_UPSTREAM_NATS":               "nats://hub.example:4222",
 		"LEGION_E2E_REVIEW_APP_KEY_COMMAND": "printf key",
 	}
 	if missing := MissingConfiguration(func(name string) string { return set[name] }); len(missing) != 0 {

@@ -10,7 +10,7 @@ import {
   DispatchWriteLandedError,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
-import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
+import { type CommandContext, type DispatchToolResult, optionalNumber, stringArg } from "./context";
 import { type ClosingNote, closeAccount, refusalWithCode, withAccount } from "./failures";
 import { notSubscribed } from "./results";
 
@@ -92,13 +92,13 @@ export async function statusChangeCommand(
   try {
     // The route takes the caller's sequence as the PATCH does, and refuses the whole call when
     // the issue changed after that read, so the precondition is never dropped on this route.
-    const expectedSequence = args.expected_sequence;
+    const expectedSequence = optionalNumber(args, "expected_sequence");
     answer = await client.changeIssueStatus(issue(), {
       status,
       ...(options.includes("include_children") ? { include_children: true } : {}),
       ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
       ...(options.includes("include_parent") ? { include_parent: true } : {}),
-      ...(typeof expectedSequence === "number" ? { expected_sequence: expectedSequence } : {}),
+      ...(expectedSequence === undefined ? {} : { expected_sequence: expectedSequence }),
       actor,
     });
   } catch (error) {

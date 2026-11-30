@@ -1572,13 +1572,13 @@ export const dispatchToolSpecs = [
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
         .describe(
-          "Issue keys this issue waits on before it can start, each until it is done; a key of any project, so work tracked elsewhere can be named. Use it only when this issue needs their finished work to start; an order that only holds the merge is merge_after. Dispatch refuses a dependency cycle."
+          "Issue keys this issue waits on before it can start, each until it is done; a key of any project, so work tracked elsewhere can be named. Use it when this issue needs their finished work to start, and also for an order that only holds the merge unless the issue's repository runs a merge window that enforces merge order, where that order is merge_after. Dispatch refuses a dependency cycle."
         )
         .optional(),
       merge_after: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_MERGE_AFTER })
         .describe(
-          "Issue keys whose merge must complete before this issue's merge enters the merge queue; a key of any project. It holds no start: the issue starts while they are open, and only blocked_by holds a start. Use it when this issue needs nothing of theirs to start and must only land after them. Dispatch refuses a nonempty list with 409 MERGE_ORDER_UNAVAILABLE unless the issue's repository runs a merge window whose required check enforces merge order, and refuses a cycle through blocked_by, merge_after and parent links."
+          "Issue keys whose merge must complete before this issue's merge enters the merge queue; a key of any project. It holds no start: the issue starts while they are open, and only blocked_by holds a start. Use it when this issue needs nothing of theirs to start and must only land after them, and only where the issue's repository runs a merge window whose required check enforces merge order: elsewhere Dispatch refuses a nonempty list with 409 MERGE_ORDER_UNAVAILABLE, and that wait is blocked_by. Dispatch also refuses a cycle through blocked_by, merge_after and parent links."
         )
         .optional(),
       advances: z

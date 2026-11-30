@@ -447,6 +447,13 @@ func TestMergeOrderRequiresEnforcedWindow(t *testing.T) {
 			if !strings.Contains(created.Body.String(), row.reason) {
 				t.Fatalf("the refusal %s names no %s", created.Body.String(), row.reason)
 			}
+			// The refusal says what to write instead, so a caller tries no second merge_after
+			// where the window does not enforce one (mergeOrderUnavailableRule).
+			for _, rule := range []string{"Record the wait as blocked_by instead", "write no more merge_after"} {
+				if !strings.Contains(created.Body.String(), rule) {
+					t.Fatalf("the refusal %s does not say %q", created.Body.String(), rule)
+				}
+			}
 			refusedWithCode(t, "a conversion", rig.patch(t, dependent.Key, map[string]any{
 				"blocked_by": []string{}, "merge_after": []string{start.Key},
 			}), http.StatusConflict, "MERGE_ORDER_UNAVAILABLE")
