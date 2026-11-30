@@ -5852,8 +5852,12 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // in the slot it runs in. So a start of its step is judged by the slot alone: a keyed agent that
 // runs it in the slot of another role (`implementer:a prober:a`) needs no slot named for it, which
 // no build and no drift gives the pod, and a wait for one would never end. The plan is read
-// (planRoleReader.of) only where the slot names another role than the step's, and livePodLacking
-// judges the pod by the role runtime.JudgedRole answers, as every reader of the pod does.
+// (planRoleReader.of) only where the slot names another role than the step's, and the pod is
+// judged by the role runtime.JudgedRole answers (livePodLacking), as the pod-update walk judges
+// each wait it reads (podPlanRoles.judged) and the Sandbox runtime a launch into a kept pod. A read
+// that fails decides nothing: a start that waits on its pod keeps the text of its wait, by which
+// the walk lists it (record.Store.StartsWaitingForPod), and its next try reads the plan again; a
+// start that does not wait yet fails with the read's error.
 //
 // Its caller finishes, before it asks this, a start that carries no task of an agent the plan in
 // force names at no step (agentLeftItsPlan): no round opens for that agent's slot.
@@ -5883,15 +5887,21 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !ok {
 		return nil
 	}
-	planned := false
+	judged := role
 	if slot != "" && claim.Role(slot) != role {
 		_, defined, err := planRoleOf(r.supervisor.store).of(ctx, issue.Key, role)
 		if err != nil {
-			return fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
+			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
+			if !strings.HasPrefix(row.LastError, pods.StartWaitsForPodPrefix) {
+				return err
+			}
+			r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
+				"row", row.ID, "issue", issue.Key, "role", role, "claim", token, "error", err)
+			return wait.New(row.LastError)
 		}
-		planned = defined
+		judged = runtime.JudgedRole(defined, slot, role)
 	}
-	pod, lacking := livePodLacking(podRoles, issue.Key, slot, role, planned)
+	pod, lacking := livePodLacking(podRoles, issue.Key, slot, judged)
 	if lacking == "" {
 		return nil
 	}
@@ -5988,10 +5998,11 @@ func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue,
 // starts (record.WaitingClaim, as the record names it), and claims, each judged by one reading of
 // the issue's plan (readPodPlanRoles). The rule is the walk's for both kinds a start waits on, a
 // slot or role the pod lacks and a launcher before the credential wait. A plan that cannot be read
-// for one of those waits is the error, since the oldest wait is then unknown, and the row tries
-// again. Where no claim records a process in the pod or waits on it, no round can open, and a
-// decline that stands holds the pod against the idle release too (workflow's noRoleDiskHold,
-// LeftPodClose).
+// for one of those waits decides nothing: the oldest wait is then unknown, so no decline holds the
+// start at this try, its caller records the start's own wait, by which the walk lists it and on
+// which the walk reads the same failure, and the next try reads the plan again. Where no claim
+// records a process in the pod or waits on it, no round can open, and a decline that stands holds
+// the pod against the idle release too (workflow's noRoleDiskHold, LeftPodClose).
 func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, issue string, role claim.Role, pod, made string, claims []supervise.Claim) (string, bool, error) {
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
@@ -6011,9 +6022,11 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 		}); err != nil {
 			return "", false, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 		}
-		plans := readPodPlanRoles(ctx, planRoleOf(r.supervisor.store), issue, group, waiting[issue])
+		plans := readPodPlanRoles(ctx, planRoleOf(r.supervisor.store), issue, pod, group, waiting[issue])
 		if err := plans.err(); err != nil {
-			return "", false, fmt.Errorf("date the waits on the pod of %s for the wait of its %s: %w", issue, role, err)
+			r.log.Warn("outbox start that waits for its pod could not read whether its issue's plan defines the role of a wait on the pod; no decline holds it at this try, and its next try reads the plan again",
+				"row", row.ID, "issue", issue, "role", role, "pod", pod, "error", err)
+			return "", false, nil
 		}
 		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue], plans), row.CreatedAt)
 		if !declined.CheckedSince(began) {

@@ -575,9 +575,10 @@ func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Rol
 // step of role: the slot itself where the issue's plan defines role (planned) and the claim runs in
 // a slot of another name, since a role of a plan has no launcher, Secret or volume of its own in a
 // pod and acts in the slot it runs in, so no pod is built with a slot named for it and no drift
-// gives it one; else role. Every reader of what a pod lacks asks it: internal/daemon's
-// livePodLacking, through which the outbox's start and each reader of the pod-update walk read the
-// pod, and the Sandbox runtime's launch into a kept pod (SpawnSpec.PlanRole).
+// gives it one; else role. Every reader of what a pod lacks asks it: internal/daemon's outbox
+// start (roleWaitsForItsPod), each reader of internal/daemon's pod-update walk, through the walk's
+// one reading of the issue's plan (podPlanRoles.judged), and the Sandbox runtime's launch into a
+// kept pod (SpawnSpec.PlanRole).
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
 	if planned && slot != "" && claim.Role(slot) != role {
 		return claim.Role(slot)

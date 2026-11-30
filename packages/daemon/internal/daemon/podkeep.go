@@ -164,22 +164,23 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 
 // awaitingWaiters is each claim of group that records no process and whose launch waits on pod
 // (awaitsPod), by its token, in the group's order, with how pod, issue's pod, was made (podMade)
-// of what it lacks of the claim's slot and its step's role, as the runtime's refusal of its launch
-// named it (podLacking, judged by plans: by the slot where the issue's plan defines the role); of
-// the claim's role where the runtime answers nothing it lacks. A claim whose role's read failed is
-// told of nowhere this sweep (podPlanRoles.defines): its words are unknown.
+// of what it lacks of the claim's slot and of the role the claim is judged by, as the runtime's
+// refusal of its launch named it (podLacking, of the role plans judges it by: the slot where the
+// issue's plan defines the role); of the claim's role where the runtime answers nothing it lacks.
+// A claim whose role's read failed is told of nowhere this sweep (podPlanRoles.judged): its words
+// are unknown.
 func awaitingWaiters(rt runtime.Runtime, issue, pod string, group []supervise.Claim, plans podPlanRoles) []podWaiter {
 	var waiters []podWaiter
 	for _, c := range group {
 		if !awaitsPod(c, pod) {
 			continue
 		}
-		planned, read := plans.defines(c.Role)
+		slot := waitSlot(c.Token, c.Role)
+		judged, read := plans.judged(slot, c.Role)
 		if !read {
 			continue
 		}
-		slot := waitSlot(c.Token, c.Role)
-		waiters = append(waiters, podWaiter{key: string(c.Token), role: c.Role, made: podMade(slot, c.Role, podLacking(rt, issue, pod, slot, c.Role, planned))})
+		waiters = append(waiters, podWaiter{key: string(c.Token), role: c.Role, made: podMade(slot, c.Role, podLacking(rt, issue, pod, slot, judged))})
 	}
 	return waiters
 }
