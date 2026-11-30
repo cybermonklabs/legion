@@ -1,7 +1,8 @@
 # A CI job's result, and its read
 
-These two calls are part of the `dispatch` command, which the package's
-[README](../README.md) ("The `dispatch` command") describes.
+These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
+are part of the `dispatch` command, which the package's [README](../README.md)
+("The `dispatch` command") describes.
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -99,6 +100,13 @@ own or names a workflow command. A refusal that starts with `::` has that first 
 `\x3a`.
 `dispatch results --project <KEY> --commit <sha> [--check <id>]` is a session's read of those
 results, one line each, newest first, or the stored results as JSON with `--json`.
+`dispatch results --issue <KEY>` prints every string of Dispatch's answer by the same rule
+(`printableStrings`): a result's reading, a CI run's output among them, is one line, its line
+breaks written as `\n`, so no line of it names a workflow command or reads as a line of the
+command's own, such as another check's head line or an `A pass stands:` line. A result whose
+`not_counted` says why it counts for nothing prints `It counts for nothing: <reason>` under its
+reading. The `--json` forms of `dispatch results` print by the rule in JSON's escapes
+(`printableJson`).
 
 ## The Go producer and the broker's grant
 
@@ -124,6 +132,18 @@ The job needs `id-token: write` and the GitHub runner's `ACTIONS_ID_TOKEN_REQUES
 - `DISPATCH_URL`: the Dispatch HTTPS origin.
 
 A job whose runner writes its signed identity to a file can instead set `AGENT_SECRETS_MACHINE_TOKEN_FILE`. The Go identity source rereads it; no TypeScript metadata client trades this identity. Do not put a bearer, signing key or session login in the command's arguments. A personal `DISPATCH_TOKEN` is not a results credential and cannot replace the placeholder.
+
+The job must be written in the workflow the broker's result entry names, at the repository's default branch. The entry is `<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>` in `BROKER_EXCHANGE_RESULT_WORKFLOWS`, its workflow ref the default branch's, such as `refs/heads/main`, and the broker takes a run only where the job's `job_workflow_ref` is exactly that workflow at that ref and the run's `ref` matches the pattern. The workflow on the pushed branch calls it as a reusable workflow (the called file declares `on: workflow_call`):
+
+```yaml
+jobs:
+  results:
+    permissions:
+      id-token: write
+    uses: <owner>/<name>/.github/workflows/ci-results.yaml@main
+```
+
+A job written in the branch's own copy of that workflow, or in the copy at any other ref, is refused `invalid_request`, since a push to that ref changes it. The caller's `inputs` and `secrets` are the branch's to choose, so the called workflow takes none that decides what it records.
 
 The broker needs its result-workflow entry, the existing airlock proxy and certificate configuration, and a profile in its profiles file (`BROKER_PROFILES_FILE`) whose proxy block binds the actual Dispatch host and allows the results write:
 

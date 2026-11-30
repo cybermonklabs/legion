@@ -343,14 +343,23 @@ function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 /**
  * The `as_of` argument of the seven read tools (dispatch://INFRA-4620, R3), which derives
  * `--as-of`, `--as-of-file` and their help. `parts` says what the tool leaves out at a past time.
+ * `json` is set for a tool that also takes `json`, whose output with it is the JSON alone: the
+ * `Left out at` line then goes to standard error.
  */
-function asOfArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, parts: string): E {
+function asOfArgument<E extends SchemaNode<E>>(
+  z: SchemaApi<E>,
+  parts: string,
+  { json = false }: { readonly json?: boolean } = {}
+): E {
   return z
     .string()
     .describe(
       "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it " +
         `stood at that time. ${parts} The first line, "Left out at <time>:", names each part ` +
         "that the command did not read and each field that Dispatch cannot give at that time. " +
+        (json
+          ? "With json, standard output is the JSON alone, and that line goes to standard error. "
+          : "") +
         "A token that carries a cut reads at its cut, and its cut replaces this time."
     )
     .optional();
@@ -1253,7 +1262,10 @@ function resultProblem(value: unknown): string | undefined {
     readonly retract?: unknown;
     readonly reason?: unknown;
   };
-  if (input["project"] !== undefined) {
+  // Destructured, not read as `input.project`: claude-envoy compiles this file under
+  // noPropertyAccessFromIndexSignature, and Biome asks for no `input["project"]`.
+  const { project, verdict } = input;
+  if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
       return `${RESULT_PROJECT_RULE} This call also carries ${others.join(", ")}.`;
@@ -1264,7 +1276,7 @@ function resultProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (input["verdict"] === "could_not_run") {
+  if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
   const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
@@ -1297,23 +1309,24 @@ const RESULTS_OWNER_RULE =
  *  them: one owner, and each form's own arguments alone. */
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
-  if ((input["issue"] === undefined) === (input["project"] === undefined)) {
+  const { issue, project, commit } = input;
+  if ((issue === undefined) === (project === undefined)) {
     return RESULTS_OWNER_RULE;
   }
-  if (input["project"] !== undefined) {
+  if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
       return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
-    if (input["commit"] === undefined) {
+    if (commit === undefined) {
       return "With project, the read needs commit, the 40-character lowercase hex commit whose results it prints.";
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "json"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
-    : `With issue, the read takes at, brief and as_of alone, and this call also carries ${projectOnly.join(", ")}.`;
+    : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
 }
 
 /**
@@ -2910,6 +2923,17 @@ export const dispatchToolSpecs = [
       "Production and graph checks count only results recorded for the current deploy of the " +
       "program they read. The output names that deploy and says why an excluded result counts " +
       "for nothing. The check's words must be unchanged and the result unretracted. " +
+      "A before_merge check with an open pull request prints `- <id> (before_merge). Compared " +
+      "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
+      "`yes, from <roles>`, or `no` or `not known`, as <k> of <n> heads read yes. A pass stands " +
+      "only where each head reads yes. One line for each head follows, `  - #<number> at " +
+      "<commit>: <state>`: `yes, from <roles>. Pass <id> decides it.`; `no, as fail <id> counts " +
+      "there.`; `no, as it holds no result.`; `not known, as pass <id> and fail <id> count at " +
+      "this commit.`, which a later pass does not end and a retraction of the wrong one does; " +
+      "`not known, as Dispatch could not read CI run <run> there.`. A merged pull request's " +
+      "head prints as `#<number> (merged)`, and a pull request of another repository than the " +
+      "issue's as `<owner>/<repo>#<number>`. Then `  The <m> merged pull requests decide " +
+      "nothing while one is open.`, where an open head and a merged one are both compared with. " +
       "The check's own words print once, under the check. Each result then prints its verdict, " +
       "its role, its whole 40-character commit, where that commit stands, whether the check's " +
       "words moved after it was recorded, the time, its id, and the reading the role recorded. " +
@@ -2917,16 +2941,24 @@ export const dispatchToolSpecs = [
       "the reason and the caller that retracted it. A check with no result says so. " +
       `${CHECK_PROVED_BY_CI}: ` +
       "no role records its result. Dispatch reads GitHub at every open head, or the final head " +
-      "of the last pull request to merge when none is open. Its result prints as `- <id> (before_merge): <verdict> at " +
+      "of the last pull request to merge when none is open, each in that pull request's own " +
+      "repository, and derives one result from the run that its ci_check names at each head it " +
+      "reads. The derived result at the open pull request of the highest " +
+      "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
-      "words>`, then the `A pass stands:` line a recorded check prints, then `Pull request line:` " +
-      "and the line to write into the pull-request body unchanged, then the reading: the " +
+      "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
+      "head, each followed by `    Pull request line:` and the line to write into that pull " +
+      "request's body unchanged, then the reading: the " +
       "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
-      "words, then the `A pass stands:` line, then `Pull request line:` and `- Check <id> " +
+      "words, then the `A pass stands:` line, then the line of each head with its `Pull request " +
+      "line:`, such as `- Check <id> " +
       "(before_merge): CI run <name> has no result (<case>)`. That is a run that has not " +
       "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, an " +
-      "issue with no pull request head, or GitHub not read, with what GitHub answered. " +
+      "issue with no pull request head, or GitHub not read, with what GitHub answered. An issue " +
+      "with no pull request head prints no `Pull request line:`, since it has no pull-request " +
+      "body to write it in. Each other result, a derived one at another head, prints after these " +
+      "lines as a recorded result prints, in the order Dispatch serves them. " +
       "A pull-request line writes `CI run <name>` only when it keeps every word of the name, " +
       "and `the CI run the check names` in its place where it drops one: a word the line drops, " +
       "such as an issue key or a word holding `_`. " +
@@ -2936,8 +2968,8 @@ export const dispatchToolSpecs = [
       "With project and commit, the read prints each result that CI jobs stored for checks of " +
       "the project's spec files at that commit, newest first in Dispatch's record order, one " +
       "line each: its record number, the check, the verdict, the job, the leg of the matrix, " +
-      "the run and its attempt, and the commit. check limits the read to one check, and json " +
-      "prints the stored results as JSON. " +
+      "the run and its attempt, and the commit. check limits the read to one check. json " +
+      "prints the read as JSON. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2973,12 +3005,13 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results CI jobs stored for the spec files."
+        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results CI jobs stored for the spec files.",
+        { json: true }
       ),
       json: z
         .boolean()
         .describe(
-          "Print the complete results wire answer as JSON; with project, the stored results, one in-toto statement each."
+          'Print the complete results wire answer as JSON: with project, the stored results, one in-toto statement each; with issue, the route\'s answer whole. At a past time, standard output is still the JSON alone, and the "Left out at <time>:" line goes to standard error.'
         )
         .optional(),
     }),
