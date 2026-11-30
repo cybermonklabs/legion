@@ -4,7 +4,7 @@ import { p95, readSearchQueries, searchQueryClasses } from "./search-speed-input
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
-    options: { base: { type: "string" }, "legacy-count": { type: "boolean" } },
+    options: { base: { type: "string" } },
   });
   if (values.base === undefined)
     throw new Error("Use --base with the Dispatch deployment to measure.");
@@ -49,7 +49,6 @@ async function main(): Promise<void> {
     JSON.stringify({
       origin: base.origin,
       commit,
-      legacyCount: values["legacy-count"] === true,
     })
   );
   for (const lexical of [true, false]) {
@@ -69,10 +68,7 @@ async function main(): Promise<void> {
           url.searchParams.set("limit", "8");
           for (const kind of ["issue", "document", "ask", "comment", "message"])
             url.searchParams.append("kind", kind);
-          if (lexical) {
-            url.searchParams.set("keywords_only", "true");
-            if (!values["legacy-count"]) url.searchParams.set("count", "none");
-          }
+          if (lexical) url.searchParams.set("keywords_only", "true");
           const started = performance.now();
           try {
             const answer = await fetch(url, {

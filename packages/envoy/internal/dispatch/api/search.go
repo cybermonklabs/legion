@@ -168,9 +168,9 @@ const (
 //
 // Every arm narrows its rows to the one project $2 names, or keeps every project's where $2 is
 // empty, and by a date window of its start alone; the statements of a search naming several
-// projects, or an end to the window, take searchKeywordLegsIn's other forms.
+// projects, or an end to the window, use the same builder with different bounds.
 func searchKeywordLegs(rank func(searchColumn string) string) string {
-	return searchKeywordLegsIn(rank, searchOneProject, searchSince)
+	return searchKeywordLegsFor(rank, searchOneProject, searchSince, 0)
 }
 
 // searchProjectScope is how a statement narrows its rows to the projects a search names: to the
@@ -203,12 +203,6 @@ const (
 	searchSince searchWindow = iota
 	searchUntil
 )
-
-// searchKeywordLegsIn is searchKeywordLegs with every arm narrowed by projects (searchProjectScope)
-// and by window.
-func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchProjectScope, window searchWindow) string {
-	return searchKeywordLegsFor(rank, projects, window, 0)
-}
 
 func searchKeywordLegsFor(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
@@ -355,9 +349,9 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 // projects, and the Until forms each of them with the date window's end (searchWindow).
 var (
 	searchKeywordLegsSQL             = searchKeywordLegs(searchKeywordRank)
-	searchKeywordLegsSeveralSQL      = searchKeywordLegsIn(searchKeywordRank, searchSeveralProjects, searchSince)
-	searchKeywordLegsUntilSQL        = searchKeywordLegsIn(searchKeywordRank, searchOneProject, searchUntil)
-	searchKeywordLegsSeveralUntilSQL = searchKeywordLegsIn(searchKeywordRank, searchSeveralProjects, searchUntil)
+	searchKeywordLegsSeveralSQL      = searchKeywordLegsFor(searchKeywordRank, searchSeveralProjects, searchSince, 0)
+	searchKeywordLegsUntilSQL        = searchKeywordLegsFor(searchKeywordRank, searchOneProject, searchUntil, 0)
+	searchKeywordLegsSeveralUntilSQL = searchKeywordLegsFor(searchKeywordRank, searchSeveralProjects, searchUntil, 0)
 )
 
 // searchKeywordRank is search's rank of a keyword arm's row by its search vector, searchColumn.
@@ -1113,9 +1107,9 @@ var (
 	searchQueryMeaningSeveralJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjectsJoined)
 
 	searchQueryMeaningJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyIn(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil)
+		searchQueryMeaningBodyFor(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil, 0)
 	searchQueryMeaningSeveralJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyIn(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil)
+		searchQueryMeaningBodyFor(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil, 0)
 )
 
 // meaningProjectScope is which of the three shapes of the meaning statement is being composed,
@@ -1204,13 +1198,7 @@ func (scope meaningProjectScope) joined() bool {
 // subquery up into that join, and it changes no answer, since artifact_id is document_search's
 // key.
 func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return searchQueryMeaningBodyIn(keywordLegs, fused, exclude, seen, scope, searchSince)
-}
-
-// searchQueryMeaningBodyIn is searchQueryMeaningBody with each meaning arm keeping window
-// (searchWindow), as keywordLegs must keep it too.
-func searchQueryMeaningBodyIn(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow) string {
-	return searchQueryMeaningBodyFor(keywordLegs, fused, exclude, seen, scope, window, 0)
+	return searchQueryMeaningBodyFor(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
 }
 
 func searchQueryMeaningBodyFor(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {

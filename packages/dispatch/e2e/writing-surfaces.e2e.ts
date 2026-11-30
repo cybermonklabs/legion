@@ -457,6 +457,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await page.keyboard.press("Home");
       await page.keyboard.type(`Ship after #${QUERY}`);
       await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS["#"][0]);
+      await expect(list.getByRole("option", { selected: true })).toBeEnabled();
       await page.keyboard.press("Enter");
       const written = `Ship after dispatch://${world.target} then deploy`;
       await expect
@@ -669,6 +670,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await page.keyboard.press("Home");
       await page.keyboard.type(`Ship after #${QUERY}`);
       await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]);
+      await expect(list.getByRole("option", { selected: true })).toBeEnabled();
       await page.keyboard.press("Enter");
       const written = `Ship after dispatch://${world.target} then deploy`;
       await expect

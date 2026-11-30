@@ -840,6 +840,50 @@ test("Enter cannot insert a held first-word result over the rest of the sentence
   }
 });
 
+test("Enter cannot take the old issue while a longer key is still in flight", async () => {
+  const user = userEvent.setup();
+  const later = Promise.withResolvers<void>();
+  renderHost({
+    searchAnswer: async (query) => {
+      if (query === "42") return searchResponse(hitRows);
+      await later.promise;
+      return searchResponse([]);
+    },
+  });
+  try {
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("#42");
+    await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
+    await user.keyboard("17{Enter}");
+    expect(comment.value).toContain("#4217");
+    expect(comment.value).not.toContain("dispatch://");
+  } finally {
+    later.resolve();
+  }
+});
+
+test("a current local component can be picked while the server answer is held", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  renderHost({
+    searchAnswer: async () => {
+      await answer.promise;
+      return searchResponse([]);
+    },
+  });
+  try {
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard(`${BRACKETS}The relay`);
+    await waitFor(() => expect(drawnRows()).toContain("Components: The relay"));
+    await user.keyboard("{Enter}");
+    expect(comment.value).toBe("dispatch://CORE/component/relay");
+  } finally {
+    answer.resolve();
+  }
+});
+
 // An answer of the trigger the reader already picked from is no row of the next one: shown
 // while the next query's answer is out, it would be what Tab takes.
 test("a new trigger shows no row of the trigger before it while its own answer is out", async () => {
