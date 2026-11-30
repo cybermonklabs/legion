@@ -131,6 +131,115 @@ The set's Dispatch issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, and `judg
 `score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue, where `production` also saves its runs.
 The set's issue also holds `baseline-answers.jsonl.gz`.
 
+## The copy run
+
+Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
+Use the Kubernetes context for the cluster where the evaluation account runs.
+Use `--estimate` to print the same admission calculation without contacting Kubernetes.
+
+```bash
+python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" --estimate
+python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" \
+  --session "$PI_SESSION_ID" --title "Search copy comparison"
+python3 scripts/search-measure/copy_run.py check-log --log "$RAW_LOG"
+```
+
+Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID`.
+The command submits a server dry run before it creates a Job.
+It prints the Job name and the path of the raw log under `TMPDIR`.
+It deletes the Job after following the log, including on failure or interrupt.
+`check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
+
+### Profile
+
+Keep the deployment's JSON profile outside this repository.
+`copy_run_profile.schema.json` defines all required keys.
+`testdata/copy_run_profile.example.json` shows their shape with neutral values.
+
+- `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
+- `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
+- `labels` and `pod_labels` are string maps for the Job and pod template.
+  A value of `{session}` becomes the caller's session ID.
+  `session_title_annotation` names the title annotation on both objects.
+- `bucket` and `export_prefix` locate the export.
+- `gateway.audience` and `gateway.url` configure the gateway.
+  `gateway.pod_labels` adds pod labels only when the run needs a gateway token.
+- `azure.tenant_id`, `azure.client_id`, and `azure.endpoint` are available to the run spec.
+  `azure.token_audience` and `azure.token_path` set the projected Azure token's audience and file path.
+  A relative path starts under `/var/run/secrets/azure/tokens`.
+- `cloud_logging_project` locates logs when the pod is gone.
+
+A run on the export or one that calls a model service uses the evaluation account.
+A seeded run without a model service uses `build-no-identity`.
+An Azure build receives a projected token.
+The command never uses the `default` account or creates a Secret or ConfigMap.
+
+### Run spec
+
+The spec is JSON.
+Values can use `${profile.<dotted key>}` and `${env.<NAME>}`.
+Use the environment to supply non-secret settings only.
+The command leaves these placeholders for the Job:
+`{url}`, `{database_url}`, `{token_file}`, `{binary}`, `{tree}`, `{out}`,
+`{gateway_token_file}`, `{cache_endpoint}`, and `{azure_token_file}`.
+
+| Field | Value |
+| --- | --- |
+| `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
+| `record_issue` | Issue key for the run record. |
+| `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
+| `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
+| `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
+| `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
+| `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
+| `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
+| `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
+| `probe` | Optional object for probe actions. `memory_limit` sets the probe's memory request and limit, for example `\"512Mi\"`. |
+| `gate` | Optional `{\"issue\":\"ACME-2\",\"aim\":[\"short\"]}`. The command checks the gate before creating a Job. |
+
+Use `main`, `head`, or a 40-hex SHA for each build's `commit`.
+`main` means the current head of `origin`'s `main` branch.
+`head` means the tool commit.
+`rows` is a string-to-string map of environment settings.
+`mark` and `production_model` default to `false`.
+Set `production_model` for builds with production's model.
+These builds run first, with the `main` commit first among them.
+Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
+A marked build embeds the whole database again.
+Each `scripts` entry contains a repository-relative `path`, optional string array `args`, and optional boolean `starts_server`.
+The command checks the script in the commit of its own build.
+
+### Refusals before Kubernetes
+
+The command refuses invalid profiles and specs, missing substitution values, a dirty working copy, and an unadvertised tool commit.
+It refuses a missing script and names its build commit.
+A build with `DISPATCH_DEV_SIGNIN=1` cannot run a script marked `starts_server`.
+An export run cannot use `build-no-identity`, use the dev embedder, or set test settings.
+Only a probe can override the deadline.
+The command refuses Bedrock, including a build that leaves the embedder unset without selecting the dev embedder.
+
+The command refuses these rows because the Job owns them:
+`DATABASE_URL`, `DISPATCH_AGENT_TOKEN`, `DISPATCH_PORT`, `DISPATCH_LISTEN_HOST`,
+`DISPATCH_LISTEN_FD`, `DISPATCH_SERVER_URL`, `HOME`, `DISPATCH_NATS_DISABLED`,
+`DISPATCH_IDENTITY`, `DISPATCH_IDENTITY_HEADER_TRUSTED`, and `DISPATCH_SIGNING_KEY`.
+
+It refuses these credential rows by name:
+`DISPATCH_SIGNIN_CLIENT_SECRET`, `NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE`,
+`NATS_SERVICE_TOKEN_FILE`, `ENVOY_TOKEN`, `ENVOY_ACCOUNT_TOKEN_FILE`,
+`DISPATCH_APP_PEM_B64`, `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`,
+`DISPATCH_AZURE_EMBED_KEY`, `DISPATCH_AZURE_EMBED_KEY_FILE`, and `DISPATCH_DEV_SIGNIN_SHARED_KEY`.
+It also refuses names ending in `_KEY`, `_KEY_FILE`, `_SECRET`, `_PASSWORD`, `_PEM_B64`, `_TOKEN`, or `_TOKEN_FILE`.
+There are three exceptions for files the Job provides:
+
+- `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` accepts only `{azure_token_file}`.
+- `DISPATCH_CHAT_TOKEN_FILE` and `DISPATCH_RERANK_CHAT_TOKEN_FILE` accept only `{gateway_token_file}`.
+
+Other rows pass through unchanged after substitution, including `DISPATCH_TEST_HOOKS=1` and `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`.
+The estimate refuses next-embedder rows, missing or invalid tokens-per-minute settings, and a whole embedding without a matching rate.
+It also refuses a sum above 39,600 seconds.
+A whole embedding with nonzero estimated time selects the on-demand class.
+All other runs use the regular long class.
+
 ## A run, end to end
 
 ```bash

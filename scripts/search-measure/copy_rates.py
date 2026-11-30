@@ -321,8 +321,8 @@ def copy_items(coverage_json):
     return _item_count(coverage_json["total"]["items"], "coverage total.items")
 
 
-def run_seed_plan(tree, scale):
+def run_seed_plan(tree, scale, *, run=subprocess.run):
     """Run dispatch-seed --plan in the given repository tree and decode its S7 output."""
-    output = subprocess.check_output(["go", "run", "./cmd/dispatch-seed", "--plan", "--scale", str(scale)],
-                                     cwd=Path(tree) / "packages" / "envoy")
-    return json.loads(output)
+    result = run(["go", "run", "./cmd/dispatch-seed", "--plan", "--scale", str(scale)],
+                 cwd=Path(tree) / "packages" / "envoy", check=True, capture_output=True, text=True)
+    return json.loads(result.stdout)

@@ -3,7 +3,7 @@
 import json
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock
 
 import copy_rates as rates
 
@@ -235,11 +235,13 @@ class RateTest(unittest.TestCase):
 
     def test_run_seed_plan_decodes_the_trees_plan(self):
         plan = {"scale": 0.01, "kinds": {"issue": 505}, "total": 505}
-        with patch("copy_rates.subprocess.check_output", return_value=json.dumps(plan).encode()) as run:
-            result = rates.run_seed_plan("example-tree", 0.01)
+        run = Mock()
+        run.return_value.stdout = json.dumps(plan)
+        result = rates.run_seed_plan("example-tree", 0.01, run=run)
         self.assertEqual(result, plan)
         run.assert_called_once_with(["go", "run", "./cmd/dispatch-seed", "--plan", "--scale", "0.01"],
-                                    cwd=Path("example-tree/packages/envoy"))
+                                    cwd=Path("example-tree/packages/envoy"), check=True,
+                                    capture_output=True, text=True)
 
     def test_test_settings_are_refused_on_a_copy(self):
         builds = [build("main", azure(), production_model=True)]
