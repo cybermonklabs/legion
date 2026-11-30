@@ -9,7 +9,6 @@ import { api } from "../../api/client";
 import type { GraphReferences, IssueDetails, Project, ReferenceTargets } from "../../api/types";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
-import * as markdownBodyModule from "../refs/MarkdownBody";
 import { buildDispatchReference } from "../refs/routes";
 import { appKeymap, type KeyBindingDescription } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
@@ -25,6 +24,7 @@ import {
 import { TWO_THREADS } from "./outline-fixtures";
 import { PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import * as rowTextModule from "./RowText";
 import { ShortcutHelpOpener } from "./shortcut-help-opener";
 import { type TasksByHand, tasksByHand } from "./slices-fixtures";
 import { AppProviders, commentNodes, stubReads, treeOf } from "./slots/stage-fixtures";
@@ -333,7 +333,7 @@ async function drawRoutedPage(): Promise<{
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const bodies = spyOn(markdownBodyModule, "MarkdownBody");
+  const bodies = spyOn(rowTextModule, "RowWordsBody");
   stubs.push(bodies);
   const view = render(
     <MemoryRouter initialEntries={[presetPath(KEY, "conversation")]}>
