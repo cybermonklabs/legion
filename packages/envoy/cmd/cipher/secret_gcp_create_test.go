@@ -999,7 +999,7 @@ func TestGCPSecretCreateWhoseDeleteAnswerIsLostReadsTheSecretBack(t *testing.T) 
 // no such key, ending the process; inside an open paste, where Ctrl-C is pasted text, finishing the
 // paste first. The prompt is stubbed to give that notice, then end as the entry's Enter does.
 func TestGCPSecretCreateDeadlineNoticeSaysTheEmptySecretStaysUntilEnter(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_gcp_create_test.go:1030).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (readHidden set at secret_gcp_create_test.go:1030).
 	for _, row := range []struct {
 		name      string
 		notice    valueDeadlineNotice

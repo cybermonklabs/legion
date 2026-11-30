@@ -365,7 +365,7 @@ func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
 // gcloud login among several, so running it picks the same login; the refused create leaves
 // nothing.
 func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:374); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_gcp_test.go:377).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:374); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (readHidden set at secret_gcp_test.go:377).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)

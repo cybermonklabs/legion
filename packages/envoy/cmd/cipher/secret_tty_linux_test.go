@@ -341,7 +341,7 @@ func requireHangUpShown(t *testing.T) {
 // with echo on, as any other end of the prompt does. The prompt is timed against its deadline,
 // less the time this process was held up meanwhile (endsByItsDeadline).
 func TestPromptEndsAtTheValueDeadline(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at secret_tty_linux_test.go:357).
+	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at secret_tty_linux_test.go:357).
 	_, terminal := openPTY(t) // openPTY's cleanup holds the controller open for the whole test
 	_, ended := stopReaderFirst(t)
 	meter := testwait.StartStallMeter(t)
@@ -367,60 +367,30 @@ func TestPromptEndsAtTheValueDeadline(t *testing.T) {
 // entry has been typed refuses the entry, but the prompt keeps the terminal: it says so at once
 // (onDiscard, with errValueTimedOut), reads the rest of the entry to the line's end, and only then
 // answers errValueTimedOut, so what is typed after the deadline is neither echoed nor left for the
-// shell. The rest is typed once the prompt has either said so or answered, whichever comes first,
-// so a prompt that gives the entry up at the deadline shows the rest reaching the shell. That first
-// end is timed against the deadline, less the time this process was held up (endsByItsDeadline).
+// shell. The deadline is on a fake clock (promptClock), which the test moves past it once the
+// prompt has read the entry's head and armed the deadline, so the notice comes at that move and
+// not before it; the rest is typed only once the prompt reads on after the notice, so a prompt
+// that gives the entry up at the deadline answers first, and fails.
 // The pseudo-terminal is not this process's controlling terminal, so no key of it sends a signal:
 // the reason the notice reads names no interrupt key, and no open paste.
 func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at secret_tty_linux_test.go:401).
-	controller, terminal := openPTY(t)
-	_, ended := stopReaderFirst(t)
-	meter := testwait.StartStallMeter(t)
-	start := time.Now()
-	deadline := start.Add(2 * time.Second)
-	// first takes whichever comes first, the notice or the answer; answer keeps the answer.
-	type firstEnd struct {
-		reason error
-		read   *promptRead
-	}
-	first := make(chan firstEnd, 2)
-	answer := make(chan promptRead, 1)
-	go func() {
-		defer close(ended)
-		line, err := readHidden(terminal, deadline, nil, func(reason error) { first <- firstEnd{reason: reason} })
-		read := promptRead{line, err}
-		answer <- read
-		first <- firstEnd{read: &read}
-	}()
-	awaitEchoOff(t, terminal)
-	if _, err := controller.Write([]byte("fakehead-")); err != nil {
+	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
+	fake := usePromptClock(t)
+	deadline := fake.Now().Add(2 * time.Second)
+	controller, terminal, steps := startDeadlineEntry(t, deadline, nil)
+	if _, err := controller.Write([]byte(deadlineEntryHead)); err != nil {
 		t.Fatal(err)
 	}
-	var early *promptRead
-	if end := endsByItsDeadline(t, meter, "the prompt's refusal of the entry", start, deadline.Sub(start), first); end.read != nil {
-		early = end.read
-	} else {
-		var notice valueDeadlineNotice
-		if !errors.Is(end.reason, errValueTimedOut) || !errors.As(end.reason, &notice) || notice.interrupt != 0 || notice.inPaste {
-			t.Fatalf("the prompt refused the entry for %#v; want a valueDeadlineNotice naming no interrupt key and no open paste, on a terminal that is not the controlling one", end.reason)
-		}
+	nextStep(t, steps, stepHeadRead)
+	fake.AwaitArmedAt(t, "the value deadline", deadline)
+	select {
+	case step := <-steps:
+		t.Fatalf("the prompt's step %v came before its value deadline passed", step)
+	default:
 	}
-	if _, err := controller.Write([]byte("FAKETAIL\r")); err != nil {
-		t.Fatal(err)
-	}
-	got := early
-	if got == nil {
-		read, ok := testwait.Received(t, answer)
-		if !ok {
-			t.Fatalf("the prompt had not answered after the entry's line ended, %s before the test binary's deadline", waitMargin)
-		}
-		got = &read
-	}
-	if got.line != nil || !errors.Is(got.err, errValueTimedOut) {
-		t.Fatalf("readHidden = %q, %v; want no line and errValueTimedOut", got.line, got.err)
-	}
-	if n := unread(t, terminal); n != 0 || bytes.Contains(shown(t, controller), []byte("FAKETAIL")) {
+	fake.Advance(2 * time.Second)
+	requireTheEntryReadToItsEnd(t, steps, controller)
+	if n := unread(t, terminal); n != 0 || bytes.Contains(shown(t, controller), []byte(deadlineEntryRest)) {
 		t.Fatalf("the rest of the entry reached the shell: %d bytes left unread, or it was echoed", n)
 	}
 }
@@ -430,14 +400,20 @@ func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
 // closes only once the window is over - is not stored: the prompt reads that paste through its
 // closing mark, and the create then refuses the value as one that did not come in time, never
 // calling AddSecretVersion, deletes the empty secret it made, asks the broker to reread the name,
-// and exits 1 naming the window and the command to run again.
+// and exits 1 naming the window and the command to run again, nothing of the paste left for the
+// shell. The window is on a fake clock (promptClock), which the test moves to the window's end
+// while the paste is open.
 func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (valueReadWindow set at secret_tty_linux_test.go:439).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv); it signals the test process or changes its signal handling (main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (valueReadWindow; promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 	controller, terminal := openPTY(t)
 	const window = 2 * time.Second
 	restoreWindow := valueReadWindow
 	valueReadWindow = window
 	t.Cleanup(func() { valueReadWindow = restoreWindow })
+	// The fake stands at start until the test moves it, so the create's window, which it counts
+	// from before it asks the store for the secret, ends at start plus the window.
+	clk := usePromptClock(t)
+	start := clk.Now()
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -450,13 +426,21 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	// draining closes at the reader's first wait after the read that ended the line: the drain of
 	// what follows the line. The terminal turns the typed carriage return into a line feed.
 	draining := make(chan struct{})
-	lineEnded, drainSeen := false, false
+	// first takes whichever comes first: the drain's return of the read that held the paste
+	// start, or the create's end, which a drain that ended before the paste came brings first.
+	const pasteRead, createEnded = "the read of the paste start", "the create's end"
+	first := make(chan string, 2)
+	lineEnded, drainSeen, pasteSeen := false, false, false
 	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
 		if lineEnded && !drainSeen {
 			drainSeen = true
 			close(draining)
 		}
 		n, err := read(fd, wake, buf, timeout)
+		if n > 0 && drainSeen && !pasteSeen && bytes.Contains(buf[:n], pasteStart) {
+			pasteSeen = true
+			first <- pasteRead
+		}
 		if n > 0 && bytes.ContainsAny(buf[:n], "\r\n") {
 			lineEnded = true
 		}
@@ -471,28 +455,26 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 		defer close(ended)
 		_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "me", "--tier", "agent")
 		done <- result{stderr, code}
+		first <- createEnded
 	}()
-	awaitEchoOff(t, terminal)
-	// The create asked the store for the secret before the prompt turned echo off, so its window
-	// is over by then.
-	windowEnds := time.Now().Add(window)
+	// The prompt arms the window's end once it holds the terminal in its own mode, echo off.
+	clk.AwaitArmedAt(t, "the create's value window", start.Add(window))
 	if _, err := controller.Write([]byte("typed-value\r")); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := testwait.Received(t, draining); !ok {
-		t.Fatalf("the prompt never drained what follows the line, %s before the test binary's deadline", waitMargin)
-	}
+	testwait.Receive(t, "the prompt's drain of what follows the line", draining)
 	if _, err := controller.Write([]byte("\x1b[200~")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Until(windowEnds) + 300*time.Millisecond)
+	if got := testwait.Receive(t, "the prompt's read of the paste start", first); got != pasteRead {
+		early := <-done
+		t.Fatalf("the create ended, exit %d, stderr %q, before the prompt read the paste that opened after the line", early.code, early.stderr)
+	}
+	clk.Set(start.Add(window))
 	if _, err := controller.Write([]byte("\x1b[201~")); err != nil {
 		t.Fatal(err)
 	}
-	got, ok := testwait.Received(t, done)
-	if !ok {
-		t.Fatalf("the create had not ended after the paste closed, %s before the test binary's deadline", waitMargin)
-	}
+	got := testwait.Receive(t, "the create's end after the paste closed", done)
 	if got.code != 1 || !strings.Contains(got.stderr, "no value came in time, within 2s") || !strings.Contains(got.stderr, "agent-secrets secret create NEW_TEST") {
 		t.Fatalf("exit %d, stderr %q; want 1 naming the window and the command to run again", got.code, got.stderr)
 	}
@@ -501,6 +483,9 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	}
 	if calls := fake.Called(); slices.Contains(calls, "AddSecretVersion") {
 		t.Fatalf("Secret Manager calls %v; want no AddSecretVersion for a value that ended past its window", calls)
+	}
+	if n := unread(t, terminal); n != 0 {
+		t.Fatalf("%d bytes of the paste were left unread, for the shell", n)
 	}
 	requireNothingLeft(t, fake, broker, "NEW_TEST")
 }
@@ -546,7 +531,7 @@ func shown(t *testing.T, controller *os.File) []byte {
 // asks the terminal to bracket pastes while it reads and to stop once it is done, and leaves it as
 // it was, echo on.
 func TestPromptReadsOneTypedLineWithEchoOff(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	controller, terminal, got := typeAtPrompt(t, "typed value\r")
 	if got.err != nil || string(got.line) != "typed value" {
 		t.Fatalf("readHidden = %q, %v; want %q", got.line, got.err, "typed value")
@@ -570,7 +555,7 @@ func TestPromptReadsOneTypedLineWithEchoOff(t *testing.T) {
 // back. On Linux n_tty lowercases input under IUCLC only while IEXTEN is set, even outside
 // canonical mode, so this checks the mode itself.
 func TestPromptClearsIEXTENWhileItReads(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	controller, terminal := openPTY(t)
 	if lflag(t, terminal)&unix.IEXTEN == 0 {
 		t.Fatal("a fresh pseudo-terminal has IEXTEN off; the test needs it on")
@@ -604,7 +589,7 @@ func TestPromptClearsIEXTENWhileItReads(t *testing.T) {
 // TestPromptCtrlDEndsTheValue: Ctrl-D ends the read, with nothing typed (an empty value) and after
 // typing (the value typed).
 func TestPromptCtrlDEndsTheValue(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	for _, tc := range []struct{ typed, want string }{{"\x04", ""}, {"typed\x04", "typed"}} {
 		_, terminal, got := typeAtPrompt(t, tc.typed)
 		if got.err != nil || string(got.line) != tc.want {
@@ -621,7 +606,7 @@ func TestPromptCtrlDEndsTheValue(t *testing.T) {
 // or without), is refused rather than cut at its first line, and none of it is left for the shell
 // to read once the form exits, nor echoed.
 func TestPromptRefusesAPasteOfMoreThanOneLineAndLeavesNothingForTheShell(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	for _, paste := range []string{
 		"-----BEGIN KEY-----\rline two\recho line three",
 		"-----BEGIN KEY-----\nline two\nline three\n",
@@ -643,7 +628,7 @@ func TestPromptRefusesAPasteOfMoreThanOneLineAndLeavesNothingForTheShell(t *test
 // through its closing mark however long a gap splits it, as one lost packet over ssh can, so it is
 // refused whole and nothing of it is left for the shell or echoed.
 func TestPromptReadsABracketedPasteThroughItsEnd(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	controller, terminal, got := typeAtPromptInWrites(t, 300*time.Millisecond, "\x1b[200~line1\n", "line2\x1b[201~")
 	if !errors.Is(got.err, errMoreThanOneLine) {
 		t.Fatalf("readHidden = %q, %v; want errMoreThanOneLine", got.line, got.err)
@@ -660,7 +645,7 @@ func TestPromptReadsABracketedPasteThroughItsEnd(t *testing.T) {
 // marks: ending in a line ending, which is dropped, or followed by Enter, with its marks whole or
 // split across reads.
 func TestPromptAcceptsABracketedPasteOfOneLine(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	for _, writes := range [][]string{
 		{"\x1b[200~value\n\x1b[201~"},
 		{"\x1b[200~value\r\n\x1b[201~"},
@@ -680,7 +665,7 @@ func TestPromptAcceptsABracketedPasteOfOneLine(t *testing.T) {
 // TestPromptWordEraseAndControlBytes: the terminal's configured word erase removes the word it
 // would in canonical mode, and another control byte cannot become an invisible byte in a secret.
 func TestPromptWordEraseAndControlBytes(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	_, terminal, got := typeAtPrompt(t, "abc def\x17ghi\r")
 	if got.err != nil || string(got.line) != "abc ghi" {
 		t.Fatalf("word erase: readHidden = %q, %v; want %q", got.line, got.err, "abc ghi")
@@ -699,7 +684,7 @@ func TestPromptWordEraseAndControlBytes(t *testing.T) {
 // that names the Tab, says it is at the end of the value, and says that a paste often adds one
 // there; the terminal is left with nothing unread.
 func TestPromptNamesATabAPasteEndsWith(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	_, terminal, got := typeAtPromptInWrites(t, 50*time.Millisecond, "\x1b[200~sk-live-key\t\x1b[201~", "\r")
 	var refused promptControlByteError
 	if got.line != nil || !errors.As(got.err, &refused) || refused.c != '\t' || !refused.textBefore || refused.textAfter {
@@ -717,7 +702,7 @@ func TestPromptNamesATabAPasteEndsWith(t *testing.T) {
 // than stopping and starting the terminal's output, so a paste holding one is refused, never stored
 // without it, and never leaves the prompt waiting with its output suspended.
 func TestPromptRefusesFlowControlBytes(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	for _, c := range []byte{0x13, 0x11} {
 		_, _, got := typeAtPrompt(t, "val"+string(c)+"ue\r")
 		want := fmt.Sprintf("the control byte 0x%02x cannot be typed at the prompt", c)
@@ -733,7 +718,7 @@ func TestPromptRefusesFlowControlBytes(t *testing.T) {
 // next read of the hung-up terminal answers end of input. It needs a kernel that shows the hang-up
 // to that read's poll (requireHangUpShown).
 func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readTerminal set at secret_tty_linux_test.go:757).
+	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (readTerminal, set to each subtest's own wrapper of stopReaderFirst's read).
 	requireHangUpShown(t)
 	for _, tc := range []struct {
 		paste string
@@ -796,7 +781,7 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 // TestPromptSignalHelper is the process the signal tests start: the value prompt's reader on its
 // standard input, its controlling terminal. It names only the reader's error, never its value.
 func TestPromptSignalHelper(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520).
+	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)).
 	if os.Getenv("AGENT_SECRETS_PROMPT_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
