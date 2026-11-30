@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,14 +33,17 @@ const askOrderSpec = ":::ask{#q-one urgency=\"med\"}\nWhich store holds the queu
 	"::::\n"
 
 // The documents of the case of TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder whose
-// two asks stand in two documents of one issue (requireTheAsksOfTwoDocumentsInTheirDocumentsOrder):
-// the spec, holding one requirement, and the plan, holding one paragraph, as the issue holds them
-// before either holds a question, and the ask block an edit then adds at the end of each.
+// three asks stand in three documents of one issue
+// (requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands): the spec, holding one requirement, and
+// the plan and the Verification document, each holding one paragraph, as the issue holds them
+// before any holds a question, and the ask block an edit then adds at the end of each.
 const (
-	twoDocumentsSpec    = ":::requirement{#r-spec}\nThe spec's one statement.\n:::\n"
-	twoDocumentsPlan    = "The plan's one paragraph.\n"
-	twoDocumentsSpecAsk = ":::ask{#q-spec urgency=\"med\"}\nWhich store holds the queue?\n\n- Postgres.\n- Redis.\n:::\n"
-	twoDocumentsPlanAsk = ":::ask{#q-plan urgency=\"med\"}\nWhich step drains the queue?\n\n- The first.\n- The last.\n:::\n"
+	threeDocumentsSpec            = ":::requirement{#r-spec}\nThe spec's one statement.\n:::\n"
+	threeDocumentsPlan            = "The plan's one paragraph.\n"
+	threeDocumentsVerification    = "The Verification document's one paragraph.\n"
+	threeDocumentsSpecAsk         = ":::ask{#q-spec urgency=\"med\"}\nWhich store holds the queue?\n\n- Postgres.\n- Redis.\n:::\n"
+	threeDocumentsVerificationAsk = ":::ask{#q-verification urgency=\"med\"}\nWhich check proves the drain?\n\n- The first.\n- The last.\n:::\n"
+	threeDocumentsPlanAsk         = ":::ask{#q-plan urgency=\"med\"}\nWhich step drains the queue?\n\n- The first.\n- The last.\n:::\n"
 )
 
 // TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder is c-ordered-read's case of the
@@ -69,12 +73,14 @@ const (
 // The control drops the document place from refs.CompareSiblings, and each read then answers the
 // top-level pair by its ids and fails, naming both asks.
 //
-// A third case holds two asks of two documents of one issue, the spec's and the plan's, made at
-// one time by the one settlement of the issue's room
-// (requireTheAsksOfTwoDocumentsInTheirDocumentsOrder): the plan's id sorts before the spec's while
-// the spec's text_rank sorts before the plan's, and every read answers the plan's ask first. Its
-// control has refs.DocumentPlace compare the path alone, and each read then answers the spec's
-// ask first and fails, naming both asks.
+// A third case holds three asks of three documents of one issue, the spec's, the Verification
+// document's and the plan's, made at one time by the one settlement of the issue's room
+// (requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands): the plan's id sorts before the spec's
+// and the Verification document's, while every tree read answers the blocks of the spec and of the
+// Verification document before the plan's, and every read answers the spec's ask and the
+// Verification document's ask before the plan's. Its control has refs.DocumentPlace compare the
+// document's id and then the path, and each read then answers the plan's ask first and fails,
+// naming both asks.
 func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -133,33 +139,40 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 			}
 		})
 	}
-	t.Run("two documents of one room", requireTheAsksOfTwoDocumentsInTheirDocumentsOrder)
+	t.Run("three documents of one room", requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands)
 }
 
-// requireTheAsksOfTwoDocumentsInTheirDocumentsOrder is the case of
-// TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder whose two asks stand in two
+// requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands is the case of
+// TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder whose three asks stand in three
 // documents of one issue, made at one time. Only an issue's room makes them so: its settlement
 // reconciles the ask blocks of every fragment of the room in its one transaction (docs'
 // reconcileAskBlocks) and opens each new one at that transaction's now() (createAskBlock), while
 // each document of an unconverted issue is a room of its own, settled in a transaction of its own.
-// So the test creates a converted issue, uploads its plan, which joins the issue's room, and
-// settles both; then one edit adds an ask block at the end of the spec and another at the end of
-// the plan, and one settlement of the room opens both asks. The settle delay of an hour starts no
+// So the test creates a converted issue, uploads its plan and then its Verification document, each
+// of which joins the issue's room, and settles them; then one edit adds an ask block at the end of
+// the spec, another at the end of the Verification document and a third at the end of the plan,
+// and one settlement of the room opens the three asks. The settle delay of an hour starts no
 // settlement of its own, so the only ones are those the test runs (SettleIssueDocuments, which a
-// close runs). The test reads both asks' made_at off their rows and their nodes and fails unless
-// they are one time, and reads each block's text_parent and text_rank and fails unless each block
-// stands at the top level of its own document, so its path is its text_rank alone, and unless the
-// two orders differ: the plan's id, `<key>/plan-md`, sorts before the spec's, `<key>/spec`, while
-// the spec's text_rank, in the spec's band (refs.RankBandSpec), sorts before the plan's.
+// close runs). The test fails unless the three documents stand in one room, unless the three asks'
+// made_at, off their rows and their nodes, are one time, unless each block's text_parent is its
+// own document's node, so each block stands at the top level of its own document, unless the
+// plan's id, `<key>/plan-md`, sorts before the spec's, `<key>/spec`, and the Verification
+// document's, `<key>/verification-md`, and unless the plan was created before the Verification
+// document (artifacts.created_at): else an order by the documents' ids would answer the asks as the
+// bands do, or an order by when each document was created would answer q-verification's ask before
+// q-plan's as the bands do, and the case would prove nothing.
 //
-// Every read the four-ask case reads answers the plan's ask first, as the place compares the
-// document before the path (refs.DocumentPlace). Else the test fails, printing `<read> of <key>
-// answers the ask <id> of q-spec in <spec> before the ask <id> of q-plan in <plan>, both made at
-// <time> by one settlement of the issue's room: want the ask <id> of the document <plan> first, as
-// its id sorts before <spec>, whatever the text_ranks <rank> of q-spec and <rank> of q-plan say`.
-// The control has refs.DocumentPlace compare the path alone, and each read then answers the
-// spec's ask first and fails, naming both asks.
-func requireTheAsksOfTwoDocumentsInTheirDocumentsOrder(t *testing.T) {
+// Every read the four-ask case reads answers the spec's ask before the plan's and the
+// Verification document's ask before the plan's, as the place compares the band of the document
+// first (refs.DocumentPlace): the spec's (refs.RankBandSpec) and the Verification document's
+// (refs.RankBandVerification) stand before the plan's (refs.RankBandPlan) in every tree read. Else
+// the test fails, printing `<read> of <key> answers the ask <id> of q-plan in <plan> before the ask
+// <id> of <block> in <document>, all three made at <time> by one settlement of the issue's room:
+// want the ask <id> of <the spec or the Verification document> first, as every tree read answers
+// that document's blocks before the plan's, whatever the ids <plan> and <document> say`. The control
+// has refs.DocumentPlace compare the document's id and then the path, and each read then answers
+// the plan's ask first and fails, naming both asks.
+func requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands(t *testing.T) {
 	ctx := context.Background()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	settle := func(key string) {
@@ -170,43 +183,75 @@ func requireTheAsksOfTwoDocumentsInTheirDocumentsOrder(t *testing.T) {
 		awaitNoSettlementOwed(t, database)
 	}
 	createReferenceAPIProject(t, handler, "ASKD")
-	key := createDigestIssue(t, handler, database, "ASKD", "Two questions of two documents", twoDocumentsSpec, false).Key
-	uploadAs(t, handler, key, "plan.md", twoDocumentsPlan, "alice")
+	key := createDigestIssue(t, handler, database, "ASKD", "Three questions of three documents", threeDocumentsSpec, false).Key
+	uploadAs(t, handler, key, "plan.md", threeDocumentsPlan, "alice")
+	uploadAs(t, handler, key, "verification.md", threeDocumentsVerification, "alice")
 	settle(key)
-	spec, plan := readDecisionDocument(t, database, key, "spec"), readDecisionDocument(t, database, key, "plan-md")
-	if spec.room != plan.room {
-		t.Fatalf("the spec %s of %s is edited in the room %s and the plan %s in %s, want both in the issue's room, whose one settlement opens the asks of both: this case proves nothing",
-			spec.refKey, key, spec.room, plan.refKey, plan.room)
+	spec := readDecisionDocument(t, database, key, "spec")
+	verification := readDecisionDocument(t, database, key, model.ArtifactSlugVerification)
+	plan := readDecisionDocument(t, database, key, model.ArtifactSlugPlan)
+	if spec.room != plan.room || verification.room != plan.room {
+		t.Fatalf("the spec %s of %s is edited in the room %s, the Verification document %s in %s and the plan %s in %s, want all three in the issue's room, whose one settlement opens the asks of all three: this case proves nothing",
+			spec.refKey, key, spec.room, verification.refKey, verification.room, plan.refKey, plan.room)
+	}
+	type asked struct {
+		name, block, ask string
+		document         decisionDocument
+	}
+	earlier := []asked{
+		{name: "the spec", block: "q-spec", document: spec},
+		{name: "the Verification document", block: "q-verification", document: verification},
 	}
 	for _, write := range []struct {
 		document decisionDocument
 		markdown string
-	}{{spec, twoDocumentsSpecAsk}, {plan, twoDocumentsPlanAsk}} {
+	}{{spec, threeDocumentsSpecAsk}, {verification, threeDocumentsVerificationAsk}, {plan, threeDocumentsPlanAsk}} {
 		if response := editDocument(t, handler, write.document.id, insertAtEnd(write.markdown)); response.Code != http.StatusOK {
 			t.Fatalf("add an ask block at the end of %s: status=%d body=%s", write.document.refKey, response.Code, response.Body.String())
 		}
 	}
 	settle(key)
-	specAsk, planAsk := askOfBlock(t, database, key, "q-spec"), askOfBlock(t, database, key, "q-plan")
-	madeAt, specNode := askMadeAt(t, database, specAsk, "q-spec")
-	if planRow, planNode := askMadeAt(t, database, planAsk, "q-plan"); !specNode.Equal(madeAt) || !planRow.Equal(madeAt) || !planNode.Equal(madeAt) {
-		t.Fatalf("the ask %s of q-spec of %s was made at %s (its node at %s), and the ask %s of q-plan at %s (its node at %s): want one time, as one settlement of the issue's room opens both, without which this case proves nothing",
-			specAsk, key, madeAt, specNode, planAsk, planRow, planNode)
+	planAsk := askOfBlock(t, database, key, "q-plan")
+	madeAt, planNode := askMadeAt(t, database, planAsk, "q-plan")
+	if !planNode.Equal(madeAt) {
+		t.Fatalf("the ask %s of q-plan of %s was made at %s and its node at %s: want one time, as one settlement of the issue's room opens it, without which this case proves nothing",
+			planAsk, key, madeAt, planNode)
 	}
-	specParent, specRank := askBlockPlace(t, database, specAsk, "q-spec")
-	planParent, planRank := askBlockPlace(t, database, planAsk, "q-plan")
-	if specParent != graphstore.KindArtifact+":"+spec.refKey || planParent != graphstore.KindArtifact+":"+plan.refKey {
-		t.Fatalf("the text_parent of q-spec of %s is %s and of q-plan %s, want the nodes of their own documents, %s and %s, each at its top level: this case proves nothing",
-			key, specParent, planParent, spec.refKey, plan.refKey)
+	for index := range earlier {
+		ask := &earlier[index]
+		ask.ask = askOfBlock(t, database, key, ask.block)
+		if row, node := askMadeAt(t, database, ask.ask, ask.block); !row.Equal(madeAt) || !node.Equal(madeAt) {
+			t.Fatalf("the ask %s of %s of %s was made at %s (its node at %s), and the ask %s of q-plan at %s: want one time, as one settlement of the issue's room opens all three, without which this case proves nothing",
+				ask.ask, ask.block, key, row, node, planAsk, madeAt)
+		}
 	}
-	if !(plan.refKey < spec.refKey && specRank < planRank) {
-		t.Fatalf("the documents %s and %s of %s hold q-plan at the text_rank %q and q-spec at %q, want the plan's id before the spec's and the spec's text_rank before the plan's, so that the document and the path alone order the two asks apart: this case proves nothing",
-			plan.refKey, spec.refKey, key, planRank, specRank)
+	for _, ask := range append(slices.Clone(earlier), asked{name: "the plan", block: "q-plan", ask: planAsk, document: plan}) {
+		if parent, _ := askBlockPlace(t, database, ask.ask, ask.block); parent != graphstore.KindArtifact+":"+ask.document.refKey {
+			t.Fatalf("the text_parent of %s of %s is %s, want the node of its own document, %s, at its top level: this case proves nothing",
+				ask.block, key, parent, ask.document.refKey)
+		}
+	}
+	if !(plan.refKey < spec.refKey && plan.refKey < verification.refKey) {
+		t.Fatalf("the ids of the documents of %s are %s, %s and %s, want the plan's before the spec's and the Verification document's, so that an order of the documents by id answers the plan's ask first: this case proves nothing",
+			key, spec.refKey, verification.refKey, plan.refKey)
+	}
+	var planCreated, verificationCreated time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select p.created_at, v.created_at from artifacts p, artifacts v
+		where p.id = $1::uuid and v.id = $2::uuid`, plan.id, verification.id).Scan(&planCreated, &verificationCreated); err != nil {
+		t.Fatalf("read when the plan %s and the Verification document %s of %s were created: %v", plan.refKey, verification.refKey, key, err)
+	}
+	if !planCreated.Before(verificationCreated) {
+		t.Fatalf("the plan %s of %s was created at %s and the Verification document %s at %s, want the plan first, so that an order of the documents by when each was created answers the plan's ask before the Verification document's: this case proves nothing",
+			plan.refKey, key, planCreated, verification.refKey, verificationCreated)
 	}
 	for _, read := range askOrderReads(t, handler, database, key) {
-		if at, after := askPositions(t, read, key, planAsk, specAsk); after < at {
-			t.Errorf("%s of %s answers the ask %s of q-spec in %s before the ask %s of q-plan in %s, both made at %s by one settlement of the issue's room: want the ask %s of the document %s first, as its id sorts before %s, whatever the text_ranks %q of q-spec and %q of q-plan say",
-				read.name, key, specAsk, spec.refKey, planAsk, plan.refKey, madeAt.UTC().Format(time.RFC3339Nano), planAsk, plan.refKey, spec.refKey, specRank, planRank)
+		for _, ask := range earlier {
+			if at, after := askPositions(t, read, key, ask.ask, planAsk); after < at {
+				t.Errorf("%s of %s answers the ask %s of q-plan in %s before the ask %s of %s in %s, all three made at %s by one settlement of the issue's room: want the ask %s of %s first, as every tree read answers that document's blocks before the plan's, whatever the ids %s and %s say",
+					read.name, key, planAsk, plan.refKey, ask.ask, ask.block, ask.document.refKey, madeAt.UTC().Format(time.RFC3339Nano),
+					ask.ask, ask.name, plan.refKey, ask.document.refKey)
+			}
 		}
 	}
 }

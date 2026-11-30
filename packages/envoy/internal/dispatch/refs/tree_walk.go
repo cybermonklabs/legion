@@ -245,17 +245,19 @@ func siblingClass(kind string, ranked bool) int {
 // rank in increasing rank, the lower address first on a tie, and then the other children that hold
 // no rank by the time each was made, then by address"). The conversation nodes come first because
 // their ids are random, so a read answers the discussion in the order it was written. Two made at
-// one time - the asks one index pass makes of one document, each made at the pass's transaction
-// time (docs' createAskBlock) - stand by their place in the document that holds their blocks
-// (DocumentPlace), the earlier block first, so two questions one edit wrote stand in the order the
-// person reads them there and not in the order of their ids; the address is the last tie-break.
-// The place is one key, its document and then the block's place in that document's reading order,
-// so the order is total, as a sort needs: of two nodes made at one time, one with no place (a
-// comment, a message, every child a children read answers) stands before one with a place, and
-// two of two documents stand by their documents. Every comparison is byte for byte
-// (CompareAddresses; a rank is a base-62 string of mixed case). A child the store holds no row of
-// was made at the zero time, and stands first of its class. treeChildOrder is the same order in
-// SQL.
+// one time - the asks one index pass makes of one document, or one settlement of an issue's room
+// makes of the room's documents, each made at its transaction's time (docs' createAskBlock) -
+// stand by their places (DocumentPlace), so two questions stand in the order a person reads them
+// in the tree and not in the order of their ids; the address is the last tie-break. The place is
+// one key: first the band of the document that holds the ask's block, the order every tree read
+// answers the blocks of an issue's documents in - the spec, the room's own fragment, the
+// Verification document, the plan, then every other document; then, of two documents of one
+// band, the one created first, and the lower ref_key on a tie; then the block's place in its
+// document's reading order. So the order is total, as a sort needs: of two nodes made at one time,
+// one with no place (a comment, a message, every child a children read answers) stands before one
+// with a place. Every comparison is byte for byte (CompareAddresses; a rank is a base-62 string of
+// mixed case). A child the store holds no row of was made at the zero time, and stands first of
+// its class. treeChildOrder is the same order in SQL.
 func CompareSiblings(left, right TreeChild) int {
 	class := siblingClass(left.Node.Kind, left.Ranked)
 	if other := siblingClass(right.Node.Kind, right.Ranked); class != other {
@@ -345,9 +347,9 @@ func treeOwnsSQL(owner, kind, id string) string {
 
 // TreeChild is one node a walk's read answers under a parent at a cut: the parent and the node;
 // its rank, and whether it holds one; its supertag and when it was made, off its row (the zero
-// time where the store holds none); its type (TreeNodeType); and its place in the document that
-// holds its block (DocumentPlace), which only an ask the conversation read answers holds, and
-// which a children read leaves zero.
+// time where the store holds none); its type (TreeNodeType); and its place among its issue's
+// documents and in the document that holds its block (DocumentPlace), which only an ask the
+// conversation read answers holds, and which a children read leaves zero.
 type TreeChild struct {
 	Parent, Node Target
 	Rank         string
@@ -358,27 +360,35 @@ type TreeChild struct {
 	Place        DocumentPlace
 }
 
-// DocumentPlace is where an ask stands in the document that holds its block, as the conversation
-// read answers it beside the ask (ConversationNodes), at the read's time: the document, the
-// ref_key of the document node the block's text_parent chain reaches (TupleTextParent) - a
-// fragment's, for a block of an issue's room - and the block's path in that document's text, the
-// text_rank of each block of the chain from the document's top level down to the block
-// (AttributeTextRank), each joined to the next by a space. A text_rank orders a block only among
-// the blocks that share its text parent, so the path is what orders two blocks of one document in
-// reading order whatever block each stands in: a text_rank is a string of base-62 digits, which
-// all sort above the space, so two paths compare byte for byte as their ranks do one by one, an
-// enclosing block before every block it holds. The zero place is none: a comment's, a message's,
-// an ask's on no block, or whose block's chain holds no text_rank at some step or reaches no
-// document, and every node a children read answers. CompareSiblings breaks a tie of made_at by
-// it.
+// DocumentPlace is where an ask stands among the documents of its issue and in the document that
+// holds its block, as the conversation read answers it beside the ask (ConversationNodes), at the
+// read's time. Document is the ref_key of the document node the block's text_parent chain reaches
+// (TupleTextParent) - a fragment's, for a block of an issue's room. Band is that document's band
+// (DocumentBandSQL: RankBandSpec, RankBandTree, RankBandVerification, RankBandPlan or
+// RankBandOther), and Created is when its artifacts row was created. Path is the block's path in
+// that document's text: the text_rank of each block of the chain from the document's top level
+// down to the block (AttributeTextRank), each joined to the next by a space. A text_rank orders a
+// block only among the blocks that share its text parent, so the path is what orders two blocks of
+// one document in reading order whatever block each stands in: a text_rank is a string of base-62
+// digits, which all sort above the space, so two paths compare byte for byte as their ranks do one
+// by one, an enclosing block before every block it holds. The zero place is none: a comment's, a
+// message's, an ask's on no block, or whose block's chain holds no text_rank at some step, reaches
+// no document or reaches a document the store holds no artifacts row of, and every node a children
+// read answers. CompareSiblings breaks a tie of made_at by it.
 type DocumentPlace struct {
-	Document, Path string
+	Band     byte
+	Created  time.Time
+	Document string
+	Path     string
 }
 
-// compare orders two places as one key: by document and then by path, each byte for byte, the
-// zero place first.
+// compare orders two places as one key: by the band of the document, in the order every tree read
+// answers the blocks of an issue's documents in (RankBandSpec first, RankBandOther last); of two
+// documents of one band, by when each was created and then by ref_key; then by path. Each text
+// compares byte for byte, and the zero place, whose band is 0, stands first.
 func (place DocumentPlace) compare(other DocumentPlace) int {
-	return cmp.Or(strings.Compare(place.Document, other.Document), strings.Compare(place.Path, other.Path))
+	return cmp.Or(cmp.Compare(place.Band, other.Band), place.Created.Compare(other.Created),
+		strings.Compare(place.Document, other.Document), strings.Compare(place.Path, other.Path))
 }
 
 // TreeChildren is the children of each of parents at cut, each parent's in the order

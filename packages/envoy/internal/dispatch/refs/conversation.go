@@ -144,17 +144,19 @@ func ConversationPageNodes(ctx context.Context, q Queryer, who model.Actor, issu
 
 // conversationItemsStatement lists an issue's items, its comments those comments selects, as c,
 // each ask with the kind its row holds (asks.kind), which is empty for a comment and a message,
-// and its place in the document that holds its block (DocumentPlace), as of $2. The place climbs
-// from the block node the ask's row names, `<ref_key>#<block_id>`, as its asked_on names it
-// (graphstore.AskPlaces.On), up its text_parent chain (up), one block a step, reading at each step
-// the block's text_rank and its text_parent, until the chain reaches a document's node, at most
-// authoredChainDepth steps: the place is that document's ref_key and the text_ranks of the chain,
-// the top level's first, joined by spaces. Both are null for an ask on no block, whose chain holds
-// no text_rank at some step or reaches no document, and for a comment and a message. Each step reads
-// the tuples out of its block as the walk reads a node's value and its placement (asOfValue,
-// asOfRelation), through graph_tuples_as_of_out - or graph_tuples_current for the text_parent,
-// keyed on the block and the kind as well, where the planner costs it lower - and the block's
-// document by artifacts' key, all in this one statement.
+// and its place among the issue's documents and in the document that holds its block
+// (DocumentPlace), as of $2. The place climbs from the block node the ask's row names,
+// `<ref_key>#<block_id>`, as its asked_on names it (graphstore.AskPlaces.On), up its text_parent
+// chain (up), one block a step, reading at each step the block's text_rank and its text_parent,
+// until the chain reaches a document's node, at most authoredChainDepth steps: the place is that
+// document's band (DocumentBandSQL), when it was created and its ref_key, read off its artifacts
+// row by that ref_key in one join, and the text_ranks of the chain, the top level's first, joined
+// by spaces. All four are null for an ask on no block, whose chain holds no text_rank at some
+// step, reaches no document or reaches a document the store holds no row of, and for a comment
+// and a message. Each step reads the tuples out of its block as the walk reads a node's value and
+// its placement (asOfValue, asOfRelation), through graph_tuples_as_of_out - or
+// graph_tuples_current for the text_parent, keyed on the block and the kind as well, where the
+// planner costs it lower - and the block's document by artifacts' key, all in this one statement.
 func conversationItemsStatement(comments string) string {
 	return `
 		with recursive asked (id, created_at, ask_kind, address) as (
@@ -171,15 +173,17 @@ func conversationItemsStatement(comments string) string {
 			cross join lateral (` + asOfRelation(`up.kind`, `up.id`, TupleTextParent, `t.at <= $2`) + `) parent
 			where up.kind = '` + BlockNodeKind + `' and rank.held is not null and up.depth < ` + strconv.Itoa(authoredChainDepth) + `
 		)
-		select kind, id, ask_kind, place_document, place_path from (
+		select kind, id, ask_kind, place_band, place_created, place_document, place_path from (
 			select 'ask' as kind, asked.id::text as id, asked.created_at, asked.ask_kind,
-			       placed.id as place_document, placed.path as place_path
+			       ` + DocumentBandSQL("document") + ` as place_band, document.created_at as place_created,
+			       document.ref_key as place_document, placed.path as place_path
 			from asked
 			left join up placed on placed.ask = asked.id and placed.kind = '` + graphstore.KindArtifact + `'
+			left join artifacts document on document.ref_key = placed.id
 			union all
-			select 'comment', c.id::text, c.created_at, '', null, null from ` + comments + `
+			select 'comment', c.id::text, c.created_at, '', null, null, null, null from ` + comments + `
 			union all
-			select 'message', id::text, created_at, '', null, null from messages where issue_key = $1 and created_at <= $2
+			select 'message', id::text, created_at, '', null, null, null, null from messages where issue_key = $1 and created_at <= $2
 		) items
 		order by created_at, kind, id
 	`
@@ -249,7 +253,8 @@ func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey
 }
 
 // conversationAsk is what an items read (conversationItemsStatement) answers of an ask beside its
-// id: the kind its row holds (asks.kind) and its place in the document that holds its block.
+// id: the kind its row holds (asks.kind) and its place among the issue's documents and in the
+// document that holds its block.
 type conversationAsk struct {
 	kind  string
 	place DocumentPlace
@@ -265,15 +270,16 @@ func scanConversationItems(rows pgx.Rows, issueKey string) ([]edgeRow, map[strin
 	for rows.Next() {
 		var item edgeRow
 		var askKind string
-		var document, path *string
-		if err := rows.Scan(&item.otherKind, &item.otherID, &askKind, &document, &path); err != nil {
+		var band, document, path *string
+		var created *time.Time
+		if err := rows.Scan(&item.otherKind, &item.otherID, &askKind, &band, &created, &document, &path); err != nil {
 			return nil, nil, fmt.Errorf("scan an item of %s: %w", issueKey, err)
 		}
 		items = append(items, item)
 		if ItemKind(item.otherKind) == ItemAsk {
 			ask := conversationAsk{kind: askKind}
-			if document != nil && path != nil {
-				ask.place = DocumentPlace{Document: *document, Path: *path}
+			if band != nil && created != nil && document != nil && path != nil {
+				ask.place = DocumentPlace{Band: (*band)[0], Created: *created, Document: *document, Path: *path}
 			}
 			asks[item.otherID] = ask
 		}
@@ -287,9 +293,9 @@ func scanConversationItems(rows pgx.Rows, issueKey string) ([]edgeRow, map[strin
 // conversationAnswer is the conversation's nodes: each item of kept that resolved holds, in
 // kept's order, followed by each of its blocks resolved holds, in their order, each with the
 // excerpt an edge at it shows, cut around the dashboard URLs of the deployment at serverURL
-// (excerptOf), and an ask with its kind and its place in the document that holds its block, as the
-// items read answered them (asks, by the ask's id). An item that stands under a node of the
-// conversation the answer leaves out is left out too, with its blocks (leftOutThreads).
+// (excerptOf), and an ask with its kind and its place (DocumentPlace), as the items read answered
+// them (asks, by the ask's id). An item that stands under a node of the conversation the answer
+// leaves out is left out too, with its blocks (leftOutThreads).
 func conversationAnswer(kept []edgeRow, blocks map[[2]string][]edgeRow, resolved map[[2]string]resolvedNode, asks map[string]conversationAsk, serverURL string) []ExcerptedNode {
 	left := leftOutThreads(kept, blocks, resolved)
 	nodes := make([]ExcerptedNode, 0, len(resolved))

@@ -43,9 +43,11 @@ func (b *issueTreeBuilder) isMemo(target refs.Target) bool {
 // compareSiblings orders two children of one parent as the walk does (docs' treeWalk.ordered): a
 // conversation item's own blocks and the issue's memo first, in the order the walk gave them
 // (leadClass), then the rest in the tree's order of siblings (refs.CompareSiblings): the
-// conversation nodes by when each was made, two asks of one time by their places in the document
-// that holds their blocks, the ranked ones by rank, the others by when each was made, each tie by
-// the lower address, every comparison byte for byte.
+// conversation nodes by when each was made, two asks of one time by their places - the band of the
+// document that holds each one's block (the spec, the room's own fragment, the Verification
+// document, the plan, then every other document), of one band the document created first, then
+// the block's place in its document - the ranked ones by rank, the others by when each was made,
+// each tie by the lower address, every comparison byte for byte.
 func (b *issueTreeBuilder) compareSiblings(left, right refs.Target) int {
 	leftLead, rightLead := b.leadClass(left), b.leadClass(right)
 	if leftLead != rightLead {
