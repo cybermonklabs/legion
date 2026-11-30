@@ -823,21 +823,14 @@ def group_results(results):
     return grouped
 
 
-def report_row(subject, row):
-    event = dict(subject, Action='output', Output=row.line() + '\n')
-    if row.elapsed is not None:
-        event['Elapsed'] = row.elapsed
-    return event
-
-
-def report_events(results, selection):
+def report_events(results, selection, timings):
     grouped = group_results(results)
     for model, props in selection.items():
         package = {'Package': f'models:{model}'}
         yield dict(package, Action='start')
         model_rows = grouped[model, None]
         for row in model_rows:
-            yield report_row(package, row)
+            yield dict(package, Action='output', Output=row.line() + '\n')
             if row.verdict.trace:
                 yield dict(package, Action='output', Output=row.verdict.trace)
         bad = any(row.verdict.status != 'PASS' for row in model_rows)
@@ -848,7 +841,7 @@ def report_events(results, selection):
             yield dict(test, Action='run')
             yield dict(test, Action='output', OutputType='frame', Output=f'=== RUN   {name}\n')
             for row in rows:
-                yield report_row(test, row)
+                yield dict(test, Action='output', Output=row.line() + '\n')
                 if row.verdict.trace:
                     yield dict(test, Action='output', Output=row.verdict.trace)
             statuses = {row.verdict.status for row in rows}
@@ -859,15 +852,20 @@ def report_events(results, selection):
                 action = 'pass'
             else:
                 continue
+            elapsed = sum(row.elapsed for row in rows if row.elapsed is not None)
             yield dict(test, Action='output', OutputType='frame',
-                       Output=f'--- {action.upper()}: {name} (0.00s)\n')
-            yield dict(test, Action=action, Elapsed=0)
-        yield dict(package, Action='fail' if bad else 'pass', Elapsed=0)
+                       Output=f'--- {action.upper()}: {name} ({elapsed:.2f}s)\n')
+            yield dict(test, Action=action, Elapsed=elapsed)
+        elapsed = sum(seconds for _, seconds in timings.get(model, ()))
+        label = 'FAIL' if bad else 'ok  '
+        yield dict(package, Action='output', OutputType='frame',
+                   Output=f"{label}\t{package['Package']}\t{elapsed:.3f}s\n")
+        yield dict(package, Action='fail' if bad else 'pass', Elapsed=elapsed)
 
 
-def write_report(path, results, selection, go_events):
+def write_report(path, results, selection, go_events, timings):
     with path.open('w') as file:
-        for event in report_events(results, selection):
+        for event in report_events(results, selection, timings):
             print(json.dumps(event), file=file)
         for event in go_events:
             print(event, file=file)
@@ -1229,7 +1227,7 @@ def run_models(root, args, selected):
                 runner.model(model, selection[model['id']], stages, tools_error if kind == 'quint' else None)
             results, go_events, timings = runner.results, runner.go_events, runner.timings
     if args.report:
-        write_report(args.report, results, selection, go_events)
+        write_report(args.report, results, selection, go_events, timings)
     write_summary(args.summary, results, selection, timings)
     return int(any(row.verdict.status in {'FAIL', 'NORESULT'} for row in results))
 

@@ -509,8 +509,8 @@ class ReportTest(unittest.TestCase):
     ]
     selection = {'fixture': props}
 
-    def row(self, prop, stage, status):
-        return models.Result('fixture', prop, stage, models.Verdict(status, 'detail'), 'checker')
+    def row(self, prop, stage, status, *, elapsed=None):
+        return models.Result('fixture', prop, stage, models.Verdict(status, 'detail'), 'checker', elapsed=elapsed)
 
     def test_report_frames_and_ends(self):
         rows = [self.row(name, 'go-tests', status)
@@ -518,12 +518,15 @@ class ReportTest(unittest.TestCase):
         go_event = '{"Action":"start","Package":"example.com/checks"}'
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / 'report.jsonl'
-            models.write_report(path, rows, self.selection, [go_event])
+            models.write_report(path, rows, self.selection, [go_event], {})
             lines = path.read_text().splitlines()
         self.assertEqual(lines[-1], go_event)
         events = [json.loads(line) for line in lines[:-1]]
         self.assertEqual(events[0], {'Package': 'models:fixture', 'Action': 'start'})
+        self.assertEqual(events[-2], {'Package': 'models:fixture', 'Action': 'output', 'OutputType': 'frame',
+                                      'Output': 'FAIL\tmodels:fixture\t0.000s\n'})
         self.assertEqual(events[-1], {'Package': 'models:fixture', 'Action': 'fail', 'Elapsed': 0})
+        self.assertTrue(all('Elapsed' not in e for e in events if e['Action'] == 'output'))
         for row in rows:
             with self.subTest(property=row.property):
                 name = row.property
@@ -533,15 +536,36 @@ class ReportTest(unittest.TestCase):
                 if row.verdict.status in {'PASS', 'FAIL'}:
                     actions += ['output', row.verdict.status.lower()]
                     frames += [f'--- {row.verdict.status}: {name} (0.00s)\n']
+                    self.assertEqual(own[-1]['Elapsed'], 0)
                 self.assertEqual([e['Action'] for e in own], actions)
                 self.assertEqual([e['Output'] for e in own if e.get('OutputType') == 'frame'], frames)
                 self.assertEqual(own[2]['Output'], row.line() + '\n')
-                self.assertNotIn('Elapsed', own[2])
                 self.assertNotIn('time=', own[2]['Output'])
+
+    def test_report_reader_finds_property_times_on_terminal_events(self):
+        rows = [self.row(None, 'typecheck', 'PASS', elapsed=0.5),
+                self.row('good', 'build', 'PASS', elapsed=1.25),
+                self.row('good', 'go-tests', 'PASS', elapsed=2.0),
+                self.row('bad', 'go-tests', 'FAIL', elapsed=0.75)]
+        timings = {'fixture': [('typecheck', 0.5), ('build', 1.25), ('go-tests', 2.0), ('go-tests', 0.75)]}
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / 'report.jsonl'
+            models.write_report(path, rows, self.selection, [], timings)
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+        # Like go_legs_groups.py, read Elapsed from the event that ends each test.
+        seconds = {e['Test']: float(e.get('Elapsed', 0.0)) for e in events
+                   if e.get('Test') and e['Action'] in ('pass', 'fail', 'skip')}
+        self.assertEqual(seconds, {'good': 3.25, 'bad': 0.75})
+        output = [e for e in events if e['Action'] == 'output']
+        self.assertTrue(all('Elapsed' not in e for e in output))
+        self.assertIn('--- PASS: good (3.25s)\n', [e['Output'] for e in output])
+        self.assertIn('--- FAIL: bad (0.75s)\n', [e['Output'] for e in output])
+        self.assertEqual(events[-2]['Output'], 'FAIL\tmodels:fixture\t4.500s\n')
+        self.assertEqual(events[-1]['Elapsed'], 4.5)
 
     def test_typecheck_is_not_a_property_pass(self):
         row = self.row(None, 'typecheck', 'PASS')
-        events = list(models.report_events([row], self.selection))
+        events = list(models.report_events([row], self.selection, {}))
         output = next(event for event in events if event.get('Output') == row.line() + '\n')
         self.assertNotIn('Test', output)
         self.assertEqual([event['Action'] for event in events if event.get('Test') == 'mutex'],
@@ -552,14 +576,14 @@ class ReportTest(unittest.TestCase):
         for status, end in (('PASS', ['pass']), ('FAIL', ['fail']), ('NORESULT', [])):
             with self.subTest(status=status):
                 rows = [self.row('proof', 'build', 'PASS'), self.row('proof', 'axioms', status)]
-                events = models.report_events(rows, selection)
+                events = models.report_events(rows, selection, {})
                 self.assertEqual([e['Action'] for e in events
                                   if e.get('Test') == 'proof' and e['Action'] in {'pass', 'fail'}], end)
 
     def test_build_failure_fails_theorem_without_axioms(self):
         selection = {'fixture': [{'name': 'proof', 'kind': 'hold', 'theorem': 'M.proof'}]}
         rows = [self.row('proof', 'build', 'FAIL')]
-        events = list(models.report_events(rows, selection))
+        events = list(models.report_events(rows, selection, {}))
         self.assertTrue(any(e['Action'] == 'fail' and e.get('Test') == 'proof' for e in events))
         summary = '\n'.join(models.summary_lines(rows, selection))
         self.assertIn('`proof` (build): **FAIL**', summary)
@@ -579,7 +603,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(stdout.getvalue().splitlines(),
                          [rows[0].line(), 'compiler log', rows[1].line(), rows[2].line(), rows[3].line(),
                           'compiler log', rows[4].line(), 'compiler log'])
-        events = models.report_events(rows, {'fixture': [first, second], 'other': []})
+        events = models.report_events(rows, {'fixture': [first, second], 'other': []}, {})
         self.assertEqual([e['Test'] for e in events if e.get('Output') == trace and 'Test' in e],
                          [first['name'], second['name']])
 
@@ -697,8 +721,10 @@ class LeanRunTest(unittest.TestCase):
                 self.assertIn('time=1.4s]', line)
         self.assertIn('- `airlock`: 2.8s total checker time.', lines)
         events = [json.loads(line) for line in self.report.read_text().splitlines()]
-        self.assertEqual([e['Elapsed'] for e in events if e.get('Output', '').startswith('PASS airlock ')],
-                         [1.4, 1.4, 1.4, 1.4])
+        airlock = [e for e in events if e['Package'] == 'models:airlock']
+        self.assertEqual([(e.get('Test'), e['Elapsed']) for e in airlock if e['Action'] == 'pass'],
+                         [('T1', 2.8), ('T2', 2.8), (None, 2.8)])
+        self.assertEqual(airlock[-2]['Output'], 'ok  \tmodels:airlock\t2.800s\n')
 
     def test_summary_without_file_follows_results(self):
         args = ['run', 'airlock', '--depth', 'ci', '--stage', 'build']

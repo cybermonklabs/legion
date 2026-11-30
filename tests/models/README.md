@@ -131,6 +131,9 @@ Model checks write package output under `models:<id>` and properties use their m
 The report ends a property with `pass` only if it has a result from a deciding stage and every row for it passed.
 Any `FAIL` row ends the property with `fail`.
 Otherwise it has no terminal event.
+For each property terminal event, `Elapsed` is the sum of its timed rows in seconds, or zero if none ran.
+For each model terminal event, `Elapsed` is the total checker time, counting a check shared by several properties once.
+The corresponding frame lines print these times; output events have no `Elapsed` field.
 The report includes Go events from the run under their real package and test names.
 
 `run` prints a Markdown summary after the results and writes the same lines to a file only with `--summary <file>`.
