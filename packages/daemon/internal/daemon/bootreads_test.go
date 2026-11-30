@@ -1,12 +1,17 @@
 package daemon
 
 import (
+	"os"
+	"os/user"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
@@ -79,6 +84,99 @@ func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 					if strings.Contains(err.Error(), absent) {
 						t.Errorf("%s %s: readTmux = %q, want nothing of %q", where, tc.path, err, absent)
 					}
+				}
+			}
+		})
+	}
+}
+
+// anotherUnixUser is an account of this host that a deployment could name as its pane user: not
+// root, not the daemon's own, and whose own group this process is not a member of, which is
+// what the last row below is about. It is the first system account (uid 1 to 999) that
+// qualifies, `daemon` or `bin` on a Linux host: os/user looks a name or an id up and lists
+// nothing, so the rows read the ids themselves.
+func anotherUnixUser(t *testing.T) paneuser.Account {
+	t.Helper()
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatalf("read this process's groups: %v", err)
+	}
+	for uid := 1; uid < 1000; uid++ {
+		found, err := user.LookupId(strconv.Itoa(uid))
+		if err != nil {
+			continue
+		}
+		gid, err := strconv.Atoi(found.Gid)
+		switch {
+		case err != nil, uid == os.Getuid(), slices.Contains(groups, gid), !filepath.IsAbs(found.HomeDir):
+			continue
+		}
+		return paneuser.Account{Name: found.Username, UID: uid, GID: gid, Home: found.HomeDir}
+	}
+	t.Fatal("this host has no system account outside this process's own groups to stand for a pane user")
+	return paneuser.Account{}
+}
+
+// Boot under a `runtime.tmux` that names a pane user refuses a daemon that is not a member of
+// that user's own group: everything the panes read is given that group, and a process may give a
+// file away only to a group it is itself in, so such a daemon would write every launch secret
+// where no pane could read it. The refusal names the group and says to start the daemon again
+// after the usermod, since a process keeps the groups it was started with.
+//
+// The rows before it are the rest of what boot reads of that one key: a user this host has no
+// account for, a user that may run no pane at all, and a host with no sudo to run a helper
+// through. `legion config check` makes every one of them, since it runs this same read.
+func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	// A PATH led by the launcher directory, as every boot of this runtime is held to, and with
+	// nothing else on it: the sudo of the last row is the one LEGION_SUDO_PATH names, so the row
+	// reads the same refusal on a host that has a sudo of its own and on one that has none.
+	path := "PATH=" + workerbin.LauncherDir(stateDir) + string(filepath.ListSeparator) + t.TempDir()
+	sudo := filepath.Join(t.TempDir(), "sudo")
+	if err := execfile.Write(sudo, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := anotherUnixUser(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatalf("read this process's own user: %v", err)
+	}
+	// A test process that is root is the root of the second row as well, and reads that row's
+	// refusal for its own user: a daemon that is root may give its panes no user at all.
+	ownUser := "is the daemon's own user"
+	if os.Getuid() == 0 {
+		ownUser = "is root"
+	}
+
+	for _, tc := range []struct {
+		name, paneUser string
+		environ        []string
+		says           []string
+	}{
+		{name: "a user this host has no account for", paneUser: "legion-pane-nobody-made",
+			says: []string{`runtime.tmux.pane_user: this host has no user "legion-pane-nobody-made"`, "make the account and its own group first"}},
+		{name: "root", paneUser: "root",
+			says: []string{"runtime.tmux.pane_user:", `the user "root" is root`, "reads every file on this host"}},
+		{name: "the daemon's own user", paneUser: me.Username,
+			says: []string{"runtime.tmux.pane_user:", ownUser}},
+		{name: "no sudo to run a helper through", paneUser: other.Name,
+			says: []string{"runtime.tmux.pane_user is " + other.Name, "no sudo on the daemon's PATH past its launcher directory", "LEGION_SUDO_PATH"}},
+		{name: "a daemon outside the pane user's group", paneUser: other.Name, environ: []string{"LEGION_SUDO_PATH=" + sudo},
+			says: []string{"runtime.tmux.pane_user is " + other.Name, "is not a member of that user's group", "gid " + strconv.Itoa(other.GID), "usermod -aG", "start the daemon again"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: tc.paneUser}}}
+
+			_, err := readTmux(cfg, append([]string{path}, tc.environ...), func(string) string { return "" }, false)
+
+			if err == nil {
+				t.Fatalf("readTmux refused nothing for the pane user %s", tc.paneUser)
+			}
+			for _, want := range tc.says {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("readTmux = %q, want it to name %q", err, want)
 				}
 			}
 		})

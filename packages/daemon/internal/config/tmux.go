@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -27,6 +28,14 @@ type Tmux struct {
 	// URL carrying a password: a secret reaches a pane as a file, never as a value on tmux's
 	// command line.
 	PaneEnv map[string]string
+	// PaneUser is `runtime.tmux.pane_user`: the Unix user every pane of this deployment runs as,
+	// "" for none, which is every pane as the daemon's own user. With it, the daemon starts each
+	// pane's shim through the operator's sudo rule as that user, and makes as that user every act
+	// on a workspace, every boot-gate run and every search of a recorded session
+	// (internal/paneuser). It is read as a name alone; whether the host has such an account, and
+	// whether the daemon may act as it, is boot's to say (daemon's readTmux, paneuser.Lookup),
+	// since neither is in the file.
+	PaneUser string
 	// PiConfigFiles is `runtime.tmux.pi_config_files`: Oh My Pi settings overlays every pane names
 	// in PI_CONFIG_FILES, in file order and before the pane's own role overlays
 	// (`role_config_files`), so the later of them outranks the earlier; Legion names no overlay of
@@ -49,9 +58,18 @@ type Tmux struct {
 // takes a project's claims over from.
 const TakeOverKubernetes = "kubernetes"
 
+// posixUserName is a Unix user name as the tools that make one write it: 1 to 32 characters of
+// a-z, 0-9, `_` and `-`, beginning with a letter or an underscore. It is useradd's own default
+// rule (shadow's NAME_REGEX, less the trailing `$` of a Samba machine account, which is no user
+// to run panes as). A name this refuses is a name no host has an account for, and the loader
+// says so where an operator reads it rather than leaving boot to answer that there is no such
+// user.
+var posixUserName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
 // readTmux reads the `runtime.tmux` block: `pane_env`, a mapping of variable to plain value,
-// `pi_config_files`, a list of overlay paths, and `take_over`, the runtime whose claims the daemon
-// takes over, each optional. A path holding the list separator `:` is refused by its number, never
+// `pane_user`, the Unix user every pane runs as, `pi_config_files`, a list of overlay paths, and
+// `take_over`, the runtime whose claims the daemon takes over, each optional. A path holding the
+// list separator `:` is refused by its number, never
 // as written, since PI_CONFIG_FILES could not name it and it need not be a path at all, and a
 // take_over other than kubernetes, the one runtime whose claims the tmux runtime can take over,
 // is named as written only where it has a key's shape (shapelessWord).
@@ -70,6 +88,18 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 	if node, ok := fields["pane_env"]; ok {
 		if block.PaneEnv, err = readPaneEnv(node, "runtime.tmux.pane_env"); err != nil {
 			return nil, err
+		}
+	}
+	if node, ok := fields["pane_user"]; ok {
+		name, err := readString(node, "runtime.tmux.pane_user")
+		if err != nil {
+			return nil, err
+		}
+		if name != nil {
+			if !posixUserName.MatchString(*name) {
+				return nil, fmt.Errorf("runtime.tmux.pane_user is %q, which is no Unix user name: 1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`", *name)
+			}
+			block.PaneUser = *name
 		}
 	}
 	if node, ok := fields["pi_config_files"]; ok {
@@ -155,7 +185,7 @@ func resolveTmux(block *Tmux, configDir string) *Tmux {
 	if block == nil {
 		return nil
 	}
-	settled := &Tmux{PaneEnv: block.PaneEnv, TakeOver: block.TakeOver}
+	settled := &Tmux{PaneEnv: block.PaneEnv, PaneUser: block.PaneUser, TakeOver: block.TakeOver}
 	for _, path := range block.PiConfigFiles {
 		if resolved := underConfig(path, configDir); !slices.Contains(settled.PiConfigFiles, resolved) {
 			settled.PiConfigFiles = append(settled.PiConfigFiles, resolved)

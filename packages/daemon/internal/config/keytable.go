@@ -620,6 +620,8 @@ var nestedKeys = []memberGroup{
 	{Path: "runtime.tmux", Members: []member{
 		{Name: "pane_env", Default: "a pane is told only what the runtime tells it", RequiredBy: "no",
 			Description: "Plain variables added to every pane's environment, by name; refused are `PATH`, a name the runtime sets itself, the git identity, a launch secret's `_FILE` pointer, a variable that places Oh My Pi's sessions, a provider key, a credential-shaped name and a URL value carrying a password, since a secret reaches a pane as a file and never as a value on tmux's command line."},
+		{Name: "pane_user", Default: "every pane runs as the daemon's own Unix user, and so reads every key the daemon reads", RequiredBy: "no",
+			Description: "The Unix user every pane runs as, through a sudo rule the operator writes for the daemon's user; the daemon must be a member of that user's own group, the state the panes share is given that group, and boot refuses a user that is root or the daemon's own, a daemon outside the group, and any key of the daemon's that the user can read."},
 		{Name: "pi_config_files", Default: "a pane names no overlay but its own role's", RequiredBy: "no",
 			Description: "Oh My Pi settings overlays every pane names in `PI_CONFIG_FILES`, in file order and before the pane's own `role_config_files`; a path holding `:` is refused, since that is what separates the overlays the variable names."},
 		{Name: "take_over", Default: "the tmux runtime refuses a claim another runtime recorded", RequiredBy: "no",

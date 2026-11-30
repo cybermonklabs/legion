@@ -98,6 +98,11 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
+	// `legion worker-shim host <op>`, the pane user's helper, which shares this command's name
+	// because the operator's sudo rule names one command of the daemon's binary and no more
+	// (worker_shim_host.go). A pane's own shim names no op, and cobra reads a word before the
+	// `--` that ends this command's flags as a subcommand, of which the shim's own call has none.
+	cmd.AddCommand(newWorkerShimHostCommand(stdout, stderr))
 	return cmd
 }
 

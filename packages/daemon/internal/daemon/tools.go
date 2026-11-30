@@ -94,6 +94,24 @@ func resolveTool(lookupEnv func(string) (string, bool), stateDir, tool string) (
 	return "", nil
 }
 
+// resolveSudo is the sudo a daemon whose panes run as a user of their own starts every helper
+// through: LEGION_SUDO_PATH, else the first sudo on the daemon's PATH past its launcher
+// directory (resolveTool, as every other tool of the daemon's is resolved), and a refusal
+// naming the variable where the host has neither. It is resolved only where
+// `runtime.tmux.pane_user` is set, so a deployment whose panes run as the daemon's own user is
+// never held to having a sudo at all. It is no entry of daemonTools for the same reason: those
+// are the tools every daemon of this runtime needs.
+func resolveSudo(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error) {
+	sudo, err := resolveTool(lookupEnv, stateDir, "sudo")
+	if err != nil {
+		return "", err
+	}
+	if sudo == "" {
+		return "", fmt.Errorf("runtime.tmux.pane_user is %s, and this host has no sudo on the daemon's PATH past its launcher directory: every pane and every act on a pane's state runs through `sudo -n -u %s` (set %s to an absolute executable path, or install sudo)", paneUser, paneUser, toolEnv("sudo"))
+	}
+	return sudo, nil
+}
+
 // RefuseScriptGH refuses gh, the first gh on PATH, when it is a script, a file whose first two
 // bytes are `#!`. The real gh is a compiled program, so a script there is a gh wrapper: a
 // machine's own shim, which picks a token of its own (or loops back through the `legion gh`

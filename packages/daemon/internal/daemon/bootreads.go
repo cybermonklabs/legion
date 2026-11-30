@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/user"
+	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -231,15 +234,19 @@ func (c natsConnection) log(log *slog.Logger) {
 
 // tmuxReads is what a daemon on this host needs that readBoot reads: a launch for each harness its
 // roles run on (resolveLaunchers), and the host's git and jj its own provisioning runs
-// (daemonTools), which no pane is told.
+// (daemonTools), which no pane is told; and, where the deployment names a pane user, that user's
+// account and the sudo every act as it runs through.
 type tmuxReads struct {
 	launches map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
 	tools    map[string]string               // nil without a repository
+	paneUser paneuser.Account                // the zero Account where the deployment names no pane user
+	sudo     string                          // the sudo every helper runs through, "" with no pane user
 }
 
 // readTmux is tmux's share of readBoot: the daemon's own PATH and the PATH of
 // `runtime.tmux.pane_env` where the operator sets one, each led by the daemon's launcher
-// directory (tmux.CheckLauncherFirst), the names the operator gave the panes
+// directory (tmux.CheckLauncherFirst), the pane user's account and the sudo its helpers run
+// through (paneuser.Lookup, resolveSudo), the names the operator gave the panes
 // (tmux.CheckOperatorNames), each backend's launch (resolveLaunchers), Oh My Pi's only
 // when boot runs the host's Oh My Pi (hostOMP), every overlay role_config_files names, which must
 // be a file a pane can read (checkRoleConfigFiles), and, for a configuration with a repository, the
@@ -253,11 +260,16 @@ type tmuxReads struct {
 // check runs whatever the configuration's projects are, since every pane of this runtime reads
 // one of those two PATHs.
 //
-// The names come next, still before any tool: they are the operator's own file read against that
-// environment, which `legion config check` answers with nothing started. The runtime runs the
-// same rule again when it is built, over the keys it reads from the provider-env directory the
-// daemon wrote; here they are the names `provider_keys` holds, so a check that opens no secret
-// store refuses what boot will.
+// The pane user comes next, where the deployment names one: a pane that runs as a user of its
+// own carries that user's HOME, USER and LOGNAME, so the name rule below is run with the
+// account boot read, and a daemon that cannot act as that user — no sudo, or a daemon outside
+// the user's group — is refused here rather than at the first launch.
+//
+// The names come after that, still before any tool: they are the operator's own file read
+// against that environment, which `legion config check` answers with nothing started. The
+// runtime runs the same rule again when it is built, over the keys it reads from the
+// provider-env directory the daemon wrote; here they are the names `provider_keys` holds, so a
+// check that opens no secret store refuses what boot will.
 func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool) (tmuxReads, error) {
 	var r tmuxReads
 	var err error
@@ -267,19 +279,31 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 		return tmuxReads{}, fmt.Errorf("the daemon's own PATH %w", err)
 	}
 	var paneEnv map[string]string
+	var paneUser string
 	if block := cfg.Runtime.Tmux; block != nil {
-		paneEnv = block.PaneEnv
+		paneEnv, paneUser = block.PaneEnv, block.PaneUser
 		if paneEnvPath, ok := block.PaneEnv["PATH"]; ok {
 			if err := tmux.CheckLauncherFirst(paneEnvPath, cfg.StateDir); err != nil {
 				return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_env's PATH %w", err)
 			}
 		}
 	}
+	if paneUser != "" {
+		if r.paneUser, err = paneuser.Lookup(paneUser); err != nil {
+			return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user: %w", err)
+		}
+		if r.sudo, err = resolveSudo(lookup, cfg.StateDir, r.paneUser.Name); err != nil {
+			return tmuxReads{}, err
+		}
+		if err := refuseOutsideThePaneUsersGroup(r.paneUser); err != nil {
+			return tmuxReads{}, err
+		}
+	}
 	providerKeys := make([]string, 0, len(cfg.ProviderKeys))
 	for _, key := range cfg.ProviderKeys {
 		providerKeys = append(providerKeys, key.Env)
 	}
-	if err := tmux.CheckOperatorNames(environ, cfg.StateDir, paneuser.Account{}, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
+	if err := tmux.CheckOperatorNames(environ, cfg.StateDir, r.paneUser, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
 		return tmuxReads{}, err
 	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {
@@ -294,6 +318,29 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 	}
 	return r, nil
+}
+
+// refuseOutsideThePaneUsersGroup refuses a daemon that is not a member of the pane user's own
+// group, which is the group every file and directory the panes read is given (paneuser.Modes):
+// a process may give a file away only to a group it is itself in, so such a daemon would write
+// the launch secrets, the provider keys and the worker stream socket where no pane could read
+// them, and every launch would fail. The refusal names the group and says to restart the daemon,
+// because a process keeps the groups it started with: an operator who runs the usermod while the
+// daemon runs sees nothing change until it is started again.
+func refuseOutsideThePaneUsersGroup(account paneuser.Account) error {
+	groups, err := os.Getgroups()
+	if err != nil {
+		return fmt.Errorf("read the groups this daemon is a member of: %w", err)
+	}
+	if slices.Contains(groups, account.GID) {
+		return nil
+	}
+	gid := strconv.Itoa(account.GID)
+	group := gid
+	if found, err := user.LookupGroupId(gid); err == nil {
+		group = found.Name
+	}
+	return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon is not a member of that user's group %s (gid %s): run `usermod -aG %s <the daemon's user>` as root and start the daemon again, since a process keeps the groups it was started with", account.Name, group, gid, group)
 }
 
 // checkRoleConfigFiles refuses an overlay of role_config_files, or of the project's `memory`

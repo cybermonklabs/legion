@@ -146,3 +146,43 @@ func TestTheTmuxBlockTakesAPath(t *testing.T) {
 		t.Fatalf("runtime.tmux.pane_env = %+v, want %+v", cfg.Runtime.Tmux.PaneEnv, want)
 	}
 }
+
+// `runtime.tmux.pane_user` is the Unix user every pane runs as, as written; a file that names
+// none leaves every pane the daemon's own user. A name no host could have an account for is
+// refused at load, naming the key and what was written, so an operator reads it before a boot
+// that would answer that there is no such user.
+func TestTheTmuxBlockReadsAPaneUser(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_user: legion-pane}}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if cfg.Runtime.Tmux == nil || cfg.Runtime.Tmux.PaneUser != "legion-pane" {
+		t.Fatalf("Runtime.Tmux = %+v, want the pane user legion-pane", cfg.Runtime.Tmux)
+	}
+	cfg, err = LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_env: {ELAN_HOME: /opt/elan}}}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if cfg.Runtime.Tmux == nil || cfg.Runtime.Tmux.PaneUser != "" {
+		t.Fatalf("Runtime.Tmux = %+v, want no pane user", cfg.Runtime.Tmux)
+	}
+
+	const shape = "which is no Unix user name: 1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`"
+	for _, tc := range []struct {
+		name, written, want string
+	}{
+		{"a name holding a path separator", "legion/pane", `runtime.tmux.pane_user is "legion/pane", ` + shape},
+		{"a name beginning with a digit", "0pane", `runtime.tmux.pane_user is "0pane", ` + shape},
+		{"a name in capitals", "LegionPane", `runtime.tmux.pane_user is "LegionPane", ` + shape},
+		{"a name of 33 characters", strings.Repeat("p", 33), `runtime.tmux.pane_user is "` + strings.Repeat("p", 33) + `", ` + shape},
+		{"an empty name", `""`, `runtime.tmux.pane_user is "", ` + shape},
+		{"a name that is not a string", "[legion-pane]", "runtime.tmux.pane_user must be a string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_user: "+tc.written+"}}\n"), noEnv)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
