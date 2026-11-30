@@ -49,6 +49,7 @@ import {
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { machineID } from "@legion/envoy-client/machine"
+import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
 import { refusedTopicsNoticeText, registerWithRelay } from "@legion/envoy-client/relay-registration"
 import {
   type SessionConfigFile,
@@ -476,6 +477,24 @@ export interface ChannelSessionOptions {
    * `@sjawhar/codex-envoy` under Codex, the package each host's sessions update.
    */
   readonly pluginName: string
+  /**
+   * Where the claim's task values go (`ChannelTaskValues`): a Legion pane's claim, which hands
+   * them to the bridge. A session that serves no Legion claim leaves it out, and a task frame
+   * reaching it is dropped.
+   */
+  readonly taskValues?: ChannelTaskValues
+}
+
+/**
+ * What the session's relay tells a Legion pane's claim of its task value (dispatch://INFRA-2811):
+ * each value a task frame relays (`relayed`, the relay's `onTaskValue`), and the relay beginning a
+ * new epoch (`epoch`, the first registration answer of each), after which a frame the listener
+ * relayed while the session was not subscribed is lost, so the claim reads its value from the
+ * daemon instead.
+ */
+export interface ChannelTaskValues {
+  readonly relayed: (value: RelayTaskValue) => void
+  readonly epoch: () => void
 }
 
 // The shared tool contract builds schemas from each host's Zod API. Claude's server builds one
@@ -1224,6 +1243,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
             `envoy-channel: ${message}${error === undefined ? "" : ` — ${messageFor(error)}`}\n`,
           )
         },
+        // A claim's task value, which the listener relays to the session holding the claim's
+        // role: a Legion pane's claim hands it to the bridge. A relay this session has closed, or
+        // one draining in while the session shuts down, hands over nothing.
+        onTaskValue: (value) => {
+          if (shuttingDown || relay !== owner) return
+          options.taskValues?.relayed(value)
+        },
       },
       // The connection held as the answer goes out: one that replaced a connection closed for
       // good answers what the closed one could not.
@@ -1375,10 +1401,16 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * What a registration's answer says of consumer delivery, for the id it registered and the
    * relay it asked for. An answer for an id this process has left, or for a relay since closed,
    * changes nothing.
+   *
+   * The first answer of each epoch of the relay (its first subscription, a NATS reconnect) tells
+   * the session's task values that the relay began again: a task frame the listener relayed while
+   * the session was not subscribed is lost, so a Legion pane's claim reads its value from the
+   * daemon. It goes once the listener has answered, which is when it relays to this session's
+   * subject again.
    */
   const takeDeliveryAnswer = (sessionID: string, asked: Relay, result: SubscribeResult): void => {
     if (sessionID !== identity.id || relay !== asked) return
-    asked.delivery.answered(result.delivery)
+    if (asked.delivery.answered(result.delivery)) options.taskValues?.epoch()
   }
 
   // Nothing is subscribed per topic: this holds the followed set a registration carries, and
