@@ -155,9 +155,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
 }
 
-// rawFieldKeyOf names one field of one Go type: the owner by its reflect.Type rather than by an
-// unqualified name, so two packages cannot collide and a renamed type fails to compile here
-// rather than at the emit. schemaNames in this file is keyed the same way.
+// rawFieldKeyOf names one field of one Go type: the struct that declares the field, by its
+// reflect.Type rather than by an unqualified name, so two packages cannot collide and a renamed
+// type fails to compile here rather than at the emit. schemaNames in this file is keyed the same
+// way.
 type rawFieldKeyOf struct {
 	Owner reflect.Type
 	Field string
@@ -183,54 +184,45 @@ type rawField struct {
 // of the three states the handler reads, so a document that required every such field would deny
 // a write the server takes. The one whose handler does refuse an absent field, answerAskInput's
 // expected_edited_at, says so with `required:"true"`, the tag jsonschema-go reads, as every other
-// request field does. An entry whose key names no field of any emitted type fails the emit, so
-// the table cannot rot.
+// request field does. An entry whose key names no field that a struct of any emitted object
+// declares fails the emit, so the table cannot rot.
 //
-// A field an embedded struct carries is keyed by the object that carries it (openAPIReachFields),
-// so a body that embeds another body has a row of its own beside each row of the embedded one,
-// or its document describes the field as `{}`, any value: answerAskStateInput embeds
-// answerAskInput, and patchIssueV2Input embeds updateIssueInput.
+// A row is keyed by the struct that declares the field, and serves every object that embeds that
+// struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
+// answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
-	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(answerAskInput{}), "expected_edited_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(answerAskStateInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(answerAskStateInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(answerAskInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	// planAskMark (v2_me.go): null un-snoozes the ask, a string is the time it is snoozed until.
 	{reflect.TypeOf(askMarkV2Input{}), "snoozed_until"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	// parseIssueAssignee (issue_assignee.go) reads create and update alike: a string names a
 	// person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise); null clears the assignee on
 	// an update, and on a create names nobody, so the create's chain fills it in (defaultAssignee).
-	{reflect.TypeOf(createIssueInput{}), "assignee"}:  rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "assignee"}:  rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(patchIssueV2Input{}), "assignee"}: rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(createIssueInput{}), "assignee"}: rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(updateIssueInput{}), "assignee"}: rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	// parseIssueComponents (issue_components.go) reads create and update alike: null is back to
 	// inheriting, an object the mode and what it needs.
-	{reflect.TypeOf(createIssueInput{}), "components"}:  rawField{GoType: issueComponentsInput{}, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "components"}:  rawField{GoType: issueComponentsInput{}, Nullable: true},
-	{reflect.TypeOf(patchIssueV2Input{}), "components"}: rawField{GoType: issueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(createIssueInput{}), "components"}: rawField{GoType: issueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(updateIssueInput{}), "components"}: rawField{GoType: issueComponentsInput{}, Nullable: true},
 	// parseIssueParent (issue_parent.go): null is no parent, a string the parent's issue key.
-	{reflect.TypeOf(updateIssueInput{}), "parent"}:  rawField{Fragment: openAPIIssueKey, Nullable: true},
-	{reflect.TypeOf(patchIssueV2Input{}), "parent"}: rawField{Fragment: openAPIIssueKey, Nullable: true},
+	{reflect.TypeOf(updateIssueInput{}), "parent"}: rawField{Fragment: openAPIIssueKey, Nullable: true},
 	// parseIssuePriority (issue_create.go), read by create and update alike.
-	{reflect.TypeOf(createIssueInput{}), "priority"}:  rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "priority"}:  rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(patchIssueV2Input{}), "priority"}: rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(createIssueInput{}), "priority"}: rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(updateIssueInput{}), "priority"}: rawField{Fragment: openAPIIssuePriority, Nullable: true},
 	// parseIssueRepo (issue_repo.go): null clears the repository, a string is "owner/name". The
 	// project's default repository is read by the same rule; its PUT refuses a body without the
 	// field, which the field's own `required:"true"` says, and PATCH /api/v2/projects/{key} reads
 	// absent as leaving it.
 	{reflect.TypeOf(createIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(updateIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(patchIssueV2Input{}), "repo"}:                 rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(projectDefaultRepositoryInput{}), "repo"}:     rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(patchProjectV2Input{}), "default_repository"}: rawField{Fragment: openAPIRepository, Nullable: true},
 	// parseIssueDueDate (issue_due_date.go): null clears the due date, a string is a calendar day
 	// "YYYY-MM-DD" from 0001-01-01 to 9999-12-31.
-	{reflect.TypeOf(createIssueInput{}), "due_date"}:  rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "due_date"}:  rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(patchIssueV2Input{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(createIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(updateIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
 	// An upload refuses `primary` whenever it carries one, JSON or multipart (artifacts.go):
 	// primary is fixed at issue creation. The field is described so a client reading the document
 	// knows what the bytes would have to be, never because one may send them.

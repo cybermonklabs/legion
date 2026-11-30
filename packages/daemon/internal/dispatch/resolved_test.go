@@ -219,7 +219,7 @@ func describeResolved(resolved *ResolvedPriority) string {
 	}
 }
 
-// Dispatch's issue answers carry `due_date` from dispatch://INFRA-5517 on: the day the issue is
+// Dispatch's issue answers carry `due_date`: the day the issue is
 // due, `YYYY-MM-DD`, or null for none, on every issue it answers. The daemon reads nothing of it:
 // its client decodes each answer with encoding/json into a response type that names no such member
 // (issueSummaryResponse, issueResponse), and encoding/json skips a member its type does not name.

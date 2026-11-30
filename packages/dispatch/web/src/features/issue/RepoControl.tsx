@@ -49,7 +49,7 @@ interface RepoLayout {
  * - `today`: the value of the Repository row of today's issue header's Details. The line is as
  *   wide as its row and wraps, so a refusal - the local one for a name that is no `owner/name`,
  *   or the server's with its Retry - moves whole onto the next line under the box rather than
- *   squeezing it (dispatch://INFRA-5200). The place takes the row's width up to 28 rem and the
+ *   squeezing it. The place takes the row's width up to 28 rem and the
  *   box fills it, with an ellipsis for a name longer still, keeping `pr-8` beside the clear
  *   control laid over its right end: the clear control sits at the place's right end, so the cap
  *   is on the place, or a row wider than 28 rem would leave the control beyond the box.

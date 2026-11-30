@@ -7,8 +7,8 @@ import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// An issue's due date, a calendar day, as the `dispatch` command writes and prints it
-// (dispatch://INFRA-5517, R2 and R4). `dispatch issue` and `dispatch issue-update` take
+// An issue's due date, a calendar day, as the `dispatch` command writes and prints it.
+// `dispatch issue` and `dispatch issue-update` take
 // `--due-date <YYYY-MM-DD>` and `--clear-due-date`, which sends null; on `dispatch issue-update`
 // an empty `--due-date ''` sends null too, as `--parent ''` does, and on `dispatch issue` the
 // command sends what it is given. `dispatch read` prints the day on a `Due date:` line under

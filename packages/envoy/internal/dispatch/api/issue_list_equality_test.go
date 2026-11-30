@@ -220,7 +220,7 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 }
 
 // The four listing statements as main wrote them at f04675be, before dispatch://INFRA-5609 changed
-// them, with the due_date column (to_char(i.due_date, 'YYYY-MM-DD')) added for INFRA-5517: the
+// them, with the due_date column (to_char(i.due_date, 'YYYY-MM-DD')) added: the
 // unpaged text (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned forms of both
 // (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each frozen in testdata (sha256 3dce88c5…,
 // 50a3f711…, 673efc9c… and ce6b5578…) so no change to the package moves them. They take the

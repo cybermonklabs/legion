@@ -3,7 +3,7 @@
  *  unchanged */
 
 /*
- * The due date of an issue on both issue pages (dispatch://INFRA-5517, R3, check c6): a person
+ * The due date of an issue on both issue pages: a person
  * sets it, changes it and clears it, each write read back from Dispatch; `DUE_DATE_INPUT` is said
  * in the pages' own sentence, with no Retry, and the page keeps the day it had; and the new
  * page's Add lists Due date while the issue has none and opens its box.

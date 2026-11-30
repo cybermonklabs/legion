@@ -273,7 +273,7 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 	readBack("dispatch request-approval", "/api/v1/issues/"+issueKey+"/asks?state=all", summary)
 }
 
-// A write of the previous build keeps a due date that this tree set (dispatch://INFRA-5517 R4). On
+// A write of the previous build keeps a due date that this tree set. On
 // the database this tree migrated, its server sets an issue's due_date; the previous build's CLI,
 // against the previous build's server, retitles the issue and reads it, each exiting 0; and this
 // tree's read of the issue still answers the day beside the new title. A previous build that

@@ -477,7 +477,7 @@ func TestAnOlderDispatchsEventHasUnknownResolvedPriority(t *testing.T) {
 	}
 }
 
-// Dispatch's issue events carry `due_date` on their issue from dispatch://INFRA-5517 on: the day
+// Dispatch's issue events carry `due_date` on their issue: the day
 // the issue is due, `YYYY-MM-DD`, or null for none. The daemon reads nothing of it: the decoder the
 // boot catch-up and the live consumer share (DecodeDispatchEvent) reads an issue event's payload
 // with encoding/json into a struct that names no such member, and encoding/json skips a member its

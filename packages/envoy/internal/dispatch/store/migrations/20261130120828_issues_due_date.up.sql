@@ -1,6 +1,6 @@
 -- 20261130120828_issues_due_date.up.sql — an optional calendar day due date on each issue.
 --
--- INFRA-5517: an issue holds an optional due date, a calendar day (`YYYY-MM-DD`, stored as
+-- An issue holds an optional due date, a calendar day (`YYYY-MM-DD`, stored as
 -- Postgres `date`, nullable). Every existing row reads null, and the release before this one names
 -- its own columns of issues in its inserts and updates, so it serves on this schema unchanged; a
 -- rollback finds the column unread.

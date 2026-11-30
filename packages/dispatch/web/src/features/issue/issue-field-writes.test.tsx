@@ -2601,7 +2601,7 @@ test("an Inherit pick of the repository shows the repository the issue showed be
   }
 });
 
-// The rows of dispatch://INFRA-5517: an issue's due date, a day of the calendar or none, is a
+// The rows below: an issue's due date, a day of the calendar or none, is a
 // field of the write store as its repository is - one pick of it on the issue's line, kept across
 // a reload, put back as Dispatch last confirmed it - and a Dispatch that predates the field still
 // settles a pick of every other field from its answer.
