@@ -13,6 +13,15 @@
 # check forged-switch-changes-nothing sends its forged frame with the listener token, requires the
 # 403 naming source, and puts the same frame on the session's agent subject with a bare bus client.
 #
+# The run starts no session on a pi-envoy released before the settings frame: since #2603 the
+# listener refuses every Oh My Pi session on a pi-envoy below 14.1.0 (consumerPluginMinimumVersion,
+# packages/envoy/cmd/listener/session_delivery.go), and every release it admits sends the settings
+# frame, so no session can reach the state such a check would prove. The page's notice for a
+# session that sends no settings frame stays proven by
+# packages/dispatch/web/src/features/agent-view/conversation.test.ts ("a replay with no settings
+# frame asks for a restart on a newer pi-envoy") and SessionSettings.test.tsx ("a session that
+# cannot switch here shows what it reports, no picker, and why").
+#
 # This script is setup and cleanup only. The checks are lib/dispatch-session-settings.ts's: each
 # prints `== <name>`, what it observed and `ok <name>`, and the first that fails ends the run
 # non-zero naming it. Run it from a checkout on a Linux host with go, bun, jq, curl, psql and
@@ -84,8 +93,6 @@ unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 # packages/envoy/go.mod pins, as child-adoption.sh installs it. The Envoy listener refuses a
 # nats-server below v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion).
 nats_version=v2.15.1
-# The pi-envoy the older-plugin session runs: a release before the settings frame.
-older_pi_envoy=10.24.0
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
@@ -242,13 +249,7 @@ tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$
   fail "pi-envoy did not pack; see $evidence/logs/pack-pi-envoy.log"
 mkdir -p "$work/pi-envoy"
 tar xzf "$tarball" -C "$work/pi-envoy" --strip-components=1
-# A pi-envoy released before the settings frame, for the session that shows the older-plugin notice.
-# Pinned, not the newest release: once this pi-envoy is released, the newest reports its settings.
-mkdir -p "$work/released"
-printf '{"name":"legion-e2e-session-settings-released","private":true}\n' >"$work/released/package.json"
-(cd "$work/released" && bun add "@sjawhar/pi-envoy@$older_pi_envoy" >"$evidence/logs/bun-add-released.log" 2>&1) ||
-  fail "bun add @sjawhar/pi-envoy@$older_pi_envoy failed; see $evidence/logs/bun-add-released.log"
-note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json") from this checkout; released pi-envoy $(jq -r .version "$work/released/node_modules/@sjawhar/pi-envoy/package.json")"
+note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json") from this checkout"
 
 # ---- services ----------------------------------------------------------------------------------------
 mkdir -p "$work/nats-store"
@@ -356,10 +357,9 @@ cp "$work/agent/config.yml" "$evidence/logs/"
 
 jq -n --arg work "$work" --arg evidence "$evidence" --arg omp "$omp" --arg chromium "$chromium" \
   --arg dispatch "http://127.0.0.1:$dispatch_port" --arg envoy "http://127.0.0.1:$envoy_port" --arg nats "$nats_url" \
-  --arg a "${models[0]}" --arg b "${models[1]}" --arg plugin "$work/pi-envoy" \
-  --arg released "$work/released/node_modules/@sjawhar/pi-envoy" '{
+  --arg a "${models[0]}" --arg b "${models[1]}" --arg plugin "$work/pi-envoy" '{
     work: $work, evidence: $evidence, omp: $omp, chromium: $chromium, dispatchUrl: $dispatch,
-    envoyUrl: $envoy, natsUrl: $nats, models: [$a, $b], plugin: $plugin, releasedPlugin: $released,
+    envoyUrl: $envoy, natsUrl: $nats, models: [$a, $b], plugin: $plugin,
     home: ($work + "/home"), agentDir: ($work + "/agent"), sessionCwd: ($work + "/session"),
     tmp: ($work + "/tmp"), envoyTokenFile: ($work + "/envoy-token"),
     dispatchTokenFile: ($work + "/dispatch-token"), pidFile: ($work + "/omp.pids"),

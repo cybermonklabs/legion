@@ -86,8 +86,6 @@ function refuse(message: string): never {
 
 const OTHER_PERSON = "bob";
 const BROKEN_MODEL = "rig-broken/broken-model";
-const RESTART_NOTICE =
-  "This session does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.";
 const NO_ANSWER =
   "No answer came from the session within 30 seconds. The header shows the model and thinking level the session last reported.";
 /** A1's bound: a change made anywhere but the header shows within this long. */
@@ -1111,33 +1109,6 @@ async function fallback(context: Context): Promise<void> {
   );
 }
 
-async function olderPluginNotice({ page, rig, S, services, startOmp }: Context): Promise<void> {
-  const older = await startOmp("released", rig.releasedPlugin);
-  const R = await registers(services, older);
-  const prompt = await older.prompt("Reply with the one word: delta");
-  await older.settled(prompt, 180_000);
-  const last = assistantMessages((await older.state()).sessionFile).at(-1);
-  expect(last !== undefined, "the released plugin's session ran no turn");
-  const lastModel = turnModel(last as Entry);
-  await page.live(R);
-  const { header } = await page.headerUntil(
-    "the restart notice",
-    60_000,
-    (h) => h.notice === RESTART_NOTICE && h.model === lastModel
-  );
-  expect(
-    !header.modelPicker && !header.thinkingPicker,
-    `the older session's header offers a picker: ${headerText(header)}`
-  );
-  await page.shot("older-plugin-notice");
-  const version = JSON.parse(readFileSync(`${rig.releasedPlugin}/package.json`, "utf8")).version;
-  note(
-    `session ${R} on the released @sjawhar/pi-envoy ${version}: its last turn ran on ${lastModel}; header ${headerText(header)}`
-  );
-  await older.stop();
-  await page.live(S);
-}
-
 async function attribution({ A, B, main, page, S, services }: Context): Promise<void> {
   await page.headerUntil("the session's pickers", 60_000, (h) => h.modelPicker);
   const target = (await main.state()).model === B ? A : B;
@@ -1187,7 +1158,6 @@ const checks: readonly { name: string; run: (context: Context) => Promise<void> 
   { name: "resume-keeps-switch", run: resumeKeepsSwitch },
   { name: "new-session-defaults", run: newSessionDefaults },
   { name: "fallback", run: fallback },
-  { name: "older-plugin-notice", run: olderPluginNotice },
   { name: "attribution", run: attribution },
 ];
 

@@ -3766,7 +3766,7 @@ With a base URL input set, `models.yml` also gives its provider that `baseUrl`, 
 
 Each check prints `== <name>`, what it observed, and `ok <name>`.
 The first check that fails ends the run non-zero and names itself.
-Check 2 of the plan is three checks here, so a passing run prints 20 `ok` lines.
+Check 2 of the plan is three checks here, so a passing run prints 19 `ok` lines.
 On any exit, the script stops what it started by the pid it started:
 the `nats-server`, the listener, Dispatch, the token issuer of Dispatch's identity, the port holder and every Oh My Pi in `$work/omp.pids`.
 It stops an Oh My Pi only while that pid's command line still names the run's work directory.
@@ -3893,15 +3893,14 @@ Each item below names a check, then what it holds.
   The header shows the first model within 20 s of that entry, with no further user message.
   The check prints how each request of the run ended, including the retry on the fallback model
 
-- `older-plugin-notice`
-
-  a session on `@sjawhar/pi-envoy` 10.24.0, a release before the settings frame (pinned in the script, since the newest release reports its settings once this one ships), installed with `bun add` into the run's directory, runs one prompt.
-  Its live view shows that turn's model, no picker, and the restart notice
-
 - `attribution`
 
   `bob` sends a switch with `X-Dispatch-User: bob`, the header's own body (`/model <id>` as a steer).
   Dispatch stores it as `bob`'s, the session answers it, and `alice`'s held-open page shows `bob` beside it in the thread
+
+The run starts no session on a `@sjawhar/pi-envoy` released before the settings frame.
+Since #2603 the listener refuses every Oh My Pi session on a pi-envoy below 14.1.0 (`consumerPluginMinimumVersion`, `packages/envoy/cmd/listener/session_delivery.go`), and every release it admits sends the settings frame, so no session can reach the state such a check would prove.
+The page's notice for a session that sends no settings frame stays proven by `packages/dispatch/web/src/features/agent-view/conversation.test.ts` ("a replay with no settings frame asks for a restart on a newer pi-envoy") and `SessionSettings.test.tsx` ("a session that cannot switch here shows what it reports, no picker, and why").
 
 ## verifiers-staging-token.sh
 
