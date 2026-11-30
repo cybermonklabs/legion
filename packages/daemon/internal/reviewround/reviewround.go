@@ -22,9 +22,8 @@ import (
 const CommitLabel = "Last reviewed commit"
 
 // EntryLabel labels the entry of the round a reviewer's task names (record.PhaseRow.Entry). The
-// reviewer writes that number into the Legion footer of each review it submits for the task
-// (intake.PullRequestReview.LegionEntry), and only a review that names the entry that stands moves
-// the commit the reviewer read (workflow's reviewedCommitStays).
+// reviewer's verdict moves the commit the reviewer read only while its row holds an entry's task
+// (workflow's handoff).
 const EntryLabel = "Review entry"
 
 // none is what each sentence names where there is no value for it: no commit, or no entry. A

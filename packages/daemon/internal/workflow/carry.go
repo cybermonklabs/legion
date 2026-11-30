@@ -40,7 +40,7 @@ func (e *Engine) reviewVerdict(ctx context.Context, tx pgx.Tx, fact intake.Revie
 	if err != nil {
 		return intake.Result{}, err
 	}
-	steps, err := reviewSteps(ctx, e.store, tx, *issue, w)
+	steps, err := e.reviewSteps(ctx, tx, *issue, w)
 	if err != nil {
 		return intake.Result{}, err
 	}

@@ -662,7 +662,7 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // text the entry was raised with, which it leaves as the transition wrote it, or empty where a
 // generation's clear emptied it (record.PhaseRow.EntryTask): that text is what a claim behind the
 // entry is sent again (sendOwedEntry), and the reviewer's round reads it (namingTheReviewRound,
-// reviewedCommitStays). The given task keeps the retry's task on the record once the outbox row
+// and the reviewer's verdict in handoff). The given task keeps the retry's task on the record once the outbox row
 // and the claim's pending delivery that carried it are gone, so the admission pass's stop of a
 // parent whose start has not reached its worker, or whose worker is in the middle of its phase,
 // holds it, after the turn that took it has ended too (entryWork, StopForChildren). The start

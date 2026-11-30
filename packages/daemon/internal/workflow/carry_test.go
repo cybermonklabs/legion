@@ -114,6 +114,21 @@ func TestAReviewerStepNoStartRecordedTakesTheReviewersClaim(t *testing.T) {
 	}
 }
 
+// An acceptance whose start recorded no agent - a run opened where the daemon knew no owner of the
+// issue, as a record moved into accepting can leave one - still has an owner: its agent is the
+// architect that owns the issue now (acceptingAgent), the agent a start of accepting records, so
+// that architect's sign-off is taken and moves the issue to retro.
+func TestAnAcceptanceNoStartRecordedTakesItsOwnersSignOff(t *testing.T) {
+	t.Parallel()
+	pool := seedPastReviewUnrecorded(t, phase.Accepting, "needs_review")
+	seedStepAgent(t, pool, acceptanceStep, "", false)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+	if got := issuePhase(t, pool); got != phase.Retro {
+		t.Fatalf("after the owner's sign-off the issue is in %s, want retro", got)
+	}
+}
+
 // The review-verdict route queues one intake.ReviewVerdict (api's reviewVerdict), and Engine.Apply
 // applies it: the verdict of the reviewer's step at the call's head, and the write of
 // legion-verdict asked at that head on the fact's commit. Without its case in Engine.apply's

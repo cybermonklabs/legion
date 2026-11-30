@@ -55,8 +55,8 @@ var storedTaskReaders = map[string]string{
 		"back only to add a reviewer's round sentences (workflow.namingTheReviewRound) and hand that text to its caller; for a root " +
 		"architect's entry the caller (workflow.Engine.EnterArchitect) keeps the entry's number alone, and a resume's entry is " +
 		"rendered again from its wait at each send (workflow.Engine.SendArchitectStart)",
-	senderModule + "workflow.reviewedCommitStays": "it reads only whether the reviewer's row holds an entry's task, to decide " +
-		"whether a review moves the commit the reviewer read, and sends no text",
+	"(*" + senderModule + "workflow.Engine).handoff": "it reads only whether the reviewer's row holds an entry's task, to decide " +
+		"whether the reviewer's verdict moves the commit the reviewer read (record.PhaseRow.ReviewedHead), and sends no text",
 	"(*" + senderModule + "workflow.Engine).ranUnreported": "it reads only whether the role's row holds an entry's task, the " +
 		"durable mark that the role started its step in this run (main's #5463), to decide whether a late completion reports " +
 		"that run, and sends no text",
