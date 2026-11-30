@@ -814,8 +814,8 @@ func TestAPushToAURLReadsOnlyWhatTheRemoteWithThatURLDoesNotHold(t *testing.T) {
 	}
 }
 
-// Where both of the guard's reads of the destination fail, only the destination's own
-// remote-tracking refs bound the push. Here the destination is theURL, an https:// URL that
+// Where both of the guard's reads of the destination fail, of the remote-tracking refs only the
+// destination's own bound the push. Here the destination is theURL, an https:// URL that
 // neither read reaches under the GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets. A commit
 // that another remote's tracking ref holds, here a commit of another repository that the push's
 // branch is built on, is one the destination need not have, so the push reads it whether it names

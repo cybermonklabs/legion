@@ -655,8 +655,9 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 }
 
 // refusedFile is the file the commit of aPushOfARefusedLine adds, and refusedLine the one line it
-// holds: a host the fixture rule file refuses (leakguardtest.RulesHost), so the guard refuses a
-// push of that commit by its rules whatever the shared check answers.
+// holds: a host the fixture rule file refuses (leakguardtest.RulesHost), so the guard refuses by
+// its rules, whatever the shared check answers, a push of that commit that the hook does not clear
+// and whose destination does not answer that it holds the commit.
 const (
 	refusedFile = "notes.txt"
 	refusedLine = "the runner answers at " + leakguardtest.RulesHost
@@ -842,9 +843,9 @@ func (r localPush) pushElsewhere(t *testing.T, runner fixturegit.Runner, remote 
 // `.` (below), whose reads answer. Each row's commit adds a line the fixture rule file refuses,
 // and each row runs with no shared check under a deployment that names one, with a stand-in check
 // that refuses, and, where its URL names no repository on GitHub, with a stand-in that passes,
-// whose push the rules refuse. A URL that names one makes the guard read its visibility with gh
-// after the shared check has answered, which the first two never
-// let it reach. The rows are a local URL with each condition of R1 broken alone: another remote at
+// whose push the rules refuse but for the push to `.`. A URL that names one makes the guard read
+// its visibility with gh after the shared check has answered, which the first two never let it
+// reach. The rows are a local URL with each condition of R1 broken alone: another remote at
 // a host, a pushurl at a host, a rewrite to a host by insteadOf and by pushInsteadOf,
 // remote.<name>.vcs and remote.<name>.receivepack in the repository's configuration and on git's
 // command line, the git wrapper's mark, GIT_EXEC_PATH at another directory, a legacy remote file

@@ -825,9 +825,9 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, neverAnswers(t, "git"))
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		// A local commit and a ref the destination does not hold yet: the guard asks git for the
-		// repository's remotes and then for the commits the push would add, which are reads the
-		// stand-in git never answers.
+		// A local commit and a ref the destination does not hold yet: the guard first asks git
+		// for the push's configuration (Guard.pushConfiguration), a read the stand-in git never
+		// answers, so it reads neither the remotes nor the destination nor the push's commits.
 		req := PushRequest{
 			Dir:     t.TempDir(),
 			Remote:  "origin",

@@ -17,11 +17,12 @@ import (
 
 // The two wrappers a pod's PATH puts in front of git and jj (packages/daemon/docker/git and
 // packages/daemon/docker/jj, installed by worker.Dockerfile) are what put this guard in front of
-// a push at all: the git one points git at the root-owned pre-push hook that runs the guard, and
-// the jj one refuses a `jj git push` or a `jj gerrit upload` that would shell out to some other
-// git. Neither is Go, so these tests run them: a copy of each under the test's own directory, with
-// the pod's absolute paths repointed, and a logging stand-in in the real tool's place. Reading
-// them would prove nothing about what a shell does with them.
+// a push at all: the git one points git at the root-owned pre-push hook, which runs the guard over
+// every push but one that can only write to a local path, and the jj one refuses a `jj git push`
+// or a `jj gerrit upload` that would shell out to some other git. Neither is Go, so these tests
+// run them: a copy of each under the test's own directory, with the pod's absolute paths
+// repointed, and a logging stand-in in the real tool's place. Reading them would prove nothing
+// about what a shell does with them.
 const wrapperDir = "../../docker"
 
 // wrapperCopy is the wrapper named name, copied into dir with each of repointed's replacements
