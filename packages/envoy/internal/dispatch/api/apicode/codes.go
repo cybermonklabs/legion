@@ -326,9 +326,8 @@ var (
 	OwnerInvalid              = both("OWNER_INVALID", http.StatusBadRequest)
 	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
 	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
-	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
-	// reads), so the two spellings change together: no mechanism shares a value between the two
-	// Go modules.
+	// (packages/daemon/internal/fault/dispatch.go, dispatchWriteClass). Keep the two spellings
+	// in sync: the two Go modules do not share this constant.
 	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)

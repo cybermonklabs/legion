@@ -59,7 +59,7 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 
 	err := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": head}, nil)
 	var answer *githubrest.Answer
-	if err == nil || errors.As(err, &answer) && fault.GitHub(fault.GitHubBranchCreate, answer.Status, nil, answer.Body) == 0 {
+	if err == nil || errors.As(err, &answer) && fault.GitHub(fault.GitHubBranchCreate, answer.Status, nil, answer.Body) == fault.NoFault {
 		return nil
 	}
 	return fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, err)

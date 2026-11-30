@@ -106,7 +106,7 @@ func placeOnWalk(w Walk, at phase.Phase) (place record.StepPlace, role stepRole,
 
 // StepResult is how a run of a step ended: one of the three results Dispatch takes for a step
 // record, each the word contracts gives it (steprecord). Any other text is refused there as
-// 400 STEP_INPUT, which the outbox drops for good (internal/daemon's recordRefused), so every
+// 400 STEP_INPUT, which the outbox drops for good (fault.DispatchRecord), so every
 // end names its result by one of the three constants below.
 type StepResult string
 

@@ -14,7 +14,6 @@ import (
 const DispatchBoundary Boundary = "dispatch"
 
 const (
-	DispatchWrite          Op = "write"
 	DispatchStatus         Op = "write_status"
 	DispatchMessage        Op = "post_message"
 	DispatchRelease        Op = "release_claim"
@@ -49,7 +48,47 @@ type dispatchNoAnswer interface {
 // moved after the read. The caller can reread it before the next write.
 const DispatchIssueChanged = "ISSUE_CHANGED"
 
-func DispatchAccepted(status int) bool { return status/100 == 2 }
+// DispatchIssueNotFound is the 404 from an issue handler, not from the router.
+// A design-gates publication ends when its issue is missing but retries when
+// an older Dispatch has no route for the write.
+const DispatchIssueNotFound = "ISSUE_NOT_FOUND"
+
+// DispatchArtifactNotFound is the 404 from an artifact handler when the
+// requested artifact does not exist.
+const DispatchArtifactNotFound = "ARTIFACT_NOT_FOUND"
+
+// DispatchIssueClaimed and DispatchClaimContendedCode are the two 409s a
+// claim release can retry. The first means the holder still holds the claim.
+// The second means the holder changed twice while the request ran, and
+// Dispatch applied nothing.
+const (
+	DispatchIssueClaimed       = "ISSUE_CLAIMED"
+	DispatchClaimContendedCode = "CLAIM_CONTENDED"
+)
+
+// DispatchParentContended means a concurrent reparent moved the parent at
+// every attempt to lock it. The issue PATCH applied nothing.
+const DispatchParentContended = "PARENT_CONTENDED"
+
+// DispatchNotFound with DispatchNoRoutePrefix identifies a router 404.
+// Dispatch uses it when no handler ran, including during a rollout. A
+// handler can also return NOT_FOUND, but with a different message. Keep
+// these spellings in sync with the router in packages/envoy.
+const (
+	DispatchNotFound      = "NOT_FOUND"
+	DispatchNoRoutePrefix = "no route for "
+)
+
+// DispatchInvalidJSON can report a field an older server does not recognize.
+const DispatchInvalidJSON = "INVALID_JSON"
+
+const (
+	DispatchRouteUnserved        = "route_unserved"
+	DispatchClaimHeldCode        = "claim_held"
+	DispatchClaimContendedResult = "claim_contended"
+)
+
+func DispatchAccepted(status int) bool { return accepted(status) }
 
 // Dispatch sorts the same refusal differently for each operation. In
 // particular, a route missing during rollout must not discard a publication
@@ -71,7 +110,7 @@ func Dispatch(op Op, err error) *Error {
 		}
 	}
 	var noAnswer dispatchNoAnswer
-	if (op == DispatchReach || op == DispatchCatchUp) && errors.As(err, &noAnswer) {
+	if op == DispatchReach && errors.As(err, &noAnswer) {
 		return &Error{DispatchBoundary, op, Transient, "no_answer", err}
 	}
 	var answer dispatchAnswer
@@ -79,8 +118,8 @@ func Dispatch(op Op, err error) *Error {
 		return Unknown(DispatchBoundary, op, err)
 	}
 	status, code, message := answer.DispatchResponse()
-	noRoute := status == http.StatusNotFound && code == "NOT_FOUND" && strings.HasPrefix(message, "no route for ")
-	missingIssue := status == http.StatusNotFound && code == "ISSUE_NOT_FOUND"
+	noRoute := status == http.StatusNotFound && code == DispatchNotFound && strings.HasPrefix(message, DispatchNoRoutePrefix)
+	missingIssue := status == http.StatusNotFound && code == DispatchIssueNotFound
 	class := Transient
 	recorded := code
 	if recorded == "" {
@@ -90,7 +129,7 @@ func Dispatch(op Op, err error) *Error {
 		recorded = strconv.Itoa(status)
 	}
 	switch op {
-	case DispatchWrite, DispatchStatus, DispatchMessage, DispatchRelease, DispatchArtifact, DispatchReach:
+	case DispatchStatus, DispatchMessage, DispatchRelease, DispatchArtifact, DispatchReach:
 		class = dispatchWriteClass(status, code, message)
 	case DispatchHandoff:
 		// Handoff completion calls both a coded final refusal and any 404
@@ -124,21 +163,21 @@ func Dispatch(op Op, err error) *Error {
 			class = Gone
 		}
 	case DispatchChanges, DispatchReviews:
-		if status == http.StatusNotFound && code == "ARTIFACT_NOT_FOUND" {
+		if status == http.StatusNotFound && code == DispatchArtifactNotFound {
 			class = Gone
 		}
 		if op == DispatchChanges && (noRoute || status == http.StatusMethodNotAllowed) {
-			recorded = "route_unserved"
+			recorded = DispatchRouteUnserved
 		}
 	case DispatchClaimHeld:
-		if status == http.StatusConflict && code == "ISSUE_CLAIMED" {
-			recorded = "claim_held"
+		if status == http.StatusConflict && code == DispatchIssueClaimed {
+			recorded = DispatchClaimHeldCode
 		} else {
 			recorded = UnknownCode
 		}
 	case DispatchClaimContended:
-		if status == http.StatusConflict && code == "CLAIM_CONTENDED" {
-			recorded = "claim_contended"
+		if status == http.StatusConflict && code == DispatchClaimContendedCode {
+			recorded = DispatchClaimContendedResult
 		} else {
 			recorded = UnknownCode
 		}
@@ -162,8 +201,8 @@ func dispatchWriteClass(status int, code, message string) Class {
 	switch {
 	case code == DispatchIssueChanged, code == "", status < 400, httpoutage.Is(status),
 		status == http.StatusUnauthorized, status == http.StatusForbidden,
-		status == http.StatusConflict && code == "PARENT_CONTENDED",
-		status == http.StatusBadRequest && code == "INVALID_JSON" &&
+		status == http.StatusConflict && code == DispatchParentContended,
+		status == http.StatusBadRequest && code == DispatchInvalidJSON &&
 			(strings.Contains(message, `unknown field "labels_add"`) || strings.Contains(message, `unknown field "expected_sequence"`)):
 		return Transient
 	default:
@@ -184,7 +223,6 @@ func dispatchOperations() []Operation {
 	write := []KnownError{{"coded 4xx refusing the write", Permanent}, {"outage, credentials, contention or newer field", Transient}}
 	record := []KnownError{{"missing issue, final 400, STEP_WRITER or record of another issue", Permanent}}
 	return []Operation{
-		{DispatchBoundary, DispatchWrite, Architect, write},
 		{DispatchBoundary, DispatchStatus, Architect, write},
 		{DispatchBoundary, DispatchMessage, Architect, write},
 		{DispatchBoundary, DispatchRelease, Architect, write},

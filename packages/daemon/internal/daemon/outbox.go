@@ -746,9 +746,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 
 // recordDropped is the one line that says Dispatch refused a record of the record lane for good
 // and its row dropped it: kind is the record's kind, step or plan, which names the record in the
-// message and is the log key its id goes under. The refusal is read as Dispatch's own error, not
-// through dispatch.PermanentRefusal, which answers nothing for a 403 such as STEP_WRITER;
-// recordRefused ended the row only on a *dispatch.Error, so the refusal is set.
+// message and is the log key its id goes under. The refusal is read as Dispatch's own error.
+// Only a *dispatch.Error can end the row under fault.DispatchRecord or fault.DispatchPlan.
+// Their rule can end a record on a 403 such as STEP_WRITER, which the Dispatch write rule retries.
 func (r *outbox) recordDropped(row record.OutboxRow, kind, id string, cause error) func() {
 	var refusal *dispatch.Error
 	errors.As(cause, &refusal)
@@ -764,7 +764,7 @@ func (r *outbox) recordDropped(row record.OutboxRow, kind, id string, cause erro
 const messageRefusedPreview = 200
 
 // messagePostRefused is the architect's notice of a Dispatch message the daemon could not post:
-// Dispatch refused the body the way it would refuse every attempt (dispatch.PermanentRefusal), a
+// Dispatch refused the body the way it would refuse every attempt (fault.DispatchMessage), a
 // block over its own bound among them, so the row is finished and the message is on no issue.
 // Nothing else would tell anyone, since the message is the daemon's only word on the issue for
 // what it carries. The reason names the issue, how long the message is, its first line (a READY
@@ -1047,9 +1047,9 @@ func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
 // role holders' publication, whose routes came after the Dispatch a daemon may meet. Every other
 // kind's route stands on every Dispatch it is sent to, so that answer there means a dispatch_url
 // that reaches no such Dispatch, and it is the refusal it says: a status write, a message post and
-// a claim release end on it with their follow-ups (dispatch.PermanentRefusal), and a status write
-// left waiting would hold every later status of its issue behind it; the gated steps' and the
-// design gates' publications retry it as a failure.
+// a claim release end on it with their follow-ups (fault.DispatchStatus, fault.DispatchMessage
+// and fault.DispatchRelease). A status write left waiting would hold every later status of its
+// issue behind it. The gated steps' and design gates' publications retry it as a failure.
 func waitsForTheRoute(kind record.OutboxKind) bool {
 	return record.LaneOf(kind) == record.LaneRecord || kind == record.OutboxKindRoleHoldersPublish
 }
@@ -1184,7 +1184,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	// (ISSUE_CHANGED) and pay another issue read, and for an ordinary row a record read, before
 	// making the write that was always going to land.
 	//
-	// A reason Dispatch refuses the same way on every attempt (dispatch.PermanentRefusal, a block
+	// A reason Dispatch refuses the same way on every attempt (fault.DispatchMessage, a block
 	// over its own bound among them) must not cost the issue its status, which is the write its
 	// lifecycle stands on: the status is written all the same, and the refusal goes back wrapped
 	// (statusWriteFailure) so the row is finished refused with the architect told that the status
@@ -1226,7 +1226,7 @@ const statusWriteReads = 3
 // phase decision saw: every event moves it, the daemon's own posts included, so a row carrying
 // that older number would be refused almost every time.
 //
-// ISSUE_CHANGED is no failure of the write and no permanent refusal (dispatch.PermanentRefusal),
+// fault.DispatchStatus treats ISSUE_CHANGED as transient, not as a permanent refusal,
 // so nothing is dropped over it. The row reads the issue again and writes again only while that
 // fresh read passes the rule its own kind is judged by (stillWanted). A read already at the status
 // the row carries is this write's work, done by someone else; a read at any other status is a
@@ -1260,7 +1260,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if err == nil {
 			return nil
 		}
-		if verdict := fault.Dispatch(fault.DispatchStatus, err); verdict.Class != fault.Transient || verdict.Code != fault.DispatchIssueChanged {
+		if fault.Dispatch(fault.DispatchStatus, err).Code != fault.DispatchIssueChanged {
 			return fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 		}
 		if read, err = r.dispatch.GetIssue(ctx, row.Issue); err != nil {
@@ -1693,7 +1693,7 @@ func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHold
 //
 // A Dispatch that has not got the route yet answers its router's 404, which execute makes a wait,
 // so the daemon and Dispatch deploy in either order, and once Dispatch serves the route the row's
-// next run writes the record and ends it. Every other answer is decided by recordRefused: a refusal
+// next run writes the record and ends it. Every other answer goes to fault.DispatchRecord: a refusal
 // its route makes for good ends the row, and anything else is a failure retried on the row's
 // backoff.
 func (r *outbox) publishStepRecord(ctx context.Context, row record.OutboxRow, payload record.StepRecord) error {
@@ -1763,8 +1763,8 @@ func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
 // above the one it holds and changes nothing for one at or below it, a version left out (the
 // source default) counting as 0, so a write that runs again after a lost answer, or arrives after a
 // later version's, changes nothing. A Dispatch that has not got the route yet answers its router's
-// 404, which execute makes a wait; every other answer is decided by recordRefused, as a step
-// record's is.
+// 404, which execute makes a wait. Every other answer goes to fault.DispatchPlan, which shares
+// its rule with step records.
 func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, payload record.PlanRecord) error {
 	if r.dispatch == nil {
 		return errors.New("plan record executor has no Dispatch client")
@@ -1927,7 +1927,7 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 // messageArtifact puts on the issue the document a message links. It reads the issue's artifacts
 // and uploads only when none has the document's name, so a row that runs again after its upload
 // writes no second version. A read or an upload Dispatch refuses the same way on every run
-// (dispatch.PermanentRefusal) is logged and answered, and the message is posted all the same with
+// (fault.DispatchArtifact) is logged and answered, and the message is posted all the same with
 // a sentence that says so: the message is the issue's one word on what it carries, and a document
 // it could not hold must not cost it that (dispatch://INFRA-2704). Any other failure fails the
 // run, and the row runs again. So does an upload Dispatch filed under a slug other than the

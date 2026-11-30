@@ -30,9 +30,9 @@ type boundaryRead struct {
 	name string
 }
 
-// boundaryChecks has one row per policy. New boundaries add a row, not a new
-// package walk. Each row names an input by its type or declaration, not by the
-// spelling of its import or of a local variable that holds it.
+// boundaryChecks shares one package walk across policies. Each row names an
+// input by its type or declaration, not by the spelling of its import or of
+// a local variable that holds it.
 var boundaryChecks = []struct {
 	name   string
 	read   func(*types.Info, ast.Node) []boundaryRead
@@ -42,11 +42,7 @@ var boundaryChecks = []struct {
 	{name: "PostgreSQL", read: postgresReads},
 	{name: "/proc", read: procReads, exempt: exemptProcRead},
 	{name: "provider", read: providerReads},
-	{name: "Dispatch", read: httpReads, http: true},
-	{name: "GitHub", read: httpReads, http: true},
-	{name: "broker", read: httpReads, http: true},
-	{name: "bucket", read: httpReads, http: true},
-	{name: "daemon API", read: httpReads, http: true},
+	{name: "HTTP", read: httpReads, http: true},
 }
 
 // TestNoCodeOutsideABoundaryPolicyReadsItsCodes checks every daemon package in
@@ -346,14 +342,18 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 				return true // still visit the expression's operands
 			}
 			for _, check := range boundaryChecks {
-				if check.http && check.name != httpOwner {
-					continue
+				boundary := check.name
+				if check.http {
+					if httpOwner == "" {
+						continue
+					}
+					boundary = httpOwner
 				}
 				for _, r := range check.read(pkg.Info, n) {
 					if check.exempt != nil && check.exempt(pkg.Info, stack, r) {
 						continue
 					}
-					sites = append(sites, site{check.name, r})
+					sites = append(sites, site{boundary, r})
 				}
 			}
 			return true

@@ -53,8 +53,8 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 	}{
 		{"missing-issue", fault.DispatchDesignGates, fault.Permanent, "ISSUE_NOT_FOUND"},
 		{"missing-issue", fault.DispatchRead, fault.Gone, "ISSUE_NOT_FOUND"},
-		{"precondition-failed", fault.DispatchWrite, fault.Permanent, "PRECONDITION_FAILED"},
-		{"invalid", fault.DispatchWrite, fault.Permanent, "INVALID_QUERY"},
+		{"precondition-failed", fault.DispatchStatus, fault.Permanent, "PRECONDITION_FAILED"},
+		{"invalid", fault.DispatchStatus, fault.Permanent, "INVALID_QUERY"},
 		{"unavailable", fault.DispatchReach, fault.Transient, "503"},
 	} {
 		t.Run(row.fixture+"/"+string(row.op), func(t *testing.T) {
@@ -97,15 +97,15 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		code, message string
 		want          fault.Class
 	}{
-		{fault.DispatchWrite, 409, "PARENT_CONTENDED", "retry", fault.Transient},
-		{fault.DispatchWrite, 409, "ISSUE_CHANGED", "retry", fault.Transient},
-		{fault.DispatchWrite, 409, "ISSUE_CLOSED", "closed", fault.Permanent},
-		{fault.DispatchWrite, 400, "INVALID_JSON", `unknown field "labels_add"`, fault.Transient},
-		{fault.DispatchWrite, 400, "INVALID_JSON", `unknown field "expected_sequence"`, fault.Transient},
-		{fault.DispatchWrite, 400, "INVALID_JSON", `unknown field "other"`, fault.Permanent},
-		{fault.DispatchWrite, 401, "UNAUTHORIZED", "denied", fault.Transient},
+		{fault.DispatchStatus, 409, "PARENT_CONTENDED", "retry", fault.Transient},
+		{fault.DispatchStatus, 409, "ISSUE_CHANGED", "retry", fault.Transient},
+		{fault.DispatchStatus, 409, "ISSUE_CLOSED", "closed", fault.Permanent},
+		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "labels_add"`, fault.Transient},
+		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "expected_sequence"`, fault.Transient},
+		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "other"`, fault.Permanent},
+		{fault.DispatchStatus, 401, "UNAUTHORIZED", "denied", fault.Transient},
 		{fault.DispatchRecord, 403, "STEP_WRITER", "denied", fault.Permanent},
-		{fault.DispatchWrite, 403, "STEP_WRITER", "denied", fault.Transient},
+		{fault.DispatchStatus, 403, "STEP_WRITER", "denied", fault.Transient},
 		{fault.DispatchRecord, 409, "STEP_OTHER_ISSUE", "wrong issue", fault.Permanent},
 		{fault.DispatchRecord, 409, "PLAN_OTHER_ISSUE", "wrong issue", fault.Permanent},
 		{fault.DispatchDesignGates, 404, "NOT_FOUND", "no route for PUT", fault.Transient},
@@ -127,7 +127,7 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		}
 	}
 	unknown := errors.New("decode error")
-	checkFault(t, fault.Dispatch(fault.DispatchWrite, unknown), fault.DispatchBoundary, fault.DispatchWrite, fault.Transient, fault.UnknownCode, unknown)
+	checkFault(t, fault.Dispatch(fault.DispatchStatus, unknown), fault.DispatchBoundary, fault.DispatchStatus, fault.Transient, fault.UnknownCode, unknown)
 }
 
 func TestTheGitHubPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
@@ -137,7 +137,7 @@ func TestTheGitHubPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		op      fault.Op
 		class   fault.Class
 	}{
-		{"rate-limit-ok", fault.GitHubREST, 0},
+		{"rate-limit-ok", fault.GitHubREST, fault.NoFault},
 		{"no-repository", fault.GitHubRepository, fault.Gone},
 		{"unauthenticated", fault.GitHubReviewBody, fault.CallerFault},
 		{"rate-limited", fault.GitHubRateLimit, fault.Transient},
@@ -149,7 +149,7 @@ func TestTheGitHubPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 			if got := fault.GitHub(row.op, answer.StatusCode, answer.Header, string(body)); got != row.class {
 				t.Fatalf("class = %q, want %q", got, row.class)
 			}
-			if got := fault.GitHub(fault.ReviewsAtCompletion, answer.StatusCode, answer.Header, string(body)); row.class != 0 && got != fault.Transient {
+			if got := fault.GitHub(fault.ReviewsAtCompletion, answer.StatusCode, answer.Header, string(body)); row.class != fault.NoFault && got != fault.Transient {
 				t.Fatalf("completion review: %s", got)
 			}
 		})
@@ -184,8 +184,8 @@ func TestTheBrokerPolicySortsEachAnswer(t *testing.T) {
 		{fault.BrokerLogin, 429, "", "", fault.Transient},
 		{fault.BrokerLogin, 503, "", "", fault.Transient},
 		{fault.BrokerEnroll, 400, "INVALID_ENROLLMENT", "unknown field", fault.Transient},
-		{fault.BrokerEnroll, 200, "", "", 0},
-		{fault.BrokerEnroll, 201, "", "", 0},
+		{fault.BrokerEnroll, 200, "", "", fault.NoFault},
+		{fault.BrokerEnroll, 201, "", "", fault.NoFault},
 		{fault.BrokerRevoke, 404, "", "", fault.Gone},
 		{fault.BrokerProof, 401, "", "", fault.Transient},
 	} {
@@ -203,17 +203,23 @@ func TestTheBucketPolicySortsEachAnswer(t *testing.T) {
 		metadata bool
 		want     fault.Class
 	}{
-		{fault.BucketPackRead, 200, true, 0},
+		{fault.BucketPackRead, 200, true, fault.NoFault},
 		{fault.BucketPackRead, 404, false, fault.Gone},
 		{fault.BucketPackRead, 404, true, fault.Permanent},
 		{fault.BucketPackRead, 503, false, fault.Transient},
-		{fault.BucketRead, 200, false, 0},
+		{fault.BucketRead, 200, false, fault.NoFault},
 		{fault.BucketRead, 202, false, fault.Permanent},
 		{fault.BucketCacheIdentity, 401, false, fault.CallerFault},
-		{fault.BucketCacheIdentity, 404, false, 0},
+		{fault.BucketCacheIdentity, 404, false, fault.NoFault},
 		{fault.BucketCreate, 412, false, fault.CallerFault},
 	} {
-		if got := fault.Bucket(row.op, row.status, row.metadata); got != row.want {
+		var got fault.Class
+		if row.op == fault.BucketPackRead {
+			got = fault.BucketPackManifest(row.status, row.metadata)
+		} else {
+			got = fault.Bucket(row.op, row.status)
+		}
+		if got != row.want {
 			t.Errorf("%s %d: %s, want %s", row.op, row.status, got, row.want)
 		}
 	}
@@ -230,8 +236,8 @@ func TestTheDaemonAPIPolicySortsEachAnswer(t *testing.T) {
 		message string
 		want    fault.Class
 	}{
-		{fault.DaemonSuccess, 200, "", 0},
-		{fault.DaemonSuccess, 202, "", 0},
+		{fault.DaemonSuccess, 200, "", fault.NoFault},
+		{fault.DaemonSuccess, 202, "", fault.NoFault},
 		{fault.DaemonSuccess, 503, "", fault.Transient},
 		{fault.DaemonRead, 202, "", fault.Permanent},
 		{fault.DaemonSuspend, 202, "", fault.Transient},

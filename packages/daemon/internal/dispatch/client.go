@@ -742,7 +742,7 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 		switch {
 		case verdict.Class == fault.Gone:
 			return ArtifactChanges{}, documentNotFound(err)
-		case verdict.Code == "route_unserved":
+		case verdict.Code == fault.DispatchRouteUnserved:
 			return ArtifactChanges{}, fmt.Errorf("%w: %w", ErrNoChangesRoute, err)
 		}
 		return ArtifactChanges{}, err
@@ -826,7 +826,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 	// A request that got no answer is named through redact.RequestError, before transportFailure
 	// reads its class: dispatch_url can carry a user name and a password, and a dial's or a
 	// resolver's error names the host, which is a password's tail when it holds an unencoded "@".
-	// The error unwraps to the request's own, so TransportRefusal and TransientError read it.
+	// The error unwraps to the request's own so fault.DispatchTransport can classify it.
 	response, err := c.httpClient.Do(request)
 	if err != nil {
 		return fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))

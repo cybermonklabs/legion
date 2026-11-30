@@ -301,7 +301,7 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 	if class == fault.Transient {
 		return nil, &brokerUnavailableError{err: refusal(status, body, cut), asked: rateLimitWait(status, header, time.Now())}
 	}
-	if class != 0 {
+	if class != fault.NoFault {
 		return nil, refusal(status, body, cut)
 	}
 	var answer struct {
@@ -369,7 +369,7 @@ func (c *Client) serviceToken() (string, error) {
 // not resolve. Nothing the daemon waits for fixes one of these: its trust store, its broker URL or
 // its resolver has to change, so the login takes the long schedule, as the daemon's Dispatch
 // client keeps the same certificate and alert shapes out of the class it waits out
-// (TransportRefusal, internal/dispatch). Every other transport failure — a refused or reset
+// (fault.DispatchTransport). Every other transport failure — a refused or reset
 // connection, a timeout, an unreachable network, a resolver that failed for any other reason — is
 // the broker out of reach, which the next seconds may fix.
 //
@@ -506,9 +506,6 @@ func (b enrollmentBody) withoutNewFields() enrollmentBody {
 // it, the way a broker from before a field refuses a body carrying it: 400 INVALID_ENROLLMENT
 // naming an unknown field, since its readJSON decodes the body with DisallowUnknownFields.
 func refusesAnUnknownField(status int, raw []byte, cut bool) bool {
-	if !fault.BrokerEnrollmentRefused(status) {
-		return false
-	}
 	var api *APIError
 	return errors.As(refusal(status, raw, cut), &api) &&
 		fault.Broker(fault.BrokerEnroll, status, api.Code, api.Message) == fault.Transient
@@ -554,7 +551,7 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 			return Enrollment{}, err
 		}
 	}
-	if fault.Broker(fault.BrokerEnroll, status, "", "") != 0 {
+	if fault.Broker(fault.BrokerEnroll, status, "", "") != fault.NoFault {
 		return Enrollment{}, refusal(status, raw, cut)
 	}
 	var answer enrollmentAnswer
@@ -574,7 +571,7 @@ func (c *Client) Revoke(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if class := fault.Broker(fault.BrokerRevoke, status, "", ""); class == 0 || class == fault.Gone {
+	if class := fault.Broker(fault.BrokerRevoke, status, "", ""); class == fault.NoFault || class == fault.Gone {
 		return nil
 	}
 	return refusal(status, raw, cut)
@@ -631,7 +628,7 @@ func (c *Client) Carried(ctx context.Context, sessionIDs []string) ([]CarriedEnr
 	if err != nil {
 		return nil, err
 	}
-	if fault.Broker(fault.BrokerRead, status, "", "") != 0 {
+	if fault.Broker(fault.BrokerRead, status, "", "") != fault.NoFault {
 		return nil, refusal(status, raw, cut)
 	}
 	if cut {
@@ -694,7 +691,7 @@ func (c *Client) RegisterPodSession(ctx context.Context, podUID, podToken, sessi
 	if err != nil {
 		return time.Time{}, err
 	}
-	if fault.Broker(fault.BrokerRead, status, "", "") != 0 {
+	if fault.Broker(fault.BrokerRegisterPodSession, status, "", "") != fault.NoFault {
 		return time.Time{}, refusal(status, raw, cut)
 	}
 	var answer struct {
@@ -824,7 +821,7 @@ func (c *Client) ReleasePodSessions(ctx context.Context, names []string) error {
 	if err != nil {
 		return err
 	}
-	if fault.Broker(fault.BrokerRead, status, "", "") != 0 {
+	if fault.Broker(fault.BrokerReleasePodSessions, status, "", "") != fault.NoFault {
 		return refusal(status, raw, cut)
 	}
 	var answer struct {

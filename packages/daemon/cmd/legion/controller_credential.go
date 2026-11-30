@@ -77,7 +77,7 @@ func fetchControllerCredential(ctx context.Context, daemonURL, secret, defaultOw
 	if err != nil {
 		return ghconfig.Bundle{}, nil, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
-	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != 0 {
+	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != fault.NoFault {
 		var failure api.Failure
 		if json.Unmarshal(body, &failure) == nil && failure.Code != "" {
 			return ghconfig.Bundle{}, nil, &controllerCredentialFailure{

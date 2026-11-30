@@ -11,46 +11,48 @@ import (
 const GitHubBoundary Boundary = "github"
 
 const (
-	GitHubREST             Op = "github_rest"
-	GitHubApp              Op = "github_app"
-	GitHubExchange         Op = "exchange_app_token"
-	GitHubInstallation     Op = "read_app_installation"
-	GitHubOwnInstallation  Op = "read_own_app_installation"
-	GitHubRepository       Op = "read_github_repository"
-	GitHubRateLimit        Op = "read_github_rate_limit"
-	GitHubRepositoryLimit  Op = "read_github_repository_limit"
-	GitHubReviewBody       Op = "read_review_body"
-	GitHubReviewPermission Op = "read_review_permission"
-	GitHubBranchCreate     Op = "create_github_branch"
-	GitHubBaseRules        Op = "read_base_rules"
-	GitHubArchive          Op = "read_github_archive"
-	GitHubVisibility       Op = "read_github_visibility"
-	ReviewsAtCompletion    Op = "reviews_at_completion"
+	GitHubREST                     Op = "github_rest"
+	GitHubApp                      Op = "github_app"
+	GitHubExchange                 Op = "exchange_app_token"
+	GitHubInstallation             Op = "read_app_installation"
+	GitHubOwnInstallation          Op = "read_own_app_installation"
+	GitHubInstallationRepositories Op = "list_installation_repositories"
+	GitHubRepository               Op = "read_github_repository"
+	GitHubRateLimit                Op = "read_github_rate_limit"
+	GitHubRepositoryLimit          Op = "read_github_repository_limit"
+	GitHubReviewBody               Op = "read_review_body"
+	GitHubReviewPermission         Op = "read_review_permission"
+	GitHubBranchCreate             Op = "create_github_branch"
+	GitHubBaseRules                Op = "read_base_rules"
+	GitHubArchive                  Op = "read_github_archive"
+	GitHubVisibility               Op = "read_github_visibility"
+	GitHubForkRepository           Op = "read_fork_repository"
+	ReviewsAtCompletion            Op = "reviews_at_completion"
 )
 
-// GitHub returns zero for an answer the operation takes as success. The
+// GitHub returns NoFault for an answer the operation takes as success. The
 // caller still owns the result: for example, a read of a tarball does not
 // retry on every status an App token exchange retries.
 func GitHub(op Op, status int, header http.Header, body string) Class {
-	success := status >= http.StatusOK && status < http.StatusMultipleChoices
+	success := accepted(status)
 	if op == GitHubRateLimit {
 		if status == http.StatusTooManyRequests || status == http.StatusForbidden && GitHubLimitSignals(header, body) {
 			return Transient
 		}
-		return 0
+		return NoFault
 	}
 	if op == GitHubRepositoryLimit {
 		// Some repositories get this answer with a nonzero remaining budget.
 		if status == http.StatusForbidden && strings.Contains(strings.ToLower(body), "api rate limit exceeded") {
 			return Transient
 		}
-		return 0
+		return NoFault
 	}
-	if op == GitHubArchive || op == GitHubVisibility {
+	if op == GitHubArchive || op == GitHubVisibility || op == GitHubForkRepository {
 		success = status == http.StatusOK
 	}
 	if success {
-		return 0
+		return NoFault
 	}
 	switch op {
 	case ReviewsAtCompletion:
@@ -62,7 +64,7 @@ func GitHub(op Op, status int, header http.Header, body string) Class {
 			return Gone
 		}
 		fallthrough
-	case GitHubInstallation, GitHubRepository, GitHubVisibility:
+	case GitHubInstallation, GitHubRepository, GitHubVisibility, GitHubForkRepository:
 		if status == http.StatusNotFound {
 			return Gone
 		}
@@ -86,7 +88,7 @@ func GitHub(op Op, status int, header http.Header, body string) Class {
 	case GitHubBranchCreate:
 		// A ref already there is success; an invalid ref or commit is not.
 		if status == http.StatusUnprocessableEntity && githubMessage(body) == "Reference already exists" {
-			return 0
+			return NoFault
 		}
 	case GitHubReviewPermission:
 		switch status {
@@ -99,7 +101,7 @@ func GitHub(op Op, status int, header http.Header, body string) Class {
 		default:
 			return Transient
 		}
-	case GitHubReviewBody:
+	case GitHubReviewBody, GitHubInstallationRepositories:
 		if status == http.StatusUnauthorized {
 			return CallerFault
 		}
@@ -173,6 +175,7 @@ func githubOperations() []Operation {
 		{GitHubBoundary, GitHubExchange, Log, []KnownError{{"404", Gone}, {"422 carrying a rate limit", Transient}, {"422 refusing a permissions grant", CallerFault}, {"outage", Transient}, {"other refusal", Permanent}}},
 		{GitHubBoundary, GitHubInstallation, Log, append([]KnownError{{"404", Gone}}, ordinary...)},
 		{GitHubBoundary, GitHubOwnInstallation, Log, append([]KnownError{{"404 or 3xx", Gone}}, ordinary...)},
+		{GitHubBoundary, GitHubInstallationRepositories, Log, append([]KnownError{{"401", CallerFault}}, ordinary...)},
 		{GitHubBoundary, GitHubRepository, Controller, append([]KnownError{{"404", Gone}}, ordinary...)},
 		{GitHubBoundary, GitHubRateLimit, Controller, []KnownError{{"429 or 403 with rate limit signals", Transient}}},
 		{GitHubBoundary, GitHubRepositoryLimit, Controller, []KnownError{{"403 naming the primary rate limit", Transient}}},
@@ -182,6 +185,7 @@ func githubOperations() []Operation {
 		{GitHubBoundary, GitHubBaseRules, Architect, append([]KnownError{{"403 on a plan with no rulesets", Gone}}, ordinary...)},
 		{GitHubBoundary, GitHubArchive, Controller, []KnownError{{"401", CallerFault}, {"outage or rate limit except 408", Transient}, {"other non-200 answer", Permanent}}},
 		{GitHubBoundary, GitHubVisibility, Controller, append([]KnownError{{"404", Gone}}, ordinary...)},
+		{GitHubBoundary, GitHubForkRepository, Log, append([]KnownError{{"404", Gone}}, ordinary...)},
 		{GitHubBoundary, ReviewsAtCompletion, Architect, []KnownError{{"every failure", Transient}}},
 	}
 }

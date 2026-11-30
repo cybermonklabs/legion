@@ -641,11 +641,8 @@ var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 // unreadable at once: a deleted document does not come back with a wait.
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
 
-// ArtifactNotFound is Dispatch's own spelling of the 404 its artifact routes answer for an id
-// that names no artifact (packages/envoy/internal/dispatch/api/artifacts.go,
-// scanArtifactOrNotFound). No mechanism shares a value between this module and Dispatch's, so the
-// spellings change together.
-const ArtifactNotFound = "ARTIFACT_NOT_FOUND"
+// ArtifactNotFound is the wire code for a missing artifact.
+const ArtifactNotFound = fault.DispatchArtifactNotFound
 
 // DispatchResponse returns the wire fields unchanged for the boundary policy.
 func (e *Error) DispatchResponse() (int, string, string) {
@@ -703,53 +700,28 @@ func Missing(err error) bool {
 // Claimed is whether err is Dispatch's refusal that the issue's claim is held by someone this
 // caller may not release (409 IssueClaimed).
 func Claimed(err error) bool {
-	return fault.Dispatch(fault.DispatchClaimHeld, err).Code != fault.UnknownCode && err != nil
+	return fault.Dispatch(fault.DispatchClaimHeld, err).Code == fault.DispatchClaimHeldCode
 }
 
 // Contended is whether err is Dispatch's answer that the claim changed twice while the request
 // ran, so nothing was applied and nobody's liveness was checked (409 ClaimContended).
 func Contended(err error) bool {
-	return fault.Dispatch(fault.DispatchClaimContended, err).Code != fault.UnknownCode && err != nil
+	return fault.Dispatch(fault.DispatchClaimContended, err).Code == fault.DispatchClaimContendedResult
 }
 
-// ParentContended is the code Dispatch answers an issue PATCH with when a concurrent reparent
-// moved the issue's parent at every attempt to lock it, applying nothing
-// (packages/envoy/internal/dispatch/api/issue_parent.go, lockPatchOwnersAndParent, which answers
-// apicode.ParentContended). No mechanism shares a value between this module and Dispatch's, so
-// the two spellings change together.
-const ParentContended = "PARENT_CONTENDED"
+// ParentContended is the wire code for an issue PATCH refused by a concurrent reparent.
+const ParentContended = fault.DispatchParentContended
 
-// IssueClaimed and ClaimContended are Dispatch's own spellings of the two 409s a claim release
-// meets, neither of them final: ISSUE_CLAIMED is the holder still holding the claim
-// (packages/envoy/internal/dispatch/api/issue_claim.go, writeClaimError), and CLAIM_CONTENDED is
-// a holder that changed twice while the request ran, so Dispatch applied nothing
-// (answerContendedClaim). No mechanism shares a value between this module and Dispatch's, so the
-// spellings change together.
+// IssueClaimed and ClaimContended are the wire codes for the two claim-release conflicts.
 const (
-	IssueClaimed   = "ISSUE_CLAIMED"
-	ClaimContended = "CLAIM_CONTENDED"
+	IssueClaimed   = fault.DispatchIssueClaimed
+	ClaimContended = fault.DispatchClaimContendedCode
 )
 
-// IssueNotFound is Dispatch's own spelling of the 404 its issue routes answer for an issue it
-// does not know. It is the one refusal a design-gates publish ends on, which is why the daemon
-// names the code rather than the status: a Dispatch whose release has no design-gates route at
-// all answers its router's own 404 under the code NOT_FOUND (measured against a built server and
-// against this deployment's own Dispatch; the router writes it in
-// packages/envoy/internal/dispatch/routes/router.go), which is not this code, so that publication
-// is retried and waits for the upgrade. Narrowing the test to the status alone would end every
-// one of them. No mechanism shares a value between this module and Dispatch's, so the spellings
-// change together.
-const IssueNotFound = "ISSUE_NOT_FOUND"
+// IssueNotFound is the wire code for a missing issue.
+const IssueNotFound = fault.DispatchIssueNotFound
 
-// NoRoute is whether err is a Dispatch process's answer that it has no route for the request: its
-// router's 404 under the code NOT_FOUND whose message starts "no route for "
-// (packages/envoy/internal/dispatch/routes/router.go, staticHandler; the TypeScript clients'
-// NO_ROUTE_MESSAGE_PREFIX). A Dispatch older than a route answers it this way, and so does the
-// older build while a release rolls out, so no handler ran and the request is taken once the
-// release that serves the route is live. A handler's own 404 NOT_FOUND, for a resource it does not
-// hold, carries another message ("the document has no version 5" among them), so the message is
-// what tells the router's answer apart. No mechanism shares a value between this module and
-// Dispatch's, so the spellings change together.
+// NoRoute reports a router 404, as distinct from a handler's own 404 (fault.DispatchRoute).
 func NoRoute(err error) bool {
 	return fault.Dispatch(fault.DispatchRoute, err).Class == fault.Gone
 }
@@ -760,8 +732,7 @@ func NoRoute(err error) bool {
 // read — rather than anything Dispatch itself answered. request wraps every such failure in it
 // (client.go), the way appauth.TransientError wraps GitHub's, so a caller can tell "Dispatch
 // never answered" from "Dispatch answered and refused" without inspecting the wrapped error's
-// own type. A refusal of the transport no wait fixes (TransportRefusal) is deliberately not
-// wrapped.
+// own type. Transport refusals that no wait fixes (fault.DispatchTransport) are not wrapped.
 type TransientError struct{ Err error }
 
 func (e *TransientError) Error() string { return e.Err.Error() }
@@ -770,18 +741,11 @@ func (e *TransientError) Unwrap() error { return e.Err }
 // DispatchNoAnswer identifies a request that obtained no complete response.
 func (e *TransientError) DispatchNoAnswer() {}
 
-// Unreachable reports whether err means Dispatch is not reachable yet, the same outage
-// PermanentRefusal already rides out rather than drops a queued write over: a TransientError (no
-// answer came back at all), or an *Error whose refusal PermanentRefusal does not call permanent —
-// every 5xx, a codeless 4xx, 408, 429, 409 PARENT_CONTENDED, and a credential answer (401, 403;
-// the Dispatch token (dispatch_token_file) is read once at boot, so a corrected file takes a
-// restart to take effect, same as a queued write already accepts). Anything else — a genuine coded
-// refusal PermanentRefusal does call permanent, or an error that is neither a TransientError nor
-// a Dispatch *Error at all, such as a 200 response whose body is not the JSON it promised — is not
-// an outage this waits out. A refusal of the transport (TransportRefusal) is read first and wins
-// over an outage it is joined with — a TLS alert on one read beside a TransientError of another,
-// as the boot's catch-up joins the reads of one root — so a boot gate stops on it rather than
-// wait it out, as internal/natsauth's Unreachable lets an alert win.
+// Unreachable reports whether a boot probe should wait for Dispatch (fault.DispatchReach).
+// It waits for a request that got no complete answer or for an HTTP refusal the Dispatch
+// write policy retries. The token is read once per boot, so a corrected dispatch_token_file
+// takes a restart. A TLS refusal takes precedence over an outage joined with it, and a
+// response whose 200 body cannot be decoded is not an outage.
 func Unreachable(err error) bool {
 	verdict := fault.Dispatch(fault.DispatchReach, err)
 	return verdict.Class == fault.Transient && verdict.Code != fault.UnknownCode

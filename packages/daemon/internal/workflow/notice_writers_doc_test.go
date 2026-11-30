@@ -23,15 +23,13 @@ const noticeKindsSource = "../record/outbox.go"
 var noticeParagraphOpening = regexp.MustCompile("^`([a-z_-]+)` ")
 
 // A notice kind's paragraph in the doc of record's validNoticeKinds is the one place that says
-// every meaning that kind of notice carries, and each function of the workflow that writes a
-// notice of a kind with such a paragraph is a meaning it carries. So each such writer is named in
-// its kind's paragraph: a writer added for a new meaning fails here until the paragraph says it.
-// The writers are read from this package's own source, every record.Notice literal that names its
-// kind, as a string or as one of record's string constants, so the list is the code's and not a
-// copy of it. The control is a writer taken out of its paragraph, which this test then names.
-// plan-not-taken's writers name their kind as a string and claim-write-refused's as record's
-// constant (record.ClaimWriteRefusedNotice), and each must be read, or the reading itself is
-// broken.
+// every meaning that kind of notice carries. Each writer in this package or in
+// ../daemon/boundary_refused.go accounts for a meaning the notice carries.
+// Each such writer must be named in its kind's paragraph. The test reads record.Notice
+// literals from both sources so the code supplies the list, including the daemon's
+// boundary_refused writer. The test requires a writer whose kind is a string
+// (plan-not-taken) and writers whose kinds are record's constants (claim-write-refused
+// and boundary_refused), so a broken read cannot pass.
 func TestEveryNoticeWriterIsNamedInItsKindsParagraph(t *testing.T) {
 	t.Parallel()
 	writers := noticeWriters(t)
@@ -55,8 +53,9 @@ func TestEveryNoticeWriterIsNamedInItsKindsParagraph(t *testing.T) {
 	t.Logf("writers compared with their kind's paragraph: %d", compared)
 }
 
-// noticeWriters is, for each notice kind, the functions of this package's own source (its test
-// files left out) holding a record.Notice literal that names that kind.
+// noticeWriters lists the functions that contain a record.Notice literal with a named kind.
+// It reads this package's non-test files and ../daemon/boundary_refused.go, where the
+// daemon writes boundary_refused notices.
 func noticeWriters(t *testing.T) map[string][]string {
 	t.Helper()
 	var files []string

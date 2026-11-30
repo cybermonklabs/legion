@@ -20,23 +20,19 @@ const (
 // BucketUpload reads the Google Storage SDK's HTTP error for a conditional create.
 func BucketUpload(err error) Class {
 	if err == nil {
-		return 0
+		return NoFault
 	}
 	var api *googleapi.Error
 	if errors.As(err, &api) {
-		return Bucket(BucketCreate, api.Code, false)
+		return Bucket(BucketCreate, api.Code)
 	}
 	return Transient
 }
 
-func Bucket(op Op, status int, metadata bool) Class {
+func Bucket(op Op, status int) Class {
 	switch op {
 	case BucketPackRead:
-		// An unmarked 404 is an older cache deployment without /packs. A
-		// marked 404 is that cache's own refusal and counts as unavailable.
-		if status == http.StatusNotFound && !metadata {
-			return Gone
-		}
+		return BucketPackManifest(status, false)
 	case BucketCreate:
 		// Another uploader satisfied the precondition first; read its object.
 		if status == http.StatusPreconditionFailed {
@@ -46,12 +42,24 @@ func Bucket(op Op, status int, metadata bool) Class {
 		if status == http.StatusUnauthorized {
 			return CallerFault
 		}
-		return 0
+		return NoFault
 	}
 	if status == http.StatusOK {
-		return 0
+		return NoFault
 	}
-	if op == BucketPackRead && httpoutage.Is(status) {
+	return Permanent
+}
+
+// BucketPackManifest distinguishes an older cache without /packs (an
+// unmarked 404) from a cache that refused the request (a marked 404).
+func BucketPackManifest(status int, metadata bool) Class {
+	if status == http.StatusNotFound && !metadata {
+		return Gone
+	}
+	if status == http.StatusOK {
+		return NoFault
+	}
+	if httpoutage.Is(status) {
 		return Transient
 	}
 	return Permanent

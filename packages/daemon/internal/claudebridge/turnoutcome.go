@@ -172,7 +172,7 @@ func (r *turnReports) post(request claim.TurnOutcomeRequest) {
 	defer func() { _ = response.Body.Close() }()
 	answer, decoded := decodeTurnOutcome(ctx, response)
 	switch {
-	case fault.DaemonAPI(fault.DaemonSuccess, response.StatusCode, "") != 0:
+	case fault.DaemonAPI(fault.DaemonSuccess, response.StatusCode, "") != fault.NoFault:
 		r.log.Printf("the daemon refused the outcome of turn %d (%s): %s", request.Sequence, request.Outcome, answer)
 	case decoded.Failed:
 		// claim.TurnOutcomeResponse says which report sets Failed.

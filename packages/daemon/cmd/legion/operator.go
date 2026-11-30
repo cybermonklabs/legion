@@ -169,7 +169,7 @@ func (c *operatorCall) request(ctx context.Context, op operator, method, path st
 		fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), err)
 		return 0, nil, false
 	}
-	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != 0 {
+	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != fault.NoFault {
 		fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), refusal(status, answer))
 		return 0, nil, false
 	}

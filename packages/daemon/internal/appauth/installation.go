@@ -149,7 +149,7 @@ func (m *Manager) installedOn(ctx context.Context, role AppRole, repo ghrepo.Rep
 		op = fault.GitHubOwnInstallation
 	}
 	switch fault.GitHub(op, response.StatusCode, nil, "") {
-	case 0:
+	case fault.NoFault:
 		return true, nil
 	case fault.Gone:
 		return false, nil

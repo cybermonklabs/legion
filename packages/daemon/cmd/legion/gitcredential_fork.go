@@ -153,7 +153,7 @@ func readForkAnswer(response leakguard.CurlResponse, repo ghrepo.Repository) (fo
 	}
 	var answer forkAnswer
 	decodeErr := json.Unmarshal([]byte(response.Body()), &answer)
-	if fault.GitHub(fault.GitHubVisibility, status, nil, "") != 0 {
+	if fault.GitHub(fault.GitHubForkRepository, status, nil, "") != fault.NoFault {
 		said := fmt.Sprintf("GitHub answered the read of %s with the status %d", repo, status)
 		if answer.Message != "" {
 			said += " (" + answer.Message + ")"

@@ -528,7 +528,7 @@ func checkControllerRepositories(ctx context.Context, daemonURL string) error {
 	if err != nil {
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
-	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != 0 {
+	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != fault.NoFault {
 		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)))
 	}
 	var state struct {
@@ -593,7 +593,7 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 	if err != nil {
 		return api.ControllerSecretResponse{}, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
-	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != 0 {
+	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != fault.NoFault {
 		var refused legionclaim.Refusal
 		if json.Unmarshal(body, &refused) != nil {
 			refused.Message = ""

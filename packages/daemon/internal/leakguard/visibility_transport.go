@@ -532,7 +532,7 @@ func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 	if class == fault.Gone {
 		return "", &notFoundError{slug: slug}
 	}
-	if class != 0 {
+	if class != fault.NoFault {
 		return "", fmt.Errorf("curl's read of repos/%s answered the status %d: %s", shownText(slug), httpStatus, said(body, stderr))
 	}
 	var answer struct {

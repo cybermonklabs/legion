@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
@@ -101,24 +100,11 @@ func checkBoundaryNotice(t *testing.T, payload any, boundary, op, code string) {
 
 func checkQueuedBoundaryNotices(t *testing.T, pool *store.Pool, issue, operation string, codes ...string) {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select payload from outbox
-		where issue = $1 and kind = 'notice' and payload->>'kind' = $2 order by id`,
-		issue, string(record.BoundaryRefusedNotice))
-	if err != nil {
-		t.Fatal(err)
+	notices := noticesOfKind(t, pool, issue, record.BoundaryRefusedNotice)
+	if len(notices) != len(codes) {
+		t.Fatalf("%s: got %d queued boundary refusals, want codes %v", issue, len(notices), codes)
 	}
-	bodies, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(bodies) != len(codes) {
-		t.Fatalf("%s: got %d queued boundary refusals, want codes %v", issue, len(bodies), codes)
-	}
-	for i, body := range bodies {
-		var notice record.Notice
-		if err := json.Unmarshal(body, &notice); err != nil {
-			t.Fatal(err)
-		}
+	for i, notice := range notices {
 		checkBoundaryNotice(t, notice, "dispatch", operation, codes[i])
 	}
 }

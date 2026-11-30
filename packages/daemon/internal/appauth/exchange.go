@@ -114,7 +114,7 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 	if err != nil {
 		return Lease{}, &TransientError{Err: fmt.Errorf("GitHub App token exchange: %w", err)}
 	}
-	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
 		body := refusalBody(response)
 		failed := fmt.Errorf("GitHub App token exchange failed (%d): %s", response.StatusCode, strings.TrimSpace(string(body)))
 		refused := m.answered(response, body, failed)

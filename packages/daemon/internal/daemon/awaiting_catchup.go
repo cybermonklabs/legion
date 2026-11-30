@@ -190,7 +190,7 @@ func caughtUpKey(issue record.Issue) string {
 // boot's retries (caughtUp), so a retry resumes after it. A root whose own deadline passes, or one
 // Dispatch does not answer for at all (dispatch.TransientError), makes the attempt transient: the
 // boot's readiness retry waits it out and starts at that root again, still held. A TLS failure of
-// Dispatch's transport (dispatch.TransportRefusal) stops the start, even beside a read of the root
+// Dispatch's transport (fault.DispatchTransport) stops the start, even beside a read of the root
 // Dispatch did not answer, as it does at every other boot probe of Dispatch, with the root still
 // held. A root Dispatch answers with an error, or one the catch-up cannot read for another reason,
 // is logged and skipped, after catchUpAttempts reads for an error Dispatch may stop giving (a 5xx,
@@ -281,7 +281,7 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 // catchUpWithRetries catches up one root, reading Dispatch again for an error it may stop giving
 // on its own, an outage (httpoutage.Is: a 5xx, a 408 or a 429), and returns only what makes the
 // boot's attempt fail: the boot's own end, Dispatch not answering at all, which the boot waits
-// out, or a TLS failure of Dispatch's transport (dispatch.TransportRefusal), which stops the
+// out, or a TLS failure of Dispatch's transport (fault.DispatchTransport), which stops the
 // start, even beside a read of the root Dispatch did not answer, as it does at every other boot
 // probe of Dispatch. Every other error is logged, and the root is released as it stands: a
 // credential refusal (401, 403) waits on an operator, and a coded 4xx on nothing at all.
@@ -306,7 +306,7 @@ func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRo
 			return nil
 		case fault.Dispatch(fault.DispatchTransport, err).Class == fault.Permanent:
 			return err
-		case answered && fault.Dispatch(fault.DispatchCatchUp, err).Class == fault.Transient && attempt < catchUpAttempts:
+		case answered && fault.Dispatch(fault.DispatchCatchUp, refusal).Class == fault.Transient && attempt < catchUpAttempts:
 			w.log.Warn("boot catch-up reads a root again after Dispatch refused it", "issue", root.issue.Key, "attempt", attempt, "error", err)
 			select {
 			case <-ctx.Done():

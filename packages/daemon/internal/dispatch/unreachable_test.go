@@ -21,9 +21,9 @@ import (
 // error: a certificate the client does not trust, a TLS alert (fault.TLSAlert reads one on the
 // handshake or on a later record alike; this row's ends the handshake), an https:// URL pointed
 // at a plain-HTTP port, and an https:// URL pointed at a port that answers in neither TLS nor
-// HTTP/1.x all stay loud refusals no wait fixes, each one TransportRefusal reads; a dial the
+// HTTP/1.x all stay loud refusals no wait fixes, each one classified by fault.DispatchTransport; a dial the
 // network refuses is wrapped as a TransientError, exactly what a real outage produces, so
-// Unreachable rides it out and TransportRefusal does not read it. dispatchBase's scheme check
+// Unreachable rides it out and fault.DispatchTransport does not classify it as permanent. dispatchBase's scheme check
 // (internal/config) catches a scheme that is not http or https at load time, but not a correct
 // https:// whose port does not serve TLS, which only a real connection attempt reveals.
 func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {

@@ -180,8 +180,8 @@ func RetryAfter(err error) (time.Duration, Budget) {
 // "abuse detection mechanism", the same way. Else the secondary limit when the answer asks for a
 // Retry-After or leaves requests (no x-ratelimit-remaining: 0); and otherwise the primary budget
 // x-ratelimit-resource names, or the core budget, the REST API's own, when it names none.
-func spent(headers http.Header, body []byte) Budget {
-	if NamesSecondaryLimit(string(body)) || headers.Get("Retry-After") != "" || headers.Get("X-RateLimit-Remaining") != "0" {
+func spent(headers http.Header, text string) Budget {
+	if NamesSecondaryLimit(text) || headers.Get("Retry-After") != "" || headers.Get("X-RateLimit-Remaining") != "0" {
 		return BudgetSecondary
 	}
 	if resource := headers.Get("X-RateLimit-Resource"); resource != "" {
@@ -409,7 +409,7 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		}
 		return kept.next, "", response.Header, json.Unmarshal(kept.body, into)
 	}
-	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
 		return "", "", response.Header, c.refusal(method, request.URL, response, answer)
 	}
 	next = nextPage(response.Header.Get("Link"))
@@ -435,16 +435,18 @@ func (c Client) refusal(method string, target *url.URL, response *http.Response,
 }
 
 // AnswerOf is response, GitHub's answer other than 2xx to method at path, whose body is body, as an
-// *Answer: the status, the body as GitHub sent it, the rate-limit headers as GitHub sent them,
-// whether the answer is GitHub's rate limit (RateLimited) and, when it is, how long to wait
-// (retryAfter) and which budget it spent (spent) — the REST API's core budget when GitHub names no
-// other. Client builds every answer it returns with it, and appauth builds the one its own errors
-// carry (appauth.AnswerError), so both read GitHub's answers one way.
+// *Answer: the status, the trimmed body, the rate-limit headers as GitHub sent them, and
+// whether the answer is GitHub's rate limit. For a rate limit it also records how long to wait
+// (LimitHeaders.WaitAt) and which budget it spent (spent). Client builds every answer it
+// returns with it, and appauth builds the one its own errors carry (appauth.AnswerError).
 func AnswerOf(method, path string, response *http.Response, body []byte) *Answer {
-	refused := &Answer{Method: method, Path: path, Status: response.StatusCode, Body: strings.TrimSpace(string(body)),
-		RateLimited: RateLimited(response, body), RetryAfter: retryAfter(response, body, time.Now()), Limit: limitHeaders(response.Header)}
-	if refused.RateLimited {
-		refused.Budget = spent(response.Header, body)
+	text := string(body)
+	limited := fault.GitHub(fault.GitHubRateLimit, response.StatusCode, response.Header, text) == fault.Transient
+	refused := &Answer{Method: method, Path: path, Status: response.StatusCode, Body: strings.TrimSpace(text),
+		RateLimited: limited, Limit: limitHeaders(response.Header)}
+	if limited {
+		refused.RetryAfter, _ = refused.Limit.WaitAt(time.Now())
+		refused.Budget = spent(response.Header, text)
 	}
 	return refused
 }
@@ -467,37 +469,20 @@ func PathUnder(api string, target *url.URL) string {
 
 // RateLimited says whether response, whose body is body, is GitHub's rate limit: a 429, or a 403
 // carrying x-ratelimit-remaining: 0 or a retry-after, or one whose body says it is the secondary
-// limit, which GitHub's REST documentation allows with neither header set. Those are the statuses
-// GitHub documents a limit on; a caller that reads another status as an answer of its own asks
-// RateLimitSignals before it does.
+// limit, which GitHub's REST documentation allows with neither header set.
 func RateLimited(response *http.Response, body []byte) bool {
 	return fault.GitHub(fault.GitHubRateLimit, response.StatusCode, response.Header, string(body)) == fault.Transient
-}
-
-// RateLimitSignals says whether response's headers or its body, body, carry GitHub's rate limit,
-// whatever the status: x-ratelimit-remaining: 0, a retry-after, or a body naming the secondary
-// limit. A status GitHub does not document a limit on still means the limit and not the answer
-// when it carries one of these, so a caller reading such a status as a verdict of its own
-// (appauth's 422 for a permission set) asks this first.
-func RateLimitSignals(response *http.Response, body []byte) bool {
-	return limitSignals(response.Header, string(body))
-}
-
-// limitSignals says whether headers or text, an answer's body or its errors' messages, carry
-// GitHub's rate limit (RateLimitSignals); GraphQL's 200 answers are read through it too
-// (GraphQLErrors.rateLimited).
-func limitSignals(headers http.Header, text string) bool {
-	return fault.GitHubLimitSignals(headers, text)
 }
 
 // Limit is whether response, whose body is body, is GitHub's rate limit (RateLimited), and the
 // budget the limit spent (spent): the reading this package gives its own answers, for a caller
 // that reads GitHub's answers through another client, as the leak guard reads them through gh.
 func Limit(response *http.Response, body []byte) (bool, Budget) {
-	if !RateLimited(response, body) {
+	text := string(body)
+	if fault.GitHub(fault.GitHubRateLimit, response.StatusCode, response.Header, text) != fault.Transient {
 		return false, ""
 	}
-	return true, spent(response.Header, body)
+	return true, spent(response.Header, text)
 }
 
 // NamesSecondaryLimit reports whether the text names a secondary limit.
@@ -527,17 +512,6 @@ func Answered(err error) bool {
 	return err == nil || errors.As(err, &answer) || errors.As(err, &graphQLErrors)
 }
 
-// retryAfter is how long GitHub asks a caller its rate limit answered to wait before calling
-// again, read from the answer's headers at now (LimitHeaders.WaitAt); zero for an answer that is
-// not a rate limit.
-func retryAfter(response *http.Response, body []byte, now time.Time) time.Duration {
-	if !RateLimited(response, body) {
-		return 0
-	}
-	wait, _ := limitHeaders(response.Header).WaitAt(now)
-	return wait
-}
-
 // nextPage is the URL a Link header names rel="next", "" when it names none.
 func nextPage(link string) string {
 	for _, part := range strings.Split(link, ",") {
@@ -553,7 +527,7 @@ func nextPage(link string) string {
 // out), GitHub's HTTP status, the body GitHub sent with it, the rate-limit headers GitHub sent with
 // it (Limit), and whether it is a rate limit, which every further call on the same token meets
 // until the limit resets, with how long GitHub asks the caller to wait before its next call
-// (retryAfter; zero when it is not one) and the budget the limit spent (empty when it is not one).
+// (RetryAfter; zero when it is not one) and the budget the limit spent (empty when it is not one).
 type Answer struct {
 	Method      string
 	Path        string

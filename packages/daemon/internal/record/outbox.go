@@ -4096,12 +4096,11 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	return nil
 }
 
-// controllerOnlyNoticeKind says whether kind is a notice for the controller alone, never an
-// architect's.
+// controllerOnlyNoticeKind reports whether the controller can receive this notice kind.
+// boundary_refused is also an architect's kind. This list includes it for its project form.
 func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	switch kind {
 	case BoundaryRefusedNotice:
-		// The project's form. The issue's form is also valid in a notice row.
 		return true
 	case TriageNotice, SlotFreeNotice, TodoNotice, TickNotice, ParkedDecisionNotice, UpdateStalledNotice, TreeStalledNotice,
 		ArchitectStalledNotice, MemoryGuardKillNotice, ProjectPausedNotice, ProjectResumedNotice, IntakeGaveUpNotice:

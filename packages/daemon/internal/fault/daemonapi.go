@@ -23,7 +23,7 @@ func DaemonAPI(op Op, status int, message string) Class {
 	switch op {
 	case DaemonRead:
 		if status == http.StatusOK {
-			return 0
+			return NoFault
 		}
 		return Permanent
 	case DaemonSuspend:
@@ -31,7 +31,7 @@ func DaemonAPI(op Op, status int, message string) Class {
 		if status == http.StatusAccepted {
 			return Transient
 		}
-		return 0
+		return NoFault
 	case DaemonControllerSecret:
 		if status == http.StatusBadRequest && strings.Contains(message, `unknown field "pluginContract"`) {
 			return CallerFault
@@ -40,10 +40,10 @@ func DaemonAPI(op Op, status int, message string) Class {
 		if status == http.StatusForbidden {
 			return CallerFault
 		}
-		return 0
+		return NoFault
 	}
-	if status/100 == 2 {
-		return 0
+	if accepted(status) {
+		return NoFault
 	}
 	if httpoutage.Is(status) {
 		return Transient

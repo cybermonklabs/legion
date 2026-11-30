@@ -306,7 +306,7 @@ func (m *Manager) grantedPermissions(ctx context.Context, jwt, installation stri
 	if err != nil {
 		return nil, &TransientError{Err: fmt.Errorf("GitHub App installation permissions read: %w", err)}
 	}
-	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
 		body := refusalBody(response)
 		failed := fmt.Errorf("GitHub App installation permissions read failed (%d): %s", response.StatusCode, strings.TrimSpace(string(body)))
 		if fault.GitHub(fault.GitHubInstallation, response.StatusCode, nil, "") == fault.Gone {

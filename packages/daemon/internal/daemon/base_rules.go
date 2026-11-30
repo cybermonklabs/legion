@@ -66,7 +66,7 @@ type githubBranch struct {
 // base is path-escaped with its slashes kept (ghbranch.RefPath), so a branch whose name holds a
 // `#`, a `?` or a `%` reads that branch and no other. Required holds each context once, sorted.
 //
-// GitHub's 403 whose message carries planRefusal, on either read, is the answer of a plan that
+// A 403 that fault.GitHubBaseRules recognizes on either read is the answer of a plan that
 // holds neither rulesets nor classic protection, so it reads as no rules: Required empty, Strict
 // false, Unread "". Any other failure of either read - another 403, a 404 (GitHub's answer for a
 // branch that does not exist), a 5xx, a read that runs out of issueRead, which bounds each read as
@@ -132,20 +132,20 @@ func baseRules(ctx context.Context, github githubrest.Client, base string) recor
 }
 
 // unreadRules is what a failed read of the base's rules comes to: no rules for GitHub's refusal of
-// rulesets to a plan that has none (planRefusal), and otherwise rules the daemon could not read,
-// Unread naming GitHub's answer - the request, its status and GitHub's message - or the error.
+// rulesets to a plan that has none (fault.GitHubBaseRules). Otherwise, Unread names GitHub's
+// answer — the request, its status and GitHub's message — or the error.
 func unreadRules(err error) record.BaseRules {
 	var answer *githubrest.Answer
 	if !errors.As(err, &answer) {
 		return record.BaseRules{Unread: err.Error()}
 	}
+	if !answer.RateLimited && fault.GitHub(fault.GitHubBaseRules, answer.Status, nil, answer.Body) == fault.Gone {
+		return record.BaseRules{}
+	}
 	var body struct {
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal([]byte(answer.Body), &body)
-	if !answer.RateLimited && fault.GitHub(fault.GitHubBaseRules, answer.Status, nil, answer.Body) == fault.Gone {
-		return record.BaseRules{}
-	}
 	unread := fmt.Sprintf("GitHub answered %s %s with %d", answer.Method, answer.Path, answer.Status)
 	if body.Message != "" {
 		unread += ": " + body.Message

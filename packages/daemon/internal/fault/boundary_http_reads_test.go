@@ -56,17 +56,17 @@ func httpReads(info *types.Info, n ast.Node) []boundaryRead {
 
 // HTTP's status type is shared. These packages (or files in a package that
 // calls several systems) own the named clients. Unknown clients are still
-// checked, with "daemon API" as the label. The p1c sites have a different
-// owner and move only in that part. claimstart compares the handler's own
-// reply, which has not crossed a boundary.
+// checked, with "daemon API" as the label. The Kubernetes and Envoy policies
+// of dispatch://INFRA-6266 own their reads separately. claimstart compares the
+// handler's own reply, which has not crossed a boundary.
 func httpBoundary(path, file string) string {
 	switch strings.TrimPrefix(path, daemonModule+"/") {
 	case "internal/notify", "internal/controller":
-		return "" // Envoy, p1c.
+		return "" // Envoy policy of dispatch://INFRA-6266.
 	case "internal/runtime/sandbox":
 		if file == "busy.go" {
 			return ""
-		} // Kubernetes, p1c.
+		} // Kubernetes policy of dispatch://INFRA-6266.
 	case "internal/api":
 		if file == "claimstart.go" {
 			return ""

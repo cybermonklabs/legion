@@ -38,7 +38,7 @@ const unnamedLimitWait = time.Minute
 // answerLimit is whether answer, GitHub's answer other than 2xx to a call, is GitHub's rate limit,
 // with how long GitHub asks the caller to wait: an answer githubrest reads as the limit
 // (Answer.RateLimited: a 429, or a 403 its headers or the secondary limit's message name a limit
-// on), waited its RetryAfter, or a 403 whose body names the primary limit (primaryLimitMessage)
+// on), waited its RetryAfter, or a 403 whose body names the primary limit (fault.GitHubRepositoryLimit)
 // while its headers do not, waited unnamedLimitWait. GitHub has refused an installation's reads of
 // a repository with that 403 while the same installation's other requests were answered with
 // thousands of calls left in x-ratelimit-remaining. The body is read here, for the reads of a
