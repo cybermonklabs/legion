@@ -77,11 +77,14 @@ function issueLine(issue: FinishedIssue): string {
  *  newest close first, as Dispatch lists them. With no `since`, the newest
  *  DISPATCH_PLANS_DEFAULT_COUNT that have a plan or a rating, which Dispatch keeps and counts
  *  (`planned_or_rated` and `limit`), under a header that counts them and every finished issue; with
- *  `since`, every finished issue of the window, so that read sends neither. */
+ *  `since`, every finished issue of the window, so that read sends neither. A blank `since`, or one
+ *  of spaces alone, is no `since`: Dispatch reads `since=` as no bound, so it would print every
+ *  finished issue of the project. */
 export async function plansCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = stringArg(args, "project");
-  const since = optionalString(args, "since");
+  const given = optionalString(args, "since");
+  const since = given?.trim() === "" ? undefined : given;
   const until = optionalString(args, "until");
   if (since !== undefined) {
     const read = await client.listProjectPlans(project, { since, until });

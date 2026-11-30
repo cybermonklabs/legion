@@ -160,11 +160,12 @@ type projectPlansQuery struct {
 	// Until lists only an issue closed before it, RFC 3339; a since not before it is 400
 	// INVALID_QUERY.
 	Until string `query:"until"`
-	// PlannedOrRated, `true`, lists only an issue with a plan or at least one rating.
+	// PlannedOrRated, `true`, lists only an issue with a plan or at least one rating; any value but
+	// true or false is 400 INVALID_QUERY.
 	PlannedOrRated bool `query:"planned_or_rated"`
 	// Limit is how many issues the read answers at most, newest close first, 1 to
-	// projectPlansLimitMax; any other is 400 INVALID_QUERY. With it the answer counts total and
-	// finished_total.
+	// projectPlansLimitMax, and an absent or blank one bounds nothing; any other is 400
+	// INVALID_QUERY. With one the answer counts total and finished_total.
 	Limit int `query:"limit"`
 }
 

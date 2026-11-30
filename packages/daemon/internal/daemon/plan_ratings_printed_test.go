@@ -98,9 +98,11 @@ type printedRating struct {
 }
 
 // planHeaderPattern reads the header of a read with `--since`, `<project>: <n> finished issues`,
-// and planDefaultHeaderPattern the header of a read with none, which lists the newest finished
-// issues with a plan or a rating and counts them and every finished issue; each with nothing
-// after it, as plan-ratings-read.sh's awk anchors them. n is the count of lines that follow.
+// with nothing after it, anchored as plan-ratings-read.sh's awk anchors it.
+// planDefaultHeaderPattern reads the header of the driver's own read with no `--since`, which lists
+// the newest finished issues with a plan or a rating and counts them and every finished issue,
+// with nothing after it; the script never reads that header, since it always reads with
+// `--since`. n is the count of lines that follow.
 var (
 	planHeaderPattern        = regexp.MustCompile(`^(\S+): (\d+) finished issues$`)
 	planDefaultHeaderPattern = regexp.MustCompile(`^(\S+): (\d+) of \d+ finished issues with a plan or a rating; \d+ finished in all; --since <RFC 3339 time> prints every finished issue closed since then$`)
@@ -192,13 +194,15 @@ func parseRatings(text string) ([]printedRating, error) {
 }
 
 // The parser of `dispatch plans` reads only what envoy-client's plans.ts prints, as
-// plan-ratings-read.sh's awk does, so the driver and the read script judge the same line alike:
+// plan-ratings-read.sh's awk does, so the driver and the read script judge an issue's line alike:
 // a rating is `<n>/<most> ` and then its reason as one JSON string, so a `null` in the reason's
-// place or a space before it is no rating, and the header is one of the command's two with
-// nothing after it. The scale is the daemon's (steprecord.RatingLeast to steprecord.RatingMost):
-// its top is a rating, and a rating past either end, or out of another number, is none. The line
-// ends in the three counts, each a whole number or `-`. A line that ends at its failed steps, as
-// the command printed it before the counts, is no finished issue.
+// place or a space before it is no rating. The header is one of the command's two with nothing
+// after it: the `--since` header, which the script's awk anchors as the parser does, or the header
+// of the driver's own read with no `--since`, which the script never reads. The scale is the
+// daemon's (steprecord.RatingLeast to steprecord.RatingMost): its top is a rating, and a rating
+// past either end, or out of another number, is none. The line ends in the three counts, each a
+// whole number or `-`. A line that ends at its failed steps, as the command printed it before the
+// counts, is no finished issue.
 func TestThePlansParserReadsOnlyWhatTheCommandPrints(t *testing.T) {
 	t.Parallel()
 	if parsed, err := parsePlans("SR1", plansPrintedWith(`4/5 "x"`)); err != nil || len(parsed) != 1 || len(parsed[0].ratings) != 1 || parsed[0].ratings[0] != (printedRating{rating: 4, reason: "x"}) {
