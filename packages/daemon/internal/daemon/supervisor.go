@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,13 +54,32 @@ type supervisor struct {
 	machines map[claim.Token]*member
 	stopped  bool
 	feeding  sync.WaitGroup
-	// all is every machine, in the order they were added, and byToken is each of them by its
-	// claim's token. Machines are never removed: add, under mu, replaces each with a copy that holds
-	// the new machine too, and the readers that must not wait on mu, which Create holds through a
-	// store write, read them without it: the stop's log lines read all, and supervisedMachine reads
-	// byToken.
-	all     atomic.Pointer[[]*supervise.Machine]
-	byToken atomic.Pointer[map[claim.Token]*supervise.Machine]
+	// all is every machine, in the order they were added, and nothing removes one. add, its one
+	// writer, under mu, appends the new machine with append's own growth and stores the longer
+	// list, so a boot that restores n claims copies O(n) pointers, not one list per claim. An
+	// append into the list's spare capacity writes past the length of every list a reader holds,
+	// and a reader reads no further than its own list's length, so that write races with no read.
+	// supervised hands each reader its list clipped to its length (slices.Clip), so a reader that
+	// appends to it copies instead of writing where add writes next, and no reader writes into it.
+	// Every reader but add reads it without mu (supervised), for the reason its own doc gives:
+	//   - claimInTurn and claimBackgroundWork, which a machine calls while it decides (supervise's
+	//     Deps.IssueInTurn and Deps.IssueBackgroundWork): mu taken there would take mu and a
+	//     machine's lock in both orders (claimInTurn);
+	//   - count and inDecision, for the boot's and the stop's log lines, which wait on no lock a
+	//     decision holds;
+	//   - the readers of each machine's published claim, which wait on no decision in flight: the
+	//     deployment report (supervision.deploymentWith), the waiting wakes
+	//     (supervision.waitingWakes), a pod's repository (issuePodRepository), a pause's catch-up
+	//     (projectPause.Paused), and a pod update's reads of an issue's claims
+	//     (supervision.viewsRecordRound, supervision.machinesGroup);
+	//   - a pause's resume (projectPause.Resumed), which posts each machine the pause's end, and
+	//     post takes mu itself.
+	all atomic.Pointer[[]*supervise.Machine]
+	// byToken is each machine by its claim's token (claim.Token to *supervise.Machine), for
+	// supervisedMachine: add stores each machine once, under mu, and nothing deletes one. A key
+	// written once and read many times is the use sync.Map is made for: nothing is copied, and a
+	// lookup waits on no lock a Create holds.
+	byToken sync.Map
 }
 
 // member is one claim's machine, the queue its events wait in, and the issue the claim is of.
@@ -328,16 +346,13 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
 	queue := newInbox()
 	s.machines[token] = &member{machine: m, inbox: queue, issue: m.Claim().Issue}
-	all := append(slices.Clip(s.supervised()), m)
-	s.all.Store(&all)
-	var byToken map[claim.Token]*supervise.Machine
-	if held := s.byToken.Load(); held != nil {
-		byToken = maps.Clone(*held)
-	} else {
-		byToken = make(map[claim.Token]*supervise.Machine, 1)
+	var all []*supervise.Machine
+	if held := s.all.Load(); held != nil {
+		all = *held
 	}
-	byToken[token] = m
-	s.byToken.Store(&byToken)
+	all = append(all, m)
+	s.all.Store(&all)
+	s.byToken.Store(token, m)
 	s.feeding.Add(1)
 	// One claim's events are handled one at a time on this goroutine, beside every other
 	// machine's, and each decision writes the claim through the store, so the machine works under
@@ -525,10 +540,11 @@ func (s *supervisor) count() int {
 	return len(s.supervised())
 }
 
-// supervised is every machine the daemon supervises, read without mu (all).
+// supervised is every machine the daemon supervises, read without mu (all), clipped to its length
+// so that a caller's append copies rather than writing into the capacity add appends to.
 func (s *supervisor) supervised() []*supervise.Machine {
 	if held := s.all.Load(); held != nil {
-		return *held
+		return slices.Clip(*held)
 	}
 	return nil
 }
@@ -542,12 +558,11 @@ func (s *supervisor) supervised() []*supervise.Machine {
 // transaction would wait out the Create's store write. A claim whose Create has not added its
 // machine yet is not found, as it was not found before that Create began.
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
-	held := s.byToken.Load()
-	if held == nil {
+	held, ok := s.byToken.Load(token)
+	if !ok {
 		return nil, false
 	}
-	machine, ok := (*held)[token]
-	return machine, ok
+	return held.(*supervise.Machine), true
 }
 
 // halt feeds no machine another event, and waits for nothing.

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -777,10 +778,10 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 }
 
 // supervisedMachine finds a claim's machine by its token without the supervisor's lock, from the
-// map that add replaces with a copy holding each new machine. After each Create, every claim
-// created so far, the ones before it and the one it added, is found as the machine Machine finds,
-// and a claim the daemon does not supervise is found nowhere. A copy that dropped an earlier
-// machine, or missed the new one, fails here.
+// map add stores each new machine in. After each Create, every claim created so far, the ones
+// before it and the one it added, is found as the machine Machine finds, and a claim the daemon
+// does not supervise is found nowhere. An add that lost an earlier machine, or did not store the
+// new one, fails here.
 func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -805,5 +806,55 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 		if machine, found := sup.supervisedMachine(unsupervised); found {
 			t.Errorf("after %d claims, supervisedMachine(%s) = %p, want none: the daemon does not supervise it", len(added), unsupervised, machine)
 		}
+	}
+}
+
+// Readers of supervised range over the machines and append to what they got while Creates add
+// machines: add appends to the list's spare capacity under mu, and supervised hands each reader
+// its list clipped to its length, so neither a read nor a reader's append touches the slot add
+// writes. Each reader sees every machine of its list set. It holds that under the race detector,
+// which the daemon's race legs run this package under.
+func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	const claims = 64
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				read := sup.supervised()
+				for i, m := range read {
+					if m == nil {
+						t.Errorf("supervised()[%d] of %d is nil, want each machine of the list set", i, len(read))
+						return
+					}
+				}
+				if grown := append(read, nil); grown[len(read)] != nil {
+					t.Errorf("a reader's append to supervised() reads %p in the slot it wrote nil to", grown[len(read)])
+					return
+				}
+			}
+		}()
+	}
+	for i := range claims {
+		issue := fmt.Sprintf("LEGION-%d", 300+i)
+		token := mustClaimToken(t, issue, claim.RoleImplementer)
+		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+			Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+			t.Errorf("create %s: %v", token, err)
+		}
+	}
+	close(done)
+	readers.Wait()
+	if got := len(sup.supervised()); got != claims {
+		t.Errorf("supervised() holds %d machines after %d Creates, want %d", got, claims, claims)
 	}
 }

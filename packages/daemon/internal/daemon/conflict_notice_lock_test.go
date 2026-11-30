@@ -45,7 +45,7 @@ func TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing
 
 	implementer := supervise.Claim{Token: mustClaimToken(t, key, claim.RoleImplementer), Project: "legion", Tree: key, Issue: key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}
-	createDuringEnd(t, runner, pool, notices[0].ID, record.OutboxKindRoleMessage, implementer, 4*time.Minute, "the conflict notice")
+	createDuringEnd(t, runner, pool, notices[0].ID, implementer, 4*time.Minute, "the conflict notice")
 	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
 	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(tester) ||
 		delivered[0].message != want {

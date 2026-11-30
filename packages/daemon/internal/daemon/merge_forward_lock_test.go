@@ -60,18 +60,22 @@ func (s *endEntered) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 }
 
 // createDuringEnd drains runner's outbox with its clock ahead (drainAt), and inside the
-// transaction that ends row, a row of kind holding what, once that end holds the fact lock
+// transaction that ends row, the outbox row that holds what, once that end holds the fact lock
 // (endEntered), bounds the transaction's idle time at rowEndBound and starts c's
 // supervisor.Create with the daemon's own admission (admitBehindTheFactLock). It waits until that
 // admission waits on the fact lock the end holds. It fails the test unless the end committed
-// within rowEndBound and left no row of kind for c's issue, so with no SQLSTATE 25P03, and unless
-// the Create then admitted c, bound to the open epoch of its tree, in the daemon's store too. An end
-// that read the claim through the supervisor's lock would wait on the Create, which holds that lock
-// while Store.AdmitClaim waits on the fact lock, until PostgreSQL ended the end's idle transaction.
-func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, kind record.OutboxKind, c supervise.Claim,
-	ahead time.Duration, what string) {
+// within rowEndBound and left no outbox row of row's own issue and kind, so with no SQLSTATE
+// 25P03, and unless the Create then admitted c, bound to the open epoch of its tree, in the
+// daemon's store too. An end that read the claim through the supervisor's lock would wait on the
+// Create, which holds that lock while Store.AdmitClaim waits on the fact lock, until PostgreSQL
+// ended the end's idle transaction.
+func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, c supervise.Claim, ahead time.Duration, what string) {
 	t.Helper()
 	ctx := context.Background()
+	var issue, kind string
+	if err := pool.QueryRow(ctx, "select issue, kind from outbox where id = $1", row).Scan(&issue, &kind); err != nil {
+		t.Fatalf("read the issue and kind of the row of %s: %v", what, err)
+	}
 	daemonStore, ok := runner.trees.(*store.Store)
 	if !ok {
 		t.Fatalf("the runner's trees are a %T, want the daemon's store, whose admission takes the fact lock", runner.trees)
@@ -123,7 +127,7 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 	case <-time.After(testwait.Bounded(t, rowEndBound, time.Second)):
 		t.Fatalf("the %s's Create had not returned %s after the row of %s ran", c.Role, rowEndBound, what)
 	}
-	left := outboxRowsOfKind(t, pool, c.Issue, kind)
+	left := outboxRowsOfKind(t, pool, issue, record.OutboxKind(kind))
 	failed := ""
 	if left != 0 {
 		if err := pool.QueryRow(ctx, "select last_error from outbox where id = $1", row).Scan(&failed); err != nil {
@@ -134,7 +138,7 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 		t.Errorf("the end of %s took %s and left %d %s rows of %s, its attempt failing with %q; the %s's Create returned %s after the end began. "+
 			"Want the row ended once within %s with no SQLSTATE 25P03: an end that reads the claim through the supervisor's lock while it holds the fact lock "+
 			"waits on the Create, which holds that lock while Store.AdmitClaim waits on the fact lock, until PostgreSQL ends the end's idle transaction",
-			what, took, left, kind, c.Issue, failed, c.Role, admitted.at.Sub(began), rowEndBound)
+			what, took, left, kind, issue, failed, c.Role, admitted.at.Sub(began), rowEndBound)
 	}
 	if admitted.err != nil || !admitted.created || admitted.machine == nil {
 		t.Errorf("the %s's Create = (created %t, %v), want it to admit the %s's claim", c.Role, admitted.created, admitted.err, c.Role)
@@ -165,6 +169,6 @@ func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	}
 	tester := supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester), Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleTester, State: supervise.StateQueued}
-	createDuringEnd(t, runner, pool, row, record.OutboxKindMergeForward, tester, 10*time.Minute, "the merge-forward ask")
+	createDuringEnd(t, runner, pool, row, tester, 10*time.Minute, "the merge-forward ask")
 	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
 }
