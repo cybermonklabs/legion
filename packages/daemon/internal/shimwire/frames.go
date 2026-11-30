@@ -973,7 +973,9 @@ type WorkspaceWorkResult struct {
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
 // the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
-// merged into, and MergedHead is the commit that pull request merged at (workspace.StartAtBranch).
+// merged into, and MergedHead is the pull request's final head, not the merge or squash commit
+// GitHub writes on the base; it may be empty, which names no commit to subtract
+// (workspace.StartAtBranch).
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its
 // role already works with.
@@ -1387,14 +1389,16 @@ func (f WorkspaceWorkResult) Validate() error {
 // digits.
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender.
+// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
+// empty MergedHead passes: it names no commit to subtract, which the start leaves out of the work
+// it refuses to leave (workspace.StartAtBranch, leftBehindRevset).
 func (f StartAtBranch) Validate() error {
 	switch {
 	case f.ID == "":
 		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
 	case f.Bookmark == "" || f.Base == "":
 		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
-	case !commitIDShape.MatchString(f.MergedHead):
+	case f.MergedHead != "" && !commitIDShape.MatchString(f.MergedHead):
 		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)

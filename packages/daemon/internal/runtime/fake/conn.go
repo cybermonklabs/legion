@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -139,8 +140,15 @@ func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, timeo
 }
 
 // StartAtBranch records the start the daemon asked for and answers what SetStartAtBranch set, or
-// FailStartAtBranch's error.
+// FailStartAtBranch's error. It first holds the start to the rule the wire holds the frame the
+// daemon would send to (stream.Conn.StartAtBranch, shimwire.StartAtBranch.Validate): a malformed
+// start, one with a merged head that is neither empty nor a commit id among them, is a bug the fake
+// names rather than a refusal it records, as the wire would answer it.
 func (c *Conn) StartAtBranch(_ context.Context, at runtime.StartAt, timeout time.Duration) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(timeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.startAts = append(c.startAts, StartAtBranchRequest{StartAt: at, Timeout: timeout})

@@ -30,8 +30,8 @@ type branchFixture struct {
 	run                             fixturegit.Runner
 	root, home, remote, seed, clone string
 	ws                              string
-	// mergedHead is the issue's branch head when the fixture was laid out, the commit GitHub's
-	// merge of the issue's last pull request merged at (the daemon's Issue.Merge.Head). Every
+	// mergedHead is the issue's branch head when the fixture was laid out: the final head of the
+	// issue's last pull request, not the merge or squash commit GitHub writes on the base. Every
 	// start reads it, and leftBehindRevset subtracts its ancestry.
 	mergedHead string
 }
@@ -497,8 +497,7 @@ func conflictedBothRun(run func(args ...string) (string, error), merged, pushed 
 
 // leftBehindRevset must subtract the other workspaces' working copies, which WorkRevset counts, so a
 // start moves when @'s parent is another workspace's working-copy commit, with nothing at risk: that
-// commit stays counted through its working copy after the move. Before the fix the start refused it
-// as work only the working copy reached.
+// commit stays counted through its working copy after the move.
 func TestStartAtBranchMovesPastAnotherWorkspacesWorkingCopy(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -563,9 +562,11 @@ func TestStartAtBranchMovesAfterAFetchLeftTheMergedHeadHeldByNothing(t *testing.
 }
 
 // GitHub deletes the branch on merge, an earlier fetch deletes the local bookmark with it, and the
-// daemon recreates the branch at the base for the next change and the clone tracks it. The merged
-// head O is held by nothing through all of this, so without subtracting its ancestry the left-behind
-// read would name it and refuse; with it the start moves to the recreated branch's head.
+// daemon recreates the branch at the base for the next change. The start's fetch brings it back as
+// an untracked origin row with no local row; the start tracks it itself, as provisioning does,
+// rather than refusing it, and moves. The merged head O is held by nothing through all of this, so
+// without subtracting its ancestry the left-behind read would name it and refuse; with it the start
+// moves to the recreated branch's head.
 func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -578,10 +579,11 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	recreated := f.git("rev-parse", "HEAD")
 	// An earlier fetch deletes the local bookmark the deleted branch tracked.
 	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
-	// The daemon recreates the branch at the base for the next change, and the clone tracks it.
+	// The daemon recreates the branch at the base for the next change. The fetch brings it back as an
+	// untracked origin row with no local row, which the start tracks itself before it moves — the
+	// test runs the real flow and does not track it.
 	f.git("push", "--quiet", "origin", "main:refs/heads/"+nextBranch)
 	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
-	f.inWorkspace("bookmark", "track", nextBranch+"@origin")
 
 	started, err := f.start()
 	if err != nil {
@@ -595,20 +597,24 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	}
 }
 
-// StartAtBranch needs the merged head to subtract its ancestry, so it is an error, not a start,
-// when the caller names none. The wire holds the frame's mergedHead to a commit id
-// (shimwire.StartAtBranch.Validate), so only a bug reaches the switch without one.
-func TestStartAtBranchErrorsWithoutAMergedHead(t *testing.T) {
+// An empty merged head names no commit to subtract, so leftBehindRevset leaves its term out and the
+// start moves rather than refusing: #5975's record may leave an unread head empty, and the next
+// change still starts. The wire accepts an empty mergedHead too (shimwire.StartAtBranch.Validate).
+func TestStartAtBranchMovesWithoutAMergedHead(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
-	before := f.workingCopy()
-	if _, err := StartAtBranch(f.runner(), f.jj, f.ws, nextBranch, "main", ""); err == nil {
-		t.Fatal("StartAtBranch with no merged head did not error")
-	} else if !strings.Contains(err.Error(), "merged head") {
-		t.Errorf("the error %q does not name the missing merged head", err)
+	old := f.workingCopy()
+	merged := f.squashMerge()
+
+	started, err := StartAtBranch(f.runner(), f.jj, f.ws, nextBranch, "main", "")
+	if err != nil {
+		t.Fatalf("StartAtBranch with no merged head: %v", err)
 	}
-	if got := f.workingCopy(); got != before {
-		t.Fatalf("the working copy is %s after the error, want %s", got, before)
+	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+	if got := f.read("parents(@)"); got != merged {
+		t.Fatalf("the working copy's parent is %q after the move, want main's head %s", got, merged)
 	}
 }
 

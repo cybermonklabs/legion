@@ -612,10 +612,12 @@ const StartAtBranchTimeout = 2 * time.Minute
 
 // StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
 // Bookmark, the issue's branch, Base, the branch the issue's last pull request merged into, and
-// MergedHead, the commit that pull request merged at, which the daemon records (Issue.Merge.Head).
-// The start subtracts MergedHead's ancestry from the work a move would leave behind, so the merged
-// head, a commit the branch no longer reaches once a fetch has moved the branch off it, is not
-// named as work left behind (workspace.StartAtBranch, leftBehindRevset).
+// MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
+// base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
+// merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
+// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). An empty MergedHead
+// names no commit to subtract, so the start leaves the merged head's term out of that work rather
+// than refusing: #5975's record may leave an unread head empty, and the next change still starts.
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`

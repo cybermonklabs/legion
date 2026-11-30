@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func spec(token claim.Token) runtime.SpawnSpec {
@@ -604,3 +605,25 @@ func TestReleaseResumeAndTheSweepRefuseALocatorOfAnotherClaim(t *testing.T) {
 // replacement is due, so the runtime goes on. The parameter is required, since a replacement is
 // the one call that deletes an issue's disk and every caller states what makes it still due.
 func stillDue(context.Context) error { return nil }
+
+// Conn.StartAtBranch holds the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): an empty merged head is accepted, as #5975's record may leave
+// one, and a merged head that is no commit id is a bug the fake names rather than a start it records.
+func TestStartAtBranchValidatesLikeTheWire(t *testing.T) {
+	conn := NewConn()
+	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
+	conn.SetStartAtBranch(answer)
+
+	empty := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main"}
+	if started, err := conn.StartAtBranch(context.Background(), empty, runtime.StartAtBranchTimeout); err != nil || started != answer {
+		t.Fatalf("StartAtBranch with an empty merged head = %+v, %v; want the scripted %+v", started, err, answer)
+	}
+
+	bad := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"}
+	if _, err := conn.StartAtBranch(context.Background(), bad, runtime.StartAtBranchTimeout); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		t.Fatalf("StartAtBranch with a malformed merged head = %v, want shimwire.ErrMalformedFrame", err)
+	}
+	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != empty {
+		t.Fatalf("starts recorded %+v, want only the valid empty-head one", asked)
+	}
+}

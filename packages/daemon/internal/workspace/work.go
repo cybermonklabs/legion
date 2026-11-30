@@ -51,17 +51,23 @@ const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() 
 // stays counted by the release and the round after the move, through that bookmark or that working
 // copy (WorkRevset), so the start need not refuse it. What this workspace's working copy alone
 // reaches they count only while it is the working copy, so a move would let them take the pod with
-// it. And it subtracts the ancestry of mergedHead, the commit the issue's last pull request merged
-// at: a squash merge's head is a commit the branch no longer reaches, which no bookmark holds once
-// a fetch has moved the branch off it, but its work is on the base and belongs to the merged pull
-// request, not to this workspace, so the start must not name it. mergedHead is a commit id the
-// caller has already validated, named through present() so it is a revset symbol wherever the clone
-// holds it: a fresh pod clone after a release fetches origin's branches, and after a squash merge
-// that deleted or moved the branch no branch holds the merged head, so the clone lacks that commit;
-// a bare ::<mergedHead> would make jj answer `Revision "<id>" doesn't exist` and the read error at
-// every start, while present() answers none for a commit the clone does not hold.
+// it. And it subtracts the ancestry of mergedHead, the pull request's final head, not the merge or
+// squash commit GitHub writes on the base: a squash merge's head is a commit the branch no longer
+// reaches, which no bookmark holds once a fetch has moved the branch off it, but its work is on the
+// base and belongs to the merged pull request, not to this workspace, so the start must not name
+// it. A non-empty mergedHead is a commit id the caller has already validated, named through
+// present() so it is a revset symbol wherever the clone holds it: a fresh pod clone after a release
+// fetches origin's branches, and after a squash merge that deleted or moved the branch no branch
+// holds the merged head, so the clone lacks that commit; a bare ::<mergedHead> would make jj answer
+// `Revision "<id>" doesn't exist` and the read error at every start, while present() answers none
+// for a commit the clone does not hold. An empty mergedHead names no commit to subtract, so its
+// term is left out of the revset (StartAt.MergedHead, shimwire.StartAtBranch.Validate).
 func leftBehindRevset(mergedHead string) string {
-	return fmt.Sprintf(`(::@ ~ ::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @) | present(%s))) ~ (empty() & description(exact:""))`, mergedHead)
+	merged := ""
+	if mergedHead != "" {
+		merged = " | present(" + mergedHead + ")"
+	}
+	return fmt.Sprintf(`(::@ ~ ::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)%s)) ~ (empty() & description(exact:""))`, merged)
 }
 
 // ReadWork runs the read's two jj commands in the workspace dir with jj, through run, which runs
