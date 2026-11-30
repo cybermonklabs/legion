@@ -20,7 +20,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { drawnIds } from "./inbox-view";
+import { bandHeadings, drawnIds } from "./inbox-view";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expandedState } from "./settled";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
@@ -98,13 +98,6 @@ async function barCount(page: Page): Promise<number | null> {
   // The same poll reads the bar's words again until they count the run it waits for.
   const counted = /(\d+) selected/.exec((await bar(page).textContent()) ?? "");
   return counted === null ? null : Number(counted[1]);
-}
-
-/** Every band heading the list draws, top to bottom, with its count. */
-function bandHeadings(page: Page): Promise<string[]> {
-  return inboxList(page)
-    .locator("h2 button")
-    .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
 }
 
 /** Every `POST` to the dismiss route the page makes from here on. */
@@ -1759,9 +1752,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     const peek = drawer(page);
     const listed = inboxList(peek).locator("[data-inbox-row]");
     await expect(listed).toHaveCount(8);
-    const drawn = await listed.evaluateAll((nodes) =>
-      nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
-    );
+    const drawn = await drawnIds(inboxList(peek));
     const box = (id: string) => peek.locator(`[data-inbox-row="${id}"]`).getByRole("checkbox");
     const ticked = () =>
       listed.evaluateAll((nodes) =>

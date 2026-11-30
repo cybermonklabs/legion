@@ -65,22 +65,18 @@ export function frameAndTask(page: Page): Promise<void> {
   });
 }
 
-/** Presses Tab from where the focus is, at most `limit` times, until `target` holds it, calling
- *  `atStop` at each stop before it. Fails, naming `what` and where the focus is, unless it gets
- *  there. */
+/** Presses Tab from where the focus is, at most `limit` times, until `target` holds it.
+ *  Fails, naming `what` and where the focus is, unless it gets there. */
 export async function tabTo(
   page: Page,
   target: Locator,
   what: string,
-  limit: number,
-  atStop?: () => Promise<void>
+  limit: number
 ): Promise<void> {
   // Each read follows a key press whose focus move the browser makes before the press resolves,
   // and the line after the loop reads the focus again and fails with its holder.
   for (let pressed = 0; pressed < limit && !(await holdsFocus(target)); pressed += 1) {
     await page.keyboard.press("Tab");
-    // The press has moved the focus before it resolves, so this one read is the stop it reached.
-    if (atStop !== undefined && !(await holdsFocus(target))) await atStop();
   }
   expect(
     await holdsFocus(target),

@@ -126,7 +126,7 @@ import {
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
-import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type InboxListRow,
@@ -3495,12 +3495,7 @@ function InboxBody({
     presentedBands.current = { headings: [], layout };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
-      <section
-        {...{ [LIST_ATTRIBUTE]: "" }}
-        aria-label="Inbox list"
-        data-testid="inbox-list"
-        ref={listScroller}
-      >
+      <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
         {emptyMessage === undefined ? null : (
           <EmptyState
             label="Inbox empty state"
@@ -3671,7 +3666,6 @@ function InboxBody({
     // its end the last row stands wholly above the bar. The room is at the end alone, so nothing
     // above the list moves when the bar comes, and it goes with the bar.
     <section
-      {...{ [LIST_ATTRIBUTE]: "" }}
       aria-label="Inbox list"
       className={
         mode === "columns"

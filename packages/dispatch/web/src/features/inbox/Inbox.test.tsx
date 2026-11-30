@@ -28,6 +28,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { expectSameElements } from "../../__tests__/same-elements";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
@@ -10625,11 +10626,14 @@ test("the header line's search box shows its f hint, and f focuses it", async ()
 
     const line = box.closest<HTMLElement>("[data-inbox-header-line]");
     if (line === null) throw new Error("the search box is in no header line");
-    expect([...line.children]).toEqual([
-      screen.getByRole("heading", { level: 1, name: "Inbox" }),
-      wrapper,
-      screen.getByRole("link", { name: "Answered by you" }),
-    ]);
+    expectSameElements(
+      [...line.children],
+      [
+        screen.getByRole("heading", { level: 1, name: "Inbox" }),
+        wrapper,
+        screen.getByRole("link", { name: "Answered by you" }),
+      ]
+    );
     expect(box.closest('[data-control="control-row"]')).toBeNull();
     expect(document.querySelectorAll('[data-control="search-box"]')).toHaveLength(1);
 

@@ -1,8 +1,7 @@
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import type { Response } from "@playwright/test";
 
 import type { MyRepliesResponse } from "../web/src/api/types";
-import { dismissInbox, listMyReplies } from "./api";
+import { dismissInbox } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
 /**
@@ -44,34 +43,13 @@ export async function seedDismissedThreads({
   }
 }
 
-/** How many threads `login` has dismissed, counted through the API: the Dismissed view's own read,
- *  `INBOX_DISMISSED_PAGE` rows a page, followed from each page's `next_cursor` to the last. */
-export async function countDismissedThreads(login = "alice"): Promise<number> {
-  let counted = 0;
-  let cursor: string | undefined;
-  do {
-    const page = await listMyReplies(
-      {
-        kind: INBOX_THREAD_KINDS,
-        state: "dismissed",
-        ...(cursor === undefined ? {} : { cursor }),
-      },
-      { login }
-    );
-    counted += page.rows?.length ?? 0;
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor !== undefined);
-  return counted;
-}
-
-/** Whether `response` answers a read of the Dismissed view's pages: the first, or with `cursor`
- *  the page that cursor names. */
-export function isDismissedPage(response: Response, cursor?: string): boolean {
+/** Whether `response` answers the Dismissed view's first page read. */
+export function isDismissedPage(response: Response): boolean {
   const url = new URL(response.url());
   return (
     url.pathname === "/api/v1/me/replies" &&
     url.searchParams.get("state") === "dismissed" &&
-    url.searchParams.get("cursor") === (cursor ?? null)
+    url.searchParams.get("cursor") === null
   );
 }
 

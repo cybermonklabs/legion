@@ -6,7 +6,7 @@ import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
-import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE } from "./inbox-row";
+import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import type { InboxSection } from "./sections";
@@ -57,7 +57,7 @@ type SelectMode = "column-default" | "push" | "replace";
 type AddressReading = "answered" | "listed" | "unlisted";
 
 /** The list's empty message: what a hand-off gives the focus to when the reader's press leaves no
- *  row (R8). */
+ *  row. */
 const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
 
 /** The reading view below 1280 px, marked with the row it shows (`ReadingView`). */
@@ -80,7 +80,7 @@ interface HandOff {
 }
 
 /**
- * The row the reader goes to after acting on the rows `acted` (R8), in `drawn`, the rows as the
+ * The row the reader goes to after acting on the rows `acted`, in `drawn`, the rows as the
  * reader sees them: the first row after the last acted one, else the nearest row before it that
  * was not acted on, else none. A row the action is on is never the answer, so a bulk action's
  * rows are passed over together - for rows that stand together, the row before the first of
@@ -189,7 +189,7 @@ export interface PaneSelection {
    *  one stood, else the row above it, read off the list as it stood while it still held it. */
   nextAfterSelected: () => string | undefined;
   /** The bar's Dismiss, or Move to Inbox, over the threads `ids`, which `dismiss` presses: its
-   *  optimistic removal is immediate and a refusal shows above the list, so the hand-off (R8) is
+   *  optimistic removal is immediate and a refusal shows above the list, so the hand-off is
    *  read off the list as the reader pressed, before `dismiss` takes the threads off it, and
    *  lands at once after it: beside the column the row after them is selected, and in a reading
    *  view below its width the view reads it, or gives way to the list where no row is left. The
@@ -223,11 +223,11 @@ export interface PaneSelection {
 /**
  * The Inbox reading column's selection: which row the column shows, how the keys and the
  * address move it, and what keeps it on a question whose row has gone. And, in every mode, the
- * hand-off after a press of the selection bar that takes rows away (R8): the row after the rows
- * the press is on is selected beside the column, and its row takes the keyboard focus beside it
- * and in the short-row list below its width alike, through the bar's own landing; a reading view
- * below that width reads the row and its scroller takes the focus, and the view gives way to the
- * list where no row is left. The bar's presses run their hand-off through it in its order
+ * hand-off after a press of the selection bar that takes rows away (INFRA-2160's R8): the row
+ * after the rows the press is on is selected beside the column, and its row takes the keyboard
+ * focus beside it and in the short-row list below its width alike, through the bar's own landing;
+ * a reading view below that width reads the row and its scroller takes the focus, and the view
+ * gives way to the list where no row is left. The bar's presses run their hand-off through it in its order
  * (`dismissFromBar`, `snoozeFromBar`, `settleBarSnooze`): read off the list as the reader
  * pressed, and landed once the press has taken its rows away.
  *
@@ -293,7 +293,7 @@ export function usePaneSelection({
    *  naming a row the list holds and an answer the reader recorded do. A selection the settling
    *  effect hands on - from a row that left the bands, whatever took it, or onto the first row
    *  while none was selected - does not: the reader did not move the selection there, and a press
-   *  that took rows standing above the view scrolls nothing (R4). */
+   *  that took rows standing above the view scrolls nothing. */
   const revealNext = useRef(true);
 
   /** The history entry `close` went back from, by its key, while that step is under way. A
@@ -494,7 +494,7 @@ export function usePaneSelection({
     }
     if (focusOnDocument()) return true;
     const active = document.activeElement;
-    const row = active?.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);
+    const row = active?.closest<HTMLElement>(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE);
     return (
       (row !== null && row !== undefined && (acted.has(row) || row === target)) ||
       (handOff.focused !== null && active === handOff.focused)
@@ -514,11 +514,6 @@ export function usePaneSelection({
         target: itemAfter(presented.current, acted) ?? null,
       },
     ];
-  };
-
-  /** Dispatch refused the press on `ids` whole: its rows are back, and nobody is sent anywhere. */
-  const dropHandOff = (ids: readonly string[]): void => {
-    takeBegun(ids);
   };
 
   /** Once the press has taken the rows `ids` away (every id it took): beside the column the row
@@ -602,8 +597,12 @@ export function usePaneSelection({
     if (ids === null || ids.some((id) => bulkSnoozing.has(id))) return;
     barSnooze.current = null;
     const taken = ids.filter((id) => !snoozeRefused(id));
-    if (taken.length === 0) dropHandOff(ids);
-    else landHandOff(taken);
+    if (taken.length === 0) {
+      // Dispatch refused the press on `ids` whole: its rows are back, and nobody is sent anywhere.
+      takeBegun(ids);
+    } else {
+      landHandOff(taken);
+    }
   };
 
   const takeHandOff = (): LandingTarget | undefined => {
@@ -881,7 +880,7 @@ export function usePaneSelection({
   // again rather than one frame after the list painted at its top. Only a row a reading view was
   // drawn for is remembered: the column's own row, dropped as the window narrows, never had
   // one, so the focus stays where the reader has it - in the search box, say. A row a press of
-  // the bar took out of the view is that press's to hand on (R8, `landHandOff`): the list comes
+  // the bar took out of the view is that press's to hand on (`landHandOff`): the list comes
   // back with the focus where the bar's landing sends it, not on the row that is leaving.
   const lastSelected = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
