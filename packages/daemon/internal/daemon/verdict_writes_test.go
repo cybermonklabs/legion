@@ -469,7 +469,7 @@ func newVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.Verdict
 		tokens: tokens, forget: rig.forgot, dispatchProject: "CAPTURE", log: log, githubAPI: api, reviewAppLogin: "legion-reviewer[bot]",
 		verdicts: newVerdictWriter(entries, verdictAppID, verdictTokensOf(tokens), log),
 	}
-	w.handlers = []intake.Handler{w.verdictFacts(), mergeGroupHandler{w: w}}
+	w.handlers = []intake.Handler{verdictFacts{w: w}}
 	rig.w = w
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

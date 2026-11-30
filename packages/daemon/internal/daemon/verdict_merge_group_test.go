@@ -27,10 +27,9 @@ func mergeGroup(action string, number int, group string) intake.MergeGroup {
 	return intake.MergeGroup{Repo: "acme/widgets", Number: number, Action: action, HeadSHA: group}
 }
 
-// C4 (R6) and C2: a merge group's checks_requested, applied through the merge group's handler,
-// writes legion-verdict on the group's commit from its pull request's verdict at the pull
-// request's head: success where that verdict stands, failure where it does not, and its destroyed
-// writes nothing.
+// A merge group's checks_requested, applied through the verdict facts' handler, writes
+// legion-verdict on the group's commit from its pull request's verdict at the pull request's head:
+// success where that verdict stands, failure where it does not, and its destroyed writes nothing.
 func TestLegionVerdictMergeGroup(t *testing.T) {
 	t.Parallel()
 	t.Run("the CI reviewer's approval stands at the head", func(t *testing.T) {
@@ -80,12 +79,12 @@ func (verdictBootTokens) ReadToken(ctx context.Context, role appauth.AppRole, ow
 	return roleTokens{}.ReadToken(ctx, role, owner)
 }
 
-// The workflow runtime the boot builds (openWorkflow) applies the merge group's handler with the
-// rest of its handlers, and the writer it builds writes on the repository its configuration names
-// with the implement App's id: a checks_requested of a verdict repository's pull request, applied
-// through them, writes legion-verdict on the group's commit. Pull request 90 is recorded as an
-// outside pull request with no review, so its verdict does not stand and the group gets failure.
-func TestMergeGroupHandlerIsRegistered(t *testing.T) {
+// The workflow runtime the boot builds (openWorkflow) applies a merge group through its handlers,
+// and the writer it builds writes on the repository its configuration names with the implement
+// App's id: a checks_requested of a verdict repository's pull request, applied through them, writes
+// legion-verdict on the group's commit. Pull request 90 is recorded as an outside pull request with
+// no review, so its verdict does not stand and the group gets failure.
+func TestTheBootsHandlersWriteAMergeGroupsVerdict(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)

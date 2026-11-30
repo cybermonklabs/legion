@@ -16,13 +16,12 @@ import (
 
 // verdictFacts is the intake handler of the facts a verdict reads that the workflow does not
 // record: an outside pull request's sighting and its reviews, the reviews of a Legion head
-// delivered by webhook, and a review's dismissal. It runs in each fact's transaction, before the
-// workflow, and records what the fact says; a review or a dismissal asks, on the fact's commit, for
-// a write on the commit the review read. It runs first so that ask is made on the commit before
-// the workflow's ask for a merge-state read of the same issue, which waits for the write
-// (verdictWriter.await).
-func (w *workflowRuntime) verdictFacts() intake.Handler { return verdictFacts{w: w} }
-
+// delivered by webhook, a review's dismissal, and a merge queue's group. It runs in each fact's
+// transaction, before the workflow, and records what the fact says; a review or a dismissal asks,
+// on the fact's commit, for a write on the commit the review read, and a group's checks_requested
+// for a write on the group's commit (askMergeGroupWrite). It runs first so a review's ask is made on
+// the commit before the workflow's ask for a merge-state read of the same issue, which waits for
+// the write (verdictWriter.await).
 type verdictFacts struct{ w *workflowRuntime }
 
 func (h verdictFacts) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -35,6 +34,8 @@ func (h verdictFacts) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 		return intake.Result{}, h.w.recordLegionReview(ctx, tx, fact)
 	case intake.ReviewDismissed:
 		return intake.Result{}, h.w.recordDismissal(ctx, tx, fact)
+	case intake.MergeGroup:
+		return intake.Result{}, h.w.askMergeGroupWrite(ctx, fact)
 	}
 	return intake.Result{}, nil
 }

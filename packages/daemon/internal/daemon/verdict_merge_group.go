@@ -3,31 +3,25 @@ package daemon
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/verdict"
 )
 
-// mergeGroupHandler is the intake handler of a merge queue's group (intake.MergeGroup), and of
-// nothing else: on checks_requested it asks, on the fact's commit, for a write of legion-verdict
-// on the group's commit (queueMergeGroupWrite), which the writer makes outside the fact's
-// transaction; on destroyed, and on any other action, it asks for nothing (spec R6).
-type mergeGroupHandler struct{ w *workflowRuntime }
-
-func (h mergeGroupHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	group, ok := fact.(intake.MergeGroup)
-	if !ok || !group.ChecksRequested() {
-		return intake.Result{}, nil
+// askMergeGroupWrite asks, on the fact's commit, for a write of legion-verdict on the commit of
+// group, a merge queue's group (verdictFacts), where it asks for its checks; on destroyed, and on
+// any other action, it asks for nothing.
+func (w *workflowRuntime) askMergeGroupWrite(ctx context.Context, group intake.MergeGroup) error {
+	if !group.ChecksRequested() {
+		return nil
 	}
 	repository, err := ghrepo.Parse("the repository of a merge group", group.Repo)
 	if err != nil {
-		return intake.Result{}, err
+		return err
 	}
-	store.OnCommit(ctx, func() { h.w.queueMergeGroupWrite(repository, group.Number, group.HeadSHA, false) })
-	return intake.Result{}, nil
+	store.OnCommit(ctx, func() { w.queueMergeGroupWrite(repository, group.Number, group.HeadSHA, false) })
+	return nil
 }
 
 // queueMergeGroupWrite queues, for the writer (writeVerdicts), a write of legion-verdict on group,

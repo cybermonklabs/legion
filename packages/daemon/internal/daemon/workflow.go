@@ -918,9 +918,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// verdict facts run first of all: they record what the workflow does not, the outside pull
 	// requests and every review a verdict reads, in the same transaction, and a review's ask for a
 	// write of legion-verdict on the commit is made before the workflow's ask for a merge-state read
-	// of the same issue, which waits for the write (verdictFacts). The merge groups' handler asks
-	// for the write on a group's commit (mergeGroupHandler).
-	w.handlers = []intake.Handler{w.verdictFacts(), blockers.NewMirror(w.records, cfg.Project), w.engine, w.admission, mergeGroupHandler{w: w}}
+	// of the same issue, which waits for the write; a merge group's checks_requested asks for the
+	// write on the group's commit (verdictFacts).
+	w.handlers = []intake.Handler{verdictFacts{w: w}, blockers.NewMirror(w.records, cfg.Project), w.engine, w.admission}
 	w.reviewAppLogin = reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
