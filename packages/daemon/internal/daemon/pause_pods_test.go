@@ -612,12 +612,27 @@ const byIssueNotDueLine = "supervise: this update round's replacement by issue w
 // so the sweeps after that replacement find the runtime as it left it. It sweeps until that
 // replacement has run act, and so has asked its last word. what names that event in the wait's
 // failure.
+//
+// After act, and before the last word reads the claims, every machine of the rig has decided
+// each event posted to it (awaitPosted). The last word on a replacement by issue refuses it while
+// a machine of the issue is in a decision (issuePodKept), whatever else keeps the pod, and the
+// last word through a process reads a member in a decision as one that has not answered
+// (replacementDue). The sweep that reaches the replacement posts to those machines first: the
+// first sweep after the rig's boot writes the seeded round's reasons again on each member
+// (restateRoundReasons). A member that took that post after the sweep's own read, and was still
+// deciding it at the last word's read, made the refusal name its decision and not the keep the
+// test reads: in CI run 46481333830, "the machine of the tester is in a decision" where the test
+// wanted the pause's owed launch. No decision that those posts start waits on the pod's launch
+// turn, so the wait ends under it.
 func (r *podUpdateRig) underLaunchTurn(hold func(func()), what string, act func()) {
 	r.t.Helper()
 	ran := false
 	hold(func() {
 		hold(nil)
 		act()
+		for role := range r.tokens {
+			r.awaitPosted(role)
+		}
 		ran = true
 	})
 	testwait.Eventually(r.t, what, func() bool {
