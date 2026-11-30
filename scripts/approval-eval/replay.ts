@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import type { ApprovalDocument, CaseRow } from "./build-corpus";
 import {
+  approvalTargetVersion,
   CannotRunError,
   CorpusError,
   newSeed,
@@ -22,10 +23,10 @@ import {
 /**
  * Builds one case of a corpus as the person saw it when they answered, and prints it.
  *
- * What the person saw is the version the ask asked about, never the document as it stands now:
- * every document of the case is read at its `requestedVersion` from
- * `GET /api/v1/artifacts/{artifact id}/versions/{version}`, which answers that version's own
- * `markdown`, `size`, `sha256` and `created_at`. Measured against this server, that `size` is
+ * An approval targets its recorded active `version`, falling back to `requestedVersion` only
+ * when no active version was recorded. Question links retain their named/selected version
+ * distinction. `GET /api/v1/artifacts/{artifact id}/versions/{version}` answers that version's
+ * own `markdown`, `size`, `sha256` and `created_at`. Measured against this server, that `size` is
  * the byte length of that `markdown` and that `sha256` is its SHA-256, so the figures printed
  * here are taken from the markdown itself and say the same thing.
  *
@@ -72,7 +73,7 @@ export interface ReplayedDocument {
   artifactId: string | null;
   /** The source snapshot's version; for question links, the selected historical version. */
   version: number | null;
-  /** The named version, or the selected historical version for an unversioned reference. */
+  /** Approval: the last version handed to the reviewer. Question: the named or selected version. */
   requestedVersion: number | null;
   /** The markdown of that version, or null when it could not be read. */
   markdown: string | null;
@@ -120,11 +121,25 @@ export async function replayCase(
   }
   const documents: ReplayedDocument[] = [];
   for (const document of row.approval?.documents ?? []) {
-    documents.push(await replayDocument(document, read));
+    documents.push(beforeAnswer(await replayDocument(document, read), row));
   }
   if (row.kind === "question")
     documents.push(...(await questionDocuments(row, read, approvedDocuments)));
   return { row, documents, complete: documents.every((one) => one.refusal === null) };
+}
+
+function beforeAnswer(document: ReplayedDocument, row: CaseRow): ReplayedDocument {
+  if (
+    !document.omittedKind &&
+    !document.refusal &&
+    (!document.versionCreatedAt ||
+      !Number.isFinite(Date.parse(document.versionCreatedAt)) ||
+      Date.parse(document.versionCreatedAt) >= Date.parse(row.answeredAt))
+  ) {
+    document.refusal = `${row.kind === "approval" ? "Approval" : "Question"} ${row.caseId}: document is not strictly before the answer`;
+    document.markdown = null;
+  }
+  return document;
 }
 
 async function questionDocuments(
@@ -206,15 +221,7 @@ async function questionDocuments(
     );
     document.requestedVersion = named ?? document.requestedVersion;
     if (!document.omittedKind) document.selection = pinned ? "named" : "latest-before-answer";
-    if (
-      !document.omittedKind &&
-      !document.refusal &&
-      (!document.versionCreatedAt ||
-        !Number.isFinite(Date.parse(document.versionCreatedAt)) ||
-        Date.parse(document.versionCreatedAt) >= Date.parse(row.answeredAt))
-    )
-      document.refusal = `Question ${row.caseId}: document is not strictly before the answer`;
-    documents.push(document);
+    documents.push(beforeAnswer(document, row));
   }
   return documents;
 }
@@ -263,6 +270,7 @@ export async function replayDocument(
   source: (path: string) => Promise<unknown>,
   artifact?: Record<string, unknown> | null
 ): Promise<ReplayedDocument> {
+  const target = approvalTargetVersion(document);
   const unread: ReplayedDocument = {
     name: document.name,
     artifactId: document.artifactId,
@@ -293,10 +301,10 @@ export async function replayDocument(
       name: document.name ?? stringOf(metadata.name),
       omittedKind: metadata.kind,
     };
-  if (document.artifactId === null || document.requestedVersion === null) {
+  if (document.artifactId === null || target === null) {
     return { ...unread, refusal: "the case names no artifact and version for this document" };
   }
-  const read = await readVersionWith(document.artifactId, document.requestedVersion, source);
+  const read = await readVersionWith(document.artifactId, target, source);
   if ("refusal" in read) return { ...unread, refusal: read.refusal };
   const { markdown, version } = read;
   return {

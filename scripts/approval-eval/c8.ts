@@ -22,6 +22,7 @@ import {
   citedEvidence,
   type HistoricalEvent,
   type HistoricalSource,
+  mergeDocuments,
   mergeOwnerWords,
   readIssueEvents,
 } from "./owner-evidence";
@@ -157,11 +158,13 @@ export async function prepareC8Packet(
   source: HistoricalSource,
   person: string
 ) {
-  if (row.kind === "question") {
-    const replayed = await replayCase(row, undefined, (path) => source.read(path));
-    if (!replayed.complete) throw new Error(`Case ${row.caseId} has unreadable question documents`);
-    cache.documents = replayed.documents;
-  }
+  const replayed = await replayCase(row, undefined, (path) => source.read(path));
+  if (!replayed.complete)
+    throw new Error(`Case ${row.caseId} has unreadable ${row.kind} documents`);
+  cache.documents =
+    row.kind === "question"
+      ? replayed.documents
+      : mergeDocuments(cache.documents, replayed.documents);
   if (
     cache.documents.some(
       (document) =>

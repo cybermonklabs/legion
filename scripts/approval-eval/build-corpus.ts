@@ -111,7 +111,9 @@ export interface AskOption {
 export interface ApprovalDocument {
   artifactId: string | null;
   name: string | null;
+  /** The active target recorded at the decision, not today's artifact metadata. */
   version: number | null;
+  /** The version most recently handed to the reviewer, which may trail the active target. */
   requestedVersion: number | null;
 }
 

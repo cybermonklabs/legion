@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import type { AskOption, CaseRow, CaseVerdict } from "./build-corpus";
+import type { ApprovalDocument, AskOption, CaseRow, CaseVerdict } from "./build-corpus";
 import {
   CLAIM_RUN_VARIABLE,
   REGISTRATION,
@@ -167,6 +167,12 @@ export function artifactsOf(row: CaseRow): Set<string> {
     if (document.artifactId !== null) ids.add(document.artifactId);
   }
   return ids;
+}
+
+export function approvalTargetVersion(
+  document: Pick<ApprovalDocument, "version" | "requestedVersion">
+): number | null {
+  return document.version ?? document.requestedVersion;
 }
 
 /**
