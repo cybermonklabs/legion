@@ -115,6 +115,19 @@ func Sinks(tasks []Task) []string {
 	return sinks
 }
 
+// firstNeeders maps each needed task's id to the first task in plan order that needs it.
+func firstNeeders(tasks []Task) map[string]string {
+	needed := map[string]string{}
+	for _, task := range tasks {
+		for _, id := range task.Needs {
+			if _, seen := needed[id]; !seen {
+				needed[id] = task.ID
+			}
+		}
+	}
+	return needed
+}
+
 // RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as
 // in this release, where each step is a phase.
 type RoleDef struct {

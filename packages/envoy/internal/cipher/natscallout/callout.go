@@ -345,8 +345,11 @@ func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (
 // nats.go's list while the hub's timeout on it runs, and each given its whole budget late once
 // delivered.
 //
-// The request's budget counts from here, and it is one clock: the deadline set here bounds both
-// the wait for a decision slot and the decision itself (decideWithin reads it). Every Add to wait
+// The request's budget counts from here, and it is one clock, Deps.Clock: the deadline set here
+// bounds both the wait for a decision slot and the decision itself (decideWithin reads it, beside
+// the context, since a context a clocktest.Fake made keeps its deadline to itself). received stays
+// the wall clock's: hubGaveUp compares the hub's own issue time with the wall time spent here, and
+// the metrics time the answer from it. Every Add to wait
 // happens on this goroutine, before the subscription's closed handler runs on it as it ends
 // (delivered), and Close waits for that handler before it waits on wait, for drainBound at most,
 // which a callback that takes microseconds never comes near: so every Add happens before its Wait.
@@ -356,7 +359,9 @@ func (s *Service) deliver(msg *nats.Msg) {
 	}
 	received := time.Now()
 	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
-		ctx, cancel := context.WithDeadline(context.Background(), received.Add(s.settings.budget))
+		c := s.answer.deps.clock()
+		deadline := c.Now().Add(s.settings.budget)
+		ctx, cancel := c.WithDeadline(context.Background(), deadline)
 		s.wait.Add(1)
 		go func() {
 			defer s.wait.Done()
@@ -368,7 +373,7 @@ func (s *Service) deliver(msg *nats.Msg) {
 			case <-ctx.Done():
 				s.waiting.Add(-1)
 			}
-			s.answer.answer(msg, received, s.answer.decideWithin(ctx))
+			s.answer.answer(msg, received, s.answer.decideWithin(ctx, deadline))
 		}()
 		return
 	}
@@ -525,12 +530,13 @@ var refusalWork func()
 type settle func(req Request) (Decision, *Refusal)
 
 // decideWithin settles a request under ctx, which carries its budget from when it reached the
-// subscription (deliver), so the time it waited for a decision slot is spent from it: a request
-// left less than minimumDecision of it is refused naming the wait, without asking the broker
-// anything, and one whose decision ran past it is refused naming the answer.
-func (a *answerer) decideWithin(ctx context.Context) settle {
+// subscription (deliver) and ends at deadline on Deps.Clock, so the time it waited for a decision
+// slot is spent from it: a request left less than minimumDecision of it is refused naming the wait,
+// without asking the broker anything, and one whose decision ran past it is refused naming the
+// answer.
+func (a *answerer) decideWithin(ctx context.Context, deadline time.Time) settle {
 	return func(req Request) (Decision, *Refusal) {
-		if deadline, _ := ctx.Deadline(); time.Until(deadline) < minimumDecision {
+		if deadline.Sub(a.deps.clock().Now()) < minimumDecision {
 			return Decision{}, budgetRefusal("the wait for a decision slot")
 		}
 		decision, err := a.decide(ctx, a.deps, a.services, req)

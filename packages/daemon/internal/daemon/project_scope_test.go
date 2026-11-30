@@ -462,8 +462,8 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 		gates := func(key, artifact string) record.DesignGatesPublish {
 			return record.DesignGatesPublish{Issue: key, Gates: []record.DesignGateDocument{{Step: record.DesignStepSpec, ArtifactID: artifact}}}
 		}
-		// The other project's daemon is sending its issue's set: it holds the row's lease, which a
-		// replacement of the payload rotates.
+		// The other project's daemon is sending its issue's set: it holds the row's lease, which this
+		// project's replacement of the payload would mark queued again.
 		write(t, func(tx pgx.Tx) error {
 			if err := raw.EnqueueDesignGates(ctx, tx, gates("OTHERPROJECT-5", "spec-1"), now); err != nil {
 				return err

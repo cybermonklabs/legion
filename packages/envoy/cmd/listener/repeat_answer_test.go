@@ -240,13 +240,13 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 		t.Fatalf("publish another message: %v", err)
 	}
 
-	held, err := storedCopy(ctx, client, topic, first, firstAck.Sequence)
+	held, _, err := storedCopy(ctx, client, topic, first, firstAck.Sequence)
 	if err != nil || !reflect.DeepEqual(held, first) {
 		t.Fatalf("the copy at the first message's sequence %d = %+v (%v), want the first message %+v", firstAck.Sequence, held, err, first)
 	}
 	refusedOn := func(what, subject string, item contracts.Envelope, from *bus.Client, seq uint64) {
 		t.Helper()
-		held, err := storedCopy(ctx, from, subject, item, seq)
+		held, _, err := storedCopy(ctx, from, subject, item, seq)
 		if !errors.Is(err, errStoredCopyUnread) || held.EventID != "" {
 			t.Fatalf("the copy %s = %+v (%v), want a refusal wrapping errStoredCopyUnread and no envelope", what, held, err)
 		}
@@ -289,7 +289,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store the forward on %s: %v", subject, err)
 	}
-	held, err = storedCopy(ctx, client, subject, send, forwardAck.Sequence)
+	held, _, err = storedCopy(ctx, client, subject, send, forwardAck.Sequence)
 	if err != nil || !reflect.DeepEqual(held, forward) {
 		t.Fatalf("the forward stored on %s under the send's key = %+v (%v), want the forward %+v, its role topic kept", subject, held, err, forward)
 	}

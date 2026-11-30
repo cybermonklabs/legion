@@ -8,7 +8,7 @@ import (
 
 // The controller's prompt is its shared role part, which holds wherever it runs, then the daemon's
 // part for how this controller was launched: in the operator's terminal by `legion controller
-// start`, or headless in a pod the daemon launched (`controller: daemon`).
+// start`, or headless in a pod or tmux pane the daemon launched (`controller: daemon`).
 func TestTheControllersPromptIsItsRolePartThenItsLaunchsPart(t *testing.T) {
 	stateDir := t.TempDir()
 	composer, err := New(stateDir)
