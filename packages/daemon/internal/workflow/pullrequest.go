@@ -229,9 +229,12 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// remembers of the heads settled before (record.PullRequest.SettledHeads), so the next
 		// settlement of the head it reopens at is weighed against that head's fence as it stood
 		// before the close, and an earlier one, delivered late, is still stale (classify's
-		// SettlementFor).
+		// SettlementFor). The head is the one the reopen leaves: the fact's, or the recorded one
+		// where the fact names none, as a reopen the daemon applies from GitHub's REST answer can
+		// (daemon's issuePullRequest, intake.OpenedRead), so the record stands where its run
+		// replays to.
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
-		pr.ReviewSeen = recorded.ReviewSeen
+		pr.HeadSHA, pr.ReviewSeen = carried.HeadSHA, recorded.ReviewSeen
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		// Keep a delivered notice if the same head reopens. A queued notice may have ended
 		// when the pull request closed, so a fresh conflict confirmation can assign it again.
