@@ -574,6 +574,9 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return false, err
 	}
+	if s.Task() == "" {
+		return false, nil
+	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
@@ -758,7 +761,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		return nil
 	}
 	backs, err := e.waitingStarts(ctx, tx, issue)
-	if err != nil {
+	if err != nil || len(backs) == 0 {
 		return err
 	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
@@ -863,6 +866,10 @@ func (e *Engine) waitingStarts(ctx context.Context, tx pgx.Tx, issue record.Issu
 		s, err := standingScopeOn(issue, stored)
 		if err != nil {
 			return nil, err
+		}
+		if s.Task() == "" {
+			e.logNoTask(ctx, issue, "no task holds the start to return from awaiting_children")
+			return nil, nil
 		}
 		return []childrenBack{{back: s, held: *issue.ChildrenWait}}, nil
 	}

@@ -133,6 +133,7 @@ func (p retroClosePlan) handsTask() bool {
 // start queued for news alone brings it none). Its bound counts from the start of the retro's row
 // that runs now, which, in a run whose work went back from an earlier retro, is later than the
 // run's first retro start.
+// A close reaches no single retro when several tasks merge.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {
 	if status != record.DoneStatus || !recordsSteps(issue) {
 		return retroClosePlan{}, nil
@@ -149,6 +150,9 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	rs, err := e.retroScope(ctx, tx, stood)
 	if err != nil {
 		return retroClosePlan{}, err
+	}
+	if rs.Task() == "" {
+		return retroClosePlan{}, nil
 	}
 	w := rs.walk
 	agent, err := e.retroAgent(stood, w, role)
@@ -215,6 +219,9 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		var err error
 		if rs, err = e.retroScope(ctx, tx, stood); err != nil {
 			return err
+		}
+		if rs.Task() == "" {
+			return nil
 		}
 	}
 	w := rs.walk
@@ -284,9 +291,14 @@ func retroStood(issue record.Issue, run uint64) record.Issue {
 
 // retroScope is the scope of the retro of stood, the issue as it stood in the retro of its run
 // (retroStood): the scope of its task that merges (mergingScope), whose line holds the retro, read
-// on stood itself. A run with no plan rows is stood itself.
+// on stood itself. A run with no plan rows is stood itself. A plan with several tasks that merge
+// gives no scope (Task ""), so a close opens no retro of either task.
 func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) (TaskScope, error) {
 	s, err := e.mergingScope(ctx, tx, stood)
+	if err == nil && s.Task() == "" {
+		e.logNoTask(ctx, stood, "no task for the retro after a close")
+		return s, nil
+	}
 	s.issue = stood
 	return s, err
 }

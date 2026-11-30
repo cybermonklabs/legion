@@ -27,7 +27,8 @@ type TaskScope struct {
 	plan  *record.StoredPlan
 }
 
-// Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
+// Task is the id of s's task: a task of the plan, defaultTask for a run with no plan rows,
+// or "" when a fact reaches no task.
 func (s TaskScope) Task() string { return s.walk.Task }
 
 // textNamesTask is the one presentation rule of the workflow's texts about s's task: a text names
@@ -189,7 +190,9 @@ func (e *Engine) scopes(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]T
 // mergingScope reads the scope of the fallback (StoredPlan.MergingTask) in tx: the task a fact
 // acts on when it names no task and reaches none by its claim or branch. Its retro, merge and
 // pull request are the issue's own (record.Store.MergePullRequest). A run with no plan rows
-// is its issue (noPlanScope). A plan with no unique task for the issue's merge is an error.
+// is its issue (noPlanScope). A plan with several tasks that merge (StoredPlan.Merging) gives
+// no scope, whose Task is "": the fact acts on no task. Any other plan with no unique task for
+// the issue's merge is an error.
 func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -201,9 +204,14 @@ func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 // mergingScopeOn is mergingScope on stored, the plan of issue's run, which the caller read and
 // which is not nil.
 func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
-	task, ok := stored.MergingTask()
-	if s, on := scopeOn(issue, stored, task); ok && on {
-		return s, nil
+	merging := stored.Merging()
+	if len(merging) > 1 {
+		return TaskScope{}, nil
+	}
+	if task, ok := stored.MergingTask(); ok {
+		if row, ok := stored.TaskOf(task); ok {
+			return scopeOfRow(issue, stored, row, merging), nil
+		}
 	}
 	return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
 }
@@ -219,12 +227,15 @@ func (e *Engine) standingScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return TaskScope{}, err
 	}
-	return standingScopeOn(issue, stored)
+	s, err := standingScopeOn(issue, stored)
+	if err == nil && s.Task() == "" {
+		e.logNoTask(ctx, issue, "no task stands at the issue's phase")
+	}
+	return s, err
 }
 
-// standingScopeOn is standingScope on stored, the plan of issue's run, which the caller read: the
-// first task that stands at issue's phase (actScopeOn), else the task that merges; noPlanScope
-// where stored is nil.
+// standingScopeOn is standingScope on the plan the caller read: the first task at issue's
+// phase (actScopeOn), else the merge fallback (mergingScopeOn); noPlanScope if stored is nil.
 func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
 	if stored == nil {
 		return noPlanScope(issue), nil
@@ -238,9 +249,9 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 // pullRequestScope is the scope a fact of pr, a pull request of issue, is read on: the task whose
 // branch pr is on (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one
 // task's pull request moves that task and no other, and one of a done or left task's moves none, its
-// copy standing in done; else the task that merges (mergingScopeOn), whose pull request is the
-// issue's own where no one task holds the branch. A run with no plan rows is its issue, whatever
-// branch the pull request is on. Every handler of a fact of a pull request reads its task here,
+// copy standing in done; else the merge fallback (mergingScopeOn), which may name no task.
+// A run with no plan rows is its issue, whatever branch the pull request is on.
+// Every handler of a fact of a pull request reads its task here,
 // never the phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
 // pullRequestScopeIn), and through issueOfPullRequest the synchronize, the push, the merge state's
 // read and its failed read, the review, the merge and the close.
@@ -278,14 +289,22 @@ func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record
 
 // issueOfPullRequest is the issue pr is recorded for, read on pr's scope (pullRequestScope): what
 // each handler of a fact of the pull request acts on. ok is false where the record holds no such
-// issue.
+// issue, or where pr's branch reaches no task while several tasks merge.
 func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
 		return TaskScope{}, false, err
 	}
 	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
-	return s, err == nil, err
+	if err == nil && s.Task() == "" {
+		e.logUnheldPullRequest(ctx, *issue, pr.Branch, pr.Number)
+	}
+	return s, err == nil && s.Task() != "", err
+}
+
+func (e *Engine) logNoTask(ctx context.Context, issue record.Issue, reason string) {
+	e.logOnCommit(ctx, "workflow: no task to act on", "issue", issue.Key, "generation", issue.Generation,
+		"phase", issue.Phase, "reason", reason)
 }
 
 // settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is told and
@@ -548,11 +567,10 @@ func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (
 
 // backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
 // it names or the one task there (actScopeWith); a phase worker's on the task its route names
-// (intake.BackwardMove.Task), else the task of the step its claim's agent runs, else the plan's
-// task that merges (mergingScopeOn, which a merge row's nameless agent takes too). The owner's
-// move that names no task while none stands at accepting is read on the task that merges, whose
-// phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
-// issue.
+// (intake.BackwardMove.Task), else the task of its claim's running step, else the merge fallback
+// (mergingScopeOn, which a merge row's nameless agent takes too).
+// An owner who names no task while none stands at accepting also takes this fallback.
+// A run with no plan rows is its issue.
 func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -711,11 +729,9 @@ func (s TaskScope) pullRequestTask() string {
 
 // PromotedScope is the scope a re-admitted tree's promotion starts role on (admit's
 // startMidPhaseMembers): the scope of the task whose step role works among the steps that take
-// work (OpenStepsOf, the first in task id order, as the promotion takes each role once), else the
-// plan's task that merges. The promotion reads its start's claim (PromotedWorkerClaim) and starts
-// the role (StartPromotedWorker) on it, and admission's repair of a slot whose worker has no task
-// sends that worker its owed entry on it (admit's resumeSlottedWorkers, SendOwedEntry). A run with
-// no plan rows is its issue.
+// work (OpenStepsOf, the first in task id order, as the promotion takes each role once), else
+// the merge fallback (mergingScopeOn). Admission skips a start or resend that reaches no task.
+// A run with no plan rows is its issue.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -727,7 +743,11 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return s, nil
 		}
 	}
-	return mergingScopeOn(issue, stored)
+	s, err := mergingScopeOn(issue, stored)
+	if err == nil && s.Task() == "" {
+		e.logOnCommit(ctx, "workflow: no task for the promoted role", "issue", issue.Key, "generation", issue.Generation, "role", role)
+	}
+	return s, err
 }
 
 // putScope is the one writer of the issue a step handler acts on: it writes the issue s's copy

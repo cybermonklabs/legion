@@ -3833,6 +3833,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if err != nil {
 				return err
 			}
+			if scope.Task() == "" {
+				continue
+			}
 			token, err := a.engine.PromotedWorkerClaim(scope, owner)
 			if err != nil {
 				return err
@@ -4532,6 +4535,9 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			scope, err := a.engine.PromotedScope(ctx, tx, role.Issue, role.Role)
 			if err != nil {
 				return err
+			}
+			if scope.Task() == "" {
+				continue
 			}
 			if err := a.engine.SendOwedEntry(ctx, tx, scope, role.Role, role.Row); err != nil {
 				return fmt.Errorf("start the worker of slotted issue %s again: %w", role.Issue.Key, err)

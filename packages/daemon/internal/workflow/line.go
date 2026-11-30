@@ -93,9 +93,9 @@ func todaysWalk() Walk {
 }
 
 // LineOf is the line of phases of the task of issue's run that stands where issue stands
-// (Walk.Line, standingScopeOn), as store holds it in tx, and today's line for a run with no plan
-// rows. It is the one order a reader outside the engine names the task's steps in, such as the news
-// of an approved design, whose answer for an issue in accepting names the phases a move back
+// (Walk.Line, standingScopeOn), as store holds it in tx. A run with no plan rows gives
+// today's line, and a run that reaches no task gives no line. A reader outside the engine,
+// such as the news of an approved design, uses this order to name the phases a move back
 // reaches (acceptingAnswer).
 func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)

@@ -673,6 +673,10 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 				return err
 			}
 		}
+		if s.Task() == "" {
+			e.logNoTask(ctx, released, "no task to release from hold")
+			return nil
+		}
 		holds = []TaskScope{s}
 	}
 	var ended phase.Phase
@@ -1607,6 +1611,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if s.Task() == "" {
+		e.logNoTask(ctx, *issue, "the failed claim reaches no task")
+		return intake.Result{}, nil
+	}
 	view := s.issue
 	working := view.WorkingPhase()
 	failure := noticeFailure(fact)
@@ -2177,6 +2185,10 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 	s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	if s.Task() == "" {
+		e.logNoTask(ctx, *issue, "the claim that lost its session reaches no task")
+		return intake.Result{}, nil
 	}
 	w := s.walk
 	kind := record.NoticeKind("session-lost")
@@ -2913,6 +2925,10 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if s.Task() == "" {
+		e.logNoTask(ctx, *issue, "no task to restart")
+		return intake.Result{}, nil
+	}
 	view := s.issue
 	working := view.WorkingPhase()
 	works, err := worksAt(ctx, e.store, tx, view, working, fact.Role)
@@ -3169,6 +3185,10 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	s, refusal, err := e.backwardScope(ctx, tx, *issue, fact)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
+	}
+	if s.Task() == "" {
+		e.logNoTask(ctx, *issue, "the backward move reaches no task")
+		return intake.Result{}, nil
 	}
 	view, w := s.issue, s.walk
 	issue = &view
@@ -3550,6 +3570,9 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 		waiting, err := e.standingScope(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
+		}
+		if waiting.Task() == "" {
+			return intake.Result{}, nil
 		}
 		return e.waitingRefusal(ctx, tx, *issue, waiting.walk, actSignOff, claim.RoleArchitect)
 	}

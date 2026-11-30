@@ -160,13 +160,11 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // issue's tasks derive: the merge it waits on is the task's, and the implementer's completion it
 // moves on is the task's.
 //
-// It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
-// the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
-// shape that no task holds is still the issue's (issueForBranch), but a pull request on it is no
-// task's: recorded, every later event of it would find the row by its number and act on the issue
-// with it, a merge closing an issue of one task while its own pull request is open. So it is
-// logged and records nothing, and no later event of it finds a row. And it is not recorded where
-// its source names the repository of its head and that is another repository than its own
+// It is recorded only on a branch a task of the issue's current plan holds
+// (record.StoredPlan.TaskOfBranch), or on the issue's own branch (claim.IssueBranch) under
+// the one-merge or no-plan fallback. When several tasks merge and none holds the issue's
+// branch, recording the pull request would let later events find it by number without a task.
+// An opened is also not recorded if it names a different repository for its head
 // (fact.HeadRepo, compared as sameRepository compares names): a fork's pull request, which anyone
 // may open and whose branch may carry any name, an issue's or a task's among them, is none of the
 // issue's. An opened that names no repository for its head is recorded as before the rule: every
@@ -202,6 +200,10 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	s, err := pullRequestScopeIn(*issue, stored, pr)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	if s.Task() == "" {
+		e.logUnheldPullRequest(ctx, *issue, fact.Branch, fact.Number)
+		return intake.Result{}, nil
 	}
 	recorded, err := e.store.PullRequestOnBranch(ctx, tx, issue.Key, fact.Branch)
 	if err != nil {
@@ -291,6 +293,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.implementationReady(ctx, tx, s, row, &pr)
+}
+
+func (e *Engine) logUnheldPullRequest(ctx context.Context, issue record.Issue, branch string, number int) {
+	e.logOnCommit(ctx, "workflow: no task holds the pull request's branch",
+		"issue", issue.Key, "generation", issue.Generation, "branch", branch, "pull_request", number)
 }
 
 // pullRequestSynchronized records the pull request's new head and what the move leaves standing

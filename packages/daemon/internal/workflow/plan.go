@@ -477,6 +477,7 @@ func listed(words []string, conjunction string) string {
 // (admit's readmit), so that run never leaves admitted, after the carry has written its plan rows
 // (record.Store.CarryPlan). A record key that is no issue key writes nothing (recordsSteps), and
 // reads no walk.
+// A carry with several merging tasks writes no plan node from a single task's walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
@@ -484,6 +485,10 @@ func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	s, err := e.mergingScope(ctx, tx, issue)
 	if err != nil {
 		return err
+	}
+	if s.Task() == "" {
+		e.logNoTask(ctx, issue, "no task to write the carried plan from")
+		return nil
 	}
 	return e.writePlanOn(ctx, tx, issue, s.walk)
 }
