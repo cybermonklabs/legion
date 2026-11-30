@@ -1,10 +1,11 @@
 # Measuring Dispatch search
 
-This directory builds a fixture the size of a deployment's own Dispatch and measures what search finds in it.
+This directory builds a fixture the size of a Dispatch deployment and measures what search finds in the fixture or in the deployment itself.
 
-It measures the keyword path alone: every search it sends carries `keywords_only=true`, the request the command bar sends behind a keystroke, so the route answers from `issues.search`, `document_search`, `comments.search`, `asks.search` and `messages.search` and makes no embedding call whatever embedder the server was configured with.
-A server configured with none runs the same statement either way and stamps its answers `degraded`; one with an embedder answers the same rows without that stamp, because nothing is unavailable.
-Nothing here writes an embedding, and nothing here needs a model service.
+By default, `run_search.py` sends `keywords_only=true`, as the command bar does after a keystroke.
+This measures the keyword path without an embedding call, even if the server has an embedder.
+With `--mode full`, the runner omits `keywords_only` so the server can search by keyword and meaning.
+A server without an embedder runs the same keyword search in both modes and marks the results `degraded`.
 
 Every script reads the server it harvests from through its read API, with `GET` and no other method.
 
@@ -46,9 +47,12 @@ The 121 kind-2 cases were committed as descriptors once and refused on every run
 
 `run_search.py` runs the cases against a search route and writes one JSONL row per case.
 
-- Each query is read back out of the fixture the server is serving and checked against its descriptor's hash; a case whose text has moved is refused, never guessed at.
+- If `FIXTURE_DATABASE_URL` is set, the runner reads case texts from that database.
+If it is unset, the runner reads case texts through the deployment's read API.
+The runner checks each query against its descriptor's hash and refuses the case if the text has moved.
 
-- A row carries ranks, counts and times, never a query and never a result's title, so the output of a run holds no Dispatch text.
+- Every row carries its mode.
+Measured rows carry ranks, counts and times, not the query or the results' titles.
 
 - `--workers 1`, one request at a time, is the latency measurement; more workers measure recall faster and say nothing about latency.
 
@@ -58,7 +62,7 @@ The 121 kind-2 cases were committed as descriptors once and refused on every run
 
 - It also counts, for a sentence from an issue's own spec, how often the issue's document comes back while the issue does not, which is the defect this measurement was made for.
 
-- Then it asserts the floors, printing every rate with the n it was computed over, and exits non-zero naming each floor the run missed and by how much.
+- Then it asserts the same floors in either mode, printing every rate with the n it was computed over, and exits non-zero naming each floor the run missed and by how much.
 The floors are: kind 1 — R@1 at least 84%, R@3 at least 90%, R@20 at least 93%, absent from the top 50 at most 6%, and the document-without-the-issue defect exactly 0% at every depth; kind 3 — R@1 at least 79% and R@3 at least 83%.
 
 - Each of those is set where the next harvest cannot cross it for a reason that is not the code, which is a lesson this tree paid for.
@@ -66,8 +70,10 @@ They were first read to a tenth of a point off one harvest of 4,369 issues; a ha
 The same cases on that same fixture, served by the build of the day before, read 79.8% too, so what moved was the corpus rather than the search.
 A floor a growing corpus steps over says nothing about a change, so each sits a whole point under the lower of the two harvests' readings, except where that reading is already a whole point clear.
 
-- It then asserts the keyword path's latency on the `--serial` run: the server's own `took_ms`, median at most 100 ms, printed with the n it was read over, and a miss exits non-zero naming it and by how much.
-The 95th and 99th percentiles are printed beside it and asserted against nothing.
+- The `--serial` run must have the same mode as the main run.
+For keyword-only runs, `analyze.py` checks that the median server `took_ms` is at most 100 ms and exits non-zero if it exceeds the budget.
+It reports the 95th and 99th percentiles without a ceiling.
+For full-search runs, it reports all three percentiles with the sample size and does not assert the keyword budget.
 That median is not the command bar's own latency, and reading it as the bar's median reads the wrong measurement.
 A case here is a whole sentence of 8 to 183 words, median 77 — a line someone wrote in a spec, an ask or a comment — where the bar type-aheads on the three or four words a person has typed so far, and a search costs more the more lexemes it carries.
 What the bar's keystroke costs is below this, and this measurement does not say by how much.
@@ -88,7 +94,7 @@ A number read against a vector of a key and a title alone is not comparable with
 A GIN index created with the default `fastupdate` batches new entries into a pending list that every scan of the index must read whole before it reads anything else; 1.8 MB of that list priced the index above a sequential scan of `issues`, and the issue arm then detoasted the whole table on every search (INFRA-1042).
 Migration `20261108015800_issues_search_fastupdate` turns `fastupdate` off and empties the list, and `load_fixture.py` migrates a fixture before it copies a row into it, so the index a fixture writes into batches nothing.
 
-- A run given no `--serial` pass measured no latency and says so, asserting nothing.
+- Without a `--serial` run, `analyze.py` still reports latency but does not assert a latency budget.
 
 - The one thing to know about those floors: they are the numbers this tree measured, rounded to the whole point towards the bound, and nobody's target.
 The run they were read off passes them by construction.
@@ -122,7 +128,8 @@ env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CONFIG_FILE -u AWS_PROFILE \
   "$TMPDIR/envoy-dispatch"
 ```
 
-Build the cases once against the corpus, then run them. `run_search.py` reads the fixture's database URL from `FIXTURE_DATABASE_URL`, never from its command line, which every process on the machine can read:
+Build the cases once against the corpus, then run them.
+`run_search.py` reads the fixture's database URL from `FIXTURE_DATABASE_URL`, never from its command line, which every process on the machine can read:
 
 ```bash
 python3 scripts/search-measure/build_cases.py --corpus "$TMPDIR/corpus" \
@@ -140,3 +147,20 @@ python3 scripts/search-measure/analyze.py "$TMPDIR/out-all.jsonl" --serial "$TMP
 
 `cases.json` is the descriptor set as it was built against a harvest of 2026-11-05: 278 kind-1 descriptors and 435 kind-3 ones.
 A case whose sentence its document no longer holds is refused by the runner and counted, which is how a later harvest says what has moved under it.
+
+## A run against a deployment
+
+Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
+Use one worker and leave at least one second between search starts to limit load on the deployment's shared database.
+Each run is serial, so pass its output as both the main and serial input to `analyze.py`.
+
+```bash
+export DISPATCH_TOKEN_FILE=/path/to/dispatch-token
+unset FIXTURE_DATABASE_URL
+python3 scripts/search-measure/run_search.py --cases scripts/search-measure/cases.json \
+  --url "$DISPATCH_URL" --workers 1 --pace 1 --mode full --out "$TMPDIR/full.jsonl"
+python3 scripts/search-measure/run_search.py --cases scripts/search-measure/cases.json \
+  --url "$DISPATCH_URL" --workers 1 --pace 1 --out "$TMPDIR/keywords.jsonl"
+python3 scripts/search-measure/analyze.py "$TMPDIR/full.jsonl" --serial "$TMPDIR/full.jsonl"
+python3 scripts/search-measure/analyze.py "$TMPDIR/keywords.jsonl" --serial "$TMPDIR/keywords.jsonl"
+```

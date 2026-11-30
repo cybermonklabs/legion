@@ -16,23 +16,28 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+SEARCH_QUALITY_VERSION = "1"
+SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
+
 
 class ReadOnlyDispatch:
     """GET-only client of one Dispatch server."""
 
-    def __init__(self, base=None, token=None, timeout=120.0):
+    def __init__(self, base=None, token=None, timeout=120.0, user_agent=None):
         self.base = (base or os.environ["DISPATCH_URL"]).rstrip("/")
         self.token = token or _token()
         self.timeout = timeout
+        self.user_agent = user_agent
 
     def get(self, path, tries=5):
         """GET path and decode its JSON, retrying a transport error or a 5xx."""
         url = self.base + path
         last = None
+        headers = {"Authorization": "Bearer " + self.token}
+        if self.user_agent is not None:
+            headers["User-Agent"] = self.user_agent
         for attempt in range(tries):
-            request = urllib.request.Request(
-                url, headers={"Authorization": "Bearer " + self.token}, method="GET"
-            )
+            request = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as answer:
                     return json.load(answer)
