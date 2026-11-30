@@ -191,7 +191,7 @@ type Broker struct {
 	// still until something moves it, so the expiry watch never drops a credential that has
 	// lapsed. A test hands it a clocktest.Fake and moves it rather than waiting a timer out. The
 	// moments the helper signs proofs and records with stay the wall clock's, since the broker
-	// verifies them against its own.
+	// verifies them against its own. The sign-in keeper's tick (keepSignIns) runs on it too.
 	Clock clock.Clock
 
 	cred            atomic.Pointer[machineCredential]

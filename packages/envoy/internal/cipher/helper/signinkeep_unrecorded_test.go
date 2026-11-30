@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // recordedHolds is what file holds: the boxes, each with the thumbprint of the sign-in it stands
@@ -75,17 +75,19 @@ func warnings(logged *logtest.Recorder) (messages, people []string) {
 // starts an empty record, so a later sign-in is not held. A record that cannot be read is held
 // the same way, said at WARN, and written again.
 func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T) {
+	t.Parallel()
 	const ada = "ada@example.com"
 	t.Run("the first start after a release that kept no record", func(t *testing.T) {
 		f := newEnrolBroker(t)
 		file := filepath.Join(t.TempDir(), "sessions.json.signin-boxes")
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		b.SignInBoxesFile = file
 		logged := &logtest.Recorder{}
 		b.Log = slog.New(logged)
 		signIns := &stubSignIns{authority: signedIn(t, f, ada, "credential-of-adas-sign-in")}
-		asks, _ := startKeeping(t, b, signIns)
-		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "three asks for the sign-in on the box, with no record of its boxes", func() bool { return asks() >= 3 })
+		k := startKeeping(t, b, signIns, fake)
+		asksOnTicks(t, k, 3, "three asks for the sign-in on the box, with no record of its boxes")
 		if messages, people := warnings(logged); len(people) != 1 || people[0] != ada {
 			t.Fatalf("the helper's WARN lines %q name %q; want one naming %s, the person whose sign-in it holds", messages, people, ada)
 		}
@@ -99,7 +101,7 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 		signIns.mu.Lock()
 		signIns.authority = signedIn(t, f, ada, "credential-of-adas-next-sign-in")
 		signIns.mu.Unlock()
-		asksStop(t, asks, "once the sign-in held for want of a record has left the box")
+		asksStop(t, k, "once the sign-in held for want of a record has left the box")
 		if _, held := recordedHolds(t, file); len(held) != 0 {
 			t.Fatalf("the record still holds sign-ins %q after the one held left the box", held)
 		}
@@ -108,17 +110,19 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 		f := newEnrolBroker(t)
 		file := filepath.Join(t.TempDir(), "sessions.json.signin-boxes")
 		person := signedIn(t, f, ada, "credential-of-adas-sign-in")
-		first, _, _ := machineIdentityBroker(t, f)
+		firstClock := clocktest.New(time.Now())
+		first, _, _ := machineIdentityBrokerOn(t, f, firstClock)
 		first.SignInBoxesFile = file
-		_, stopFirst := startKeeping(t, first, &stubSignIns{authority: person})
-		stopFirst()
+		firstKeeper := startKeeping(t, first, &stubSignIns{authority: person}, firstClock)
+		firstKeeper.stop()
 
-		again, _, _ := machineIdentityBroker(t, f)
+		againClock := clocktest.New(time.Now())
+		again, _, _ := machineIdentityBrokerOn(t, f, againClock)
 		again.SignInBoxesFile = file
 		logged := &logtest.Recorder{}
 		again.Log = slog.New(logged)
-		asks, _ := startKeeping(t, again, &stubSignIns{authority: person})
-		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "three asks for the sign-in the helper before held", func() bool { return asks() >= 3 })
+		k := startKeeping(t, again, &stubSignIns{authority: person}, againClock)
+		asksOnTicks(t, k, 3, "three asks for the sign-in the helper before held")
 		if messages, _ := warnings(logged); len(messages) != 0 {
 			t.Fatalf("a helper that read the record logged WARN lines %q; want none", messages)
 		}
@@ -126,18 +130,19 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 	t.Run("nobody signed in", func(t *testing.T) {
 		f := newEnrolBroker(t)
 		file := filepath.Join(t.TempDir(), "sessions.json.signin-boxes")
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		b.SignInBoxesFile = file
 		signIns := &stubSignIns{}
-		asks, _ := startKeeping(t, b, signIns)
+		k := startKeeping(t, b, signIns, fake)
 		if boxes, held := recordedHolds(t, file); len(boxes) != 0 || len(held) != 0 {
 			t.Fatalf("the record the helper started holds boxes %q and sign-ins %q; want an empty record", boxes, held)
 		}
 		signIns.mu.Lock()
 		signIns.authority = signedIn(t, f, ada, "credential-of-adas-sign-in")
 		signIns.mu.Unlock()
-		asksStop(t, asks, "for a sign-in made after a start with nobody signed in")
-		if n := asks(); n != 0 {
+		asksStop(t, k, "for a sign-in made after a start with nobody signed in")
+		if n := k.asks(); n != 0 {
 			t.Fatalf("the helper asked for a sign-in made after its start %d times with nothing enrolled; want none", n)
 		}
 	})
@@ -147,12 +152,13 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 		if err := os.WriteFile(file, []byte("not a record"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		b.SignInBoxesFile = file
 		logged := &logtest.Recorder{}
 		b.Log = slog.New(logged)
-		asks, _ := startKeeping(t, b, &stubSignIns{authority: signedIn(t, f, ada, "credential-of-adas-sign-in")})
-		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "three asks for the sign-in on the box, with a record that cannot be read", func() bool { return asks() >= 3 })
+		k := startKeeping(t, b, &stubSignIns{authority: signedIn(t, f, ada, "credential-of-adas-sign-in")}, fake)
+		asksOnTicks(t, k, 3, "three asks for the sign-in on the box, with a record that cannot be read")
 		if messages, people := warnings(logged); len(people) != 1 || people[0] != ada {
 			t.Fatalf("the helper's WARN lines %q name %q; want one naming %s", messages, people, ada)
 		}

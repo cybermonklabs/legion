@@ -15,44 +15,114 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // keepEvery is the tick these tests give keepSignIns.
 const keepEvery = 20 * time.Millisecond
 
-// startKeeping starts b with a short tick and answers a reading of how often it has asked
-// signIns since, and the stop of its context.
-func startKeeping(t *testing.T, b *Broker, signIns *stubSignIns) (asks func() int, stop context.CancelFunc) {
+// keepingSignIns is a keeper a row started (startKeeping): the fake its Broker's timers run on, a
+// reading of how often it has asked its SignIns, the stop of its context, and due, the moment of
+// the keeper's next tick on fake.
+type keepingSignIns struct {
+	fake *clocktest.Fake
+	asks func() int
+	stop context.CancelFunc
+	due  time.Time
+}
+
+// startKeeping starts b with a short tick on fake, b's own clock (machineIdentityBrokerOn). Start
+// returns only once startIdentity's bound on its first identity trade fires, since the fixture's
+// identity reads a token file no row writes, so startKeeping fires that bound on fake, once the
+// keeper's first tick is armed: keepSignIns starts before startIdentity, and its ticker reads t0,
+// since nothing has moved fake. The keeper then waits for its first tick, which the row fires.
+func startKeeping(t *testing.T, b *Broker, signIns *stubSignIns, fake *clocktest.Fake) *keepingSignIns {
 	t.Helper()
+	const firstTradeBound = 10 * time.Millisecond
 	b.SignIns = signIns
 	b.signInKeepEvery = keepEvery
-	b.startRefreshBound = 10 * time.Millisecond
+	b.startRefreshBound = firstTradeBound
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	signIns.mu.Lock()
 	signIns.calls = 0
 	signIns.mu.Unlock()
-	if err := b.Start(ctx); err != nil {
+	t0 := fake.Now()
+	started := make(chan error, 1)
+	go func() { started <- b.Start(ctx) }()
+	due := t0.Add(keepEvery)
+	fake.AwaitArmedAt(t, "the keeper's first tick", due)
+	fireArmedAt(t, fake, t0.Add(firstTradeBound), "Start's bound on its first identity trade")
+	if err := testwait.Receive(t, "Start's return", started); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	return func() int {
-		signIns.mu.Lock()
-		defer signIns.mu.Unlock()
-		return signIns.calls
-	}, cancel
+	return &keepingSignIns{
+		fake: fake,
+		asks: func() int {
+			signIns.mu.Lock()
+			defer signIns.mu.Unlock()
+			return signIns.calls
+		},
+		stop: cancel,
+		due:  due,
+	}
 }
 
-// asksStop fails t unless asks stays where it is for ten ticks.
-func asksStop(t *testing.T, asks func() int, why string) {
+// tick fires the keeper's next n ticks, one at a time, and returns once the pass of the last one
+// has ended: the ticker arms each tick only once the pass before it is done (clock.Ticker), so
+// the next tick armed says the last pass ended, whether it asked or not.
+func (k *keepingSignIns) tick(t *testing.T, n int) {
 	t.Helper()
-	settled := asks()
-	time.Sleep(10 * keepEvery)
-	if after := asks(); after > settled+1 {
+	for range n {
+		fireArmedAt(t, k.fake, k.due, "the keeper's tick")
+		k.due = k.due.Add(keepEvery)
+	}
+	k.fake.AwaitArmedAt(t, "the keeper's tick after the pass", k.due)
+}
+
+// asksOnTicks fails t, saying why, unless the keeper asks exactly once a tick over its next n.
+func asksOnTicks(t *testing.T, k *keepingSignIns, n int, why string) {
+	t.Helper()
+	before := k.asks()
+	k.tick(t, n)
+	if got := k.asks() - before; got != n {
+		t.Fatalf("%s: got %d asks over %d ticks; want %d", why, got, n, n)
+	}
+}
+
+// asksStop fails t unless the keeper, still running, asks nothing over ten ended passes.
+func asksStop(t *testing.T, k *keepingSignIns, why string) {
+	t.Helper()
+	settled := k.asks()
+	k.tick(t, 10)
+	if after := k.asks(); after != settled {
+		t.Fatalf("the helper asked for the sign-in %d more times %s; want no ask", after-settled, why)
+	}
+}
+
+// stopAndHold stops the keeper and fails t on an ask made while it stops or after. The count is
+// read before the stop, after the last tick's pass has ended and with the fake still, so no tick
+// can come between the two; the stop is read from the keeper's next tick leaving what is armed
+// (its loop returned and stopped its ticker); then ten ticks' time passes on the fake.
+func stopAndHold(t *testing.T, k *keepingSignIns, why string) {
+	t.Helper()
+	settled := k.asks()
+	k.stop()
+	testwait.Until(t, "the keeper to stop its next tick "+why, func() ([]time.Time, bool) {
+		armed := k.fake.Armed()
+		return armed, !slices.ContainsFunc(armed, k.due.Equal)
+	})
+	if after := k.asks(); after != settled {
+		t.Fatalf("the helper asked for the sign-in %d more times %s; want no ask", after-settled, why)
+	}
+	k.fake.Advance(10 * keepEvery)
+	if after := k.asks(); after != settled {
 		t.Fatalf("the helper asked for the sign-in %d more times %s; want no ask", after-settled, why)
 	}
 }
@@ -63,8 +133,10 @@ func asksStop(t *testing.T, asks func() int, why string) {
 // on the box and the broker not serving, is asked again at the next tick, and keeps the box's
 // record; and no ask comes once the helper's context has ended.
 func TestAHelperAsksForItsSignInOnATickAndStopsWithItsContext(t *testing.T) {
+	t.Parallel()
 	f := newEnrolBroker(t)
-	b, _, _ := machineIdentityBroker(t, f)
+	fake := clocktest.New(time.Now())
+	b, _, _ := machineIdentityBrokerOn(t, f, fake)
 	ada := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 	signIns := &stubSignIns{authority: ada, onBox: ada}
 	b.SignIns = signIns
@@ -74,10 +146,9 @@ func TestAHelperAsksForItsSignInOnATickAndStopsWithItsContext(t *testing.T) {
 	signIns.mu.Lock()
 	signIns.authority, signIns.err = nil, errors.New("the broker is not serving")
 	signIns.mu.Unlock()
-	asks, stop := startKeeping(t, b, signIns)
-	testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "three asks for the sign-in, each after a failed one", func() bool { return asks() >= 3 })
-	stop()
-	asksStop(t, asks, "after its context ended")
+	k := startKeeping(t, b, signIns, fake)
+	asksOnTicks(t, k, 3, "three asks for the sign-in, each after a failed one")
+	stopAndHold(t, k, "after its context ended")
 }
 
 // TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt: each trade of the sign-in moves
@@ -88,19 +159,22 @@ func TestAHelperAsksForItsSignInOnATickAndStopsWithItsContext(t *testing.T) {
 // launcher enrolled under the sign-in, which renews with its own key and tells the helper
 // nothing, asked for by the helper started after it, until it is unenrolled.
 func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("nothing enrolled", func(t *testing.T) {
 		f := newEnrolBroker(t)
-		b, _, _ := machineIdentityBroker(t, f)
-		asks, _ := startKeeping(t, b, &stubSignIns{authority: signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")})
-		asksStop(t, asks, "with nothing enrolled")
-		if n := asks(); n != 0 {
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
+		k := startKeeping(t, b, &stubSignIns{authority: signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")}, fake)
+		asksStop(t, k, "with nothing enrolled")
+		if n := k.asks(); n != 0 {
 			t.Fatalf("the helper asked for the sign-in %d times with nothing enrolled; want none", n)
 		}
 	})
 	t.Run("a session enrolled under this machine", func(t *testing.T) {
 		f := newEnrolBroker(t)
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		signIns := &stubSignIns{}
 		b.SignIns = signIns
 		if _, _, err := b.EnrollIdentity(ctx, identity{RuntimeID: "example-host:1234:77", Thumbprint: "thumbprint-of-the-session-key"}); err != nil {
@@ -109,31 +183,33 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 		signIns.mu.Lock()
 		signIns.authority = signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 		signIns.mu.Unlock()
-		asks, _ := startKeeping(t, b, signIns)
-		asksStop(t, asks, "for a session enrolled under this machine's own credential")
-		if n := asks(); n != 0 {
+		k := startKeeping(t, b, signIns, fake)
+		asksStop(t, k, "for a session enrolled under this machine's own credential")
+		if n := k.asks(); n != 0 {
 			t.Fatalf("the helper asked for the sign-in %d times for a session enrolled under this machine; want none", n)
 		}
 	})
 	t.Run("a session enrolled under the sign-in", func(t *testing.T) {
 		f := newEnrolBroker(t)
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		signIns := &stubSignIns{authority: signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")}
 		b.SignIns = signIns
 		id, _, err := b.EnrollIdentity(ctx, identity{RuntimeID: "example-host:1234:77", Thumbprint: "thumbprint-of-the-session-key"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		asks, _ := startKeeping(t, b, signIns)
-		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "three asks while the session stands under the sign-in", func() bool { return asks() >= 3 })
+		k := startKeeping(t, b, signIns, fake)
+		asksOnTicks(t, k, 3, "three asks while the session stands under the sign-in")
 		if err := b.Revoke(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		asksStop(t, asks, "after the session's enrollment was revoked")
+		asksStop(t, k, "after the session's enrollment was revoked")
 	})
 	t.Run("a box enrolled under this machine", func(t *testing.T) {
 		f := newEnrolBroker(t)
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		signIns := &stubSignIns{}
 		b.SignIns = signIns
 		if _, _, err := b.EnrollSessionKey(ctx, "example-host:1234:77", "thumbprint-of-the-box-key", nil, nil); err != nil {
@@ -142,9 +218,9 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 		signIns.mu.Lock()
 		signIns.authority = signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 		signIns.mu.Unlock()
-		asks, _ := startKeeping(t, b, signIns)
-		asksStop(t, asks, "for a box enrolled under this machine's own credential")
-		if n := asks(); n != 0 {
+		k := startKeeping(t, b, signIns, fake)
+		asksStop(t, k, "for a box enrolled under this machine's own credential")
+		if n := k.asks(); n != 0 {
 			t.Fatalf("the helper asked for the sign-in %d times for a box enrolled under this machine; want none", n)
 		}
 	})
@@ -154,10 +230,11 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 		person := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 		// The first helper starts with nobody signed in, so it holds no sign-in for want of a
 		// record and starts one; the person signs in, and a launcher enrols a box under them.
-		first, _, _ := machineIdentityBroker(t, f)
+		firstClock := clocktest.New(time.Now())
+		first, _, _ := machineIdentityBrokerOn(t, f, firstClock)
 		first.SignInBoxesFile = file
 		signIns := &stubSignIns{}
-		_, stopFirst := startKeeping(t, first, signIns)
+		firstKeeper := startKeeping(t, first, signIns, firstClock)
 		signIns.mu.Lock()
 		signIns.authority = person
 		signIns.mu.Unlock()
@@ -168,33 +245,36 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 		if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("the record of the box: %v, %v; want a file only its owner reads", info, err)
 		}
-		stopFirst()
+		firstKeeper.stop()
 
-		again, _, _ := machineIdentityBroker(t, f)
+		againClock := clocktest.New(time.Now())
+		again, _, _ := machineIdentityBrokerOn(t, f, againClock)
 		again.SignInBoxesFile = file
-		asks, stop := startKeeping(t, again, &stubSignIns{authority: person})
-		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "three asks for the box the helper before enrolled", func() bool { return asks() >= 3 })
+		againKeeper := startKeeping(t, again, &stubSignIns{authority: person}, againClock)
+		asksOnTicks(t, againKeeper, 3, "three asks for the box the helper before enrolled")
 		if err := again.Revoke(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		asksStop(t, asks, "after the box was unenrolled")
-		stop()
+		asksStop(t, againKeeper, "after the box was unenrolled")
+		againKeeper.stop()
 
-		last, _, _ := machineIdentityBroker(t, f)
+		lastClock := clocktest.New(time.Now())
+		last, _, _ := machineIdentityBrokerOn(t, f, lastClock)
 		last.SignInBoxesFile = file
-		asks, _ = startKeeping(t, last, &stubSignIns{authority: person})
-		asksStop(t, asks, "after a restart that follows the box's unenrolment")
-		if n := asks(); n != 0 {
+		lastKeeper := startKeeping(t, last, &stubSignIns{authority: person}, lastClock)
+		asksStop(t, lastKeeper, "after a restart that follows the box's unenrolment")
+		if n := lastKeeper.asks(); n != 0 {
 			t.Fatalf("the helper started after the box was unenrolled asked for the sign-in %d times; want none", n)
 		}
 	})
 	t.Run("a box whose sign-in has left the box", func(t *testing.T) {
 		f := newEnrolBroker(t)
 		file := SignInBoxesPath(filepath.Join(t.TempDir(), "sessions.json"))
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		b.SignInBoxesFile = file
 		signIns := &stubSignIns{}
-		asks, _ := startKeeping(t, b, signIns)
+		k := startKeeping(t, b, signIns, fake)
 		ada := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 		signIns.mu.Lock()
 		signIns.authority = ada
@@ -210,13 +290,13 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 		if boxes, _ := recordedHolds(t, file); boxes[id] != under {
 			t.Fatalf("the record after the enrolment holds boxes %q; want %s under the thumbprint of the sign-in on the box, %s", boxes, id, under)
 		}
-		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "three asks for the box under the sign-in", func() bool { return asks() >= 4 })
+		asksOnTicks(t, k, 3, "three asks for the box under the sign-in")
 		// The person signs in again, which makes a key of its own: nothing here can trade the
 		// sign-in the box stands under any more, so its record goes and no ask comes for it.
 		signIns.mu.Lock()
 		signIns.authority = signedIn(t, f, "ada@example.com", "credential-of-adas-next-sign-in")
 		signIns.mu.Unlock()
-		asksStop(t, asks, "once the box's sign-in has left the box")
+		asksStop(t, k, "once the box's sign-in has left the box")
 		if boxes, _ := recordedHolds(t, file); len(boxes) != 0 {
 			t.Fatalf("the record still holds boxes %q after their sign-in left the box", boxes)
 		}
@@ -229,6 +309,7 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 // held for want of a record, count whatever the time while the sign-in they name is the one on the
 // box, until the box ends or another sign-in takes that one's place, which drops them.
 func TestSignInHoldsCountWhatMayStandUnderTheSignIn(t *testing.T) {
+	t.Parallel()
 	const ada, adaAgain = "thumbprint-of-adas-key", "thumbprint-of-adas-next-key"
 	now := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	var holds signInHolds
@@ -297,6 +378,7 @@ func TestSignInHoldsCountWhatMayStandUnderTheSignIn(t *testing.T) {
 // two decisions is still saved to the record, as is the box recorded before them, which was not
 // saved while the decision waited.
 func TestSignInHoldsDecidedTwiceKeepTheirRecord(t *testing.T) {
+	t.Parallel()
 	const ada = "thumbprint-of-adas-key"
 	file := SignInBoxesPath(filepath.Join(t.TempDir(), "sessions.json"))
 	var holds signInHolds
@@ -329,14 +411,16 @@ func TestSignInHoldsDecidedTwiceKeepTheirRecord(t *testing.T) {
 // named) writes no record, so a restart cannot read a record that holds nothing, and holds the
 // sign-in on the box at the first tick that can tell.
 func TestAHelperDecidesWhatAMissingRecordHoldsOnlyOnceItCanTell(t *testing.T) {
+	t.Parallel()
 	t.Run("the first start on a new machine", func(t *testing.T) {
 		f := newEnrolBroker(t)
 		file := SignInBoxesPath(filepath.Join(t.TempDir(), "sessions.json"))
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		b.SignInBoxesFile, b.FirstOnMachine = file, true
-		asks, _ := startKeeping(t, b, &stubSignIns{authority: signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")})
-		asksStop(t, asks, "on a new machine with nothing enrolled")
-		if n := asks(); n != 0 {
+		k := startKeeping(t, b, &stubSignIns{authority: signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")}, fake)
+		asksStop(t, k, "on a new machine with nothing enrolled")
+		if n := k.asks(); n != 0 {
 			t.Fatalf("a first helper on a new machine asked for the sign-in %d times with nothing enrolled; want none", n)
 		}
 		if boxes, held := recordedHolds(t, file); len(boxes) != 0 || len(held) != 0 {
@@ -346,10 +430,11 @@ func TestAHelperDecidesWhatAMissingRecordHoldsOnlyOnceItCanTell(t *testing.T) {
 	t.Run("a sign-in it cannot tell at its start", func(t *testing.T) {
 		f := newEnrolBroker(t)
 		file := SignInBoxesPath(filepath.Join(t.TempDir(), "sessions.json"))
-		b, _, _ := machineIdentityBroker(t, f)
+		fake := clocktest.New(time.Now())
+		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		b.SignInBoxesFile = file
 		signIns := &stubSignIns{onBoxErr: errors.New("2 people are signed in on this machine")}
-		asks, _ := startKeeping(t, b, signIns)
+		k := startKeeping(t, b, signIns, fake)
 		// A box enrolled under the sign-in while the helper cannot tell it: its save must write no
 		// record, or a helper started again would read one that holds nothing.
 		signIns.mu.Lock()
@@ -358,15 +443,14 @@ func TestAHelperDecidesWhatAMissingRecordHoldsOnlyOnceItCanTell(t *testing.T) {
 		if _, _, err := b.EnrollSessionKey(context.Background(), "example-host:1234:77", "thumbprint-of-the-box-key", nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		asksStop(t, asks, "while it cannot tell which sign-in is on the box")
+		asksStop(t, k, "while it cannot tell which sign-in is on the box")
 		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("the record while the helper cannot tell which sign-in is on the box: %v; want none written", err)
 		}
-		asked := asks()
 		signIns.mu.Lock()
 		signIns.onBoxErr = nil
 		signIns.mu.Unlock()
-		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "three asks once the helper can tell the sign-in on the box", func() bool { return asks() >= asked+3 })
+		asksOnTicks(t, k, 3, "three asks once the helper can tell the sign-in on the box")
 		if boxes, held := recordedHolds(t, file); len(held) != 1 || len(boxes) != 1 {
 			t.Fatalf("the record once the helper could tell holds boxes %q and sign-ins %q; want the box and the sign-in on the box", boxes, held)
 		}
