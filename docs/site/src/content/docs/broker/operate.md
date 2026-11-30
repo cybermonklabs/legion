@@ -3320,10 +3320,9 @@ superuser, and from the owner, the broker's own login, while the trigger stands.
 stops row changes, not the table's owner or a superuser: either can still change or remove rows
 by DDL (disable or drop the trigger, rewrite a column with `ALTER TABLE … ALTER COLUMN … TYPE …
 USING`, rename or drop the table), and a superuser can skip the trigger with
-`session_replication_role = replica`. No code of the broker does any of these. A deployment can
-give those powers to more logins than the broker's: on Cloud SQL, a deployment that makes the
-broker's login and Dispatch's both members of `cloudsqlsuperuser` lets either reach the other's
-tables. To read the latest events:
+`session_replication_role = replica`. No code of the broker does any of these. Every member of
+the owner's role holds the same powers, so a deployment that grants the broker's login to another
+login gives that login them too. To read the latest events:
 
 ```sql
 select at, kind, actor, enrollment_id, request_id, grant_id, detail
