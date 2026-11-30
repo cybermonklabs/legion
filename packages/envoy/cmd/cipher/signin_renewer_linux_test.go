@@ -557,7 +557,11 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 // TestARenewerFollowsTheEnrollmentTheRecordNames: a command that found the enrollment ended
 // registers the next one and writes it to the record. The renewer already running renews that one
 // from its next renewal on: while a command uses the sign-in each lease, the same renewer, by its
-// pid, keeps the new enrollment live, and the commands start no other.
+// pid, keeps the new enrollment live, and the commands start no other. The record names the next
+// enrollment before the first ends, and the first ends only once the renewer has renewed the next:
+// a renewal of the first that the broker refused between its end and the record's write would stop
+// the renewer, as it rightly does where the record names no other enrollment (endRefused), and the
+// test could not tell that stop from one that ignores the record.
 func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
@@ -569,15 +573,19 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	rig.waitFor("a renewer of the sign-in", func() bool { first = rig.renewerPIDs(); return len(first) == 1 })
 	// The next enrollment of the same box key under the same sign-in, as registerSignInSession
 	// makes one once the broker ended the first.
-	next := uuid.NewString()
-	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `with ended as (update enrollments set revoked_at = now() where id = $1 returning *)
-		insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
-		select $2::text::uuid, kind, 'session-' || $2::text, operator, thumbprint, launcher_credential_id, now() + make_interval(secs => $3) from ended`,
-		rig.enrollmentID, next, rig.lease.Seconds()); err != nil {
+	ended, next := rig.enrollmentID, uuid.NewString()
+	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
+		select $2::text::uuid, kind, 'session-' || $2::text, operator, thumbprint, launcher_credential_id, now() + make_interval(secs => $3) from enrollments where id = $1`,
+		ended, next, rig.lease.Seconds()); err != nil {
 		t.Fatal(err)
 	}
 	rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = next })
 	rig.enrollmentID = next
+	made := rig.leaseExpiry()
+	rig.waitFor("the renewer to renew the enrollment the record names", func() bool { return rig.leaseExpiry().After(made) })
+	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, ended); err != nil {
+		t.Fatal(err)
+	}
 
 	for range 6 {
 		if code, stdout, stderr := rig.machine.run("self"); code != 0 {
