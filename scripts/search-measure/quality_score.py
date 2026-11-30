@@ -80,13 +80,27 @@ def _ndcg(ranked, pool):
     return _dcg(ranked) / ideal if ideal > 0 else None
 
 
-def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remove_items=(),
-               owner_of=None, seed=7):
-    """Score a label -> SavedRun mapping on one shared pool, returning label -> ScoredSide.
+@dataclass
+class PreparedRankings:
+    lines: dict
+    stored: dict
+    ranked: dict
+    kept: object
 
-    Judgments map (query id, item key) to grades. Include stored-pool grades from this judge,
-    not another judge's grades. owner_of resolves items not identified by the answers.
-    """
+    def candidates(self):
+        """Map each scored pair to its result, or None for a pool-only pair."""
+        pairs = {(qid, key): None for qid, keys in self.stored.items() for key in keys}
+        for rows in self.ranked.values():
+            for qid, results in rows.items():
+                for key, result in results:
+                    pair = qid, key
+                    if pairs.get(pair) is None or not pairs[pair].get("block_id"):
+                        pairs[pair] = result
+        return pairs
+
+
+def prepare_rankings(query_set, runs, *, removed_owners=(), remove_items=(), owner_of=None):
+    """Apply exclusions before selecting the exact result rows to grade and score."""
     removed_owners, remove_items = set(removed_owners), set(remove_items)
     lines = {label: {line["id"]: line for line in run.lines} for label, run in runs.items()}
     queries = {query.id: query for query in query_set.queries}
@@ -115,26 +129,43 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
     # Remove first, then take the top 10, so an item at rank 11 can move into the pool.
     stored = {}
     ranked = {label: {} for label in runs}
-    pools = {}
-    missing = set()
     for qid, query in queries.items():
-        stored_keys = [key for key in query.pool if kept(key)]
-        keys = set(stored_keys)
+        stored[qid] = [key for key in query.pool if kept(key)]
         for label, by_id in lines.items():
             line = by_id.get(qid)
             results = line["results"] if line and standing_request(line) is not None else []
-            keys_in_rank_order = (item_key(result["kind"], result["id"]) for result in results)
-            answer = list(islice(filter(kept, keys_in_rank_order), TOP))
-            ranked[label][qid] = answer
-            keys.update(answer)
-        grades = {key: judgments.get((qid, key)) for key in keys}
-        for key, grade in grades.items():
+            keyed = ((item_key(result["kind"], result["id"]), result) for result in results)
+            ranked[label][qid] = list(islice((row for row in keyed if kept(row[0])), TOP))
+    return PreparedRankings(lines, stored, ranked, kept)
+
+
+def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remove_items=(),
+               owner_of=None, seed=7):
+    """Score saved runs on one shared pool using only this judge's grades."""
+    prepared = prepare_rankings(query_set, runs, removed_owners=removed_owners,
+                                remove_items=remove_items, owner_of=owner_of)
+    lines, ranked = prepared.lines, prepared.ranked
+    queries = {query.id: query for query in query_set.queries}
+    pools, stored = {}, {}
+    missing = set()
+    for qid, stored_keys in prepared.stored.items():
+        keys = set(stored_keys)
+        for rows in ranked.values():
+            keys.update(key for key, _ in rows[qid])
+        grades = {}
+        for key in keys:
+            pair = qid, key
+            if pair not in judgments:
+                missing.add(pair)
+                continue
+            grade = judgments[pair]
             if grade is None:
-                missing.add((qid, key))
-            elif type(grade) is not int or not 0 <= grade <= 3:
+                continue
+            if type(grade) is not int or not 0 <= grade <= 3:
                 raise ScoreRefused(f"{qid} {key}: expected a grade from 0 to 3")
+            grades[key] = grade
         pools[qid] = grades
-        stored[qid] = {key: grades[key] for key in stored_keys}
+        stored[qid] = {key: grades[key] for key in stored_keys if key in grades}
     if missing:
         raise UngradedItems(missing)
 
@@ -143,7 +174,7 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
         known = [
             grade for query in queries.values() if query.part in parts
             for key in getattr(query, field)
-            if (grade := judgments.get((query.id, key))) is not None and kept(key)
+            if (grade := judgments.get((query.id, key))) is not None and prepared.kept(key)
         ]
         agreement[field] = (sum(grade >= 2 for grade in known), len(known))
 
@@ -156,7 +187,7 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
             request = standing_request(line) if line else None
             failed += request is None
             degraded += run.mode == "full" and request is not None and bool(request.get("degraded"))
-            keys = ranked[label][qid]
+            keys = [key for key, _ in ranked[label][qid] if key in pools[qid]]
             grades = [pools[qid][key] for key in keys]
             rank = next((i for i, grade in enumerate(grades, 1) if grade >= 2), None)
             ranks[qid] = rank

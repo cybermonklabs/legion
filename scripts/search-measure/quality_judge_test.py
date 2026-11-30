@@ -1,0 +1,486 @@
+"""Exercise the relevance judge against loopback and a local Dispatch stand-in."""
+
+import gzip
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import unittest.mock
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from uuid import uuid4
+
+from dispatch_read import SEARCH_USER_AGENT
+from quality_dispatch import ItemReads
+import quality_judge
+from quality_judge import Judge, JudgePrompt, model_family
+from quality_run import write_saved_run
+from quality_score_test import STAMP, FixtureReads, answer
+from quality_score import ScoreRefused
+from quality_set import REFERENCE_SET_ISSUE, read_set
+from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, json_lines, person
+
+SET_MODEL = "claude-opus-5-5"
+OTHER_MODEL = "openai/gpt-6.2-sol"
+PROMPT = '''# Relevance rubric
+
+## System
+
+```
+Give each parcel result a grade.
+```
+
+## User
+
+```
+Query: {query}
+Project: {project}
+Context:
+"""
+{context}
+"""
+Item:
+{item_text}
+End item.
+Answer: {"score": 2}
+```
+
+## Fields
+
+The item is a parcel record.
+'''
+EXTRA_A = "issue:ACME-2"
+EXTRA_B = "issue:ACME-3"
+KEY_ENV = "PARCEL_TEST_GATEWAY_KEY"
+
+STAND_IN = '''import json, os, pathlib, sys
+root = pathlib.Path(os.environ["ARTIFACTS"])
+args = sys.argv[1:]
+assert args[0] == "artifact" and "--force" in args
+assert "PARCEL_TEST_GATEWAY_KEY" not in os.environ
+with (root / "writes.jsonl").open("a") as log:
+    log.write(json.dumps({"argv": args, "stdin": sys.stdin.read()}) + "\\n")
+name = args[args.index("--name") + 1]
+issue = args[args.index("--issue") + 1]
+number = len(list(root.glob(f"{issue}.*.{name}"))) + 1
+path = pathlib.Path(args[args.index("--path") + 1])
+(root / f"{issue}.{number}.{name}").write_bytes(path.read_bytes())
+'''
+
+
+class JudgeTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.key = "sentinel-" + uuid4().hex
+        self.calls = []
+        self.reads = []
+        self.script = deque()
+        self.invalid_requests = []
+        self.reply = lambda payload: '```json\n{"score": 2}\n```'
+        executable = self.directory / "dispatch"
+        executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
+        executable.chmod(0o700)
+        prompt_path = "/api/v1/artifacts/parcel-rubric/text"
+        self.routes = {prompt_path: {"markdown": PROMPT},
+                       f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
+        self.put("set-v1.jsonl.gz", self.set_bytes())
+        self.put("judge2-sample-v1.jsonl", json_lines(
+            {"pair": f"A001|{ITEM}", "model": OTHER_MODEL, "score": 3},
+            {"pair": f"A002|{ITEM}", "model": OTHER_MODEL, "score": 1},
+        ))
+        for index in range(1, 15):
+            key = f"ACME-{index}"
+            self.routes[f"/api/v1/issues/{key}"] = {"key": key, "status": "todo", "title": f"Parcel {index}"}
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def respond(self, status, data):
+                if not isinstance(data, bytes):
+                    data = json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
+                    fixture.invalid_requests.append("Dispatch User-Agent")
+                fixture.reads.append(self.path)
+                route = self.path
+                prefix = f"/api/v1/issues/{ISSUE}/artifacts"
+                if route == prefix:
+                    self.respond(200, fixture.index())
+                elif route.startswith(prefix + "/"):
+                    slug, _, number = route.removeprefix(prefix + "/").split("/")
+                    match = next((entry for entry in fixture.index() if entry.get("slug") == slug), None)
+                    if match is None:
+                        self.respond(404, {})
+                        return
+                    self.respond(200, (fixture.directory / f"{ISSUE}.{number}.{match['name']}").read_bytes())
+                elif route in fixture.routes:
+                    self.respond(200, fixture.routes[route])
+                else:
+                    self.respond(404, {})
+
+            def do_POST(self):
+                if self.path != "/v1/chat/completions" or self.headers.get("Authorization") != "Bearer " + fixture.key:
+                    fixture.invalid_requests.append("invalid gateway path or authorization")
+                    self.respond(401, {})
+                    return
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fixture.calls.append(payload)
+                if fixture.script:
+                    status, content = fixture.script.popleft()
+                else:
+                    status, content = 200, fixture.reply(payload)
+                if status != 200:
+                    self.respond(status, {"error": content})
+                else:
+                    self.respond(200, {"choices": [{"message": {"content": content}}]})
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+        self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
+                    "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
+                    "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
+                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url, KEY_ENV: self.key}
+
+    def set_bytes(self):
+        rows = [agent(f"A{index:03d}", pool={ITEM: 1 if index == 2 else 3}, opened=[ITEM])
+                for index in range(1, 5)] + [person()]
+        return data(*rows, meta={**header(), "judge_model": SET_MODEL})
+
+    def put(self, name, contents, *, version=1):
+        (self.directory / f"{ISSUE}.{version}.{name}").write_bytes(contents)
+
+    def index(self):
+        files = {}
+        for path in sorted(self.directory.glob(f"{ISSUE}.*")):
+            _, number, name = path.name.split(".", 2)
+            slug = name.replace(".", "-")
+            file = files.setdefault(name, {"name": name, "slug": slug, "kind": "file", "versions": []})
+            file["versions"].append({"number": int(number), "token": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
+        return [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}, *files.values()]
+
+    def command(self, *args, expected=0):
+        completed = subprocess.run([sys.executable, "score_set.py", *args], env=self.env,
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        for text in (completed.stdout, completed.stderr, *completed.args):
+            self.assertNotIn(self.key, text)
+        self.assertEqual(completed.returncode, expected, completed.stderr)
+        self.assertEqual(self.invalid_requests, [])
+        for path in self.directory.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(self.key.encode(), path.read_bytes(), str(path))
+        return completed.stdout, completed.stderr
+
+    def score(self, *args, expected=0, line=None):
+        path = self.directory / "run.gz"
+        if line is None:
+            line = answer("A001", EXTRA_A, EXTRA_B)
+        write_saved_run(path, {"mode": "full", "set_version": 1}, [line])
+        return self.command("score", "--set-issue", ISSUE, "--run", f"trial={path}", "--cache",
+                            str(self.directory / "cache"), "--gateway-key-env", KEY_ENV, "--no-save", *args,
+                            expected=expected)
+
+    def written(self):
+        path = self.directory / "writes.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def artifact(self, model, version=1):
+        judge = Judge(model, JudgePrompt.parse(PROMPT))
+        return self.directory / f"{ISSUE}.{version}.{judge.filename}"
+
+    def test_preview_fills_found_context_and_joins_version_one_by_id(self):
+        later = self.directory / "later.gz"
+        later.write_bytes(data(agent("A002", context=context(False)),
+                               agent("A001", context=context(), filters={"project": "ACME"}), meta=header(2)))
+        original = self.directory / f"{ISSUE}.1.set-v1.jsonl.gz"
+        for path, qid, extra, slot, project in (
+            (later, "A001", [], context()["text"], "ACME"),
+            (later, "A002", [], "", "none"),
+            (original, "A001", ["--context-file", str(later)], context()["text"], "none"),
+        ):
+            with self.subTest(file=path.name, qid=qid):
+                out, _ = self.command("read-set", "--issue", ISSUE, "--file", str(path), "--show-prompt", qid, *extra)
+                self.assertIn(f'Context:\n"""\n{slot}\n"""', out)
+                self.assertIn(f"Project: {project}", out)
+                self.assertIn("Item:\n<item text>\nEnd item.", out)
+                self.assertIn('Answer: {"score": 2}', out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+
+    def test_two_missing_grades_write_one_version_and_are_reused(self):
+        self.put("set-v2.jsonl.gz", data(agent("A001", context=context()), meta={**header(2), "judge_model": SET_MODEL}))
+        out, _ = self.score("--set-version", "1")
+        self.assertIn("2 judge calls; 0 unjudged pairs", out)
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
+        writes = self.written()
+        self.assertEqual(len(writes), 1)
+        argv = writes[0]["argv"]
+        self.assertEqual(argv[argv.index("--issue") + 1], ISSUE)
+        self.assertEqual(writes[0]["stdin"], "")
+        self.assertEqual(len(self.calls), 2)
+        for payload in self.calls:
+            self.assertEqual(payload["model"], SET_MODEL)
+            self.assertEqual(payload["max_tokens"], 300)
+            self.assertEqual([message["role"] for message in payload["messages"]], ["system", "user"])
+            self.assertEqual(payload["messages"][0]["content"], "Give each parcel result a grade.")
+            self.assertIn(context()["text"], payload["messages"][1]["content"])
+        self.assertIn(f"{SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}", out)
+        grades = [json.loads(line) for line in self.artifact(SET_MODEL).read_bytes().splitlines()]
+        self.assertCountEqual([(row["query"], row["item"], row["grade"]) for row in grades],
+                              [("A001", EXTRA_A, 2), ("A001", EXTRA_B, 2)])
+        for row in grades:
+            self.assertEqual(row["model"], SET_MODEL)
+            self.assertEqual(row["prompt"], hashlib.sha256((JudgePrompt.parse(PROMPT).system + "\n" +
+                                                           JudgePrompt.parse(PROMPT).user).encode()).hexdigest()[:12])
+            self.assertRegex(row["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|\+00:00)$")
+        self.calls.clear()
+        out, _ = self.score("--set-version", "1")
+        self.assertIn("0 judge calls; 0 unjudged pairs", out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), writes)
+
+        # The next run must read the newest version, not just the first.
+        third = "issue:ACME-4"
+        self.score("--set-version", "1", line=answer("A001", EXTRA_A, EXTRA_B, third))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.written()), 2)
+        self.assertEqual(len(self.artifact(SET_MODEL, 2).read_bytes().splitlines()), 3)
+        self.calls.clear()
+        self.score("--set-version", "1", line=answer("A001", EXTRA_A, EXTRA_B, third))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.written()), 2)
+
+    def test_new_judge_grades_original_pools_both_baseline_modes_and_later(self):
+        named = "issue:ACME-8"
+        opened = "issue:ACME-14"
+        p = {**person(), "named": [named], "pool": {named: 3}}
+        self.put("set-v1.jsonl.gz", data(agent(pool={opened: 3}, opened=[opened]),
+                                        agent("A002", pool={ITEM: 2}, opened=[ITEM]), p,
+                                        meta={**header(), "judge_model": SET_MODEL}))
+        baseline = self.directory / "baseline.gz"
+        full = [f"issue:ACME-{index}" for index in range(1, 12)]
+        baseline.write_bytes(gzip.compress(json_lines(*(
+            {"id": "A001", "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4,
+             "degraded": None, "results": [[key, key[6:]] for key in keys]}
+            for mode, keys in (("full", full), ("keywords_only", ["issue:ACME-12"]))
+        ))))
+
+        def reply(payload):
+            user = payload["messages"][1]["content"]
+            grade = 1 if "Issue ACME-14 " in user else 2
+            return json.dumps({"score": grade})
+
+        self.reply = reply
+        later = "issue:ACME-13"
+        out, _ = self.score("--judge-model", OTHER_MODEL, "--baseline", str(baseline), line=answer("A001", later))
+        self.assertIn(f"second judge {SET_MODEL}: linear weighted kappa 1.000 over 3 pairs", out)
+        first = {(row["query"], row["item"]): row["grade"]
+                 for row in map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines())}
+        expected = {("A001", key) for key in (*full[:10], opened, "issue:ACME-12", later)} | {
+            ("A002", ITEM), ("P001", named),
+        }
+        self.assertEqual(first.keys(), expected)
+        self.assertEqual(sum(call["model"] == OTHER_MODEL for call in self.calls), len(expected))
+        self.assertEqual(sum(call["model"] == SET_MODEL for call in self.calls), 3)
+        self.assertEqual(first["A001", opened], 1)
+        relevant_agent_pools = [qid for qid, key in (("A001", opened), ("A002", ITEM)) if first[qid, key] >= 2]
+        self.assertEqual(relevant_agent_pools, ["A002"])
+        self.assertIn("Opened items graded 2 or 3: 1 of 2 graded", out)
+        self.assertIn("Named items graded 2 or 3: 1 of 1 graded", out)
+        self.assertEqual(len(self.written()), 2)
+
+    def test_family_refusal_precedes_gateway_calls_or_writes(self):
+        for options, message in ((["--model-under-test", "anthropic/claude-sonnet"], "shares the anthropic family"),
+                                 (["--judge-model", "unknown-parcel-model"], "unknown model name: unknown-parcel-model"),
+                                 (["--model-under-test", "unknown-parcel-model"], "unknown model name: unknown-parcel-model")):
+            with self.subTest(options=options):
+                _, err = self.score(*options, expected=1)
+                self.assertIn(message, err)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+        for model, family in (("gpt-4", "openai"), ("o3", "openai"), ("text-embedding-3", "openai"),
+                              ("text-embedding-004", "google"), ("gecko", "google"), ("gemini-2", "google"),
+                              ("titan-2", "amazon"), ("nova", "amazon"), ("embed-english-v3", "cohere"),
+                              ("cohere-rerank", "cohere"), ("voyage-v3", "voyage"), ("qwen3", "alibaba")):
+            self.assertEqual(model_family(model), family)
+
+    def test_malformed_is_retried_once_and_rank_is_closed(self):
+        self.script.extend([(200, '{"score": true}'), (200, self.key)])
+        out, _ = self.score(line=answer("A001", EXTRA_A, ITEM))
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn("2 judge calls; 1 unjudged pairs", out)
+        self.assertIn(f"A001 {EXTRA_A}: malformed answer", out)
+        self.assertIn("success@1 0.250", out)
+        [row] = map(json.loads, self.artifact(SET_MODEL).read_bytes().splitlines())
+        self.assertIsNone(row["grade"])
+        self.assertEqual(row["unjudged"], "malformed answer")
+        self.calls.clear()
+        out, _ = self.score(line=answer("A001", EXTRA_A, ITEM))
+        self.assertEqual(self.calls, [])
+        self.assertIn("0 judge calls; 1 unjudged pairs", out)
+
+    def test_local_extra_grade_does_not_switch_default_judging_off(self):
+        local = self.directory / "local.jsonl"
+        local.write_bytes(json_lines({"query": "A001", "item": EXTRA_A, "grade": 1,
+                                      "model": SET_MODEL, "prompt": JudgePrompt.parse(PROMPT).hash, "at": STAMP}))
+        out, _ = self.score("--judgments", str(local))
+        self.assertIn("1 judge calls; 0 unjudged pairs", out)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("Issue ACME-3", self.calls[0]["messages"][1]["content"])
+        [record] = map(json.loads, self.artifact(SET_MODEL).read_bytes().splitlines())
+        self.assertEqual(record["item"], EXTRA_B)
+
+    def test_grades_rank_eleven_after_owner_exclusion(self):
+        removed = f"issue:{REFERENCE_SET_ISSUE}"
+        top = [f"issue:ACME-{index}" for index in range(1, 12)]
+        self.put("set-v1.jsonl.gz", data(agent(pool=dict.fromkeys(top[:9], 0)), meta={**header(), "judge_model": SET_MODEL}))
+        self.put("judge2-sample-v1.jsonl", json_lines({"pair": f"A001|{ITEM}", "model": OTHER_MODEL, "score": 0}))
+        self.score(line=answer("A001", removed, *top))
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("Issue ACME-10 ", self.calls[0]["messages"][1]["content"])
+
+    def test_retries_transient_http_without_printing_response_body(self):
+        self.script.extend([(429, self.key), (200, '{"score": 3}')])
+        out, _ = self.score("--gateway-url", self.url, line=answer("A001", EXTRA_A))
+        self.assertIn("2 judge calls; 0 unjudged pairs", out)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[0], self.calls[1])
+
+
+class ItemTextTest(unittest.TestCase):
+    def test_live_shapes_cuts_matched_block_and_caches(self):
+        doc = f"/api/v1/artifacts/{DOC.split(':')[1]}"
+        front, hit, back = "📦" * 2300, "Block with the parcel ETA", "z" * 2000
+        text = front + hit + back
+        start, end = len(front.encode()), len((front + hit).encode())
+        item = "00000000-0000-0000-0000-000000000007"
+        record = {"issue_key": "ACME-1", "author": {"kind": "user"}, "body": "a" * 1500 + "b"}
+        routes = {
+            "/api/v1/issues/ACME-1": {"status": "done", "title": "Deliver a parcel", "primary_artifact_id": "primary"},
+            "/api/v1/artifacts/primary/text": {"markdown": "p" * 2000 + "q"},
+            doc: {"name": "parcel.md", "issue_key": "ACME-1"},
+            doc + "/text": {"markdown": text},
+            doc + "/blocks": [{"id": "hit", "from": start, "to": end}],
+            f"/api/v1/comments/{item}": {"comment": record},
+            f"/api/v1/messages/{item}": {"message": record},
+            f"/api/v1/asks/{item}": {"ask": {**record, "state": "answered", "question": "When?",
+                                          "options": [{"id": "noon", "label": "Noon", "description": "Plan A"}],
+                                          "answer": {"selected": ["noon"], "text": "Noon works"}}},
+        }
+        cache = self.enterContext(tempfile.TemporaryDirectory())
+        client = FixtureReads(routes)
+        reads = ItemReads(client, cache)
+        self.assertEqual(reads.text(ITEM), "Issue ACME-1 [done]: Deliver a parcel\nIts primary document (start):\n" + "p" * 2000)
+        centered = reads.text(DOC, block_id="hit", snippet="parcel ETA")
+        self.assertTrue(centered.startswith("Document parcel.md of issue ACME-1 [done]: Deliver a parcel\nSearch snippet: parcel ETA\n"))
+        excerpt = centered.splitlines()[-1]
+        self.assertEqual(len(excerpt), 1500)
+        self.assertEqual(excerpt[750 - len(hit) // 2:750 - len(hit) // 2 + len(hit)], hit)
+        self.assertEqual(reads.text(DOC).splitlines()[-1], front[:1500])
+        for kind in ("comment", "message"):
+            self.assertEqual(reads.text(f"{kind}:{item}"), f"{kind.capitalize()} on issue ACME-1 [done]: Deliver a parcel\n"
+                             "Author kind: user\n" + "a" * 1500)
+        self.assertEqual(reads.text(f"ask:{item}"), "Ask on issue ACME-1 [done]: Deliver a parcel\nState: answered\n"
+                         "Question: When?\nOptions:\nnoon: Noon Plan A\nLatest answer: noon Noon works")
+        closed = FixtureReads({})
+        again = ItemReads(closed, cache)
+        self.assertEqual(again.text(DOC, block_id="hit", snippet="second snippet").splitlines()[-1], excerpt)
+        self.assertEqual(closed.paths, [])
+
+    def test_unreachable_item_uses_the_seeded_text(self):
+        cache = self.enterContext(tempfile.TemporaryDirectory())
+        reads = ItemReads(FixtureReads({}), cache, {DOC: {"owner": "ACME-1", "text": "Seeded parcel notes."}})
+        self.assertEqual(reads.text(DOC, block_id="hit"), "Seeded parcel notes.")
+        self.assertIsNone(reads.text(ITEM))
+
+
+class GatewayDownTest(unittest.TestCase):
+    """A gateway that keeps failing stops the run, and the grades it made are kept."""
+
+    def setUp(self):
+        self.down = True
+        self.users = []
+        test = self
+
+        class Gateway(BaseHTTPRequestHandler):
+            def do_POST(self):
+                user = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][1]["content"]
+                test.users.append(user)
+                up = not test.down or EXTRA_A in user
+                body = json.dumps({"choices": [{"message": {"content": '{"score": 2}'}}]}) if up else "{}"
+                self.send_response(200 if up else 503)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+        self.written = []
+        self.stored = b""
+        self.enterContext(unittest.mock.patch.object(quality_judge, "_GATEWAY_WAITS", (0, 0)))
+        self.enterContext(unittest.mock.patch.object(quality_judge, "write_artifact", self.write))
+        self.enterContext(unittest.mock.patch.dict(os.environ, {KEY_ENV: "sentinel-key", "no_proxy": "127.0.0.1"}))
+
+    def write(self, issue, name, path, **_):
+        self.stored = Path(path).read_bytes()
+        self.written.append([json.loads(line) for line in self.stored.splitlines()])
+
+    def grade(self):
+        test = self
+
+        class Artifacts:
+            issue = ISSUE
+
+            def read_judgments(self, name):
+                return test.stored, None
+
+        class Items:
+            def text(self, key, block_id=None, snippet=None):
+                return f"Parcel record {key}"
+
+        query_set = read_set(data(agent()), ISSUE)
+        candidates = {("A001", EXTRA_A): None, ("A001", EXTRA_B): None}
+        return quality_judge._grade(Judge(SET_MODEL, JudgePrompt.parse(PROMPT)), Artifacts(), Items(),
+                                    {query.id: query for query in query_set.queries}, candidates, {},
+                                    self.url, KEY_ENV, 1)
+
+    def test_a_gateway_that_stays_down_stops_the_run_after_writing_the_grades_made(self):
+        with self.assertRaises(ScoreRefused) as stopped:
+            self.grade()
+        self.assertIn("judge gateway HTTP 503; 1 grades written", str(stopped.exception))
+        [rows] = self.written
+        self.assertEqual([(row["item"], row["grade"]) for row in rows], [(EXTRA_A, 2)])
+        # The failing pair was tried once and again after each of the two waits, never marked unjudged.
+        self.assertEqual(sum(EXTRA_B in user for user in self.users), 3)
+
+        self.down, self.users = False, []
+        grades, calls, unjudged = self.grade()
+        self.assertEqual(calls, 1)
+        self.assertEqual([EXTRA_B in user for user in self.users], [True])
+        self.assertEqual((grades["A001", EXTRA_A], grades["A001", EXTRA_B], unjudged), (2, 2, {}))
+
+
+
+if __name__ == "__main__":
+    unittest.main()

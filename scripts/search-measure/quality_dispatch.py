@@ -15,20 +15,33 @@ from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key, read_set, rea
 
 
 class SetArtifacts:
-    """Read set and sample files using one snapshot of an issue's artifact list."""
+    """Read a set issue's artifacts, pinned to the versions listed at construction."""
 
     def __init__(self, issue, client=None):
         self.issue = issue
         self.client = client if client is not None else ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
         self.path = f"/api/v1/issues/{quote(issue, safe='')}/artifacts"
+        artifacts = self.client.get(self.path)
+        self.documents = {row["name"]: row["id"] for row in artifacts if row["kind"] == "doc"}
+        self.files = {row.get("name"): row["slug"] for row in artifacts if row["kind"] == "file"}
         self.versions = {
-            artifact["slug"]: max(version["number"] for version in artifact["versions"])
-            for artifact in self.client.get(self.path)
-            if artifact["kind"] == "file" and artifact.get("versions")
+            row["slug"]: max(row["versions"], key=lambda version: version["number"])
+            for row in artifacts if row["kind"] == "file" and row.get("versions")
         }
 
     def _download(self, slug):
-        return self.client.get_bytes(f"{self.path}/{slug}/versions/{self.versions[slug]}")
+        return self.client.get_bytes(f"{self.path}/{quote(slug, safe='')}/versions/{self.versions[slug]['number']}")
+
+    def read_document(self, name):
+        if name not in self.documents:
+            raise SetRefused(f"{self.issue}: no {name} document")
+        return self.client.get(f"/api/v1/artifacts/{quote(self.documents[name], safe='')}/text")["markdown"]
+
+    def read_judgments(self, name):
+        slug = self.files.get(name)
+        if slug not in self.versions:
+            return b"", None
+        return self._download(slug), self.versions[slug].get("token")
 
     def _newest_frozen(self, min_version):
         candidates = []
@@ -125,7 +138,7 @@ class ItemMetadata:
 
 
 class ItemReads:
-    """Cache owner and creation time, never Dispatch text, for this server."""
+    """Cache item metadata and judge excerpts for this server."""
 
     _routes = {"issue": "issues", "doc": "artifacts", "comment": "comments",
                "message": "messages", "ask": "asks"}
@@ -135,6 +148,7 @@ class ItemReads:
         self.cache = Path(cache)
         self.seeded = seeded or {}
         self._known = {}
+        self._rows = {}
         # Items whose owner neither the read API nor the seeded file gave: the removal rule
         # cannot decide them, so they stay in the score and the command names them.
         self.owner_unknown = set()
@@ -152,21 +166,33 @@ class ItemReads:
             self._known[key] = self._load(key)
         return self._known[key]
 
-    def _load(self, key):
+    def _item_path(self, key):
         kind, _, identifier = key.partition(":")
         if kind not in self._routes or not identifier:
             raise SetRefused(f"{key}: unknown item key")
-        digest = hashlib.sha256(f"{self.client.base}\n{key}".encode()).hexdigest()
-        target = self.cache / f"{digest}.json"
+        return f"/api/v1/{self._routes[kind]}/{quote(identifier, safe='')}"
+
+    def _cache_path(self, *parts):
+        digest = hashlib.sha256("\n".join((self.client.base, *parts)).encode()).hexdigest()
+        return self.cache / f"{digest}.json"
+
+    def _row(self, path):
+        if path not in self._rows:
+            self._rows[path] = self.client.get(path)
+        return self._rows[path]
+
+    def _load(self, key):
+        kind, _, identifier = key.partition(":")
+        path = self._item_path(key)
+        target = self._cache_path(key)
         try:
             cached = json.loads(target.read_text(encoding="utf-8"))
             return ItemMetadata(cached["owner"], cached["created_at"])
         except FileNotFoundError:
             pass
 
-        path = f"/api/v1/{self._routes[kind]}/{quote(identifier, safe='')}"
         try:
-            row = self.client.get(path)
+            row = self._row(path)
         except DispatchRefused as error:
             if error.status not in (403, 404, 410):
                 raise
@@ -183,22 +209,108 @@ class ItemReads:
             if not owner and row.get("artifact_id"):
                 owner = self.owner(f"doc:{row['artifact_id']}")
         metadata = ItemMetadata(owner, row.get("created_at"))
+        self._cache(target, {"owner": metadata.owner, "created_at": metadata.created_at})
+        return metadata
+
+    def _cache(self, target, payload):
         self.cache.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.cache, delete=False) as stream:
             temporary = Path(stream.name)
             try:
-                json.dump({"owner": metadata.owner, "created_at": metadata.created_at}, stream)
+                json.dump(payload, stream)
                 stream.close()
                 temporary.replace(target)
             finally:
                 temporary.unlink(missing_ok=True)
-        return metadata
+
+    def text(self, key, block_id=None, snippet=None):
+        """Return rubric text, or None when neither Dispatch nor a seed has it."""
+        kind, _, identifier = key.partition(":")
+        path = self._item_path(key)
+        target = self._cache_path("judge-text-v1", key, (block_id or "") if kind == "doc" else "")
+        try:
+            text = json.loads(target.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            try:
+                text = self._build_text(kind, identifier, path, block_id)
+            except DispatchRefused as error:
+                if error.status not in (403, 404, 410):
+                    raise
+                seed = self.seeded.get(key)
+                return seed["text"] if seed else None
+            self._cache(target, text)
+        if kind == "doc":
+            title, excerpt = text
+            # Saved answers contain no snippet text; the slot stays empty for those answers.
+            return f"{title}\nSearch snippet: {snippet or ''}\nText around the matched block:\n{excerpt}"
+        return text
+
+    def _issue_title(self, key):
+        row = self._row(self._item_path(f"issue:{key}"))
+        return f"{key} [{row['status']}]: {row['title']}"
+
+    def _build_text(self, kind, identifier, path, block_id):
+        row = self._row(path)
+        if kind == "issue":
+            title = f"Issue {self._issue_title(identifier)}"
+            artifact = row.get("primary_artifact_id")
+            if artifact:
+                primary = self._row(self._item_path(f"doc:{artifact}") + "/text")["markdown"]
+                title += f"\nIts primary document (start):\n{primary[:2000]}"
+            return title
+        if kind == "doc":
+            if row.get("issue_key"):
+                title = f"Document {row['name']} of issue {self._issue_title(row['issue_key'])}"
+            else:
+                title = f"Project document {row['name']} of project {row['project']}"
+            text = self._row(path + "/text")["markdown"]
+            excerpt = _block_excerpt(text, self._row(path + "/blocks"), block_id) if block_id else text[:1500]
+            return title, excerpt
+        record = row[kind]
+        owner, project = record.get("issue_key"), None
+        if not owner and record.get("artifact_id"):
+            artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))
+            owner, project = artifact.get("issue_key"), artifact.get("project")
+        title = kind.capitalize()
+        if owner:
+            title += f" on issue {self._issue_title(owner)}"
+        elif project:
+            title += f" on project {project}"
+        if kind in ("comment", "message"):
+            return f"{title}\nAuthor kind: {record['author']['kind']}\n{record['body'][:1500]}"
+        options = "\n".join(f"{option['id']}: {option['label']} {option.get('description') or ''}".rstrip()
+                            for option in record.get("options") or ())
+        answer = record.get("answer") or {}
+        selected = ", ".join(answer.get("selected") or ())
+        return (f"{title}\nState: {record['state']}\nQuestion: {record['question']}\n"
+                f"Options:\n{options}\nLatest answer: {selected} {answer.get('text') or ''}").rstrip()[:1500]
 
 
-def write_artifact(issue, name, path):
+def _block_excerpt(text, blocks, block_id):
+    block = next((row for row in blocks if row["id"] == block_id), None)
+    if block is None:
+        return text[:1500]
+    # Document block offsets count UTF-8 bytes; the excerpt limit counts characters.
+    encoded = text.encode()
+    start, end = block["from"], block["to"]
+    if not 0 <= start <= end <= len(encoded):
+        return text[:1500]
+    try:
+        offset = len(encoded[:start].decode())
+        width = len(encoded[start:end].decode())
+    except UnicodeDecodeError:
+        return text[:1500]
+    start = max(0, min(offset + width // 2 - 750, len(text) - 1500))
+    return text[start:start + 1500]
+
+
+def write_artifact(issue, name, path, *, token=None, omit_env=None):
     """Upload a new file version using the Dispatch CLI."""
     command = [os.environ.get("DISPATCH_BIN") or "dispatch", "artifact",
                "--issue", issue, "--name", name, "--path", str(path), "--force"]
-    result = subprocess.run(command, check=False)
+    if token is not None:
+        command.extend(("--precondition-json", json.dumps({"document": token})))
+    env = None if omit_env is None else {key: value for key, value in os.environ.items() if key != omit_env}
+    result = subprocess.run(command, env=env, check=False)
     if result.returncode:
         raise RuntimeError(f"{name}: dispatch artifact exited {result.returncode}")

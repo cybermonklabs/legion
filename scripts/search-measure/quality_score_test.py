@@ -263,7 +263,7 @@ class ScoreCommandTest(unittest.TestCase):
             write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", key)])
         client = FixtureReads({})
         arguments = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
-                     "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory)]
+                     "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory), "--no-judge"]
         with (patch("score_set.ReadOnlyDispatch", return_value=client),
               patch("score_set.reference_tree", return_value={"ACME-40"}) as tree,
               patch("score_set.write_artifact") as upload):

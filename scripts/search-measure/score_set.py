@@ -11,9 +11,11 @@ from pathlib import Path
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import ItemReads, SetArtifacts, jsonl_objects, read_seeded_items, reference_tree, write_artifact
-from quality_run import MODES, RunRefused, read_baseline_answers, read_saved_run, run_set
-from quality_score import ScoreRefused, UngradedItems, paired_differences, score_runs, weighted_kappa
-from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, read_set
+from quality_judge import (JudgingResult, add_judge_arguments, grade_runs, kappa_text, load_prompt, model_family,
+                           pool_grades, read_known_grades, sample_grades)
+from quality_run import MODES, RunRefused, read_baseline_answers, read_saved_run, run_set, standing_request
+from quality_score import TOP, ScoreRefused, UngradedItems, paired_differences, prepare_rankings, score_runs
+from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, item_key, read_set
 
 
 def _print_counts(query_set):
@@ -36,60 +38,44 @@ def _print_counts(query_set):
 
 
 def _sample_summary(query_set, data):
-    if not data:
+    model, sample = sample_grades(data)
+    if model is None:
         return ["Second judge: no sample"]
-    pools = {query.id: query.pool for query in query_set.queries}
-    first, second, missing = [], [], []
-    model = None
-    for number, line in enumerate(data.splitlines(), 1):
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError) as error:
-            raise SetRefused(f"sample line {number}: invalid JSON") from error
-        if not isinstance(row, dict):
-            raise SetRefused(f"sample line {number}: expected an object")
-        pair, score, current_model = row.get("pair"), row.get("score"), row.get("model")
-        qid, sep, key = pair.partition("|") if isinstance(pair, str) else ("", "", "")
-        if not (qid and sep and key):
-            raise SetRefused(f"sample line {number}: expected a query id and item key in pair")
-        if type(score) is not int or not 0 <= score <= 3:
-            raise SetRefused(f"sample line {number}: expected an integer score from 0 to 3")
-        if not isinstance(current_model, str) or not current_model or model not in (None, current_model):
-            raise SetRefused(f"sample line {number}: expected the same second judge model for every pair")
-        model = current_model
-        grade = pools.get(qid, {}).get(key)
-        if grade is None:
-            missing.append(f"Pair not found: {pair}")
-        else:
-            first.append(grade)
-            second.append(score)
-    kappa = weighted_kappa(first, second)
-    value = "n/a" if kappa is None else f"{kappa:.3f}"
-    return [f"Second judge: {model}; linear weighted kappa {value} over {len(first)} pairs", *missing]
+    grades = pool_grades(query_set)
+    return [f"Second judge: {model}; {kappa_text(grades, sample)}",
+            *(f"Pair not found: {qid}|{key}" for qid, key in sample if (qid, key) not in grades)]
 
 
-def _read_set(args):
-    artifacts = None if args.file else SetArtifacts(args.issue)
-    if args.file:
-        query_set = read_set(args.file.read_bytes(), args.issue)
-        if args.set_version is not None and args.set_version != query_set.version:
-            raise SetRefused(f"header version: expected {args.set_version}, got {query_set.version}")
-    else:
-        query_set = artifacts.read(args.set_version)
-    if args.sample:
-        sample = args.sample.read_bytes()
-    else:
-        sample = artifacts.read_sample(query_set) if artifacts else None
-    agreement = _sample_summary(query_set, sample)
+def _attach_context(query_set, path, artifacts, issue):
     if query_set.version == 1:
-        if args.context_file:
-            later = read_set(args.context_file.read_bytes(), args.issue)
+        if path:
+            later = read_set(path.read_bytes(), issue)
             if later.version < 2:
                 raise SetRefused("context file: expected set version 2 or later")
         else:
             later = artifacts.read_context() if artifacts else None
         if later is not None:
             query_set.attach_context(later)
+
+
+def _read_set(args):
+    artifacts = SetArtifacts(args.issue) if not args.file or args.show_prompt else None
+    if args.file:
+        query_set = read_set(args.file.read_bytes(), args.issue)
+        if args.set_version is not None and args.set_version != query_set.version:
+            raise SetRefused(f"header version: expected {args.set_version}, got {query_set.version}")
+    else:
+        query_set = artifacts.read(args.set_version)
+    _attach_context(query_set, args.context_file, artifacts, args.issue)
+    if args.show_prompt:
+        query = next((query for query in query_set.queries if query.id == args.show_prompt), None)
+        if query is None:
+            raise SetRefused(f"unknown query id: {args.show_prompt}")
+        prompt = load_prompt(query_set, artifacts)
+        print(prompt.fill(query, "<item text>"))
+        return
+    sample = args.sample.read_bytes() if args.sample else artifacts.read_sample(query_set) if artifacts else None
+    agreement = _sample_summary(query_set, sample)
     _print_counts(query_set)
     print(*agreement, sep="\n")
     if query_set.version == 1:
@@ -98,8 +84,9 @@ def _read_set(args):
 
 
 def _judgments(query_set, path):
+    """Read an explicitly supplied set-judge file for offline scoring."""
     model = query_set.meta["judge_model"]
-    grades = {(query.id, key): grade for query in query_set.queries for key, grade in query.pool.items()}
+    grades = pool_grades(query_set)
     prompt = None
     supplied = set()
     if path:
@@ -119,6 +106,43 @@ def _judgments(query_set, path):
             supplied.add((qid, key))
             grades[qid, key] = grade
     return f"{model}@{prompt or query_set.meta['judge_prompt']}", grades
+
+
+def _grade_runs(args, query_set, artifacts, items, runs, *, removed_owners=(), remove_items=(), groups=None):
+    path = getattr(args, "judgments", None)
+    if args.no_judge:
+        model = args.judge_model or query_set.meta["judge_model"]
+        if args.model_under_test or args.judge_model:
+            family = model_family(model)
+            if family in {model_family(tested) for tested in args.model_under_test}:
+                raise ScoreRefused(f"judge {model} shares the {family} family with a model under test")
+        if artifacts is not None:
+            return read_known_grades(query_set, artifacts, model, path.read_bytes() if path else b"")
+        if args.judge_model:
+            raise ScoreRefused("--no-judge with a local set requires the set's judge")
+        judge_id, grades = _judgments(query_set, path)
+        return JudgingResult(judge_id, grades, 0, {})
+    _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
+    candidates = {}
+    for group in groups if groups is not None else (runs,):
+        prepared = prepare_rankings(query_set, group, removed_owners=removed_owners,
+                                    remove_items=remove_items, owner_of=items.owner)
+        candidates.update({pair: hit for pair, hit in prepared.candidates().items()
+                           if candidates.get(pair) is None or (hit and hit.get("block_id"))})
+    if args.judge_model and args.judge_model != query_set.meta["judge_model"]:
+        # A different judge also grades the original ranked top tens, even if
+        # the comparison will exclude those items.
+        for run in runs.values():
+            for line in run.lines:
+                if standing_request(line) is not None:
+                    for hit in line["results"][:TOP]:
+                        pair = line["id"], item_key(hit["kind"], hit["id"])
+                        if candidates.get(pair) is None or not candidates[pair].get("block_id"):
+                            candidates[pair] = hit
+    return grade_runs(query_set, artifacts, items, candidates, model=args.judge_model,
+                      models_under_test=args.model_under_test, gateway_url=args.gateway_url,
+                      gateway_key_env=args.gateway_key_env, workers=args.judge_workers,
+                      extra_judgments=path.read_bytes() if path else b"")
 
 
 def _print_measures(groups):
@@ -153,21 +177,24 @@ def _score(args):
     if args.compare and (args.compare[0] == args.compare[1] or any(label not in runs for label in args.compare)):
         raise ScoreRefused("--compare requires two distinct run labels")
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    artifacts = None if args.set_file and args.no_judge else SetArtifacts(args.set_issue, client=client)
     if args.set_file:
         query_set = read_set(args.set_file.read_bytes(), args.set_issue)
     else:
-        query_set = SetArtifacts(args.set_issue, client=client).read(args.set_version)
+        query_set = artifacts.read(args.set_version)
     for label in paths:
         version = runs[label].header["set_version"]
         if version != query_set.version:
             raise ScoreRefused(f"{label}: set version {version} does not match {query_set.version}")
-    judge_id, grades = _judgments(query_set, args.judgments)
     cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
     items = ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
     options = {"removed_owners": reference_tree(client), "owner_of": items.owner, "seed": args.seed}
     selected = {label: runs[label] for label in args.compare or ()}
     groups = [selected] if selected else []
     groups.extend({label: run} for label, run in runs.items() if label not in selected)
+    judged = _grade_runs(args, query_set, artifacts, items, runs, removed_owners=options["removed_owners"],
+                         groups=groups)
+    judge_id, grades = judged.judge_id, judged.grades
     scored = {}
     missing = set()
     for group in groups:
@@ -177,6 +204,7 @@ def _score(args):
             missing.update(error.pairs)
     if missing:
         raise UngradedItems(missing)
+    judged.report()
     print(f"Set version {query_set.version}, bootstrap seed {args.seed}, 2000 resamples, 95% intervals")
     for label in runs:
         side = scored[label]
@@ -194,7 +222,7 @@ def _score(args):
             print(f"  {key}")
     if not args.no_save:
         for label, path in paths.items():
-            write_artifact(args.set_issue, f"answers-{label}.jsonl.gz", path)
+            write_artifact(args.set_issue, f"answers-{label}.jsonl.gz", path, omit_env=args.gateway_key_env)
 
 
 def _run(args):
@@ -211,9 +239,10 @@ def main(argv=None):
     read = commands.add_parser("read-set", help="validate a set and print its counts and second-judge agreement")
     read.add_argument("--issue", default=REFERENCE_SET_ISSUE)
     read.add_argument("--set-version", type=int)
-    read.add_argument("--file", type=Path, help="read a local gzipped set without contacting Dispatch")
+    read.add_argument("--file", type=Path, help="read a local gzipped set")
     read.add_argument("--sample", type=Path, help="read a local second-judge JSON Lines sample")
     read.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
+    read.add_argument("--show-prompt", metavar="QID", help="print only the user prompt for this query")
 
     run = commands.add_parser("run", help="run searches and save ranked answers")
     run.add_argument("--set", required=True, type=Path)
@@ -235,7 +264,9 @@ def main(argv=None):
     score.add_argument("--baseline", type=Path)
     score.add_argument("--compare", nargs=2, metavar=("A", "B"))
     score.add_argument("--items", type=Path)
-    score.add_argument("--judgments", type=Path)
+    score.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
+    score.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
+    add_judge_arguments(score)
     score.add_argument("--cache", type=Path)
     score.add_argument("--no-save", action="store_true")
     score.add_argument("--seed", type=int, default=7)
