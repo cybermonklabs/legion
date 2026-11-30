@@ -349,7 +349,8 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
 	url := testnats.StartWithCallout(t, keys, static)
-	a := newSession(t, "ses_a", 4*time.Second)
+	// ses_a's life starts here, not at the connect, and its user expires in whole seconds.
+	a := newSession(t, "ses_a", 2*time.Second)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
 	renewed.answer.ExpiresAt = time.Now().Add(15 * time.Minute).Unix()
@@ -380,7 +381,7 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 		require.NoError(t, nc.Flush())
 		require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte(payload)))
 		require.NoError(t, pub.Flush())
-		msg, err := own.NextMsg(5 * time.Second)
+		msg, err := own.NextMsgWithContext(testwait.Context(t))
 		require.NoError(t, err, "ses_a received nothing on its own channel")
 		require.Equal(t, payload, string(msg.Data))
 	}
@@ -390,14 +391,14 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	require.True(t, nc.IsConnected())
 	require.Zero(t, disconnected.Load(), "the open connection was dropped when the service stopped")
 
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the server closing the connection when its user expires", func() bool {
+	testwait.Eventually(t, "the server closing the connection when its user expires", func() bool {
 		return disconnected.Load() > 0
 	})
 	require.False(t, nc.IsConnected(), "the connection outlived its user")
 
 	current.Store(renewed.token)
 	startService(t, url, keys, deps, Decide)
-	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "the reconnect once the service answers again", func() bool {
+	testwait.Eventually(t, "the reconnect once the service answers again", func() bool {
 		return reconnected.Load() > 0 && nc.IsConnected()
 	})
 	receives("after the service is back")

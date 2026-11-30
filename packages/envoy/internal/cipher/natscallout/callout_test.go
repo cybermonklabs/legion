@@ -237,7 +237,7 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 			url := testnats.StartWithCallout(t, config)
 			a := newSession(t, "ses_a", 15*time.Minute)
 			log := &logtest.Buffer{}
-			startService(t, url, keys, Deps{Introspect: introspector(a), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
+			service := startService(t, url, keys, Deps{Introspect: introspector(a), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
 
 			eavesdropper, err := testnats.ConnectSeed(t, url, keys.ServiceSeed)
 			require.NoError(t, err)
@@ -251,11 +251,16 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 				require.NoError(t, err, "the service did not admit the session")
 			} else {
 				require.ErrorIs(t, err, nats.ErrAuthorization, "the service admitted a session whose request reached it in the clear")
-				testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the refusal in the broker's log, at error", func() bool {
-					return strings.Contains(log.String(), "level=ERROR") && strings.Contains(log.String(), labelUnsealed+"=1")
-				})
+				// Close waits for the requests in flight, which count their refusals, and then for
+				// the reporter's last report, which writes whatever is counted (close, in
+				// callout.go; reportWhileRunning, in report.go). So the refusal's line is in the log
+				// once Close returns, with no wait for the reporter's 1 s tick, and one read finds it.
+				service.Close()
+				logged := log.String()
+				require.True(t, strings.Contains(logged, "level=ERROR") && strings.Contains(logged, labelUnsealed+"=1"),
+					"the refusal is not in the broker's log, at error, once the service has closed:\n%s", logged)
 			}
-			request, err := seen.NextMsg(5 * time.Second)
+			request, err := seen.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err)
 			clear := strings.HasPrefix(string(request.Data), "eyJ")
 			if row.sealed {
