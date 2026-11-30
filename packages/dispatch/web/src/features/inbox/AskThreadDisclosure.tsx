@@ -23,6 +23,9 @@ interface AskThreadDisclosureProps {
    *  to the newest reply (`AskThread`, c-fixes row 12). With no reply to stand next to it stands
    *  where the thread would. */
   answerBox?: ReactNode;
+  /** The controls that send what the box holds, which stand under the whole thread (`AskThread`,
+   *  c-fixes row 12). */
+  answerControls?: ReactNode;
   createReply?: CreateReply;
   embedded?: boolean;
   /** Where a file pasted or dropped into the reply goes (`AskReplyComposer`). */
@@ -35,6 +38,9 @@ interface AskThreadDisclosureProps {
   /** The order the thread reads in (`AskThread`), which also places this control and the
    *  composer it reveals: under the question in Newest first, at the foot in Oldest first. */
   order: ThreadOrder;
+  /** Changes the reader's thread order (`AskThread`), which the thread's head draws where it
+   *  has replies: a collapsed thread reads in the same order as every other. */
+  onOrderChange?: (next: ThreadOrder) => void;
   /** The ids of the replies the reader has not read (`AskThread`). */
   unread?: ReadonlySet<string>;
 }
@@ -43,12 +49,14 @@ export function AskThreadDisclosure({
   ask,
   thread,
   answerBox,
+  answerControls,
   createReply,
   embedded = false,
   uploadOwner,
   markNewest,
   currentReplyId,
   order,
+  onOrderChange,
   unread,
 }: AskThreadDisclosureProps): ReactNode {
   const [composerOpen, setComposerOpen] = useState(false);
@@ -73,7 +81,14 @@ export function AskThreadDisclosure({
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
-  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return answerBox ?? null;
+  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") {
+    return (
+      <>
+        {answerBox}
+        {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
+      </>
+    );
+  }
 
   // The composer follows the control that reveals it, so the next Tab from the control lands in
   // the field and a screen reader meets the expanded panel right after its button. The control is
@@ -83,6 +98,8 @@ export function AskThreadDisclosure({
     replyCount === 0 ? null : (
       <AskThread
         answerBox={answerBox}
+        answerControls={answerControls}
+        onOrderChange={onOrderChange}
         ask={ask}
         currentReplyId={currentReplyId}
         embedded={embedded}
@@ -118,16 +135,22 @@ export function AskThreadDisclosure({
     </>
   );
 
-  // With replies the thread holds the box in the slot the order gives it; with none it stands
-  // here, where the thread would.
+  // With replies the thread holds the box in the slot the order gives it and its controls under
+  // the whole of it; with none both stand here, where the thread would.
+  const boxAlone = (
+    <>
+      {answerBox}
+      {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
+    </>
+  );
   return composerFirst(order) ? (
     <>
       {composer}
-      {threadNode ?? answerBox}
+      {threadNode ?? boxAlone}
     </>
   ) : (
     <>
-      {threadNode ?? answerBox}
+      {threadNode ?? boxAlone}
       {composer}
     </>
   );

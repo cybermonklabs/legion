@@ -422,8 +422,8 @@ test("each item is acted on in place and leaves the list and the count", async (
 
   // The approval request, answered with Approve.
   const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-  // The ask body answers an approval request as every surface does: its Approve option, then
-  // Answer.
+  // Today's Dashboard draws the ask body with its options, not the card: build (a) of
+  // dispatch://INFRA-6758 makes it the card, and the card's own Approve comes with it.
   await itemOf(waiting, request)
     .getByRole("radio", { name: /^Approve/ })
     .check();

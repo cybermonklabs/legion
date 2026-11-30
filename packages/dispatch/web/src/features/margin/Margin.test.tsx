@@ -657,8 +657,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
 
   try {
     const before = await marginAskCard(approval.id, "needs-you");
-    await user.click(await within(before).findByRole("radio", { name: "Approve" }));
-    await user.click(within(before).getByRole("button", { name: "Answer" }));
+    await user.click(await within(before).findByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
 
     const card = await marginAskCard(approval.id, "needs-you");
@@ -666,16 +665,18 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
     expect(alert.textContent).toBe(
       specFormRefusalBody.error.replace(
         "To send these findings to the author, choose Request changes.",
-        "To send these findings to the author, choose Answer."
+        "To send these findings to the author, choose Send request for changes."
       )
     );
     expect(
-      (within(card).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-    ).toBe(true);
+      within(card).getByRole("button", { name: "Send request for changes" })
+    ).toBeInTheDocument();
     expect((within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
       specFormRefusalBody.changes_reason
     );
-    await waitFor(() => expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus());
+    await waitFor(() =>
+      expect(within(card).getByRole("button", { name: "Send request for changes" })).toHaveFocus()
+    );
   } finally {
     view.unmount();
     answerAsk.mockRestore();

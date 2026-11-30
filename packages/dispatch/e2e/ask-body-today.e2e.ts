@@ -438,17 +438,19 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       ]);
 
       if (surface.multiple) {
-        // The card's thread stands in its one body, under the question and above the answer
-        // controls (dispatch://INFRA-6758; the reviewed design's Part 2, 9.2 row 8: "the thread
-        // should maybe come before the ability to answer"), and only once.
+        // The card's thread stands in its one body, under the question and its options, with
+        // the box the reader answers in beside its newest reply (dispatch://INFRA-6758 c-fixes
+        // row 12, the owner's finding of 2026-11-30 15:58Z, which replaces rows 8 and 10 of
+        // the design's Part 2, 9.2: the options stood under the thread until then), and only
+        // once.
         const thread = card.getByTestId(`thread-${surface.id(data)}`);
         await expect(thread).toContainText(ASK_TODAY.reply);
         await expect(thread).toHaveCount(1);
         await expect(body.getByTestId(`thread-${surface.id(data)}`)).toHaveCount(1);
         await expectOrdered([
           body.getByText(surface.question, { exact: true }).first(),
-          thread,
           ...options,
+          thread,
           body.locator(ANSWER),
         ]);
       }
@@ -867,7 +869,7 @@ test("in today's comments margin an agent's decision keeps each word of its head
 });
 
 // SLOW(>=2s): seed an approval and a pictured ask block, then open them in the reading pane.
-test("the reading pane keeps its approval view and the block draws the body without its question", async ({
+test("the reading pane draws its approval in the card and the block draws the body without its question", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -879,9 +881,14 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(
     pane.getByRole("region", { name: `Document version ${data.asks.approval.version}` })
   ).toBeVisible();
-  await expect(button(pane.locator("header"), "Approve")).toBeVisible();
-  await expect(pane.getByTestId(`ask-${data.asks.approval.id}`)).toHaveCount(0);
-  await expect(pane.locator(BODY)).toHaveCount(0);
+  // The request stands in the card's frame, with its document inside it and its Approve under
+  // the thread rather than in the pane's head (dispatch://INFRA-6758; the design's Part 2, 9.4
+  // and 9.6, and c-fixes row 12).
+  const approvalCard = ask(pane, data.asks.approval.id);
+  await expect(approvalCard.locator("[data-ask-card-head]")).toBeVisible();
+  await expect(approvalCard.locator(BODY)).toHaveCount(1);
+  await expect(button(approvalCard, "Approve")).toBeVisible();
+  await expect(button(pane.locator("header"), "Approve")).toHaveCount(0);
 
   for (const id of [data.asks.byOption.id, data.records.anchored, data.records.questionShaped]) {
     await selectRow(page, id);
@@ -890,15 +897,23 @@ test("the reading pane keeps its approval view and the block draws the body with
   await selectRow(page, data.records.block);
   const frame = block(pane);
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
-  await expect(frame.locator("[data-dispatch-ask-pill]")).toHaveText("High");
-  const body = ask(frame, data.records.block).locator(BODY);
+  // The urgency stands in the card's head now, once: the card around the document draws the
+  // kind and the urgency, so the block inside it draws neither a second time
+  // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3, and c-fixes rows 11 and 13).
+  await expect(
+    pane.locator(`[data-ask-card="${data.records.block}"] [data-ask-urgency]`)
+  ).toHaveText("High");
+  // The card around the document draws the question, who asked and the answer, so the block
+  // inside that document draws no card of its own (dispatch://INFRA-6758; the design's Part 2,
+  // 9.6 row 3, and c-fixes row 11).
+  await expect(ask(frame, data.records.block)).toHaveCount(0);
+  const body = ask(pane, data.records.block).locator(BODY);
   await expect(body).toBeVisible();
-  await expect(body).not.toContainText(ASK_TODAY.blockQuestion);
   await expect(body.getByText(KIND)).toHaveCount(0);
   await expect(body.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
   await expect(body.locator("time").first()).toHaveAttribute("datetime", /.+/);
 
-  // The awaiting pane uses ApprovalChip's Approve; the same request's earlier approval and
+  // The drawer's card names the kind in its head, and the request's earlier approval and
   // Show diff are drawn on its card in the drawer, not duplicated under the header chip.
   await page.goto("/agents");
   await peekTrigger(page).click();

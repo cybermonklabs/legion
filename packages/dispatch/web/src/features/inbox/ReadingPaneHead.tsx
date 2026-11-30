@@ -15,12 +15,7 @@ import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
-import {
-  ApprovalRequestReview,
-  awaitsReview,
-  RequestAwaits,
-  useRequestDocuments,
-} from "./ApprovalRequestReview";
+import { awaitsReview, RequestAwaits, useRequestDocuments } from "./ApprovalRequestReview";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
@@ -117,18 +112,16 @@ export function openPagePath(
 }
 
 export interface ReadingPaneHeadProps {
-  /** The card under the head draws the question's own actions, its priority, Assign to me and
-   *  Snooze, and a phone's strip draws its title (`AskFrameHead`'s `actions` form): this head
-   *  then holds Open page and the copy handles alone, and repeats neither
-   *  (dispatch://INFRA-6758; the owner's finding of 2026-11-30 01:39Z, item 4). */
+  /** The card under the head draws the question's own head and its controls - its priority,
+   *  Assign to me and Snooze - and a phone's strip draws its title: this head then holds Open
+   *  page and the copy handles alone, and repeats neither (dispatch://INFRA-6758; the owner's
+   *  finding of 2026-11-30 01:39Z, item 4). */
   actionsInCard?: boolean;
-  /** The document the column shows, once it is read; undefined for a question in no document and
-   *  while the read is out. The approval chip and Request changes are this document's; Approve is
-   *  the request's own (`ApprovalRequestReview`). */
+  /** The document the column shows, once it is read; undefined for a question in no document
+   *  and while the read is out. It is what the phone's strip mark is drawn from
+   *  (`RequestAwaits`, `ApprovalChip`). */
   artifact: Artifact | undefined;
   ask: InboxRow;
-  /** The reader's own answer or review landed. */
-  onAnswered: (askId: string) => void;
   /** The reader's own Assign to me from this head started (`live`), or has stopped being in
    *  flight or refused: the Inbox counts the row leaving its filter while the write is out, and
    *  on the render after it ends, as the reader's own move, not as a row that left on its own. */
@@ -154,9 +147,9 @@ export interface ReadingPaneHeadProps {
  * to me" while nobody holds the issue, Snooze and Copy ref. A question in a project document
  * carries the project key and the document name, "Open page", Snooze and Copy ref — a project
  * document has no assignee and no priority, so neither control applies to it. "Open page" opens
- * the page `openPagePath` names. An approval request also carries each document it covers with
- * its version and state, and Approve while any of them waits on the reader
- * (`ApprovalRequestReview`), then the shown document's chip with Request changes.
+ * the page `openPagePath` names. An approval request's state, its Approve and its request for
+ * changes stand in the card under the document, never here (the design's Part 2, 9.4): this
+ * head draws the request's strip mark alone, which a phone shows over the card.
  *
  * With the column on, `h`, `o` and `y` look inside the column rather than inside the selected
  * row (`hand()` returns the column in `Inbox.tsx`), and the short row beside it draws no Snooze
@@ -168,7 +161,6 @@ export function ReadingPaneHead({
   actionsInCard = false,
   artifact,
   ask,
-  onAnswered,
   onAssignWrite,
   onNextChange,
   onSkipToAnswer,
@@ -266,18 +258,11 @@ export function ReadingPaneHead({
           Next change
         </button>
       )}
-      {artifact === undefined || approval === undefined ? null : (
-        <>
-          <ApprovalRequestReview ask={ask} documents={requestDocuments} onAnswered={onAnswered} />
-          {/* The document's chip, with Request changes: Approve is the request's own, above. */}
-          <ApprovalChip
-            approve={false}
-            artifact={artifact}
-            onReviewed={() => onAnswered(ask.id)}
-            variant="header"
-          />
-        </>
-      )}
+      {/* The request's state, its Approve and its request for changes stand in the card, under
+          the document and beside the newest reply, never here (dispatch://INFRA-6758; the
+          design's Part 2, 9.4 and 9.6 row 4; INFRA-6758's architect,
+          dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e). This head keeps
+          the request's strip mark alone, which a phone draws over the card. */}
     </PaneHead>
   );
 }

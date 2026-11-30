@@ -36,7 +36,7 @@ import type {
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
   type FormRefusalPress,
   pressOn,
@@ -94,8 +94,11 @@ interface AskAnswerFailure {
 }
 
 /** The next step of a form refusal on the card, once it has picked Request changes and filled the
- *  reason with what Dispatch wrote for the author. */
-const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
+ *  reason with what Dispatch wrote for the author: the card answers an approval with Approve and
+ *  Send request for changes, so its next step names the press that is left
+ *  (`ask-body/AskBody.tsx`; the design's Part 2, 9.2 row 10d). */
+const CARD_FORM_NEXT_STEP =
+  "To send these findings to the author, choose Send request for changes.";
 
 /**
  * The answer field after a refusal of the form (plan decision 14): Dispatch's reason for the
@@ -150,6 +153,11 @@ export interface AskAnswerForm {
   readonly answerPlaceholder: string;
   /** Every real answer, oldest first, from the thread read. */
   readonly answers: AskAnswerWithTrees[];
+  /** Sends the answer as the labels named, whatever is selected: the card's approval answers
+   *  with the press itself (`ask-body/AskBody.tsx`). */
+  readonly answerWith: (labels: readonly string[], text: string) => void;
+  /** Puts every choice away, so the box is a note again: the approval's Cancel. */
+  readonly clearSelection: () => void;
   readonly answerText: string;
   readonly askChanged: boolean;
   /** Whether Answer is refused for want of something to send, read from the form as a refusal
@@ -224,10 +232,14 @@ export interface AskAnswerForm {
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
  * again (`retryLast`). Any other failure may pass on a retry.
  */
-function answerFailure(answer: {
-  readonly error: Error;
-  readonly method: WriteMethod | undefined;
-}): AskAnswerFailure {
+function answerFailure(
+  answer: {
+    readonly error: Error;
+    readonly method: WriteMethod | undefined;
+  },
+  /** Whether the ask is an approval request, whose refusals name its documents. */
+  approval: boolean
+): AskAnswerFailure {
   const stopped = stoppedNote(answer, "your answer", "saved");
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
@@ -259,7 +271,12 @@ function answerFailure(answer: {
         return { message: "This ask was closed, so your answer was not saved.", retryable: false };
       case "ASK_EDITED":
         return {
-          message: "Your answer was not saved, because the question changed.",
+          // An approval says which versions the reader must read now; every other ask says the
+          // question changed (`ASK_APPROVAL_WORDS.edited`, the words the request's own state
+          // said before the card answered approvals).
+          message: approval
+            ? ASK_APPROVAL_WORDS.edited
+            : "Your answer was not saved, because the question changed.",
           retryable: false,
         };
       case "CAP_EXCEEDED":
@@ -273,6 +290,11 @@ function answerFailure(answer: {
       case "SPEC_FORM":
         // Dispatch sends `refusal` in every SPEC_FORM body (the OpenAPI document requires it).
         return { message: `${error.refusal}\n${CARD_FORM_NEXT_STEP}`, retryable: false };
+      case "FORBIDDEN":
+        // A refusal of permission names who may answer - "Only the issue's assignee may approve
+        // this request." - so the card says Dispatch's own words, where the column's head said
+        // them before the card answered approvals (c-fixes row 12).
+        return { message: apiErrorMessage(error, "Could not save your answer."), retryable: false };
     }
   }
   return { message: "Could not save your answer.", retryable: true };
@@ -600,29 +622,32 @@ export function useAskAnswerForm({
   }
   const canAnswer = canSubmitAnswer();
   const submitHint =
-    reasonRequired && trimmedAnswer === ""
-      ? `${ASK_FORM_WORDS.reason_hint} ${reasonRequiredFor}`
-      : undefined;
+    reasonRequired && trimmedAnswer === "" ? ASK_FORM_WORDS.reason_hint : undefined;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
-    : isApproval && selected.includes("Approve")
+    : // An approval is answered by Approve or by a request for changes, never in words alone, so
+      // its box takes a note before a choice is made as well as after Approve is picked.
+      isApproval
       ? ASK_FORM_WORDS.placeholder.note
       : selected.length > 0
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
-  const sendAnswer = (text: string) => {
+  /** Sends the answer as `labels`, whatever the form holds selected: the card's approval
+   *  answers with the press itself (Approve), which picks its option and sends it in one act
+   *  (`ask-body/AskBody.tsx`). */
+  const answerWith = (labels: readonly string[], text: string) => {
     submitGuard.guard(() => {
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
-      const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
-        input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
+        input: answerAskInput(displayedAsk, [...labels], text, replacing.current),
         questionWords: question.line(),
       });
     });
   };
+  const sendAnswer = (text: string) => answerWith(isApproval || hasOptions ? selected : [], text);
 
   const selectRealOption = (label: string) => {
     setQuestionChoice(false);
@@ -635,6 +660,14 @@ export function useAskAnswerForm({
       return;
     }
     setSelected([label]);
+    setOtherSelected(false);
+  };
+
+  /** Puts every choice away: the card's approval takes back a Request changes it picked
+   *  (Cancel), so the box is a note again. */
+  const clearSelection = () => {
+    setQuestionChoice(false);
+    setSelected([]);
     setOtherSelected(false);
   };
 
@@ -758,15 +791,21 @@ export function useAskAnswerForm({
   // error: a host may draw the card for another request while the answer is out, and that
   // request was not refused. Every other failure is the press's, with its Retry.
   const pressFailure =
-    mutation.error !== null && !isSpecFormRefusal(mutation.error) ? answerFailure(mutation) : null;
+    mutation.error !== null && !isSpecFormRefusal(mutation.error)
+      ? answerFailure(mutation, isApproval)
+      : null;
 
   return {
     answerFailure:
       pressFailure ??
-      (formRefusal === undefined ? null : answerFailure({ error: formRefusal, method: undefined })),
+      (formRefusal === undefined
+        ? null
+        : answerFailure({ error: formRefusal, method: undefined }, isApproval)),
     answerFieldId,
     answerPlaceholder,
     answers,
+    answerWith,
+    clearSelection,
     answerText,
     askChanged,
     cannotAnswer: shown.cannotAnswer,

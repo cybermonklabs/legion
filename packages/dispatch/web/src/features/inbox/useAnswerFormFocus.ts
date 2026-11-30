@@ -3,10 +3,19 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { ApiError } from "../../api/client";
 import { focusIsFreeFor } from "../doc/form-refusals";
 
-/** Moves focus from inside the form to the nearest focusable ancestor (in the Inbox, the row, so
- *  j/k/Escape still start from the same place) instead of letting it fall to the document body. */
+/** Whether `control` is one of `form`'s: inside it, or standing outside it and naming it
+ *  (`form="…"`), as the card's answer controls do - they stand under its whole thread
+ *  (`ask-body/AskBody.tsx`, c-fixes row 12). */
+function sendsForm(form: HTMLElement, control: Element): boolean {
+  return form.contains(control) || (form.id !== "" && control.getAttribute("form") === form.id);
+}
+
+/** Moves focus from a control of the form to the nearest focusable ancestor (in the Inbox, the
+ *  row, so j/k/Escape still start from the same place) instead of letting it fall to the
+ *  document body. */
 export function handOffFocus(form: HTMLElement): void {
-  if (!form.contains(document.activeElement)) return;
+  const active = document.activeElement;
+  if (active === null || !sendsForm(form, active)) return;
   form.parentElement?.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
 }
 
@@ -41,6 +50,10 @@ interface AnswerFormFocusOptions {
   formRefusal: ApiError | null;
   /** Whether the card's answer is out. */
   pending: boolean;
+  /** Whether the form now asks for a reason, which the refusal filled: its next step is to read
+   *  that reason and add to it, so the focus a refused press owes goes to the box rather than to
+   *  the press that sends it (the design's Part 2, 9.2 row 10d). */
+  reasonRequired: boolean;
   /** Whether this card takes the focus that the kept refusal owes (`useAskAnswerForm`). */
   takeFormRefusalFocus: (root: Element | null) => boolean;
 }
@@ -54,6 +67,7 @@ interface AnswerFormFocusOptions {
 export function useAnswerFormFocus({
   formRefusal,
   pending,
+  reasonRequired,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
   // A control that disables itself under the reader's focus - Ask back while sending and once
@@ -68,7 +82,12 @@ export function useAnswerFormFocus({
   useLayoutEffect(() => {
     const form = formRef.current;
     const active = document.activeElement;
-    if (form !== null && active instanceof HTMLElement && active.matches(":disabled")) {
+    if (
+      form !== null &&
+      active instanceof HTMLElement &&
+      active.matches(":disabled") &&
+      sendsForm(form, active)
+    ) {
       handedOffFrom.current = active;
       handOffFocus(form);
     }
@@ -87,15 +106,23 @@ export function useAnswerFormFocus({
     handedOffFrom.current = null;
     if (formRefusal === null || !takeFormRefusalFocus(formRef.current)) return;
     if (pressed === null && !focusIsFreeFor(formRef.current)) return;
+    // The card stands the controls that send the box under its whole thread, outside the form
+    // they name (`ask-body/AskBody.tsx`, c-fixes row 12), so a control is looked for by the form
+    // it sends as well as inside it.
+    const form = formRef.current;
+    const named = (selector: string): HTMLElement | null =>
+      form?.querySelector<HTMLElement>(selector) ??
+      (form !== null && form.id !== ""
+        ? document.querySelector<HTMLElement>(`${selector}[form="${form.id}"]`)
+        : null);
+    // A form that asks for a reason was refused into that state, so its box is where the reader
+    // reads what Dispatch wrote and adds to it; a question's form stands for its Answer.
+    const wantsBox = reasonRequired || (pressed !== null && !pressed.matches('[type="submit"]'));
     const control =
       pressed?.isConnected === true
         ? pressed
-        : formRef.current?.querySelector<HTMLElement>(
-            pressed === null || pressed.matches('[type="submit"]')
-              ? '[type="submit"]'
-              : "[data-ask-answer]"
-          );
+        : named(wantsBox ? "[data-ask-answer]" : '[type="submit"]');
     if (control?.matches(":disabled") === false) control.focus();
-  }, [formRef, formRefusal, pending, takeFormRefusalFocus]);
+  }, [formRef, formRefusal, pending, reasonRequired, takeFormRefusalFocus]);
   return [formRef, trackForm];
 }

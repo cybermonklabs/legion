@@ -579,8 +579,8 @@ test("the header counts Dashboard's items on every view and drops one per act", 
 
     // The approval request, answered with Approve.
     const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-    // The ask body answers an approval request as every surface does: its Approve option, then
-    // Answer.
+    // The new page's Dashboard draws the ask body with its options until build (a) of
+    // dispatch://INFRA-6758 draws the card there.
     await itemOf(waiting, request)
       .getByRole("radio", { name: /^Approve/ })
       .check();

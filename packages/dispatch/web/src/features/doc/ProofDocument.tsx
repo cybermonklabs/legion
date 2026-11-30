@@ -215,6 +215,11 @@ export interface ProofDocumentProps {
    *  page offers a repair or a rebuild for those; a column beside a list offers neither, so it
    *  tells its host, which shows the question's card instead. */
   onUnavailable?(reason: string): void;
+  /** The block whose card the host draws around this document, so the block hosts none of its
+   *  own: the Inbox's reading column draws a block ask in the card, which holds the question
+   *  and the answer, and the block would draw both a second time (`inbox/ReadingPane.tsx`; the
+   *  design's Part 2, 9.6 row 3). */
+  hostedBlockId?: string;
   onVersionChange(version: number | null): void;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
@@ -270,6 +275,7 @@ export function ProofDocument({
   onAskAnswered,
   onEditorHandle,
   onToolbarChange,
+  hostedBlockId,
   onUnavailable,
   onVersionChange,
   showDiff,
@@ -1283,6 +1289,9 @@ export function ProofDocument({
         />
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
+          // The block whose card the host draws around this document hosts none of its own:
+          // that card holds the question and answers it (`hostedBlockId`).
+          if (blockId === hostedBlockId) return null;
           return (
             <AskBlockCard
               ask={blockAsks.find((candidate) => candidate.block_id === blockId)}

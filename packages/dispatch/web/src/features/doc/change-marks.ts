@@ -77,9 +77,9 @@ export function changeMarksAgainst(
   doc: ProseMirrorNode
 ): ChangeMarks {
   // A version approved while it held no text holds no block to compare the version against:
-  // every block of this one is new, and added blocks are not marked here. The engine reads an
-  // empty text as one empty paragraph, which would otherwise pair with the version's first
-  // block and tell the reader that block changed.
+  // every block of this one is new, and a document marked whole tells the reader nothing. The
+  // engine reads an empty text as one empty paragraph, which would otherwise pair with the
+  // version's first block and tell the reader that block changed.
   if (baseline === undefined || baseline.markdown === "") return noMarks();
   const engine = loadedEngine();
   // The reading where the answer carried one, and the stored text itself where it carried none.
@@ -105,6 +105,22 @@ export function changeMarksAgainst(
     if (pair.after !== undefined) drawRemovals(pair.after);
     if (pair.kind === "removed" && pair.before !== undefined) {
       pendingRemovals.push(before[pair.before]);
+      continue;
+    }
+    if (pair.kind === "added" && pair.after !== undefined) {
+      // A block the version gained since the baseline is a change like any other: the block
+      // carries the changed-block mark, and every word in it is a word it gained, so a version
+      // whose only change is a new paragraph is marked and counted (c-fixes: the approval pane's
+      // marking line read "0 changes since v1" for one).
+      const gained = rendered[pair.after] ?? "";
+      text.push({ blockIndex: pair.after, className: CHANGED_BLOCK_CLASS });
+      if (gained.length > 0) {
+        text.push({
+          blockIndex: pair.after,
+          className: ADDED_WORDS_CLASS,
+          range: { from: 0, to: gained.length },
+        });
+      }
       continue;
     }
     if (pair.kind !== "changed" || pair.before === undefined || pair.after === undefined) continue;

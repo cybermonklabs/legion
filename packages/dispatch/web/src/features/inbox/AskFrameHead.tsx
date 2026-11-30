@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { AskUrgency, InboxRow, IssuePriority } from "../../api/types";
@@ -25,6 +25,7 @@ import { AssignToMe } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isIndefinite, isSnoozed } from "./snooze";
@@ -142,10 +143,13 @@ export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
  *  keeps them one hover away. The same unit stands in the card's head and the Inbox row.
  *
  *  The unit is a flex row of its own, and the title alone is clamped: below 1280 px under a
- *  finger every link is a flex box (`styles.css`), whose display beat a clamp on the link
- *  itself, so the title wrapped into a narrow column beside the key, five lines deep (the
- *  owner's finding of 2026-11-30 16:03Z, "That looks totally broken"; c-fixes row 16). The key
- *  holds the space after it as a no-break space, so the two never draw as one word there. */
+ *  finger every link is a flex box (`styles.css`), whose display beat a clamp on the link itself,
+ *  so the title wrapped into a narrow column beside the key, five lines deep (the owner's finding
+ *  of 2026-11-30 16:03Z, "That looks totally broken"; c-fixes row 16). The unit clips what the
+ *  clamp hides: a clamped line is still drawn in the box tree, and its words stood under the
+ *  head's own controls where the head wraps (the row that no badge of the head overlaps the
+ *  title). The key holds the space after it as a no-break space, so the two never draw as one
+ *  word there. */
 export function IssueUnit({
   className = "",
   issueKey,
@@ -159,7 +163,7 @@ export function IssueUnit({
 }): ReactNode {
   return (
     <Link
-      className={`flex min-w-0 items-center text-sm hover:underline ${className}`}
+      className={`flex min-w-0 items-center overflow-hidden text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
       title={`${issueKey} ${title}`}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
@@ -173,14 +177,21 @@ export function IssueUnit({
   );
 }
 
-/** The "⋯" menu: Open page, and the copy handles that stood on a line of their own under the
- *  body - the reference, and a session's id, title and tmux target. It is drawn closed as
- *  `hidden`, so the Inbox's `o` and `y` still find Open page and the copy control in it. */
+/** The "⋯" menu: Assign to me where the head's line has no room for it, Open page, and the copy
+ *  handles that stood on a line of their own under the body - the reference, and a session's id,
+ *  title and tmux target. It is drawn closed as `hidden`, so the Inbox's `o` and `y` still find
+ *  Open page and the copy control in it. It is named after the question it belongs to, as Snooze
+ *  and every other control of a row is (`useControlName`): the phone's reading view draws its own
+ *  More beside this one, and two controls called "More" would name the same thing twice. */
 function MoreMenu({
+  assign,
+  label,
   openPage,
   reference,
   sessionAuthor,
 }: {
+  assign: ReactNode;
+  label: string;
   openPage: string | undefined;
   reference: DispatchReferenceRoute | undefined;
   sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
@@ -206,7 +217,12 @@ function MoreMenu({
       document.removeEventListener("keydown", closeOnEscape, true);
     };
   }, [open]);
-  if (openPage === undefined && reference === undefined && sessionAuthor === undefined) {
+  if (
+    assign === null &&
+    openPage === undefined &&
+    reference === undefined &&
+    sessionAuthor === undefined
+  ) {
     return null;
   }
   return (
@@ -214,10 +230,11 @@ function MoreMenu({
       <button
         aria-controls={panelId}
         aria-expanded={open}
-        aria-label="More"
+        aria-label={`More for ${label}`}
         className={dsGhostControl}
+        data-ask-more=""
         onClick={() => setOpen((was) => !was)}
-        title="More"
+        title={`More for ${label}`}
         type="button"
       >
         <MoreIcon />
@@ -228,6 +245,7 @@ function MoreMenu({
         hidden={!open}
         id={panelId}
       >
+        {assign === null ? null : <span className="flex px-2">{assign}</span>}
         {openPage === undefined ? null : (
           <Link className="rounded-md px-2 py-1 hover:underline" data-inbox-owner="" to={openPage}>
             Open page
@@ -263,37 +281,40 @@ function MoreMenu({
 
 /**
  * The ask card's frame head (dispatch://INFRA-6758; the design's Part 2, 9.2 rows 1 and 2, with
- * the owner's requests of R2): one line of the design language's 28 px controls, 8 px above and
- * below. From the left: the kind with its mark, the urgency word, the issue's priority beside it
- * (R2: "those should be in the same spot"), and where the host draws it the issue as one unit,
- * cut to the line's room so the head stays one line (R2: the head "still takes up too much
- * vertical space"); at the right end Assign to me while nobody holds the issue, Snooze, and the
- * "⋯" menu. The head is the card's own: it replaces the reading pane's head line and the urgency
- * tab over the card's edge, so nothing is drawn twice.
+ * the owner's requests of R2): one line of the design language's controls, 28 px from 768 px up
+ * and 36 px below it, 8 px above and below. From the left: the kind with its mark, the urgency
+ * word, the issue's priority beside it (R2: "those should be in the same spot"), and where the
+ * host draws it the issue as one unit, cut to the line's room so the head stays one line (R2:
+ * the head "still takes up too much vertical space"); at the right end Assign to me while
+ * nobody holds the issue, Snooze, and the "⋯" menu. The head is the card's own: it replaces the
+ * reading pane's head line and the urgency tab over the card's edge, so nothing is drawn twice.
  *
- * The card's phone form (R2's heights) draws its own actions line under its question,
- * `actions`: the urgency word, the priority, Assign to me and Snooze, in that order, so the
- * priority and the urgency stand side by side in one place of the card; under it the issue as
- * one unit, and once snoozed the snooze in words, since Snooze shows its clock alone there
- * (design 9.2 row 3). The owner asked for them in the card's head at that width too (his
- * finding of 2026-11-30 16:03Z, c-fixes row 15), which the phone's height budget has no room
- * for: the head drawn there put the item's words 197 px down, where `inbox-phone.e2e.ts`'s row
- * holds them to 56 px.
+ * In the Inbox drawer, whose head is narrower than 28 rem, the issue takes a line of its own
+ * under that one, with Assign to me at its end. In the Inbox's phone reading view the head is
+ * the one 36 px line and nothing else: the strip over the card carries the issue, and Assign to
+ * me stands in the "⋯" menu, since the measured line holds 286 px of controls in 302 px and
+ * Assign to me needs 44 px more (the owner's finding of 2026-11-30 16:03Z, c-fixes rows 1 and
+ * 15; INFRA-6758's architect, Verification v25). Once snoozed, the snooze in words stands under
+ * the controls below 768 px, since Snooze shows its clock alone there (design 9.2 row 3). The
+ * head is the card's actions line as well (`data-ask-card-actions`): one line holds them, so no
+ * second line of actions stands under the question.
  */
 export function AskFrameHead({
   ask,
-  form = "head",
   head,
   reference,
 }: {
   ask: OwnedAsk;
-  /** `head`, the card's head; `actions`, the card's own actions line in its phone form
-   *  (above). */
-  form?: "actions" | "head";
   head: AskCardHead;
   reference: DispatchReferenceRoute | undefined;
 }): ReactNode {
   const kind = askKind(ask);
+  // The Inbox's phone reading view: the strip over the card carries the item's issue, and the
+  // head's one 36 px line has room for the kind, the urgency, the priority, Snooze and "⋯" and
+  // no more, so the issue is left to the strip and Assign to me stands in the "⋯" menu (the
+  // measured widths at 390 px: the line holds 286 px of controls in 302 px, and Assign to me
+  // needs 44 px more; INFRA-6758's architect, Verification v25).
+  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const row = ask as OwnedAsk & Partial<InboxRow>;
   const issueKey = ask.issue_key;
   const issue = row.issue ?? head.issue;
@@ -326,37 +347,38 @@ export function AskFrameHead({
   const priorityControl =
     priority === undefined || issueKey === null ? null : (
       <span className="inline-flex shrink-0" data-ask-priority="">
-        <PriorityControl issueKey={issueKey} priority={priority} variant="design" />
+        <PriorityControl compact issueKey={issueKey} priority={priority} variant="design" />
       </span>
     );
-  const acts = (
-    <>
-      {issueKey !== null &&
-      head.viewer !== undefined &&
-      head.onAssignWrite !== undefined &&
-      (isUnassigned({ ask: row as InboxRow, kind: "ask" }) || assignLive || head.assignLive) ? (
-        <AssignToMe
-          askId={ask.id}
-          issueKey={issueKey}
-          look="design"
-          onLive={(askId, live) => {
-            head.onAssignWrite?.(askId, live);
-            setAssignLive(live);
-          }}
-          viewer={head.viewer}
-        />
-      ) : null}
-      {head.onSnoozeLive === undefined ? null : (
-        <SnoozeControl
-          askId={ask.id}
-          label={label}
-          look="design"
-          onLive={head.onSnoozeLive}
-          snoozedUntil={snoozedUntil}
-        />
-      )}
-    </>
-  );
+  // Assign to me, which stands at the end of the issue's part of the head: beside the issue at
+  // a head's full width, and at the end of the issue's own line in a head narrower than 28 rem,
+  // where the controls' line has no room for it (c-fixes row 15).
+  const assign =
+    issueKey !== null &&
+    head.viewer !== undefined &&
+    head.onAssignWrite !== undefined &&
+    (isUnassigned({ ask: row as InboxRow, kind: "ask" }) || assignLive || head.assignLive) ? (
+      <AssignToMe
+        askId={ask.id}
+        issueKey={issueKey}
+        look="design"
+        onLive={(askId, live) => {
+          head.onAssignWrite?.(askId, live);
+          setAssignLive(live);
+        }}
+        viewer={head.viewer}
+      />
+    ) : null;
+  const snooze =
+    head.onSnoozeLive === undefined ? null : (
+      <SnoozeControl
+        askId={ask.id}
+        label={label}
+        look="design"
+        onLive={head.onSnoozeLive}
+        snoozedUntil={snoozedUntil}
+      />
+    );
   // The issue as one unit, or a project document's ask's document. It stands on one line: a
   // title too long for the room it has ends after a whole word, its whole text the link's
   // tooltip (the design's Part 5, 21.2 rule 4; c-fixes row 16).
@@ -376,61 +398,66 @@ export function AskFrameHead({
         >{` · ${ASK_CARD_WORDS.project_document}`}</span>
       </span>
     );
+  // In the phone's reading view Assign to me stands in this menu: the head's one line has no
+  // room for it there (`inReadingView`).
   const more = (
-    <MoreMenu openPage={head.openPage} reference={reference} sessionAuthor={sessionAuthor} />
+    <MoreMenu
+      assign={inReadingView ? assign : null}
+      label={label}
+      openPage={head.openPage}
+      reference={reference}
+      sessionAuthor={sessionAuthor}
+    />
   );
-  if (form === "actions") {
-    // The urgency word and the priority stand 8 px apart, the controls 12 px apart below 768 px,
-    // so the centres of two 32 px controls stand 44 px apart and each finger's target is its own.
-    return (
-      <div className="mb-3 flex flex-col items-start gap-2">
-        <div
-          className="flex flex-wrap items-center gap-x-2 gap-y-2 max-md:gap-x-3"
-          data-ask-card-actions=""
-        >
-          <span className="inline-flex items-center gap-2">
-            <UrgencyWord urgency={askUrgency(ask.urgency)} />
-            {priorityControl}
-          </span>
-          {acts}
-        </div>
-        {head.issueLine ? owner : null}
-        {snoozedUntil === null ? null : (
-          <p className={`text-xs ${pageMutedText}`} data-ask-snoozed="">
-            {isIndefinite(snoozedUntil) ? (
-              SNOOZED_WORDS.cleared
-            ) : (
-              <>
-                {`${SNOOZED_WORDS.back} `}
-                <Timestamp at={snoozedUntil} />
-              </>
-            )}
-          </p>
-        )}
-      </div>
-    );
-  }
-  const frameHead = `@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`;
+  const frameHead = `@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3 ${inReadingView ? "max-md:py-0" : ""} ${dsCardHead}`;
+  // The issue stands once: in the phone reading view's strip, which carries it over the card,
+  // and in the head everywhere else the host asks for it (Verification v25).
+  const issueLine = head.issueLine && !inReadingView ? owner : null;
+  const headAssign = inReadingView ? null : assign;
   return (
-    // In a head narrower than 28rem (the Inbox drawer's), the issue and what the host draws
-    // after it take a second line of their own, under the kind and the controls, so the head is
-    // two whole lines and no control stands alone on a third (the design's Part 2, 9.2 rows 1
-    // and 2; Part 5, 21.2 rule 1).
-    <div className={frameHead} data-ask-card-head="">
+    // In a head narrower than 44 rem - the Inbox's reading pane at 1024 px, its drawer at every
+    // width - the issue, what the host draws after it and Assign to me take a second line of
+    // their own under the kind and the controls, and the snooze in words a third, so the
+    // controls keep the one line and none stands alone (the design's Part 2, 9.2 rows 1, 2 and
+    // 3; Part 5, 21.2 rule 1). The bound is where the kind, the urgency, the priority, Snooze
+    // and "⋯" leave the issue less than half the head's width, which is the least the title
+    // takes (c-fixes row 16): they stand in about 340 px, so a head of 680 px is the first that
+    // can share its line.
+    <div className={frameHead} data-ask-card-actions="" data-ask-card-head="">
       {head.lead}
       <KindLabel kind={kind} />
       <UrgencyWord urgency={askUrgency(ask.urgency)} />
       {priorityControl}
-      {!head.issueLine && head.trail === undefined ? null : (
-        <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[28rem]/askhead:order-last @max-[28rem]/askhead:basis-full">
-          {head.issueLine ? owner : null}
+      {issueLine === null && head.trail === undefined && headAssign === null ? null : (
+        <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[44rem]/askhead:order-last @max-[44rem]/askhead:basis-full">
+          {issueLine}
           {head.trail}
+          {headAssign === null ? null : <span className="ml-auto flex shrink-0">{headAssign}</span>}
         </span>
       )}
+      {/* The controls stand 8 px apart from 768 px up and 12 px apart below it, so the centres
+          of two 32 px controls stand 44 px apart and each finger's target is its own. */}
       <span className="ml-auto flex shrink-0 items-center gap-2 max-md:gap-3">
-        {acts}
+        {snooze}
         {more}
       </span>
+      {snoozedUntil === null ? null : (
+        // Below 768 px Snooze's own control shows its clock alone, so the head says the snooze
+        // in words on a line of its own (design 9.2 row 3).
+        <p
+          className={`basis-full text-xs md:hidden @max-[28rem]/askhead:order-last ${pageMutedText}`}
+          data-ask-snoozed=""
+        >
+          {isIndefinite(snoozedUntil) ? (
+            SNOOZED_WORDS.cleared
+          ) : (
+            <>
+              {`${SNOOZED_WORDS.back} `}
+              <Timestamp at={snoozedUntil} />
+            </>
+          )}
+        </p>
+      )}
     </div>
   );
 }

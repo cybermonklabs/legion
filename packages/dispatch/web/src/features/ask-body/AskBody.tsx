@@ -193,16 +193,24 @@ export interface AskBodyProps {
    *  first line, where an urgency so high carries one (R17). Off, it draws none: the card's
    *  notch says it. */
   urgencyWord: boolean;
-  /** What the caller draws between the question's options and the thread: the card's own
-   *  actions line in its phone form, where the head cannot stand over the question
-   *  (`inbox/AskCard.tsx`'s `phoneActions`). */
-  afterQuestion?: ReactNode;
+  /** The approval's state, drawn under the question and over the approval it follows
+   *  (`inbox/AskCard.tsx`'s `approvalState`; the design's Part 2, 9.6 row 2). */
+  approvalState?: ReactNode;
+  /** The document the card holds inside it, which the body draws between the question's
+   *  options and the thread: an approval's panel, and a block ask's document opened at its
+   *  block (`inbox/AskCard.tsx`'s `documentPanel`; the design's Part 2, 9.6 row 3). */
+  documentPanel?: ReactNode;
+  /** The test id the host puts on the question's own words: the Inbox's reading column marks an
+   *  approval request's question `pane-approval-question`, the landmark its rows and `main`'s
+   *  read the request by. No other host marks one. */
+  questionTestId?: string;
   /** The card's thread, which the body draws under the question and its options, with the
-   *  answer box standing in it next to the newest reply: the card hands the thread, and the
-   *  body hands it back the box to place (dispatch://INFRA-6758, c-fixes row 12; the owner's
-   *  finding of 2026-11-30 15:58Z). Without it the box stands in the body's own flow, which is
-   *  what every surface that draws no thread does. */
-  threadWithBox?: (box: ReactNode) => ReactNode;
+   *  answer box standing in it next to the newest reply and the controls that send it under the
+   *  whole thread: the card hands the thread, and the body hands it back the box to place and
+   *  those controls (dispatch://INFRA-6758, c-fixes row 12; the owner's finding of
+   *  2026-11-30 15:58Z). Without it the box and its controls stand in the body's own flow, as
+   *  every surface that draws no thread draws them. */
+  threadWithBox?: (box: ReactNode, controls: ReactNode) => ReactNode;
   /** The ask card draws the body (`inbox/AskCard.tsx`): its head names the kind and the urgency,
    *  so the first line is the card's source line - who asked, then "asked ‹age›" - the question's
    *  options stand under the question and above the thread, the bullet hangs in the card's own
@@ -237,13 +245,14 @@ export interface AskBodyProps {
  * body or below it, never between its parts.
  */
 export function AskBody({
-  afterQuestion,
   agentNames,
+  approvalState,
   artifactSlug,
   ask,
   askerControl,
   decline,
   documentLink,
+  documentPanel,
   form,
   framed = false,
   frame,
@@ -252,6 +261,7 @@ export function AskBody({
   onAnswered,
   owner,
   palette = "main",
+  questionTestId,
   renderText,
   threadWithBox,
   urgencyWord,
@@ -265,6 +275,7 @@ export function AskBody({
     answerPlaceholder,
     answers,
     answerText,
+    answerWith,
     askChanged,
     cannotAnswer,
     canChangeAnswer,
@@ -272,6 +283,7 @@ export function AskBody({
     changing,
     choiceShown,
     clarification,
+    clearSelection,
     completed,
     disabledWhileOut,
     displayedAsk,
@@ -331,6 +343,7 @@ export function AskBody({
   const [formRef, trackForm] = useAnswerFormFocus({
     formRefusal,
     pending: mutation.isPending,
+    reasonRequired,
     takeFormRefusalFocus,
   });
   const tooltips = useTooltips();
@@ -496,6 +509,9 @@ export function AskBody({
       aria-describedby={submitHint === undefined ? undefined : submitHintId}
       className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
       disabled={cannotAnswer || disabledWhileOut || uploading}
+      // In the card the controls stand under the whole thread, outside the form the box is in
+      // (`threadWithBox`), so each submit names the form it sends (c-fixes row 12).
+      form={answerFormId}
       title={tooltips ? submitHint : undefined}
       type="submit"
       {...marks?.pageChrome}
@@ -586,6 +602,90 @@ export function AskBody({
     </div>
   );
 
+  // The card answers an approval request with its own two controls and no Answer button (the
+  // design's Part 2, 9.2 row 10d): the box above them takes a note, Approve sends the approval
+  // with it, and Request changes turns the box into the reason the request carries, with Send
+  // request for changes and Cancel in their place. Each is the ask's own option, so a request
+  // whose options Dispatch words differently draws those words.
+  const approvalActions = reasonRequired ? (
+    <div className="space-y-2">
+      <div className="flex gap-2">
+        {/* The form's own submit, as Answer is on a question: the refusal of a press gives the
+            focus back to it (`useAnswerFormFocus`), Ctrl/⌘+Enter in the reason sends it, and
+            while it is dead it says why, in its tooltip and in the line under it
+            (`submitHint`). */}
+        <button
+          aria-disabled={cannotAnswer ? undefined : refusedWhileOut}
+          aria-describedby={submitHint === undefined ? undefined : submitHintId}
+          className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
+          disabled={cannotAnswer || disabledWhileOut}
+          form={answerFormId}
+          title={tooltips ? submitHint : undefined}
+          type="submit"
+          {...marks?.pageChrome}
+        >
+          {mutation.isPending ? ASK_FORM_WORDS.sending : ASK_APPROVAL_WORDS.send_changes}
+        </button>
+        <button
+          aria-disabled={refusedWhileOut}
+          className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+          disabled={disabledWhileOut}
+          onClick={() => {
+            if (!refusing) clearSelection();
+          }}
+          type="button"
+          {...marks?.pageChrome}
+        >
+          {ASK_FORM_WORDS.cancel}
+        </button>
+      </div>
+      {submitHintNode}
+    </div>
+  ) : (
+    <div className="flex flex-wrap gap-2">
+      {(displayedAsk.options ?? []).map((option) =>
+        requiresReason(option.label) ? (
+          <button
+            aria-disabled={refusedWhileOut}
+            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+            disabled={disabledWhileOut}
+            // Each control sends this form's answer, so it names the form wherever the card
+            // stands it: the focus a refused press owes comes back through it
+            // (`useAnswerFormFocus`, c-fixes row 12).
+            form={answerFormId}
+            key={option.label}
+            onClick={() => {
+              if (refusing) return;
+              // The card's own control picks the option, so it records the move to the reason
+              // the pick asks for, as an option row does (`focusReasonOnShow`).
+              focusReasonOnShow.current = true;
+              selectRealOption(option.label);
+            }}
+            type="button"
+            {...marks?.pageChrome}
+          >
+            {option.label}
+          </button>
+        ) : (
+          <button
+            aria-disabled={refusedWhileOut}
+            className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
+            disabled={disabledWhileOut}
+            form={answerFormId}
+            key={option.label}
+            onClick={() => {
+              if (!refusing) answerWith([option.label], answerText);
+            }}
+            type="button"
+            {...marks?.pageChrome}
+          >
+            {mutation.isPending ? ASK_APPROVAL_WORDS.approving : option.label}
+          </button>
+        )
+      )}
+    </div>
+  );
+
   // The ask card's source line (the design's Part 2, 9.2 row 4): who asked, then "asked ‹age›",
   // on one line at the card's full width above the question, the open question's and a settled
   // record's alike. The name is never cut: a long one wraps at its own spaces, and the "·" after
@@ -654,6 +754,11 @@ export function AskBody({
             }
           />
         )}
+        {/* The document the card holds stands under the record as it stands under an open
+            question (the design's Part 2, 9.6 row 3): a decision block's ask keeps its document
+            on the screen once it is answered, which is where its Reply thread reads it
+            (`inbox/ThreadPane.tsx`). */}
+        {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       </>
     );
   }
@@ -792,50 +897,36 @@ export function AskBody({
         )}
       </fieldset>
     );
-  // The box the reader answers in, with Answer, Ask back and Decline under it: one block, so a
-  // thread can take it whole and stand it next to its newest reply (`threadWithBox`).
-  const answerBox = (
+  // The controls that send what the box holds: in the card an approval's own two
+  // (`approvalActions`), and for a question Answer, Ask back and Decline. In the card they stand
+  // under the whole thread, so nothing of the body's stands between the box and the newest reply
+  // the box is drawn next to in either thread order (c-fixes row 12); every other surface draws
+  // them under the box, in the form, as they always stood.
+  const answerControls = (
     <>
-      <form
-        // In the thread the box stands next to the newest reply, with the thread's own step
-        // between them and no margin of its own (c-fixes row 12).
-        className={threadWithBox === undefined ? "mt-3 space-y-3" : "space-y-3"}
-        id={answerFormId}
-        // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
-        // or Enter in an option, still reaches it then (`refusing`).
-        onSubmit={(event) => {
-          if (refusing) event.preventDefault();
-          else submit(event);
-        }}
-        ref={trackForm}
-        {...marks?.authorText}
-      >
-        {framed ? null : optionList}
-        {answerField}
-        {answerActions}
-        {answerFailure === null ? null : (
-          <QueryError
-            message={answerFailure.message}
-            onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
-            retrying={mutation.isPending}
-          />
-        )}
-        {clarification.isError ? (
-          <QueryError
-            message={
-              // A question back the reader stopped may have been sent, and Retry makes that very
-              // press again (`retryLast`).
-              stoppedNote(
-                clarification,
-                ASK_FORM_WORDS.stopped.clarification,
-                ASK_FORM_WORDS.stopped.clarification_done
-              ) ?? ASK_FORM_WORDS.clarification_failed
-            }
-            onRetry={() => submitGuard.retryLast(clarification)}
-            retrying={clarification.isPending}
-          />
-        ) : null}
-      </form>
+      {framed && isApproval ? approvalActions : answerActions}
+      {answerFailure === null ? null : (
+        <QueryError
+          message={answerFailure.message}
+          onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
+          retrying={mutation.isPending}
+        />
+      )}
+      {clarification.isError ? (
+        <QueryError
+          message={
+            // A question back the reader stopped may have been sent, and Retry makes that very
+            // press again (`retryLast`).
+            stoppedNote(
+              clarification,
+              ASK_FORM_WORDS.stopped.clarification,
+              ASK_FORM_WORDS.stopped.clarification_done
+            ) ?? ASK_FORM_WORDS.clarification_failed
+          }
+          onRetry={() => submitGuard.retryLast(clarification)}
+          retrying={clarification.isPending}
+        />
+      ) : null}
       {/* The person's way out of a question they will not answer, under the form that answers
           it. An approval request draws none: it is answered with Approve or Request changes. */}
       {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
@@ -849,6 +940,30 @@ export function AskBody({
       ) : null}
     </>
   );
+  // The box the reader answers in: in a thread it is the box alone, which the thread stands next
+  // to its newest reply (`threadWithBox`), and everywhere else the box with its controls under
+  // it. Each control names the form (`form={answerFormId}`), so a press sends it from either
+  // place.
+  const answerBox = (
+    <form
+      // In the thread the box stands next to the newest reply, with the thread's own step
+      // between them and no margin of its own (c-fixes row 12).
+      className={threadWithBox === undefined ? "mt-3 space-y-3" : "space-y-3"}
+      id={answerFormId}
+      // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
+      // or Enter in an option, still reaches it then (`refusing`).
+      onSubmit={(event) => {
+        if (refusing) event.preventDefault();
+        else submit(event);
+      }}
+      ref={trackForm}
+      {...marks?.authorText}
+    >
+      {framed ? null : optionList}
+      {answerField}
+      {threadWithBox === undefined ? answerControls : null}
+    </form>
+  );
   const rest = (
     <>
       {inBlock ? (
@@ -860,6 +975,7 @@ export function AskBody({
           {firstLine}
           <div
             className={`min-w-0 text-sm leading-[22px] font-medium ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            data-testid={questionTestId}
           >
             {renderText({
               markdown: displayedAsk.question,
@@ -875,6 +991,10 @@ export function AskBody({
           <AskApprovalLink ask={displayedAsk} marks={marks} />
         </p>
       ) : null}
+      {/* The approval's state and what it covers, which the host reads (the design's Part 2,
+          9.6 row 2): it stands under the question and over the approval this request
+          follows. */}
+      {approvalState === undefined ? null : <div className="mt-2">{approvalState}</div>}
       {/* A request to approve again names the approval it follows, under the question (the
           spec's own placement), with the diff from that version behind Show diff; a first
           request carries no earlier approval, and EarlierApproval renders nothing for it. */}
@@ -922,19 +1042,24 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
-      {/* The card's order, top to bottom: the question, its options, then the thread with the
-          answer box standing next to its newest reply - under the replies in Oldest first, over
-          them in Newest first (c-fixes row 12, the owner's finding of 2026-11-30 15:58Z, which
-          replaces rows 8 and 10 of the design's Part 4, 9.2). Whose turn it is stands over the
-          thread, so nothing of the body's stands between the box and that reply. Every other
-          surface draws the options at the head of the form, as it always did. */}
-      {framed && optionList !== null ? <div className="mt-3">{optionList}</div> : null}
-      {afterQuestion === undefined ? null : <div className="mt-4">{afterQuestion}</div>}
+      {/* The card's order, top to bottom: the question, its options, the document the card
+          holds where it holds one, then the thread with the answer box standing next to its
+          newest reply - under the replies in Oldest first, over them in Newest first - and the
+          controls that send it under the whole thread (c-fixes row 12, the owner's finding of
+          2026-11-30 15:58Z, which replaces rows 8 and 10 of the design's Part 4, 9.2). Whose
+          turn it is stands over the thread, so nothing of the body's stands between the box and
+          that reply. An approval in the card draws no option list: Approve and the request for
+          changes are its options, with its note box (`approvalActions`). Every other surface
+          draws the options at the head of the form, as it always did. */}
+      {framed && !isApproval && optionList !== null ? (
+        <div className="mt-3">{optionList}</div>
+      ) : null}
+      {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       {framedTurn}
       {threadWithBox === undefined ? (
         answerBox
       ) : (
-        <div className="mt-4">{threadWithBox(answerBox)}</div>
+        <div className="mt-4">{threadWithBox(answerBox, answerControls)}</div>
       )}
     </>
   );

@@ -151,6 +151,12 @@ async function headSpace(page: Page, askId: string): Promise<number> {
   }, askId);
 }
 
+/** The space the phone's reading view leaves above the card's body: its 44 px strip, the card's
+ *  one 36 px head line and the 12 px between that head and the body (the design's Part 5, 21.2
+ *  rule 2; INFRA-6758's architect, Verification v25). `main`'s 52 px at that width was measured
+ *  with no head over the card, which the owner's finding of 16:03Z puts there (row 15). */
+const PHONE_HEAD = 92;
+
 test("row 1: the card's head is lower than on main @phone", async ({ page }) => {
   // With replies, `main` draws the thread above the ask body, so the space above the body would
   // count the thread; with none, both sides measure the head alone (the plan's "Row 1's
@@ -161,7 +167,13 @@ test("row 1: the card's head is lower than on main @phone", async ({ page }) => 
     await at(page, width);
     await openInboxItem(page, seed.askId);
     const head = await headSpace(page, seed.askId);
-    expect(head, `the head at ${width} px`).toBeLessThan(MAIN.head[width]);
+    if (width === 390) {
+      // At 390 px the strip and the card's one head line stand over the body, so the space
+      // above it is read against their own bound (Verification v25).
+      expect(head, "the head at 390 px").toBeLessThanOrEqual(PHONE_HEAD);
+    } else {
+      expect(head, `the head at ${width} px`).toBeLessThan(MAIN.head[width]);
+    }
     // Lower than main's, and not below the design language's smallest control height at that
     // width: the head holds a line of controls, and a head under one of them hides it.
     expect(head, `the head at ${width} px`).toBeGreaterThanOrEqual(controlHeight(width));
@@ -564,51 +576,55 @@ test("row 9: at each Inbox width the question keeps at least half the card's wid
   }
 });
 
-/** How far the card's own edges stand inside the room the Inbox's reading column gives it: the
+/** How far the card's own edges stand inside the room the column it stands in gives it: the
  *  column's content box, inside the column's own padding, narrowed by the padding, the border
  *  and the scrollbar of each box the column draws the card in. A card that fills the column
  *  stands 0 px from each. */
-async function cardEdgesInPane(
+async function cardEdgesIn(
   page: Page,
-  askId: string
+  askId: string,
+  column: string
 ): Promise<{ left: number; right: number }> {
-  return page.evaluate((id) => {
-    const card = document.querySelector(`[data-ask-card="${id}"]`);
-    const pane = document.querySelector('[data-testid="inbox-pane"]');
-    if (card === null || pane === null) {
-      throw new Error("the Inbox's reading column draws no card");
-    }
-    // A box's content box: `clientWidth` leaves out its borders and its scrollbar, and its
-    // padding leaves out the room it keeps for itself.
-    const room = (element: Element) => {
-      const style = getComputedStyle(element);
-      const edge = element.getBoundingClientRect().left + element.clientLeft;
-      return {
-        left: edge + Number.parseFloat(style.paddingLeft),
-        right: edge + element.clientWidth - Number.parseFloat(style.paddingRight),
-      };
-    };
-    let left = Number.NEGATIVE_INFINITY;
-    let right = Number.POSITIVE_INFINITY;
-    let reached = false;
-    for (let up = card.parentElement; up !== null; up = up.parentElement) {
-      const own = room(up);
-      left = Math.max(left, own.left);
-      right = Math.min(right, own.right);
-      if (up === pane) {
-        reached = true;
-        break;
+  return page.evaluate(
+    ({ columnSelector, id }) => {
+      const card = document.querySelector(`[data-ask-card="${id}"]`);
+      const held = card?.closest(columnSelector) ?? null;
+      if (card === null || held === null) {
+        throw new Error(`no card of ${id} stands in ${columnSelector}`);
       }
-    }
-    if (!reached) throw new Error("the card does not stand in the Inbox's reading column");
-    const box = card.getBoundingClientRect();
-    return { left: box.left - left, right: right - box.right };
-  }, askId);
+      // A box's content box: `clientWidth` leaves out its borders and its scrollbar, and its
+      // padding leaves out the room it keeps for itself.
+      const room = (element: Element) => {
+        const style = getComputedStyle(element);
+        const edge = element.getBoundingClientRect().left + element.clientLeft;
+        return {
+          left: edge + Number.parseFloat(style.paddingLeft),
+          right: edge + element.clientWidth - Number.parseFloat(style.paddingRight),
+        };
+      };
+      let left = Number.NEGATIVE_INFINITY;
+      let right = Number.POSITIVE_INFINITY;
+      for (let up = card.parentElement; up !== null; up = up.parentElement) {
+        const own = room(up);
+        left = Math.max(left, own.left);
+        right = Math.min(right, own.right);
+        if (up === held) break;
+      }
+      const box = card.getBoundingClientRect();
+      return { left: box.left - left, right: right - box.right };
+    },
+    { columnSelector: column, id: askId }
+  );
 }
 
-/** The card's two edges stand within a pixel of the column's content box. */
-async function expectCardFillsPane(page: Page, askId: string, named: string): Promise<void> {
-  const edges = await cardEdgesInPane(page, askId);
+/** The card's two edges stand within a pixel of the content box of the column it stands in. */
+async function expectCardFillsColumn(
+  page: Page,
+  askId: string,
+  column: string,
+  named: string
+): Promise<void> {
+  const edges = await cardEdgesIn(page, askId, column);
   expect(
     Math.abs(edges.left),
     `${named}: the card's left edge stands ${Math.round(edges.left)} px inside the column's content box`
@@ -619,16 +635,50 @@ async function expectCardFillsPane(page: Page, askId: string, named: string): Pr
   ).toBeLessThanOrEqual(1);
 }
 
-test("row 10: in the Inbox's reading pane the card takes the pane's whole width @phone", async ({
+/** The Inbox's reading column, which the pane and, below the split width, the reading view are
+ *  the one column of. */
+const INBOX_COLUMN = '[data-testid="inbox-pane"]';
+
+/** Every other surface the card stands on, and the column each draws it in: the element the
+ *  surface inventory names there (`surfaces`), which the card fills within its own padding
+ *  (Verification v26 row 10). Threads and the new page's Dashboard draw the card once builds
+ *  (b) and (a) do. */
+const CARD_COLUMNS: readonly { ask: (seeds: R1Seeds) => string; column: string; name: string }[] = [
+  { ask: (seeds) => seeds.question.askId, column: "[data-thread-record]", name: "Threads" },
+  { ask: (seeds) => seeds.question.askId, column: "[data-turn]", name: "today's Conversation" },
+  {
+    ask: (seeds) => seeds.question.askId,
+    column: '[data-testid^="dashboard-item-"]',
+    name: "today's Dashboard",
+  },
+  {
+    ask: (seeds) => seeds.question.askId,
+    column: '[data-testid^="dashboard-item-"]',
+    name: "the new page's Dashboard",
+  },
+  {
+    ask: (seeds) => seeds.anchored.askId,
+    column: "[data-margin-item]",
+    name: "a document's comments margin",
+  },
+  {
+    ask: (seeds) => seeds.decision.askId,
+    column: "[data-dispatch-ask-block]",
+    name: "an ask block in a document",
+  },
+];
+
+test("row 10: the card takes the whole width of the column it stands in @phone", async ({
   page,
 }) => {
-  // The Inbox opened and read at six widths, and at two divider places besides.
-  test.slow();
+  // The Inbox opened and read at six widths, and at two divider places besides; then six more
+  // surfaces at three widths each.
+  test.setTimeout(300_000);
   const seed = await seedOpenAsk();
   for (const width of inboxWidths(ROW_10_WIDTHS)) {
     await at(page, width);
     await openInboxItem(page, seed.askId);
-    await expectCardFillsPane(page, seed.askId, `at ${width} px`);
+    await expectCardFillsColumn(page, seed.askId, INBOX_COLUMN, `at ${width} px`);
     // The reader's own divider place is read at 1440 px: the card follows the pane to each end
     // of a drag, where R7 keeps the list 320 px and the pane 480 px wide.
     if (width !== 1440) continue;
@@ -638,11 +688,30 @@ test("row 10: in the Inbox's reading pane the card takes the pane's whole width 
       ["the window's right edge", width - 1],
     ] as const) {
       await dragDividerTo(page, x);
-      await expectCardFillsPane(
+      await expectCardFillsColumn(
         page,
         seed.askId,
+        INBOX_COLUMN,
         `at ${width} px with the divider dragged to ${place}`
       );
+    }
+  }
+  // No column of the app chooses a width for the card: on every other surface it fills the
+  // column it stands in too (the owner's words of 2026-11-30 19:45Z and 20:04Z; Verification
+  // v26 row 10). The phone project reads the Inbox's own widths alone: these surfaces are read
+  // from 1024 px up.
+  if (test.info().project.name === "iphone") return;
+  const shapes = await seedR1Shapes();
+  const drawnBy = surfaces(page, shapes);
+  for (const { ask, column, name } of CARD_COLUMNS) {
+    const surface = drawnBy.find((each) => each.name === name);
+    if (surface === undefined) throw new Error(`no surface named ${name}`);
+    for (const width of [1024, 1440, 2560]) {
+      await at(page, width);
+      await settle(page, surface);
+      const card = page.locator(`[data-ask-card="${ask(shapes)}"]`).filter({ visible: true });
+      await expect(card.first(), `${name} at ${width} px: the card`).toBeVisible();
+      await expectCardFillsColumn(page, ask(shapes), column, `${name} at ${width} px`);
     }
   }
 });
@@ -709,27 +778,37 @@ test("row 11: every open question in the Inbox draws the new card @phone", async
       await expect(head, `${named}: the card's head`).toBeVisible();
       const kind = head.locator("[data-ask-kind]").first();
       const urgency = head.locator("[data-ask-urgency]").first();
-      const issue = head.locator("[data-issue-unit]").first();
+      // The issue stands once: at 390 px in the reading view's strip over the card, which
+      // carries the item's issue in place of its title, and in the card's head at every other
+      // width (INFRA-6758's architect, Verification v25).
+      const issue =
+        width < 768
+          ? page.locator("[data-inbox-reading-title]").first()
+          : head.locator("[data-issue-unit]").first();
       for (const [part, what] of [
         [kind, "the kind"],
         [urgency, "the urgency"],
         [issue, "the issue"],
       ] as const) {
-        await expect(part, `${named}: ${what} in the card's head`).toBeVisible();
+        await expect(part, `${named}: ${what}`).toBeVisible();
       }
-      // The kind and the urgency stand on the head's first line; the issue stands on that line
-      // or, where the head is too narrow for it, on a line of its own under it.
+      await expect(issue, `${named}: the issue names its key`).toContainText(seed.issueKey);
+      // The kind and the urgency stand on the head's first line; the issue stands on that line,
+      // where the head is too narrow on a line of its own under it, and at 390 px over the card
+      // in the strip.
       const kindBox = await boxOf(kind, `${named}: the kind`);
       const urgencyBox = await boxOf(urgency, `${named}: the urgency`);
-      const issueBox = await boxOf(issue, `${named}: the issue`);
       expect(
         Math.abs(urgencyBox.y - kindBox.y),
         `${named}: the urgency stands on the head's first line, beside the kind`
       ).toBeLessThanOrEqual(2);
-      expect(
-        issueBox.y,
-        `${named}: the issue stands on the head's first line or under it`
-      ).toBeGreaterThanOrEqual(kindBox.y - 2);
+      if (width >= 768) {
+        const issueBox = await boxOf(issue, `${named}: the issue`);
+        expect(
+          issueBox.y,
+          `${named}: the issue stands on the head's first line or under it`
+        ).toBeGreaterThanOrEqual(kindBox.y - 2);
+      }
       await expectEveryBodyInACard(page, named);
     }
   }
@@ -757,6 +836,13 @@ function writingBoxOf(card: Locator, settled: boolean): Locator {
   return settled
     ? card.getByRole("textbox", { name: "Reply" }).first()
     : card.locator("[data-ask-answer]").first();
+}
+
+/** The newest reply as the card draws it: the box that holds its byline and its words, which
+ *  the box the reader writes in stands next to (`[data-reply]`). The words alone would leave the
+ *  reply's own byline standing in the room between the two under Newest first. */
+function replyBoxOf(card: Locator, words: string): Locator {
+  return card.locator("[data-reply]").filter({ hasText: words }).first();
 }
 
 test("row 12: the card draws the question, its options, the thread and then the box @phone", async ({
@@ -793,9 +879,11 @@ test("row 12: the card draws the question, its options, the thread and then the 
       ];
       const thread = order === "oldest" ? [newest, box] : [box, newest];
       await expectStacked(settledHere ? [first, ...thread] : [first, options, ...thread], named);
-      // The box stands next to the newest reply, with nothing of the card's between them.
+      // The box stands next to the newest reply, with nothing of the card's between them: the
+      // reply is read as the box it is drawn in (`replyBoxOf`), since its byline and its own
+      // padding belong to the reply.
       const boxBox = await boxOf(box[1], `${named}: ${box[0]}`);
-      const replyBox = await boxOf(newest[1], `${named}: the newest reply`);
+      const replyBox = await boxOf(replyBoxOf(card, newestReply), `${named}: the newest reply`);
       const gap =
         order === "oldest"
           ? boxBox.y - (replyBox.y + replyBox.height)
@@ -851,6 +939,69 @@ test("row 12: the card draws the question, its options, the thread and then the 
   await at(page, 390);
   await openInboxItem(page, open.askId);
   await readCard(open.askId, "the Inbox's reading view at 390 px");
+  // The approval request, in the same places and orders (Verification v22's row 12): the
+  // request, its document, then under Oldest first the replies with Approve, the request for
+  // changes and the note box under them, and under Newest first those controls over the
+  // replies. At 390 px they stand in the item's own flow, not behind the reading view's More.
+  const approval = await seedApprovalWithReplies(3);
+  // The words `seedApprovalWithReplies` writes under the request, which are not the question
+  // thread's: a reply of this seed reads "Reply 3 on the request."
+  const approvalReply = "Reply 3 on the request.";
+  const readApproval = async (where: string): Promise<void> => {
+    const card = inboxCard(page, approval.askId);
+    for (const order of ["oldest", "newest"] as const) {
+      const named = `${where}, the approval request, ${order} first`;
+      await readInOrder(card, order, named);
+      const request: readonly [string, Locator] = [
+        "the request",
+        card.getByTestId("pane-approval-question"),
+      ];
+      const document: readonly [string, Locator] = [
+        "its document",
+        card.locator("[data-approval-panel]").first(),
+      ];
+      const box: readonly [string, Locator] = [
+        "the note box",
+        card.locator("[data-ask-answer]").first(),
+      ];
+      const newest: readonly [string, Locator] = [
+        "the newest reply",
+        card.getByText(approvalReply, { exact: true }).first(),
+      ];
+      const thread = order === "oldest" ? [newest, box] : [box, newest];
+      await expectStacked([request, document, ...thread], named);
+      const boxBox = await boxOf(box[1], `${named}: the note box`);
+      const replyBox = await boxOf(replyBoxOf(card, approvalReply), `${named}: the newest reply`);
+      const gap =
+        order === "oldest"
+          ? boxBox.y - (replyBox.y + replyBox.height)
+          : replyBox.y - (boxBox.y + boxBox.height);
+      expect(
+        gap,
+        `${named}: the note box stands ${Math.round(gap)} px from the newest reply`
+      ).toBeLessThanOrEqual(BESIDE);
+      // Approve and the request for changes stand under the box, in the thread's slot with it,
+      // and nowhere else: neither in the pane's head nor behind the reading view's More.
+      for (const name of ["Approve", "Request changes"]) {
+        const control = card.getByRole("button", { exact: true, name }).first();
+        await expect(control, `${named}: ${name} in the card`).toBeVisible();
+        const own = await boxOf(control, `${named}: ${name}`);
+        expect(own.y, `${named}: ${name} stands under the box`).toBeGreaterThanOrEqual(boxBox.y);
+        await expect(
+          page.locator(
+            `:is([data-testid="inbox-pane"] > header, [data-inbox-more-menu]) >> text="${name}"`
+          ),
+          `${named}: ${name} stands in the pane's head or behind More`
+        ).toHaveCount(0);
+      }
+    }
+  };
+  await at(page, 1440);
+  await openInboxAt(page, approval.askId, page.getByTestId("pane-approval-question"));
+  await readApproval("the Inbox's reading pane at 1440 px");
+  await at(page, 390);
+  await openInboxAt(page, approval.askId, page.getByTestId("pane-approval-question"));
+  await readApproval("the Inbox's reading view at 390 px");
   await at(page, 1440);
   await page.goto(`/issues/${open.issueKey}/conversation`);
   await page.waitForLoadState("networkidle");
@@ -1018,9 +1169,9 @@ test("row 14: the question's words start at the card's content edge @phone", asy
       ).toBeGreaterThanOrEqual(place.cardLeft - 1);
     }
   }
-  // The same card on the issue page's Conversation, where it is at most 760 px wide, and the
-  // approval request's card there: in the Inbox the approval is still the approval pane, whose
-  // card build (c) draws.
+  // The same card on the issue page's Conversation, where it takes that column's whole width as
+  // it does everywhere (row 10), and the approval request's card there: in the Inbox the
+  // approval is still the approval pane, whose card build (c) draws.
   if (test.info().project.name === "iphone") return;
   await at(page, 1440);
   for (const [seed, what] of [
@@ -1070,6 +1221,45 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
     expect(lineBox.y, `${named}: the head stands over the first line`).toBeGreaterThanOrEqual(
       headBox.y + headBox.height - 1
     );
+    // At 390 px in the reading view the head is that one line and no more: the kind, the
+    // urgency, the priority, Snooze and "⋯" stand on it, each at the phone's 36 px control
+    // height, and the issue stands over the card in the strip (INFRA-6758's architect,
+    // Verification v25). Assign to me stands in the card's own "⋯" where the line has no room
+    // for it, and never under the question.
+    if (width === 390) {
+      const onTheLine = [
+        ["the kind", "[data-ask-kind]"],
+        ["the urgency", "[data-ask-urgency]"],
+        ["the priority", "[data-ask-priority]"],
+        // Snooze is read by the box the reader sees, not by the native select laid invisibly
+        // over it: under a finger that select is the 44 px target, centred on the box
+        // (`styles.css`, `select.ds-control.ds-overlay`).
+        ["Snooze", "span:has(> [data-inbox-snooze])"],
+        ["⋯", "button[data-ask-more]"],
+      ] as const;
+      const kindBox = await boxOf(head.locator("[data-ask-kind]").first(), `${named}: the kind`);
+      for (const [what, selector] of onTheLine) {
+        const control = head.locator(selector).first();
+        await expect(control, `${named}: ${what} in the card's head`).toBeVisible();
+        const box = await boxOf(control, `${named}: ${what}`);
+        expect(
+          Math.abs(box.y - kindBox.y),
+          `${named}: ${what} stands on the head's one line, beside the kind`
+        ).toBeLessThanOrEqual(2);
+        expect(
+          Math.round(box.height),
+          `${named}: ${what} is ${Math.round(box.height)} px tall, not the phone's 36 px`
+        ).toBe(36);
+      }
+      expect(
+        Math.round(headBox.height),
+        `${named}: the head is ${Math.round(headBox.height)} px tall, not one 36 px line`
+      ).toBe(36);
+      await expect(
+        head.locator("[data-issue-unit]"),
+        `${named}: the issue stands in the strip, not in the head`
+      ).toHaveCount(0);
+    }
   }
   // The drawer's card at 390 px draws the same head.
   await at(page, 390);
@@ -1094,25 +1284,26 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
 /** An issue title of 160 characters, of whole words, as row 16 reads one. */
 const TITLE_160 = `${"The mirror's nightly window over the ledger's eastern cap ".repeat(3).slice(0, 159)}X`;
 
-/** How the card's head draws an issue title: its box, whether it is cut, and its tooltip. */
-async function titleInHead(head: Locator) {
-  return head
-    .locator("[data-issue-unit]")
-    .first()
-    .evaluate((unit) => {
-      const title = unit.lastElementChild ?? unit;
-      const box = title.getBoundingClientRect();
-      const line = Number.parseFloat(getComputedStyle(title).lineHeight);
-      return {
-        cut:
-          title.scrollHeight > title.clientHeight + 1 || title.scrollWidth > title.clientWidth + 1,
-        head: unit.closest("[data-ask-card-head]")?.getBoundingClientRect().width ?? 0,
-        height: box.height,
-        line: Number.isNaN(line) ? 24 : line,
-        tooltip: unit.getAttribute("title") ?? "",
-        width: box.width,
-      };
-    });
+/** How a head or a phone's strip draws an issue title: its box, whether it is cut, and its
+ *  tooltip. `unit` is the issue as one unit - the card head's `[data-issue-unit]`, or the link
+ *  the reading view's strip carries - whose last element is the title itself. */
+async function titleOf(unit: Locator) {
+  return unit.evaluate((element) => {
+    const link = element.querySelector("a") ?? element;
+    const title = link.lastElementChild ?? link;
+    const box = title.getBoundingClientRect();
+    const line = Number.parseFloat(getComputedStyle(title).lineHeight);
+    return {
+      cut: title.scrollHeight > title.clientHeight + 1 || title.scrollWidth > title.clientWidth + 1,
+      head:
+        element.closest("[data-ask-card-head], [data-inbox-reading-bar]")?.getBoundingClientRect()
+          .width ?? 0,
+      height: box.height,
+      line: Number.isNaN(line) ? 24 : line,
+      tooltip: link.getAttribute("title") ?? title.getAttribute("title") ?? "",
+      width: box.width,
+    };
+  });
 }
 
 test("row 16: the issue's title in the card's head never wraps into a column @phone", async ({
@@ -1146,8 +1337,14 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
         seed.askId,
         page.locator(`[data-ask-card="${seed.askId}"] [data-ask-card-head]`).first()
       );
-      const head = inboxCard(page, seed.askId).locator("[data-ask-card-head]").first();
-      const drawn = await titleInHead(head);
+      // The issue stands in the card's head, and at 390 px in the reading view's strip over the
+      // card, which carries it in the title's place (Verification v25). Either way it is one
+      // line, cut after a whole word, with the whole key and title as its tooltip.
+      const inStrip = width < 768;
+      const unit = inStrip
+        ? page.locator("[data-inbox-reading-title]").first()
+        : inboxCard(page, seed.askId).locator("[data-ask-card-head] [data-issue-unit]").first();
+      const drawn = await titleOf(unit);
       expect(
         drawn.height,
         `${named}: the title's box is ${Math.round(drawn.height)} px tall, more than its one line of ${Math.round(drawn.line)} px`
@@ -1157,9 +1354,14 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
       );
       expect(drawn.tooltip, `${named}: the key in the link's tooltip`).toContain(seed.issueKey);
       if (what === "the short title") continue;
-      // A title too long for its line is cut, and the line it is cut to is never narrower than
-      // half the head: a short title's words are as wide as they are.
-      expect(drawn.cut, `${named}: a title too long for its line is cut with "…"`).toBe(true);
+      // A title too long for its line is cut; in the card's head the line it is cut to is never
+      // narrower than half the head, where the strip shares its line with four controls. At
+      // 2560 px that line holds the whole 160-character title, so only the 1,000-character one
+      // is too long for it there.
+      if (width < 2560 || what === "the title of 1,000 characters") {
+        expect(drawn.cut, `${named}: a title too long for its line is cut with "…"`).toBe(true);
+      }
+      if (inStrip) continue;
       expect(
         drawn.width,
         `${named}: the title's box is ${Math.round(drawn.width)} px wide, under half the head's ${Math.round(drawn.head)} px`
@@ -2067,6 +2269,9 @@ interface FieldContext {
   readonly scope: Locator;
   readonly seed: OpenAskSeed;
   readonly shape: CardShape;
+  /** The width the inventory reads at: a member R2 moves below 768 px is read where it stands
+   *  there (Assign to me, in the card's own "⋯"). */
+  readonly width: number;
 }
 
 interface CardField {
@@ -2097,8 +2302,22 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: SHAPES,
   },
   {
-    check: ({ named, scope }) =>
-      soft(scope.getByRole("button", { exact: true, name: "Assign to me" }), named).toBeVisible(),
+    check: async ({ host, named, page, scope, width }) => {
+      const assign = scope.getByRole("button", { exact: true, name: "Assign to me" });
+      // At 390 px in the Inbox the card's head is one 36 px line with no room for it, so it
+      // stands in the card's own "⋯" menu (Verification v25); everywhere else it stands in the
+      // head itself.
+      if (host === "inbox" && width < 768) {
+        const more = scope.locator("[data-ask-card-head] button[data-ask-more]").first();
+        await soft(more, `${named}: the card's "⋯"`).toBeVisible();
+        if (!(await more.isVisible())) return;
+        await more.click();
+        await soft(assign, `${named}: in the card's "⋯" menu`).toBeVisible();
+        await page.keyboard.press("Escape");
+        return;
+      }
+      await soft(assign, named).toBeVisible();
+    },
     name: "Assign to me, while nobody holds the issue",
     shapes: OPEN_SHAPES,
   },
@@ -2112,7 +2331,7 @@ const CARD_FIELDS: readonly CardField[] = [
   {
     check: async ({ host, named, page, scope }) => {
       const more = scope
-        .locator("[data-ask-card-head] button[aria-label='More'], button[data-inbox-more]")
+        .locator("[data-ask-card-head] button[data-ask-more], button[data-inbox-more]")
         .first();
       await soft(more, `${named}: the control`).toBeVisible();
       if (!(await more.isVisible())) return;
@@ -2351,7 +2570,7 @@ for (const field of CARD_FIELDS) {
             title: (await getIssue(seed.issueKey)).title,
           };
           const scope = field.strip === true ? stripScope(page, card, host, width) : card;
-          await field.check({ card, facts, host, named, page, scope, seed, shape });
+          await field.check({ card, facts, host, named, page, scope, seed, shape, width });
         }
       }
     });
@@ -3899,14 +4118,13 @@ test(`${VERSION_CONTROL}: loading v2, the read fails: the panel keeps v3 and say
   await expect(documentVersion(pane, 3), "the panel keeps v3").toBeVisible();
 });
 
-const PINNED_FOOT = "the pane's pinned foot";
-
-/** The jump the pane's foot pins while an approval's two replies stand below the screen. */
-const JUMP = "2 replies, then the answer";
-
-/** How far above the pane's foot a control pinned there ends at most: the foot's own padding,
- *  the largest step of the spacing scale (Part 3, 15.1). */
-const FOOT_ROOM = 32;
+/** The place the approval's answer takes, which replaces the pinned foot and its jump of the
+ *  design's 9.6 row 4: Approve, the request for changes and the note box stand in the card,
+ *  beside the newest reply in both thread orders (c-fixes row 12; INFRA-6758's architect,
+ *  dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e). The three cases of the
+ *  jump - the jump drawn, pressed, and gone on a scroll - held the pinning alone and are gone
+ *  with it. */
+const APPROVAL_FOOT = "the approval's answer in the card";
 
 /** Scrolls the pane by `delta` px with the mouse wheel over its middle, as a reader does. */
 async function wheelInPane(page: Page, delta: number): Promise<void> {
@@ -3916,55 +4134,33 @@ async function wheelInPane(page: Page, delta: number): Promise<void> {
   await page.mouse.wheel(0, delta);
 }
 
-/** Opens the long approval `seed` with its two replies, and answers the pane, its thread below
- *  the screen, and the jump. */
-async function openRepliesBelow(
-  page: Page,
-  seed: OpenAskSeed
-): Promise<{ jump: Locator; pane: Locator; thread: Locator }> {
+test(`${APPROVAL_FOOT}: replies below the screen, the pane opens: no jump stands at its foot`, async ({
+  page,
+}) => {
+  const seed = await seedLongApproval({ replies: 2 });
   const pane = await openApproval(page, seed.askId);
   await expect(documentVersion(pane, 2), "the document").toBeVisible();
   const thread = pane.getByTestId(`thread-${seed.askId}`);
   await expect(thread, "the replies").toBeAttached();
   await expect(thread, "the replies stand below the screen").not.toBeInViewport();
-  return { jump: pane.getByText(JUMP, { exact: true }), pane, thread };
-}
-
-test(`${PINNED_FOOT}: replies below the screen, the pane opens: the jump ${JUMP}`, async ({
-  page,
-}) => {
-  const { jump } = await openRepliesBelow(page, await seedLongApproval({ replies: 2 }));
-  await expect(jump, `the jump "${JUMP}"`).toBeVisible();
+  await expect(
+    pane.getByText(/replies, then the answer$/),
+    "no jump stands at the pane's foot"
+  ).toHaveCount(0);
+  // The answer stands with the thread, under the document, not pinned over it.
+  for (const name of ["Approve", "Request changes"]) {
+    const control = pane.getByRole("button", { exact: true, name }).first();
+    await expect(control, `${name} in the card`).toBeAttached();
+    expect(await above(thread, control), `${name} stands with the thread`).toBe(true);
+  }
 });
 
-test(`${PINNED_FOOT}: jump shown, a press on it: the discussion scrolls into view and the jump goes`, async ({
-  page,
-}) => {
-  const { jump, thread } = await openRepliesBelow(page, await seedLongApproval({ replies: 2 }));
-  await expect(jump, "the jump shown").toBeVisible();
-  await jump.click();
-  await expect(thread, "the discussion scrolls into view").toBeInViewport();
-  await expect(jump, "the jump goes").toBeHidden();
-});
-
-test(`${PINNED_FOOT}: jump shown, a scroll that brings the discussion into view: the jump goes`, async ({
-  page,
-}) => {
-  const { jump, thread } = await openRepliesBelow(page, await seedLongApproval({ replies: 2 }));
-  await expect(jump, "the jump shown").toBeVisible();
-  await wheelInPane(page, 100_000);
-  await expect(thread, "the scroll brings the discussion into view").toBeInViewport();
-  await expect(jump, "the jump goes").toBeHidden();
-});
-
-test(`${PINNED_FOOT}: no replies, the pane opens: Approve and Request changes pinned to the foot`, async ({
+test(`${APPROVAL_FOOT}: no replies, the pane opens: Approve and Request changes stand under the document and scroll with it`, async ({
   page,
 }) => {
   const seed = await seedLongApproval({ replies: 0 });
   const pane = await openApproval(page, seed.askId);
   await expect(documentVersion(pane, 2), "the document").toBeVisible();
-  const box = await pane.boundingBox();
-  const foot = Math.min((box?.y ?? 0) + (box?.height ?? 0), page.viewportSize()?.height ?? 0);
   const controls = ["Approve", "Request changes"].map(
     (name) =>
       [
@@ -3972,15 +4168,14 @@ test(`${PINNED_FOOT}: no replies, the pane opens: Approve and Request changes pi
         pane.getByRole("button", { exact: true, name }).filter({ visible: true }).first(),
       ] as const
   );
+  const panel = pane.locator("[data-approval-panel]").first();
   const tops: number[] = [];
   for (const [name, control] of controls) {
-    await expect(control, `${name}, on the screen`).toBeInViewport();
-    const drawn = await control.boundingBox();
-    const bottom = (drawn?.y ?? 0) + (drawn?.height ?? 0);
-    expect(foot - bottom, `${name} stands at the pane's foot`).toBeLessThanOrEqual(FOOT_ROOM);
-    tops.push(drawn?.y ?? 0);
+    await expect(control, `${name}, in the card`).toBeAttached();
+    expect(await above(panel, control), `${name} stands under the document`).toBe(true);
+    tops.push((await control.boundingBox())?.y ?? 0);
   }
-  // The document scrolls under them, and they stay where they stand.
+  // Nothing is pinned: the card's answer scrolls with the document it follows.
   await wheelInPane(page, 400);
   await expect
     .poll(
@@ -3990,7 +4185,7 @@ test(`${PINNED_FOOT}: no replies, the pane opens: Approve and Request changes pi
     .toBeGreaterThan(0);
   for (const [index, [name, control]] of controls.entries()) {
     const top = (await control.boundingBox())?.y ?? 0;
-    expect(Math.abs(top - (tops[index] ?? 0)), `${name} stays at the foot`).toBeLessThanOrEqual(1);
+    expect(top, `${name} scrolls with the document`).toBeLessThan(tops[index] ?? 0);
   }
 });
 

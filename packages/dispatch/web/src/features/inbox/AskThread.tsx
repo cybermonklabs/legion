@@ -1,7 +1,8 @@
 import { dispatchWritingBox } from "@legion/contracts";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
@@ -195,15 +196,22 @@ export function UnsentReply({ className, text }: { className?: string; text: str
 export function AskReplyComposer({
   ask,
   createReply: reply = createReply,
+  sendInto,
   uploadOwner,
 }: {
   ask: Ask;
   createReply?: CreateReply;
+  /** Where the send stands when the thread places it: the element under the whole thread, so
+   *  that the box keeps its place next to the newest reply in either order (`AskThread`,
+   *  c-fixes row 12). Without one it stands under the box, in the form, as it always did. */
+  sendInto?: HTMLElement | null;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
    *  project. Without one the field takes a paste as text. */
   uploadOwner?: ArtifactOwner;
 }): ReactNode {
   const queryClient = useQueryClient();
+  // The form's own id, which its send names wherever the thread stands it.
+  const formId = useId();
   const [body, setBody] = useReplyDraft(ask.id);
   // Keyed by the ask, so the send outlives the composer that started it and any composer for the
   // ask sees it in flight.
@@ -255,15 +263,39 @@ export function AskReplyComposer({
     submit.mutate({ ask, questionWords: question.line(), text });
   };
 
+  // The send, which stands under the box or, where the thread places it, under the whole thread:
+  // it names the form it sends, so a press reaches this form from either place.
+  const send = (
+    <>
+      <button
+        className={`ds-control inline-flex h-7 items-center self-start rounded-md border px-3 text-sm font-medium max-md:h-9 ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
+        disabled={body.trim() === "" || sending || uploading}
+        form={formId}
+        type="submit"
+      >
+        {sending ? "Replying…" : "Reply"}
+      </button>
+      {submit.isError ? (
+        <QueryError
+          message={stoppedNote(submit, "your reply", "posted") ?? "Could not post your reply."}
+          onRetry={submit.retry}
+          retrying={submit.isPending}
+        />
+      ) : null}
+    </>
+  );
   return (
-    <form className="flex flex-col gap-2" onSubmit={submitReply}>
+    <form className="flex flex-col gap-2" id={formId} onSubmit={submitReply}>
       {question.reads}
       <MentionField
         body={body}
         disabled={sending}
         issueKey={ask.issue_key ?? undefined}
         label="Reply"
+        // The label is the field's name alone: a line of words over the box would stand between
+        // it and the newest reply it is drawn next to (c-fixes row 12).
         labelClassName={`block text-sm font-medium ${textSecondaryOnCanvas}`}
+        labelHidden
         onChange={(change) => setBody(change.body)}
         onDrop={
           uploadOwner === undefined ? undefined : (event) => upload.drop(event, uploadOwner, ask.id)
@@ -277,20 +309,7 @@ export function AskReplyComposer({
         writing={dispatchWritingBox("ask-thread-reply", "comment")}
       />
       <DraftUploadStatus upload={upload} />
-      <button
-        className={`ds-control inline-flex h-7 items-center self-start rounded-md border px-3 text-sm font-medium max-md:h-9 ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
-        disabled={body.trim() === "" || sending || uploading}
-        type="submit"
-      >
-        {sending ? "Replying…" : "Reply"}
-      </button>
-      {submit.isError ? (
-        <QueryError
-          message={stoppedNote(submit, "your reply", "posted") ?? "Could not post your reply."}
-          onRetry={submit.retry}
-          retrying={submit.isPending}
-        />
-      ) : null}
+      {sendInto === undefined || sendInto === null ? send : createPortal(send, sendInto)}
     </form>
   );
 }
@@ -304,6 +323,10 @@ export interface AskThreadProps {
    *  them in Oldest first, where a settled ask's own reply composer stands
    *  (dispatch://INFRA-6758, c-fixes row 12). A host that hands none draws the box itself. */
   answerBox?: ReactNode;
+  /** The controls that send what the box holds (Answer, Ask back and Decline, or an approval's
+   *  own two), which stand under the whole thread, so nothing of the card's stands between the
+   *  box and the newest reply in either order (c-fixes row 12). */
+  answerControls?: ReactNode;
   createReply?: CreateReply;
   /** False where the caller renders the reply composer itself: a collapsed thread
    *  (Conversation, decision blocks) puts it after its own Write a reply control. */
@@ -344,6 +367,7 @@ export function AskThread({
   ask,
   thread,
   answerBox,
+  answerControls,
   createReply: reply = createReply,
   showComposer = true,
   embedded = false,
@@ -399,46 +423,78 @@ export function AskThread({
     />
   );
   const unsentReply = useUnsentReply(ask);
+  // The foot under the whole thread, which holds what sends the box: the card's own controls
+  // where it hands them, else the reply composer's send, which this thread stands there through
+  // `sendInto` (c-fixes row 12). The box keeps the slot the order gives the newest message, so
+  // nothing stands between the two in either order.
+  const [sendFoot, setSendFoot] = useState<HTMLDivElement | null>(null);
+  const ownComposer = answerBox === undefined && showComposer && takesReply(ask);
   // The box in the slot the order gives the newest message: the card's answer box where the
   // card hands one (an open question), else the thread's own reply composer, which a settled
-  // ask takes, or the reply the reader had not sent when the ask opened again.
+  // ask takes. A reply the reader had not sent when the ask opened again stands read-only
+  // beside it, on the far side of the box from the replies, so the box keeps its place next to
+  // the newest one (`useUnsentReply`; c-fixes row 12).
+  const unsent = unsentReply === "" ? null : <UnsentReply text={unsentReply} />;
   const composer =
-    answerBox ??
-    (!showComposer ? null : takesReply(ask) ? (
-      <AskReplyComposer ask={ask} createReply={reply} uploadOwner={uploadOwner} />
-    ) : unsentReply === "" ? null : (
-      <UnsentReply text={unsentReply} />
-    ));
+    answerBox === undefined ? (
+      !showComposer ? null : takesReply(ask) ? (
+        <AskReplyComposer
+          ask={ask}
+          createReply={reply}
+          sendInto={sendFoot}
+          uploadOwner={uploadOwner}
+        />
+      ) : (
+        unsent
+      )
+    ) : composerFirst ? (
+      <>
+        {unsent}
+        {answerBox}
+      </>
+    ) : (
+      <>
+        {answerBox}
+        {unsent}
+      </>
+    );
 
   return (
-    <section
-      aria-label="Replies"
-      className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
-      data-testid={`thread-${ask.id}`}
-    >
-      {onOrderChange === undefined || replies.length === 0 ? null : (
-        <div className="flex items-center gap-2" data-thread-head="">
-          <span className={`text-xs font-semibold ${pageQuietText}`}>
-            {replies.length === 1 ? "1 reply" : `${replies.length} replies`}
-          </span>
-          <button
-            aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
-            className={`ml-auto ${dsGhostControl} ${pageQuietText}`}
-            data-thread-order={order}
-            onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
-            type="button"
-          >
-            <OrderIcon />
-            {THREAD_ORDER_LABELS[order]}
-          </button>
+    <>
+      <section
+        aria-label="Replies"
+        className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
+        data-testid={`thread-${ask.id}`}
+      >
+        {onOrderChange === undefined || replies.length === 0 ? null : (
+          <div className="flex items-center gap-2" data-thread-head="">
+            <span className={`text-xs font-semibold ${pageQuietText}`}>
+              {replies.length === 1 ? "1 reply" : `${replies.length} replies`}
+            </span>
+            <button
+              aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
+              className={`ml-auto ${dsGhostControl} ${pageQuietText}`}
+              data-thread-order={order}
+              onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
+              type="button"
+            >
+              <OrderIcon />
+              {THREAD_ORDER_LABELS[order]}
+            </button>
+          </div>
+        )}
+        {/* Three slots, so a change of order moves the ends and leaves the replies where they
+            are: the box the reader writes in sits next to the newest message, the fold over the
+            earlier replies furthest from it. */}
+        {composerFirst ? composer : fold}
+        {replyList}
+        {composerFirst ? fold : composer}
+      </section>
+      {answerControls === undefined && !ownComposer ? null : (
+        <div className="mt-3 space-y-3" ref={setSendFoot}>
+          {answerControls}
         </div>
       )}
-      {/* Three slots, so a change of order moves the ends and leaves the replies where they
-          are: the box the reader writes in sits next to the newest message, the fold over the
-          earlier replies furthest from it. */}
-      {composerFirst ? composer : fold}
-      {replyList}
-      {composerFirst ? fold : composer}
-    </section>
+    </>
   );
 }

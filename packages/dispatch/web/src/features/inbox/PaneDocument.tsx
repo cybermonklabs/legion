@@ -378,12 +378,14 @@ function PaneDocument({
   anchoredThread,
   artifact,
   document,
+  hostedBlockId,
   onAskAnswered,
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
+  hostedBlockId: string | undefined;
   onAskAnswered: (askId: string) => void;
   user: AuthenticatedUser;
 }): ReactNode {
@@ -392,6 +394,7 @@ function PaneDocument({
       anchoredThread={anchoredThread}
       artifact={artifact}
       highlight={undefined}
+      hostedBlockId={hostedBlockId}
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
@@ -430,10 +433,12 @@ function noVersionChange(): void {}
  */
 export function DocumentPane({
   anchoredThread,
+  around,
   artifactId,
   blockId,
   fallback,
   head,
+  hostedBlockId,
   issueKey,
   item,
   label,
@@ -446,6 +451,10 @@ export function DocumentPane({
    *  host that passes one falls back where the document holds no such block: an anchor the
    *  column cannot place leaves the thread nowhere to be drawn. */
   anchoredThread: ProofDocumentProps["anchoredThread"];
+  /** What the column draws around the document: the ask's card, whose question stands over it
+   *  and whose thread and answer box under it (`ReadingPane.tsx`; the design's Part 2, 9.6 row
+   *  3). A host that passes none draws the document alone, as the thread column does. */
+  around?: (document: ReactNode) => ReactNode;
   artifactId: string;
   blockId: string;
   /** What the column draws in this frame instead of the document: the question's own card, or
@@ -453,6 +462,9 @@ export function DocumentPane({
   fallback: ReactNode;
   /** The head above the document, given what the column found in it. */
   head: (document: DocumentAtBlock) => ReactNode;
+  /** The block whose own card the host draws around this document, so the block draws none of
+   *  its own: the question and the answer would otherwise stand twice (`ProofDocument`). */
+  hostedBlockId?: string;
   issueKey: string | null;
   /** The Inbox row the reader opened, which is what the placement is armed for: the ask's id
    *  for a question, the thread's for a thread. It is the item and not the document and block,
@@ -476,7 +488,7 @@ export function DocumentPane({
     if (failed || (anchoredThread !== undefined && blockFound === false)) {
       return fallback;
     }
-    const drawn =
+    const opened =
       !document.ready || artifact === undefined || user === undefined ? (
         <LoadingSkeleton label={`Opening ${loadingName}`} />
       ) : (
@@ -484,10 +496,14 @@ export function DocumentPane({
           anchoredThread={anchoredThread}
           artifact={artifact}
           document={document}
+          hostedBlockId={hostedBlockId}
           onAskAnswered={onAskAnswered}
           user={user}
         />
       );
+    // The card the host draws around the document stands whether the document has opened or
+    // not: its question and its answer wait on no read of the document's.
+    const drawn = around === undefined ? opened : around(opened);
     return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
   };
 

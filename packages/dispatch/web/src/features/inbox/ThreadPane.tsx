@@ -21,6 +21,7 @@ import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
@@ -101,17 +102,25 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
  */
 function ThreadDocumentBody({
   anchoredThread,
+  around,
   artifactId,
   blockId,
   body,
+  hostedBlockId,
   issueKey,
   questionDocument,
   thread,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
+  /** What the column draws around the document: the ask's card for a decision block's ask,
+   *  which holds its question and answers it (`PaneDocument`'s `around`). */
+  around?: (document: ReactNode) => ReactNode;
   artifactId: string;
   blockId: string;
   body: Extract<ThreadPaneBody, "ask" | "document">;
+  /** The block whose card this column draws around the document, so the block draws none of
+   *  its own. */
+  hostedBlockId?: string;
   issueKey: string | null;
   /** The issue document of a decision block's ask, which the head's **Open page** opens once
    *  the column shows it; undefined for every other thread. */
@@ -121,9 +130,11 @@ function ThreadDocumentBody({
   return (
     <DocumentPane
       anchoredThread={anchoredThread}
+      around={around}
       artifactId={artifactId}
       blockId={blockId}
       fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
+      hostedBlockId={hostedBlockId}
       head={(document) => (
         <ThreadPaneHead
           questionDocument={document.showsDocument ? questionDocument : undefined}
@@ -141,9 +152,10 @@ function ThreadDocumentBody({
   );
 }
 
-/** The thread of an ask. A decision block's ask opens its document at its section, where the
- *  block hosts its own answer form and exchange, as an open question's does; every other ask
- *  shows its card, with its answer and its thread. */
+/** The thread of an ask. A decision block's ask opens its document at its section, inside the
+ *  ask's own card, which draws the question and answers it, so the block in that document
+ *  draws neither a second time (`hostedBlockId`; dispatch://INFRA-6758, the design's Part 2,
+ *  9.6 row 3); every other ask shows its thread with its quote. */
 function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
   // The card's own key, so the card below reads no second copy of the same thread.
   const read = useQuery(askThreadQuery(thread.thread_id));
@@ -152,9 +164,19 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
     return (
       <ThreadDocumentBody
         anchoredThread={undefined}
+        around={(document) => (
+          <AskCard
+            ask={ask}
+            documentPanel={document}
+            head={{ issueLine: true }}
+            key={ask.id}
+            variant="full"
+          />
+        )}
         artifactId={ask.block_artifact.id}
         blockId={ask.block_id}
         body="ask"
+        hostedBlockId={ask.block_id}
         issueKey={ask.issue_key}
         questionDocument={
           ask.issue_key === null

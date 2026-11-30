@@ -285,10 +285,11 @@ test("an approval whose document cannot be read falls back to the card, which dr
     await expect.poll(() => refused).toBeGreaterThanOrEqual(3);
 
     // The card takes the document's place, and the block above it is not drawn: the card asks
-    // the whole question itself, so the question is in the pane once.
+    // the whole question itself, in its own frame, so the question is in the pane once - the
+    // request's question block is the card's (dispatch://INFRA-6758, c-fixes row 13).
     const card = pane.getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
-    await expect(pane.getByTestId("pane-approval-question")).toHaveCount(0);
+    await expect(pane.getByTestId("pane-approval-question")).toHaveCount(1);
     await expect(card.getByText(FALLBACK_MARK)).toHaveCount(1);
     await expect(pane.getByText(FALLBACK_MARK)).toHaveCount(1);
     // Twice on the page in all: the list row draws the same subject in its own line, which the

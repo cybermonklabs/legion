@@ -62,10 +62,20 @@ export const ASK_LINE_WORDS = Object.freeze({
 export const ASK_APPROVAL_WORDS = Object.freeze({
   /** "Approved at version N on <date> by <who>", with no full stop at its end. */
   approved: Object.freeze({ at_version: "Approved at version", by: "by", on: "on" } as const),
+  /** While the reader's Approve is out. */
+  approving: "Approving…",
   diff_failed: "Could not load versions to compare.",
   diff_loading: "Loading versions to compare…",
+  /** Dispatch's `ASK_EDITED` on an approval request: a document of the request has a version the
+   *  reader was not shown, so nothing was approved (`inbox/ApprovalRequestReview.tsx` draws the
+   *  same words where the request's own state says it). */
+  edited:
+    "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
   hide_diff: "Hide diff",
   requested: "Approval requested",
+  /** The press that sends a request for changes, once the reader has picked it and written the
+   *  reason (the design's Part 2, 9.2 row 10d). */
+  send_changes: "Send request for changes",
   show_diff: "Show diff",
   /** Between the document's name and its number: "Spec, version 3". */
   version: "version",
@@ -97,9 +107,9 @@ export const ASK_FORM_WORDS = Object.freeze({
     own_words: "Answer in your own words, or ask a question back",
     why: "Why?",
   } as const),
-  /** Under Answer while the option picked needs a reason: "Add a reason to send Request
-   *  changes". */
-  reason_hint: "Add a reason to send",
+  /** Under the control that sends a request for changes, while its reason is empty (the
+   *  design's Part 2, 9.2 row 10d). */
+  reason_hint: "Add a reason to send the request for changes",
   question_shaped: "Your answer reads as a question",
   reason_label: "Reason",
   reason_required: "Reason (required)",

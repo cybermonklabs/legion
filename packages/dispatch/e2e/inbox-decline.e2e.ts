@@ -199,9 +199,12 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
   const approvalCard = drawer.getByTestId(`ask-${approval.ask.id}`);
   // Its head names its kind (the design's Part 2, 9.2 row 1).
   await expect(approvalCard.locator("[data-ask-kind]")).toContainText("Approval request");
-  const options = approvalCard.getByRole("group", { name: "Answer options" });
-  await expect(options.getByRole("radio", { name: /^Approve/ })).toHaveCount(1);
-  await expect(options.getByRole("radio", { name: /^Request changes/ })).toHaveCount(1);
+  // Its two controls answer it, in place of the option rows a question draws
+  // (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+  await expect(approvalCard.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(1);
+  await expect(
+    approvalCard.getByRole("button", { exact: true, name: "Request changes" })
+  ).toHaveCount(1);
   await expect(declineControl(approvalCard)).toHaveCount(0);
 });
 

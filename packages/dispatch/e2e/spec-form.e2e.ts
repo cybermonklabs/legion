@@ -16,7 +16,7 @@ import {
 } from "./api";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { askControls, inboxRow } from "./inbox-pane";
+import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { expect, type Page, test } from "./test";
 
 /**
@@ -211,8 +211,15 @@ async function seedApprovedTerms(page: Page, home: string): Promise<{ terms: str
     "Dispatch read the form of 0 statements, 0 claims, 0 purposes and 1 definition: no text breaks it."
   );
   await page.goto("/");
-  const head = await askControls(page, await theOpenRequest(ROOT));
-  await head.getByRole("button", { exact: true, name: "Approve" }).click();
+  // The card the reading column draws the request in holds Approve, where the pane's head held
+  // it until dispatch://INFRA-6758 (the design's Part 2, 9.6 row 4).
+  const askId = await theOpenRequest(ROOT);
+  await selectRow(page, askId);
+  await inboxPane(page)
+    .locator(`[data-ask-card="${askId}"]`)
+    .first()
+    .getByRole("button", { exact: true, name: "Approve" })
+    .click();
   await expect
     .poll(async () => (await getArtifact(terms.artifact.id)).approval?.state)
     .toBe("approved");
@@ -303,7 +310,11 @@ test("the person's Approve on the header of a broken statement under the root sh
   await withHome(async (home) => {
     const tree = await seedTree(home);
     await page.goto(`/issues/${tree.header.key}`);
-    const approve = page.getByRole("button", { exact: true, name: "Approve" });
+    // The header's own Approve, named apart from the card's: the Needs you card of the same
+    // request now draws its own Approve too (dispatch://INFRA-6758; the design's 9.2 row 10d).
+    const approve = page
+      .getByTestId("issue-review")
+      .getByRole("button", { exact: true, name: "Approve" });
     await approve.click();
     // The header's last line names Request changes. The Needs you card of the same request shows
     // the refusal too, and its last line names Answer.
@@ -357,25 +368,26 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
     await peekTrigger(page).click();
     const card = drawer(page).getByTestId(`ask-${tree.asks.card}`);
     await expect(card).toBeVisible();
-    // Each option's name is its label and its description, and Request changes' description
-    // holds the word "approved", so each is named by the start of its label.
-    await card.getByRole("radio", { name: /^Approve / }).check();
-    await card.getByRole("button", { name: "Answer" }).click();
+    // The card answers an approval with its own two controls and no option rows and no Answer
+    // button (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(card.getByRole("alert")).toContainText(
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."
     );
     await expect(card.getByRole("alert")).toContainText(findingLine);
     // The card has picked Request changes itself, so its last line names the press left, and
     // that press keeps the focus.
+    const send = card.getByRole("button", { exact: true, name: "Send request for changes" });
     await expect(card.getByRole("alert")).toContainText(
-      "To send these findings to the author, choose Answer."
+      "To send these findings to the author, choose Send request for changes."
     );
-    await expect(card.getByRole("alert")).not.toContainText("choose Request changes");
-    await expect(card.getByRole("button", { name: "Answer" })).toBeFocused();
-    await expect(card.getByRole("radio", { name: /^Request changes / })).toBeChecked();
+    await expect(card.getByRole("alert")).not.toContainText("choose Request changes.");
+    // The refusal gives the focus to the reason it filled, which the reader reads and may add
+    // to before the press that sends it (`useAnswerFormFocus`).
+    await expect(card.getByLabel("Reason (required)")).toBeFocused();
     await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
 
-    await card.getByRole("button", { name: "Answer" }).click();
+    await send.click();
     await expect.poll(async () => (await getAsk(tree.asks.card)).ask.state).toBe("answered");
     const ref = `dispatch://${tree.card.key}/ask/${tree.asks.card}`;
     const read = await runDispatch(["read", "--ref", ref], home);
@@ -531,20 +543,20 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
     const card = page
       .locator(`[data-margin-item="${tree.asks.card}"]`)
       .getByTestId(`ask-${tree.asks.card}`);
-    await card.getByRole("radio", { name: /^Approve / }).check();
-    // Exact, since another control of an ask body can hold the word ("Answer with it anyway").
-    const answer = card.getByRole("button", { exact: true, name: "Answer" });
-    await answer.click();
+    // The card answers an approval with Approve and, once Dispatch refuses it, Send request
+    // for changes with the reason it wrote (dispatch://INFRA-6758; the design's 9.2 row 10d).
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(card.getByRole("alert")).toContainText(
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."
     );
     await expect(card.getByRole("alert")).toContainText(findingLine);
     await expect(card.getByRole("alert")).toContainText(
-      "To send these findings to the author, choose Answer."
+      "To send these findings to the author, choose Send request for changes."
     );
-    await expect(card.getByRole("radio", { name: /^Request changes / })).toBeChecked();
-    await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
-    await expect(answer).toBeFocused();
+    const answer = card.getByRole("button", { exact: true, name: "Send request for changes" });
+    const reason = card.getByLabel("Reason (required)");
+    await expect(reason).toHaveValue(changesReason);
+    await expect(reason).toBeFocused();
 
     await answer.click();
     await expect.poll(async () => (await getAsk(tree.asks.card)).ask.state).toBe("answered");
@@ -574,21 +586,23 @@ test("the person's refused Approve on the Conversation tab's card keeps the focu
     const margin = page
       .locator(`[data-margin-item="${tree.asks.card}"]`)
       .getByTestId(`ask-${tree.asks.card}`);
-    await card.getByRole("radio", { name: /^Approve / }).check();
-    const answer = card.getByRole("button", { exact: true, name: "Answer" });
-    await answer.click();
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
 
     for (const each of [card, margin]) {
       await expect(each.getByRole("alert")).toContainText(
         "Dispatch refused this approval, because 1 text breaks the form of The Spec."
       );
-      await expect(each.getByRole("radio", { name: /^Request changes / })).toBeChecked();
+      await expect(
+        each.getByRole("button", { exact: true, name: "Send request for changes" })
+      ).toBeVisible();
       await expect(each.getByLabel("Reason (required)")).toHaveValue(changesReason);
     }
-    await expect(answer).toBeFocused();
-    // An absence window: the margin's card, drawn with the refusal, must not take the focus after.
+    const reason = card.getByLabel("Reason (required)");
+    await expect(reason).toBeFocused();
+    // An absence window: the margin's card, drawn with the refusal, must not take the focus
+    // after.
     await page.waitForTimeout(1000);
-    await expect(answer).toBeFocused();
+    await expect(reason).toBeFocused();
     expect(await margin.evaluate((element) => element.contains(document.activeElement))).toBe(
       false
     );
@@ -609,7 +623,9 @@ test("the person's refused Approve in the issue page's header shows in the Needs
     const headerRefusal = page
       .getByRole("alert")
       .filter({ hasText: "To send these findings to the author, choose Request changes." });
-    const approve = page.getByRole("button", { exact: true, name: "Approve" });
+    const approve = page
+      .getByTestId("issue-review")
+      .getByRole("button", { exact: true, name: "Approve" });
 
     await page.goto(`/issues/${tree.header.key}`);
     const headerCard = page
@@ -618,9 +634,11 @@ test("the person's refused Approve in the issue page's header shows in the Needs
     await approve.click();
     await expect(headerRefusal).toContainText(findingLine);
     await expect(headerCard.getByRole("alert")).toContainText(
-      "To send these findings to the author, choose Answer."
+      "To send these findings to the author, choose Send request for changes."
     );
-    await expect(headerCard.getByRole("radio", { name: /^Request changes / })).toBeChecked();
+    await expect(
+      headerCard.getByRole("button", { exact: true, name: "Send request for changes" })
+    ).toBeVisible();
     await expect(headerCard.getByLabel("Reason (required)")).toHaveValue(changesReason);
     await expect(approve).toBeFocused();
 
@@ -628,12 +646,10 @@ test("the person's refused Approve in the issue page's header shows in the Needs
     const card = page
       .locator(`[data-margin-item="${tree.asks.card}"]`)
       .getByTestId(`ask-${tree.asks.card}`);
-    await card.getByRole("radio", { name: /^Approve / }).check();
-    const answer = card.getByRole("button", { exact: true, name: "Answer" });
-    await answer.click();
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(card.getByRole("alert")).toContainText(findingLine);
     await expect(headerRefusal).toContainText(findingLine);
-    await expect(answer).toBeFocused();
+    await expect(card.getByLabel("Reason (required)")).toBeFocused();
   });
 });
 
@@ -655,11 +671,11 @@ test("the person's note survives a refused Approve: the field holds Dispatch's r
       .locator(`[data-margin-item="${tree.asks.card}"]`)
       .getByTestId(`ask-${tree.asks.card}`);
     const note = "I read each statement, and I approve it.";
-    await card.getByRole("radio", { name: /^Approve / }).check();
-    // The answer box of an ask body always stands in place, so the note goes straight into it: an
-    // approval's box is labelled Reason until a pick needs one, and Reason (required) then.
     await card.getByLabel("Reason", { exact: true }).fill(note);
-    await card.getByRole("button", { exact: true, name: "Answer" }).click();
+    // The card's own Approve sends the note with it (dispatch://INFRA-6758; the design's 9.2
+    // row 10d): an approval's box is labelled Reason until a pick needs one, Reason (required)
+    // then.
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
 
     for (const each of [card, margin]) {
       await expect(each.getByRole("alert")).toContainText("Dispatch refused this approval");
@@ -693,8 +709,7 @@ test("the Inbox card's reason field at 390 px shows a refusal of three findings 
     ] as const) {
       const card = drawer(page).getByTestId(`ask-${ask}`);
       await expect(card).toBeVisible();
-      await card.getByRole("radio", { name: /^Approve / }).check();
-      await card.getByRole("button", { name: "Answer" }).click();
+      await card.getByRole("button", { exact: true, name: "Approve" }).click();
       await expect(card.getByRole("alert")).toContainText("Dispatch refused this approval");
       const field = card.getByLabel("Reason (required)");
       await expect(field).toHaveValue(/^Dispatch refused my approval/);

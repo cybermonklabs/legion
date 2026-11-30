@@ -23,6 +23,7 @@ import type {
   AskRead,
   Comment,
   CreateCommentInput,
+  IssueDetails,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -648,7 +649,9 @@ test("a first approval request shows no earlier approval and no diff control", a
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
-    await card.findByRole("radio", { name: "Approve" });
+    // The card answers an approval with its own two controls, not with option rows
+    // (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    await card.findByRole("button", { name: "Approve" });
     // The card's head names the kind (the design's Part 2, 9.2 row 1), where the body's first
     // line said "Approval requested".
     expect(view.container.querySelector('[data-ask-kind="approval"]')?.textContent).toContain(
@@ -969,6 +972,11 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     { login: "alice" },
     { login: "bob" },
   ]);
+  // The card's head reads the issue it stands on, for its state and its priority
+  // (`AskFrameHead`; dispatch://INFRA-6758).
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    closed_at: null,
+  } as unknown as IssueDetails);
   // The card marks the thread read off its owner's unread set, which holds nothing here.
   const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
     as_of: "2026-10-08T00:00:00Z",
@@ -996,6 +1004,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     getAsk.mockRestore();
     handAskTo.mockRestore();
     listMyReplies.mockRestore();
+    getIssue.mockRestore();
     listUsers.mockRestore();
   }
 });

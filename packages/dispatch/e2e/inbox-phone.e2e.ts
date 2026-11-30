@@ -33,16 +33,22 @@ const session = {
 /** A phone's whole screen, as a person holds one: `iphone`'s own page is the 664 px a browser's
  *  bars leave of it. */
 const PHONE_SCREEN = { height: 844, width: 390 };
-/** How far down a phone's screen the first row's content, or an opened item's own content, may
- *  start. An opened question's content is its card's body: the reviewed design draws the first
- *  line, who asked and when, above the question's words, so the words start under that line
- *  (dispatch://INFRA-6758; design v7, Part 2, 9.2 rows 4 and 5, and Part 4's
- *  design-ask-v5-inbox-390 picture). */
+/** How far down a phone's screen the Inbox's first row's content may start. */
 const CONTENT_STARTS_BY = 56;
+/** How far below the foot of an opened card's head its own words may start: the design's 12 px
+ *  step (Part 5, 21.2 rule 2), and so within 92 px of the reading view's top - its 44 px strip,
+ *  the card's one 36 px head line and that step. The 56 px above was measured for a reading
+ *  view that drew no head over the card; the owner's finding of 2026-11-30 16:03Z puts the
+ *  priority and Snooze there (dispatch://INFRA-6758 c-fixes row 15, Verification v25). */
+const ITEM_HEAD_GAP = 12;
+const ITEM_CONTENT_STARTS_BY = 92;
 
-/** Where an opened question's own content starts on the screen: the top of its card's body. */
-async function bodyTop(card: Locator): Promise<number> {
-  return (await edges(card.locator("[data-ask-body]").first())).top;
+/** Where an opened question's own content starts on the screen: the top of its card's body,
+ *  and how far that stands under the foot of the card's head. */
+async function bodyUnderHead(card: Locator): Promise<{ gap: number; top: number }> {
+  const head = await edges(card.locator("[data-ask-card-head]").first());
+  const body = await edges(card.locator("[data-ask-body]").first());
+  return { gap: body.top - head.bottom, top: body.top };
 }
 /** The most of a phone's screen the Inbox may hold still, top and foot together: one strip of one
  *  control's height. */
@@ -298,9 +304,13 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     const opened = await screenNumbers(shortWords, ITEM_SCROLLER, PHONE_SCREEN.height);
     numbers.questionTop = opened.wordsTop;
     numbers.heldStill = opened.heldStill;
-    // The card's content starts near the top; its words follow the first line under it.
-    numbers.questionBodyTop = await bodyTop(view.getByTestId(`ask-${seed.shortId}`));
-    expect.soft(numbers.questionBodyTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    // The card's words start just under its head: the strip, the head's one line and the
+    // design's 12 px step are all that stands over them (Verification v25).
+    const shortBody = await bodyUnderHead(view.getByTestId(`ask-${seed.shortId}`));
+    numbers.questionBodyTop = shortBody.top;
+    numbers.questionBodyUnderHead = shortBody.gap;
+    expect.soft(shortBody.gap).toBeLessThanOrEqual(ITEM_HEAD_GAP);
+    expect.soft(shortBody.top).toBeLessThanOrEqual(ITEM_CONTENT_STARTS_BY);
     expect.soft(numbers.heldStill).toBeLessThanOrEqual(FROZEN_AT_MOST);
     await expect(page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })).toHaveCount(
       0
@@ -320,8 +330,10 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     numbers.urgentQuestionTop = (
       await screenNumbers(longWords, ITEM_SCROLLER, PHONE_SCREEN.height)
     ).wordsTop;
-    numbers.urgentQuestionBodyTop = await bodyTop(view.getByTestId(`ask-${seed.longId}`));
-    expect.soft(numbers.urgentQuestionBodyTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    const urgentBody = await bodyUnderHead(view.getByTestId(`ask-${seed.longId}`));
+    numbers.urgentQuestionBodyTop = urgentBody.top;
+    expect.soft(urgentBody.gap).toBeLessThanOrEqual(ITEM_HEAD_GAP);
+    expect.soft(urgentBody.top).toBeLessThanOrEqual(ITEM_CONTENT_STARTS_BY);
     await expect(
       view.getByTestId(`ask-${seed.longId}`).locator("[data-ask-card-actions] [data-ask-urgency]")
     ).toHaveText("High");
@@ -405,8 +417,10 @@ test("on a phone with the keyboard up an opened item holds at most 44 px still a
     numbers.boxBottom = (await edges(box)).bottom;
     expect.soft(numbers.heldStill).toBeLessThanOrEqual(FROZEN_AT_MOST);
     expect.soft(numbers.questionTop).toBeGreaterThanOrEqual(numbers.heldStill);
-    numbers.questionBodyTop = await bodyTop(card);
-    expect.soft(numbers.questionBodyTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    const openedBody = await bodyUnderHead(card);
+    numbers.questionBodyTop = openedBody.top;
+    expect.soft(openedBody.gap).toBeLessThanOrEqual(ITEM_HEAD_GAP);
+    expect.soft(openedBody.top).toBeLessThanOrEqual(ITEM_CONTENT_STARTS_BY);
     expect.soft(numbers.questionBottom).toBeLessThanOrEqual(above);
     expect.soft(numbers.boxBottom).toBeLessThanOrEqual(above);
   } finally {

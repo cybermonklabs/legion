@@ -17,7 +17,6 @@ import {
 import { documentEditor } from "./editor";
 import { handTo } from "./hand-on";
 import {
-  askControls,
   headControls,
   inboxList,
   inboxPane,
@@ -123,8 +122,9 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
 
     // Two taps answer it: the option, then Answer. The answer box stands in place and keeps
     // nothing the reader did not type - a reader who picks an option is done - and nothing else
-    // is pressed.
-    const card = block.locator("article[data-testid^=ask-]");
+    // is pressed. The card stands around the document the block is in, and the block itself
+    // draws no second card (dispatch://INFRA-6758, c-fixes row 11).
+    const card = pane.locator(`[data-ask-card="${seed.decisionAskId}"]`).first();
     const answerBox = card.locator("[data-ask-answer]");
     await expect(answerBox).toHaveValue("");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
@@ -154,9 +154,12 @@ test("the reading pane approves a version and marks what changed since the last 
     await page.goto(inboxAt(seed.approvalAskId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
 
-    // The column shows the version Approve approves, with Approve at its head. The request is a
-    // fresh one at version 4, so the chip is "Awaiting approval" and its action is plain Approve.
-    const approve = pane.locator("header").getByRole("button", { exact: true, name: "Approve" });
+    // The column shows the version Approve approves, with Approve in the card under the thread
+    // (c-fixes row 12). The request is a fresh one at version 4, so the chip is "Awaiting
+    // approval" and its action is plain Approve.
+    const approve = pane
+      .locator(`[data-ask-card="${seed.approvalAskId}"]`)
+      .getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
 
@@ -257,7 +260,9 @@ test("a question the server withdraws leaves the list at once and the next row i
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
     await expect(page).toHaveURL(inboxAt(seed.approvalAskId));
     await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
+      pane
+        .locator(`[data-ask-card="${seed.approvalAskId}"]`)
+        .getByRole("button", { exact: true, name: "Approve" })
     ).toBeVisible();
     await expect(pane.getByTestId(`ask-${seed.decisionAskId}`)).toHaveCount(0);
   } finally {
@@ -339,7 +344,7 @@ test("an options-only answer the server refuses keeps its question in the column
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
     await pane.getByRole("button", { name: "Skip to the answer" }).click();
-    const card = block.locator("article[data-testid^=ask-]");
+    const card = pane.locator(`[data-ask-card="${seed.decisionAskId}"]`).first();
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
@@ -369,9 +374,7 @@ test("Enter puts the focus in the selected decision block's answer field", async
     const pane = inboxPane(page);
     await page.goto(INBOX);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
-    const card = pane
-      .locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`)
-      .locator("article[data-testid^=ask-]");
+    const card = pane.locator(`[data-ask-card="${seed.decisionAskId}"]`).first();
     const answerBox = card.locator("[data-ask-answer]");
     await expect(answerBox).toBeVisible();
     await expect(answerBox).not.toBeFocused();
@@ -590,10 +593,9 @@ test("Open page opens the document of the question, at its section, for each kin
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
       await item.shows();
       if (item.inMenu) {
-        await pane
-          .locator("[data-ask-card-head]")
-          .getByRole("button", { exact: true, name: "More" })
-          .click();
+        // The card's own menu, which is named after its question so that the reading view's
+        // More is still the one control called "More" (`AskFrameHead`).
+        await pane.locator("[data-ask-card-head] button[data-ask-more]").click();
       }
       await expect
         .soft(openPage, `item ${index + 1}'s Open page`)
@@ -657,7 +659,8 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(block).toContainText(DECISION_QUESTION);
     await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
     await expect(block).toBeInViewport();
-    const card = block.locator("article[data-testid^=ask-]");
+    // The card stands around the document the block is in, and answers it (c-fixes row 11).
+    const card = pane.locator(`[data-ask-card="${seed.decisionAskId}"]`).first();
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
@@ -674,21 +677,23 @@ test("on a phone the reading view answers a decision block, steps and approves a
       .click();
     await expect(pane.locator(".dispatch-change-block").first()).toBeInViewport();
     await assertPageFits(page);
-    // Next change closed More, which lies over the item: Approve is under it again.
-    await (await headControls(page)).getByRole("button", { exact: true, name: "Approve" }).click();
+    // Next change closed More, which lies over the item. Approve stands in the card, under its
+    // thread, not in the head (c-fixes row 12).
+    await pane
+      .locator(`[data-ask-card="${seed.approvalAskId}"]`)
+      .getByRole("button", { exact: true, name: "Approve" })
+      .click();
     await expect
       .poll(async () => (await getArtifact(seed.approvalArtifactId, { login: "alice" })).approval)
       .toMatchObject({ state: "approved", version: 4 });
 
-    // Request changes on the first request asks for a reason, and sends it.
+    // Request changes on the first request asks for a reason in the card's own box, and sends
+    // it with the press that is left (the design's Part 2, 9.2 row 10d).
     await selectRow(page, seed.firstApprovalAskId);
-    await (await headControls(page))
-      .getByRole("button", { exact: true, name: "Request changes" })
-      .click();
-    const reason = page.getByRole("dialog", { name: "Request changes" });
-    await reason.getByLabel("Reason").fill("Name the rollback path.");
-    await reason.getByRole("button", { exact: true, name: "Request changes" }).click();
-    await expect(reason).toHaveCount(0);
+    const first = pane.locator(`[data-ask-card="${seed.firstApprovalAskId}"]`);
+    await first.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await first.getByLabel("Reason (required)").fill("Name the rollback path.");
+    await first.getByRole("button", { exact: true, name: "Send request for changes" }).click();
     await expect
       .poll(
         async () =>
@@ -784,21 +789,24 @@ function watchAnswers(page: Page, askId: string): unknown[] {
   return sent;
 }
 
-/** The head of the request's row: the column's at 1440 px, the reading view's More on a phone. */
-async function pairedHead(page: Page, askId: string): Promise<Locator> {
+/** The card of the request's row: the column's at 1440 px, the reading view's on a phone. The
+ *  request's state, the documents it covers and the controls that answer it stand in the card
+ *  now, not in the head over it (dispatch://INFRA-6758, c-fixes rows 12 and 13). */
+async function pairedCard(page: Page, askId: string): Promise<Locator> {
   if (hasReadingPane(page)) {
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(inboxAt(askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", askId);
-    return headControls(page);
+    return inboxPane(page).locator(`[data-ask-card="${askId}"]`).first();
   }
   await page.goto(INBOX);
-  return askControls(page, askId);
+  await selectRow(page, askId);
+  return readingView(page).locator(`[data-ask-card="${askId}"]`).first();
 }
 
-/** The documents the head lists for the request, each as its line reads. */
-function requestDocuments(head: Locator): Locator {
-  return head.getByRole("list", { name: "Documents of this request" }).getByRole("listitem");
+/** The documents the card lists for the request, each as its line reads. */
+function requestDocuments(card: Locator): Locator {
+  return card.getByRole("list", { name: "Documents of this request" }).getByRole("listitem");
 }
 
 // SLOW(>=2s): a request of two documents seeded through five writes, then read and approved.
@@ -822,11 +830,11 @@ test("an approval whose Verification changed since its request is approved from 
   try {
     const page = await alice.newPage();
     const sent = watchAnswers(page, seed.askId);
-    const head = await pairedHead(page, seed.askId);
+    const card = await pairedCard(page, seed.askId);
     // Approve first: the head that read the spec alone drew none for this request.
-    const approve = head.getByRole("button", { exact: true, name: "Approve" });
+    const approve = card.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
-    await expect(requestDocuments(head)).toHaveText([
+    await expect(requestDocuments(card)).toHaveText([
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
@@ -906,12 +914,12 @@ test("an approval whose spec changed since its request is approved from the Inbo
   try {
     const page = await alice.newPage();
     const sent = watchAnswers(page, seed.askId);
-    const head = await pairedHead(page, seed.askId);
-    await expect(requestDocuments(head)).toHaveText([
+    const card = await pairedCard(page, seed.askId);
+    await expect(requestDocuments(card)).toHaveText([
       "spec.md v2 · Awaiting approval",
       "verification.md v1 · Awaiting approval",
     ]);
-    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
       .toBe("answered");
@@ -942,8 +950,8 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
     await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
     );
-    const head = await pairedHead(page, seed.askId);
-    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    const card = await pairedCard(page, seed.askId);
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
     // The refusal stays the one write: nothing tries the answer again on its own.
     await page.waitForTimeout(1000);
@@ -968,8 +976,8 @@ test("an approval whose document changed after the Inbox drew it stores no revie
   try {
     const page = await alice.newPage();
     const sent = watchAnswers(page, seed.askId);
-    const head = await pairedHead(page, seed.askId);
-    await expect(requestDocuments(head)).toHaveText([
+    const card = await pairedCard(page, seed.askId);
+    await expect(requestDocuments(card)).toHaveText([
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
@@ -992,7 +1000,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     const answered = page.waitForResponse(
       (response) => new URL(response.url()).pathname === `/api/v1/asks/${seed.askId}/answer`
     );
-    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
     const response = await answered;
     expect(response.status()).toBe(409);
     const refused: unknown = await response.json();
@@ -1009,14 +1017,13 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "awaiting"
     );
 
-    // The Inbox read again holds the request at version 3, which the head offers anew.
+    // The Inbox read again holds the request at version 3, which the card offers anew.
     release.resolve();
-    const again = hasReadingPane(page) ? head : await headControls(page);
-    await expect(requestDocuments(again)).toHaveText([
+    await expect(requestDocuments(card)).toHaveText([
       "spec.md v1 · Approved",
       "verification.md v3 · Awaiting approval",
     ]);
-    await expect(again.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
+    await expect(card.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     expect(sent).toHaveLength(1);
   } finally {
     release.resolve();

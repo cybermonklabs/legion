@@ -47,18 +47,30 @@ const priorityOptions: readonly { label: string; value: IssuePriority | null }[]
  * `priority` is the issue's as the surface reads it (`issuePriority`).
  */
 export function PriorityControl({
+  compact = false,
   disabled,
   issueKey,
   priority,
   variant,
 }: {
+  /** Whether an unset priority draws its bars alone below 768 px (`PriorityEditor`): the ask
+   *  card's head is one line there. */
+  compact?: boolean;
   disabled?: boolean;
   issueKey: string;
   priority: PriorityView;
   variant?: "badge" | "design";
 }): ReactNode {
   const write = useIssuePriority(issueKey, priority);
-  return <PriorityEditor disabled={disabled} issueKey={issueKey} variant={variant} write={write} />;
+  return (
+    <PriorityEditor
+      compact={compact}
+      disabled={disabled}
+      issueKey={issueKey}
+      variant={variant}
+      write={write}
+    />
+  );
 }
 
 /**
@@ -95,11 +107,15 @@ export function PriorityControl({
  * quiet grey while it has none. The select over it is the same either way.
  */
 export function PriorityEditor({
+  compact = false,
   disabled = false,
   issueKey,
   variant = "badge",
   write,
 }: {
+  /** Whether an unset priority draws its bars alone below 768 px: the ask card's head holds one
+   *  36 px line there, and the word would take a second (c-fixes row 1 at 390 px). */
+  compact?: boolean;
   disabled?: boolean;
   issueKey: string;
   /** `design`: the ask card's and the header's control in the design language
@@ -159,7 +175,15 @@ export function PriorityEditor({
             }`}
           >
             {priority === 0 ? <UrgentSquare /> : <PriorityBars priority={priority} />}
-            {priority === null ? "No priority" : label}
+            {/* In a head of one 36 px line an unset priority is its bars alone below 768 px:
+                "No priority" takes room that line has not got (`compact`; c-fixes row 1 at
+                390 px, `inbox-phone.e2e.ts`). A priority that is set is two characters and
+                stays. */}
+            {priority === null ? (
+              <span className={compact ? "max-md:hidden" : undefined}>No priority</span>
+            ) : (
+              label
+            )}
             <ChevronDownIcon className="max-md:hidden" />
           </span>
         ) : variant === "header" ? (

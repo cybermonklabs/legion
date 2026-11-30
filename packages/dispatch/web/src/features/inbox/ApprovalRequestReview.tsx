@@ -1,20 +1,12 @@
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueries } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { ApiError, api } from "../../api/client";
-import type { Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type { Artifact, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import {
-  dangerText,
-  primaryButtonBg,
-  primaryButtonDisabled,
-  primaryButtonEnabledHoverBg,
-  successText,
-  textMutedOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/classes";
-import { answerAskInput } from "./answer-ask";
-import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
+import { successText, textMutedOnCanvas, textSecondaryOnCanvas } from "../../theme/classes";
+import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import { artifactQueryOptions } from "./PaneDocument";
 
 /** The words of the request's documents and of its Approve. */
@@ -29,17 +21,36 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
    *  title: "Verification v2 awaits you". */
   awaits_you: "awaits you",
   documents: "Documents of this request",
-  /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
-  edited:
-    "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
+  /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown.
+   *  The card says the same words where the answer is refused (`ask-body/ask-body-words.ts`). */
+  edited: ASK_APPROVAL_WORDS.edited,
   failed: "Could not send your approval.",
+  /** A read of a document of the request, or of one of its versions, that failed: the panel
+   *  keeps what it drew and says this over it, with Retry (the plan's states with timing). */
+  read_failed: "Could not open that version of the document.",
+  /** A request a newer version moved back to the agent (the design's Part 2, 9.6 row 5): the
+   *  chip, the versions it last asked for, and what the version written since means for the
+   *  reader. */
+  moved: Object.freeze({
+    chip: "Back with the agent",
+    /** Before the documents and versions the request last asked for. */
+    last_requested: "Last requested:",
+    /** Before the document and version written since: "Latest: verification.md v18, …". */
+    latest: "Latest:",
+    nothing_waits: "Nothing waits on you until it asks again.",
+    written_after: ", written after this request, awaits a new request from the agent.",
+  } as const),
 } as const);
 
-/** One document an approval request covers, at the version the request names, and whether it
- *  stands approved at that version: undefined while its read is out. */
+/** One document an approval request covers, at the version the request names, whether it
+ *  stands approved at that version, and the latest version it has: each undefined while its
+ *  read is out. */
 export interface RequestDocument {
   readonly approved: boolean | undefined;
   readonly document: AskApprovalDocument;
+  /** The document's latest version, which is past the one requested once the agent has written
+   *  another since the request (the design's Part 2, 9.6 row 5). */
+  readonly latest: number | undefined;
 }
 
 /** Every document an approval request covers, each at the version it names: its own list, or
@@ -86,6 +97,7 @@ export function useRequestDocuments(
           ? undefined
           : read.approval?.state === "approved" && read.approval.version === document.version,
       document,
+      latest: read === undefined ? undefined : versionsNewestFirst(read.versions)[0]?.number,
     };
   });
 }
@@ -134,77 +146,62 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
   );
 }
 
-/** The press of Approve: the request it answers, at the revision the column drew, and its
- *  documents' names for the shell's pending-writes indicator. */
-interface ApprovePress extends AskPress {
-  readonly ask: Ask;
-  readonly names: string;
-}
-
 /**
- * An approval request in the Inbox's reading column (dispatch://INFRA-6757/spec#b-r-approve):
- * each document it covers, with the version the request names and its own state, and Approve
- * while any of them waits on the reader's review.
+ * An approval request's state in the card (dispatch://INFRA-6758; the design's Part 2, 9.6 row
+ * 2): the document's own chip - "Awaiting approval of spec.md v2 and verification.md v1",
+ * "Approved v1", "Approved by plan review v1", "Changes requested", "Approved v1 · changed
+ * since" - and each document the request covers at the version it names, with whether it stands
+ * approved.
  *
- * Approve answers the request as Dashboard's card answers it, `POST /api/v1/asks/{id}/answer`
- * with `expected_edited_at` at the revision of the request the column drew (`answerAskInput`).
- * Dispatch then reviews every document the request names, each at the version it names, in one
- * write, under its own rules of who may approve. A new version of any of them moves the request
- * and its revision, so an answer to the revision drawn is refused `ASK_EDITED` and stores no
- * review: the column says so, reads the Inbox again, and offers the request at its new versions.
- * Any other refusal is shown in Dispatch's own words, and nothing more is written.
- *
- * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`): the row leaves
- * the Inbox as it goes and comes back if Dispatch refuses it, and the ask is held under the
- * column while the answer is out or refused, so the column shows the refusal.
+ * The chip carries its own Approve and Request changes only once no document of the request
+ * waits on the reader: while one does, the card's own Approve and request for changes answer
+ * the request, under the thread (`ask-body/AskBody.tsx`), and two pairs of the same controls
+ * would stand on the one card. A stale approval has no open request, so the chip's "Approve
+ * v2" is the one way to approve the version written since (design 9.5).
  */
-export function ApprovalRequestReview({
+export function ApprovalState({
+  artifact,
   ask,
-  documents,
-  onAnswered,
 }: {
+  /** The request's first document, once the column has read it. */
+  artifact: Artifact | undefined;
   ask: InboxRow;
-  documents: readonly RequestDocument[];
-  /** The reader's approval landed; the list selects the next row. */
-  onAnswered: (askId: string) => void;
 }): ReactNode {
-  const queryClient = useQueryClient();
-  const approve = useOutstandingAnswerWrite<Ask, ApprovePress>({
-    label: (press) => `Approval of ${press.names}`,
-    method: "POST",
-    write: (press, bounds) =>
-      api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
-    onError: (error, press) => {
-      if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        // The Inbox read holds the request at its new revision and versions, and each document
-        // its new state; the useOutstandingAnswerWrite above has read the Inbox again already.
-        for (const document of press.ask.approval === undefined
-          ? []
-          : documentsOf(press.ask.approval)) {
-          void queryClient.invalidateQueries({ queryKey: ["artifact", document.artifact_id] });
-        }
-      }
-    },
-    onSuccess: (_answered, press) => {
-      onAnswered(press.ask.id);
-      for (const document of press.ask.approval === undefined
-        ? []
-        : documentsOf(press.ask.approval)) {
-        void queryClient.invalidateQueries({ queryKey: ["artifact", document.artifact_id] });
-        void queryClient.invalidateQueries({
-          queryKey: ["artifact-reviews", document.artifact_id],
-        });
-      }
-      if (press.ask.issue_key !== null) {
-        void queryClient.invalidateQueries({ queryKey: ["issue", press.ask.issue_key] });
-        void queryClient.invalidateQueries({ queryKey: ["artifacts", press.ask.issue_key] });
-        void queryClient.invalidateQueries({ queryKey: ["asks", press.ask.issue_key] });
-      }
-    },
-  });
-  const refusal = approve.isError ? approve.error : null;
+  const approval = ask.kind === "approval" ? ask.approval : undefined;
+  const documents = useRequestDocuments(approval, artifact !== undefined);
+  if (approval === undefined) {
+    return null;
+  }
+  // A request a version written since moved back to the agent: it waits on nobody here, so the
+  // state says which versions it last asked for and which version came after them, in place of
+  // the chip that would read "Awaiting approval" (the design's Part 2, 9.6 row 5).
+  const since = documents.filter(
+    ({ document, latest }) => latest !== undefined && latest > document.version
+  );
+  const moved = ask.waiting_on === "agent" && since.length > 0;
+  const named = (document: AskApprovalDocument, version: number) => `${document.name} v${version}`;
   return (
-    <>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-approval-state="">
+      {moved ? (
+        <span className={`${approvalPillClassName("awaiting", "compact")} whitespace-nowrap`}>
+          {APPROVAL_REQUEST_WORDS.moved.chip}
+        </span>
+      ) : artifact === undefined ? null : (
+        <ApprovalChip artifact={artifact} showActions={!awaitsReview(documents)} variant="header" />
+      )}
+      {moved ? (
+        <p className={`basis-full text-xs ${textMutedOnCanvas}`} data-approval-moved="">
+          {`${APPROVAL_REQUEST_WORDS.moved.last_requested} ${documents
+            .map(({ document }) => named(document, document.version))
+            .join(" and ")}`}
+          <br />
+          {`${APPROVAL_REQUEST_WORDS.moved.latest} ${since
+            .map(({ document, latest }) => named(document, latest ?? document.version))
+            .join(" and ")}${APPROVAL_REQUEST_WORDS.moved.written_after} ${
+            APPROVAL_REQUEST_WORDS.moved.nothing_waits
+          }`}
+        </p>
+      ) : null}
       <ul
         aria-label={APPROVAL_REQUEST_WORDS.documents}
         className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
@@ -221,34 +218,6 @@ export function ApprovalRequestReview({
           </li>
         ))}
       </ul>
-      {awaitsReview(documents) ? (
-        <button
-          // While the answer is out a press does nothing, and the button keeps the focus: a
-          // `disabled` button drops it to the page.
-          aria-disabled={approve.isPending || undefined}
-          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-          data-approval-request-approve=""
-          onClick={() => {
-            if (approve.isPending) return;
-            approve.mutate({
-              ask,
-              names: documents.map(({ document }) => document.name).join(" and "),
-            });
-          }}
-          type="button"
-        >
-          {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
-        </button>
-      ) : null}
-      {refusal === null ? null : (
-        <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
-          {refusal instanceof ApiError && refusal.code === "ASK_EDITED"
-            ? APPROVAL_REQUEST_WORDS.edited
-            : refusal instanceof ApiError
-              ? refusal.message
-              : APPROVAL_REQUEST_WORDS.failed}
-        </p>
-      )}
-    </>
+    </div>
   );
 }
