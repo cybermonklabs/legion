@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -395,8 +396,8 @@ type namedTB struct {
 func (n namedTB) Name() string { return n.name }
 
 // Deadline is the deadline of the test n stands in for, when it has one, so a wait of this package
-// on a server's own fact - a Reload's among them - ends before that deadline and fails by name
-// (testDeadline) rather than waiting until go test's alarm.
+// on a server's own fact - the cleanup of an account handed out under n's name among them - ends
+// before that deadline and fails by name (testDeadline) rather than waiting until go test's alarm.
 func (n namedTB) Deadline() (time.Time, bool) {
 	if timed, ok := n.TB.(interface{ Deadline() (time.Time, bool) }); ok {
 		return timed.Deadline()
@@ -404,8 +405,8 @@ func (n namedTB) Deadline() (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// A test under another name keeps its test's deadline, so the waits of the hand-outs it asks for,
-// a Reload's among them, end before that deadline (testDeadline).
+// A test under another name keeps its test's deadline, so the waits made under that name, the
+// cleanup of each account handed out to it among them, end before that deadline (testDeadline).
 func TestANamedTestKeepsItsTestsDeadline(t *testing.T) {
 	t.Parallel()
 	want, wantBounded := t.Deadline()
@@ -419,19 +420,18 @@ func TestANamedTestKeepsItsTestsDeadline(t *testing.T) {
 	}
 }
 
-// ownAccountServer starts an account server of the test's own, declaring accounts accounts, which
-// is shut down and removed when the test ends.
-func ownAccountServer(t *testing.T, accounts int) *accountServer {
+// ownAccountServer starts an account server of the test's own, which is shut down and removed when
+// the test ends.
+func ownAccountServer(t *testing.T) *accountServer {
 	t.Helper()
-	return startAccountServer(t, accounts)
+	return startAccountServer(t)
 }
 
-// A server whose accounts are all handed out declares twice as many by a reload and hands out the
-// next, and an account a test is still using keeps its connection and its watcher across the
-// reload.
-func TestAServerOutOfAccountsDoublesThemWithoutDisturbingOneInUse(t *testing.T) {
+// A hand-out leaves an account in use as it was: its connection stays connected, and its watcher
+// delivers what is put after the hand-outs. Each hand-out names the next account.
+func TestAHandOutLeavesAnAccountInUseAsItWas(t *testing.T) {
 	t.Parallel()
-	server := ownAccountServer(t, 2)
+	server := ownAccountServer(t)
 	live := Connect(t, server.url(namedTB{t, "live"}))
 	defer live.Close()
 	js, err := live.JetStream(MaxWait(t))
@@ -453,62 +453,139 @@ func TestAServerOutOfAccountsDoublesThemWithoutDisturbingOneInUse(t *testing.T) 
 
 	server.url(namedTB{t, "second"})
 	third := server.url(namedTB{t, "third"})
-	if server.declared != 4 {
-		t.Fatalf("the server declares %d accounts after handing out its third, want 4", server.declared)
-	}
 	if want := fmt.Sprintf("nats://t3:t3@%s", server.host); third != want {
 		t.Fatalf("the third test's URL is %q, want %q", third, want)
 	}
-	if _, err := kv.Put("after-the-reload", []byte("1")); err != nil {
-		t.Fatalf("put after the reload: %v", err)
+	if _, err := kv.Put("after-the-hand-outs", []byte("1")); err != nil {
+		t.Fatalf("put after the hand-outs: %v", err)
 	}
-	if entry := receive(t, boundOf(t), "the watcher of an account in use to deliver the put made after the reload", watcher.Updates()); entry == nil || entry.Key() != "after-the-reload" {
-		t.Fatalf("the watcher delivered %v after the reload, want the put", entry)
+	if entry := receive(t, boundOf(t), "the watcher of an account in use to deliver the put made after the hand-outs", watcher.Updates()); entry == nil || entry.Key() != "after-the-hand-outs" {
+		t.Fatalf("the watcher delivered %v after the hand-outs, want the put", entry)
 	}
 	if status := live.Status(); status != natsgo.CONNECTED {
-		t.Fatalf("the connection of an account in use is %v after the reload, want CONNECTED", status)
+		t.Fatalf("the connection of an account in use is %v after the hand-outs, want CONNECTED", status)
 	}
 }
 
-// reloadByHandOuts hands out accounts of server, each to a test of its own name, until the server
-// has reloaded reloads times to declare more, and calls before right before each hand-out that
-// reloads it.
-func reloadByHandOuts(t *testing.T, server *accountServer, reloads int, before func()) {
-	t.Helper()
-	server.mu.Lock()
-	want := server.declared << reloads
-	server.mu.Unlock()
-	for next, done := 0, 0; done < reloads; next++ {
-		server.mu.Lock()
-		full := server.handedOut == server.declared
-		server.mu.Unlock()
-		if full {
-			before()
-			done++
+// A hand-out lets a client that is part-way through its handshake finish it: the server has sent
+// it its INFO and has not yet read its CONNECT when another test is handed an account, and the
+// CONNECT it sends after that hand-out is admitted. The server's auth timeout, 2 s by default and
+// armed as the server sends its INFO, bounds what the row does in between: one wait for the server
+// to list the client and one hand-out, a registration and a connect.
+func TestAHandOutLetsAClientPartWayThroughItsHandshakeFinishIt(t *testing.T) {
+	t.Parallel()
+	server := ownAccountServer(t)
+	user, err := url.Parse(server.url(namedTB{t, "first"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := boundOf(t)
+	var dialer net.Dialer
+	if end.bounded {
+		dialer.Deadline = end.end
+	}
+	conn, err := dialer.Dial("tcp", server.host)
+	if err != nil {
+		t.Fatalf("dial the server: %v", err)
+	}
+	defer conn.Close()
+	if end.bounded {
+		if err := conn.SetDeadline(end.end); err != nil {
+			t.Fatal(err)
 		}
-		server.url(namedTB{t, fmt.Sprintf("hand-out %d", next)})
 	}
-	server.mu.Lock()
-	defer server.mu.Unlock()
-	if server.declared != want {
-		t.Fatalf("the server declares %d accounts after %d reloads, want %d", server.declared, reloads, want)
+	reader := bufio.NewReader(conn)
+	if info, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(info, "INFO ") {
+		t.Fatalf("the server's first line is %q (%v), want its INFO", info, err)
+	}
+	// nats-server sends a client its INFO before it lists the client among its own (createClientEx,
+	// server/server.go:3390 and :3422 in v2.15.1), and a reload checks only the clients it lists.
+	// It holds a client in the global account until its CONNECT, which Connz shows as no account,
+	// and every other client here has sent one, so the one such client listed is this one. The read
+	// lists every client rather than the global account's: Connz reads the id of each client of an
+	// account under the account's lock alone, and nats-server adds a client it is creating to the
+	// global account before it gives the client its id (Connz, monitor.go:293-300; createClientEx,
+	// server/server.go:3313 and :3354), which the race detector reports.
+	srv := server.srv.natsServer()
+	until(t, end, "the server to list the client in its handshake", func() (string, bool) {
+		connz, err := srv.Connz(&natsserver.ConnzOptions{Username: true})
+		if err != nil {
+			return err.Error(), false
+		}
+		held := 0
+		for _, client := range connz.Conns {
+			if client.Account == "" {
+				held++
+			}
+		}
+		return fmt.Sprintf("%d of %d clients in no account", held, connz.NumConns), held == 1
+	})
+	server.url(namedTB{t, "second"})
+	password, _ := user.User.Password()
+	connect, err := json.Marshal(map[string]any{"user": user.User.Username(), "pass": password, "verbose": false, "pedantic": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte("CONNECT " + string(connect) + "\r\nPING\r\n")); err != nil {
+		t.Fatalf("send the CONNECT after the hand-out: %v", err)
+	}
+	if reply, err := reader.ReadString('\n'); err != nil || reply != "PONG\r\n" {
+		t.Fatalf("the server answered the CONNECT sent after the hand-out with %q (%v), want PONG", reply, err)
 	}
 }
 
-// reloadReaders is how many goroutines
-// TestAServerOutOfAccountsReloadsUnderAnotherAccountsDirectGetsWithNoDataRace reads the holder's
-// bucket on.
+// accountsConfig declares accounts T1 to Tn, each with JetStream and one user, tn, whose password
+// is its name.
+func accountsConfig(n int) string {
+	var config strings.Builder
+	config.WriteString("accounts {\n")
+	for account := 1; account <= n; account++ {
+		fmt.Fprintf(&config, "  T%d: { jetstream: enabled, users: [ { user: t%d, password: t%d } ] }\n", account, account, account)
+	}
+	config.WriteString("}\n")
+	return config.String()
+}
+
+// accountsServer starts a server of the test's own whose configuration declares accounts accounts
+// (accountsConfig), and returns it with the URL of each account's user, T1's first.
+func accountsServer(t *testing.T, accounts int) (*Server, []string) {
+	t.Helper()
+	server, uri := StartConfig(t, accountsConfig(accounts), []string{"-js"}, false)
+	host := strings.TrimPrefix(uri, "nats://")
+	users := make([]string, accounts)
+	for n := range users {
+		user := fmt.Sprintf("t%d", n+1)
+		users[n] = fmt.Sprintf("nats://%s:%s@%s", user, user, host)
+	}
+	return server, users
+}
+
+// reloadMoreAccounts reloads server reloads times, each with a configuration that declares one
+// account more than the one before (accountsConfig), from accounts, and calls before right before
+// each reload.
+func reloadMoreAccounts(t *testing.T, server *Server, accounts, reloads int, before func()) {
+	t.Helper()
+	for n := accounts + 1; n <= accounts+reloads; n++ {
+		before()
+		if err := server.Reload(t, accountsConfig(n)); err != nil {
+			t.Fatalf("NATS refused %d accounts: %v", n, err)
+		}
+	}
+}
+
+// reloadReaders is how many goroutines TestAReloadUnderAnotherAccountsDirectGetsIsNoDataRace reads
+// the holder's bucket on.
 const reloadReaders = 4
 
-// A server out of accounts declares more by a reload while another test's account on it reads a
-// bucket by direct get, and under the race detector that reload is no data race: nats-server reads
-// the options a reload replaces without the lock as it serves a direct get (Server.Reload). The
-// holder reads its bucket on reloadReaders goroutines throughout three reloads, as nats.go's
-// KeyValue Get does on a bucket that allows direct gets.
-func TestAServerOutOfAccountsReloadsUnderAnotherAccountsDirectGetsWithNoDataRace(t *testing.T) {
+// A reload that declares more accounts while an account on the server reads a bucket by direct get
+// is no data race under the race detector: nats-server reads the options a reload replaces without
+// the lock as it serves a direct get (Server.Reload). The holder reads its bucket on reloadReaders
+// goroutines throughout three reloads, as nats.go's KeyValue Get does on a bucket that allows
+// direct gets.
+func TestAReloadUnderAnotherAccountsDirectGetsIsNoDataRace(t *testing.T) {
 	t.Parallel()
-	server := ownAccountServer(t, 1)
-	holder := Connect(t, server.url(namedTB{t, "holder"}))
+	server, users := accountsServer(t, 1)
+	holder := Connect(t, users[0])
 	defer holder.Close()
 	js, err := holder.JetStream(MaxWait(t))
 	if err != nil {
@@ -559,34 +636,33 @@ func TestAServerOutOfAccountsReloadsUnderAnotherAccountsDirectGetsWithNoDataRace
 		return n, n > 0
 	})
 	before := reads.Load()
-	reloadByHandOuts(t, server, 3, func() {})
+	reloadMoreAccounts(t, server, len(users), 3, func() {})
 	stopReaders()
 	readers.Wait()
 	t.Logf("%d direct gets answered across 3 reloads", reads.Load()-before)
 }
 
 // reloadCreateHolders is how many accounts
-// TestAServerOutOfAccountsReloadsUnderAnotherAccountsStreamCreatesWithNoDataRace creates streams
-// in, each on a connection of its own, and reloadCreates how many stream creates each sends at once
-// before each hand-out that reloads the server.
+// TestAReloadUnderAnotherAccountsStreamCreatesIsNoDataRace creates streams in, each on a connection
+// of its own, and reloadCreates how many stream creates each sends at once before each reload.
 const (
 	reloadCreateHolders = 4
 	reloadCreates       = 50
 )
 
-// A server out of accounts declares more by a reload while other tests' accounts on it create
-// streams, and under the race detector that reload is no data race. nats-server reads the options
-// a reload replaces without the lock as it creates a stream (Server.Reload), on a goroutine of the
-// JetStream API's pool, which the relay's barrier does not wait for. Before each of three hand-outs
-// that reload the server, each of reloadCreateHolders accounts sends reloadCreates stream creates
-// at once, so the pool is still creating streams in several accounts when the reload comes: each
-// create holds its account's lock across the read, so creates in one account read one at a time.
-// Under -race a Reload that did not wait for the pool (awaitServed) drew the race report of setOpts
-// against addStreamWithAssignmentAndMode on most runs, not all: the read is a short span of each
-// create. Without -race the test checks that every create is answered across the reloads.
-func TestAServerOutOfAccountsReloadsUnderAnotherAccountsStreamCreatesWithNoDataRace(t *testing.T) {
+// A reload that declares more accounts while accounts on the server create streams is no data race
+// under the race detector. nats-server reads the options a reload replaces without the lock as it
+// creates a stream (Server.Reload), on a goroutine of the JetStream API's pool, which the relay's
+// barrier does not wait for. Before each of three reloads, each of reloadCreateHolders accounts
+// sends reloadCreates stream creates at once, so the pool is still creating streams in several
+// accounts when the reload comes: each create holds its account's lock across the read, so creates
+// in one account read one at a time. Under -race a Reload that did not wait for the pool
+// (awaitServed) drew the race report of setOpts against addStreamWithAssignmentAndMode on most runs,
+// not all: the read is a short span of each create. Without -race the test checks that every create
+// is answered across the reloads.
+func TestAReloadUnderAnotherAccountsStreamCreatesIsNoDataRace(t *testing.T) {
 	t.Parallel()
-	server := ownAccountServer(t, reloadCreateHolders)
+	server, users := accountsServer(t, reloadCreateHolders)
 	var answered atomic.Int64
 	var refused atomic.Pointer[string]
 	answer := func(msg *natsgo.Msg) {
@@ -605,7 +681,7 @@ func TestAServerOutOfAccountsReloadsUnderAnotherAccountsStreamCreatesWithNoDataR
 	inbox := natsgo.NewInbox()
 	holders := make([]*natsgo.Conn, reloadCreateHolders)
 	for h := range holders {
-		conn := Connect(t, server.url(namedTB{t, fmt.Sprintf("holder %d", h)}))
+		conn := Connect(t, users[h])
 		t.Cleanup(conn.Close)
 		if _, err := conn.Subscribe(inbox+".*", answer); err != nil {
 			t.Fatalf("subscribe to holder %d's answers: %v", h, err)
@@ -613,7 +689,7 @@ func TestAServerOutOfAccountsReloadsUnderAnotherAccountsStreamCreatesWithNoDataR
 		holders[h] = conn
 	}
 	sent := 0
-	reloadByHandOuts(t, server, 3, func() {
+	reloadMoreAccounts(t, server, len(users), 3, func() {
 		for range reloadCreates {
 			for h, conn := range holders {
 				sent++
