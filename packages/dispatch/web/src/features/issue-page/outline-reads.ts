@@ -86,12 +86,18 @@ export interface OutlineReads {
    *  outline hands its rows in the render that draws them (`IssueTree`'s `published`). */
   readonly published: PublishedReferences;
   /** The reads of the issue's conversation, each undefined until it has answered, which tell a
-   *  turn the outline leaves out (`useAddressFallback`), and whether each of the six reads the
-   *  tree is built from beside the tree read - the coverage, the decisions, the results, the
-   *  asks, the comments and the messages - holds its answer (`held`). */
+   *  turn the outline leaves out (`useAddressFallback`), whether all three hold their answers
+   *  (`conversationHeld`), and whether each of the six reads the tree is built from beside the
+   *  tree read - the coverage, the decisions, the results, the asks, the comments and the
+   *  messages - holds its answer (`held`). */
   readonly reads: {
     readonly asks: IssueTreeReads["asks"];
     readonly comments: IssueTreeReads["comments"];
+    /** Whether the asks, the comments and the messages each hold an answer: the reads the
+     *  outline draws the conversation from. The read mark at the foot waits on it
+     *  (`slots/foot.tsx`'s `IssueReadMark`), since until each holds one the end under the
+     *  outline stands with none of the conversation above it. */
+    readonly conversationHeld: boolean;
     readonly held: boolean;
     readonly messages: readonly MessageRead[] | undefined;
   };
@@ -297,6 +303,8 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
         reads: {
           asks: asks.data,
           comments: comments.data,
+          conversationHeld:
+            asks.data !== undefined && comments.data !== undefined && messages.data !== undefined,
           held: answers.every((answer) => answer.data !== undefined),
           messages: messages.data,
         },

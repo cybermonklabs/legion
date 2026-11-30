@@ -55,7 +55,7 @@ export default {
       confirm_delete: "Delete",
       /** The kind of the container that a refused move or delete would leave empty, named in
        *  the line that links to its row (R8): "This would leave this container empty: list
-       *  item, The first item of the list". */
+       *  item, The first item of the list (code CONTAINER_WOULD_EMPTY)". */
       container_list_item: "list item",
       container_callout: "callout",
     },
@@ -102,11 +102,12 @@ export default {
       delete_confirm_title: "Delete this row and what is under it?",
       confirm_takes: "This delete takes",
       /** What the line of a refused container says before the container it names: its kind and
-       *  its first line follow. */
+       *  its first line follow, then the code in brackets after `not_made_code`. */
       container_empties: "This would leave this container empty:",
       /** The line of a change that was not made: any other code, a server error and no answer.
-       *  The code, where there is one, follows in brackets after `not_made_code`. A press on the
-       *  line tries the act again. */
+       *  The code, where there is one, follows in brackets after `not_made_code`, on this line
+       *  and on both lines of a refused container (`codeNote` in `graph-edit/node-writes.ts`).
+       *  A press on this line tries the act again. */
       not_made: "The change was not made",
       not_made_code: "code",
       /** One line for each refusal code of the two routes of a row, and `NODE_GONE`. */

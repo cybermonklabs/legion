@@ -65,11 +65,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
           <IssueReadMark
             headSeq={issue.last_seq}
             issueKey={issue.key}
-            outlineHeld={
-              reads.asks !== undefined &&
-              reads.comments !== undefined &&
-              reads.messages !== undefined
-            }
+            outlineHeld={reads.conversationHeld}
           />
         </div>
       )}

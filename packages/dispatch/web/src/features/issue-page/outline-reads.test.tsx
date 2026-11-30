@@ -15,6 +15,7 @@ import { AppProviders } from "./slots/stage-fixtures";
 import { nodesInOrder } from "./tree-keys";
 import { commentNode, treeAnswer, treeNode } from "./tree-read/tree-fixtures";
 import type { TreeAnswer } from "./tree-read/tree-read";
+import { issueCommentsQuery } from "./useIssueTree";
 
 /**
  * The outline's reads (`useOutlineReads`) called from two places of one page: the body, and a
@@ -208,5 +209,62 @@ test("the outline's reads are settled once each read and the tree read have answ
     } finally {
       for (const spy of spies) spy.mockRestore();
     }
+  }
+});
+
+// The read mark at the foot waits on the reads the outline draws the conversation from, its asks,
+// its comments and its messages (`reads.conversationHeld`, which `slots/foot.tsx` hands
+// `IssueReadMark`): until each holds an answer the outline draws none of the conversation, and the
+// end under it is no end the reader has read to. The case holds the comments read out while every
+// other read answers, and then answers it.
+test("the conversation is not held while the comments read is out, though every other read has answered, and is held once it answers", async () => {
+  const issue = issueDetails();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const comments = Promise.withResolvers<readonly Comment[]>();
+  const spies = [
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([] as never),
+    spyOn(api, "listComments").mockReturnValue(comments.promise as never),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
+    spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    spyOn(api, "getIssueTree").mockResolvedValue(treeOf(TWO_THREADS)),
+    spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+  ];
+  const held: Held = {};
+  try {
+    const view = renderReads(issue, client, held);
+    // Every read the page has asked for holds its answer but the comments' (a read it leaves
+    // disabled, as each view's own tree read here, is not asked for), and the caller has drawn
+    // the asks and the messages, the two other reads the conversation is drawn from.
+    await waitFor(() => {
+      expect(
+        client
+          .getQueryCache()
+          .getAll()
+          .filter((query) => !query.isDisabled() && query.state.data === undefined)
+          .map((query) => query.queryKey),
+        "a read other than the comments' holds no answer"
+      ).toEqual([issueCommentsQuery(issue.key).queryKey]);
+      expect(held.second?.reads.asks, "the asks were never drawn").toBeDefined();
+      expect(held.second?.reads.messages, "the messages were never drawn").toBeDefined();
+    });
+    expect(
+      held.second?.reads.conversationHeld,
+      "the conversation held with the comments read out"
+    ).toBe(false);
+    comments.resolve(TWO_THREADS);
+    await waitFor(() =>
+      expect(
+        held.second?.reads.conversationHeld,
+        "the conversation was never held once the comments answered"
+      ).toBe(true)
+    );
+    view.unmount();
+  } finally {
+    for (const spy of spies) spy.mockRestore();
   }
 });

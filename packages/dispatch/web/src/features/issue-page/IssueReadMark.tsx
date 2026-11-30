@@ -37,19 +37,16 @@ export function IssueReadMark({
   /** The issue's head: what a dwell on the end marks read, and nothing while it is 0. It is the
    *  issue read's `last_seq`, the seq of the newest event the issue owns, which every event of
    *  the issue moves and refreshes (`event-refresh.ts`), and which a project list's unread dot
-   *  compares with the same stored mark (`UnreadDot.tsx`). The page makes that read and keeps it
-   *  fresh (`IssueOutlinePage.tsx`), and the foot hands its `last_seq` here, so the mark sends no
-   *  read of the issue nor of the issue's events. */
+   *  compares with the same stored mark (`UnreadDot.tsx`). */
   readonly headSeq: number;
   readonly issueKey: string;
   /** Whether the outline holds the reads it draws the conversation from: its asks, its comments
-   *  and its messages, which the foot reads through `useOutlineReads`, under the outline's keys
-   *  and with its freshness (`EVENT_FRESH`). Until each holds an answer the outline is short of
-   *  what it will draw - its empty line, or the documents' rows alone - and the end under it
-   *  stands on screen with none of the conversation above it, so the dwell waits on them, as
-   *  main's Conversation tab draws no end of the conversation before its reads answer. One whose
-   *  first read failed holds none, and the issue is not marked read over rows never drawn. An
-   *  answer held is enough: a refetch that fails keeps the rows the outline drew. */
+   *  and its messages. Until each holds an answer the outline is short of what it will draw -
+   *  its empty line, or the documents' rows alone - and the end under it stands on screen with
+   *  none of the conversation above it, so the dwell waits on them, as main's Conversation tab
+   *  draws no end of the conversation before its reads answer. One whose first read failed holds
+   *  none, and the issue is not marked read over rows never drawn. An answer held is enough: a
+   *  refetch that fails keeps the rows the outline drew. */
   readonly outlineHeld: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
