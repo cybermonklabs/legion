@@ -19,10 +19,10 @@ import (
 // A broker whose listener takes the connection and never answers TLS ends agent-secrets' call in
 // net/http's own TLS handshake timeout, after http.DefaultTransport's 10 s, and the client
 // records it (tlsTimeouts): one line naming agent-secrets, the broker's host and port alone,
-// nothing of the call's path or query, and the handshake timeout as its event. The call's error is
-// the one agent-secrets gave before the record existed, an unreachableError that a later call may
-// cure: `the broker at <host> did not answer in time: GET <URL without its query>
-// (AGENT_SECRETS_URL names <base>): net/http: TLS handshake timeout`.
+// nothing of the call's path or query, and the handshake timeout as its event. The record leaves
+// the call's error as it is, an unreachableError that a later call may cure: `the broker at <host>
+// did not answer in time: GET <URL without its query> (AGENT_SECRETS_URL names <base>): net/http:
+// TLS handshake timeout`.
 func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts.
 	stderr := swapTLSTimeouts(t)

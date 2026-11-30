@@ -83,9 +83,9 @@ const ghStderrTailBytes = 4 << 10
 // caller's descriptor, with no to. Otherwise it is the standard error runGhChild hands gh: every
 // byte gh writes goes on to to at once, as gh's own write to that descriptor would, and a write to
 // to that fails is dropped rather than handed back, so the copy goes on reading and gh never
-// blocks on a full pipe: gh meets what its own write would have, nothing more. One goroutine
-// writes it, the stream copy's or exec's, and runGhChild reads kept once both Wait and the stream
-// copy's wait have returned, which wait for that goroutine.
+// blocks on a full pipe, nor meets the failure of a write to to. One goroutine writes it, the
+// stream copy's or exec's, and runGhChild reads kept once both Wait and the stream copy's wait
+// have returned, which wait for that goroutine.
 type ghStderrTail struct {
 	to   io.Writer
 	kept []byte

@@ -15,9 +15,9 @@ import (
 // The reads `legion` makes of a daemon's API: `legion state` (get) and `legion claims list`
 // (operator.do), against a LEGION_DAEMON_URL whose https daemon takes the connection and never
 // answers TLS, each exit 1 after http.DefaultTransport's 10 s with the refusal the same read
-// through http.DefaultClient, the client both read with before, names; and before it the record
-// under them (daemonClient) writes one line naming legion, the host and port alone and the
-// handshake timeout as its event, with neither the operator's bearer nor the route. Each runs in a
+// through http.DefaultClient, which records nothing, names; and before it the record under them
+// (daemonClient) writes one line naming legion, the host and port alone and the handshake timeout
+// as its event, with neither the operator's bearer nor the route. Each runs in a
 // process of its own (legionIn), which reads the daemon's address from its own environment, and is
 // handed a stamps directory and a bound of its own (tlsRecordEnv).
 func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {

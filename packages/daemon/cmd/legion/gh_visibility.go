@@ -74,7 +74,8 @@ func visibilityReadRepository(env map[string]string) (ghrepo.Repository, bool) {
 // Under the caller's GH_TOKEN or GITHUB_TOKEN it keeps GH_CONFIG_DIR and is routed by nothing,
 // because gh sends that token in place of any directory's: the bundle may hold no directory for
 // the read's repository at all, and this routing would then refuse a read the caller's token can
-// make, which is the second reason #4219 gives for running these reads under it
+// make. The guard could then read the visibility only with no credential, which answers for a
+// public repository alone, so a push to a private repository the token writes would be refused
 // (ghVisibilityRead).
 //
 // With no caller token, a read of a repository whose owner the bundle holds no directory for is
@@ -112,18 +113,18 @@ func ghVisibilityReadChild(env map[string]string, environ []string, wrapper stri
 // answers the shared check's own visibility read (answerVisibilityRead) and the one `legion
 // leak-check` runs over a write, in a process whose environment is env. It is nil where env names
 // no LEGION_GH_PATH, or where PATH's first gh is not the wrapper that runs `legion gh`
-// (ghWrapperPath), and the guard then runs `gh` from PATH, as it did before it ran its reads
-// itself: a `legion gh` that read reaches refuses it as it refuses every call with no real gh
-// named, and a machine's own gh first on PATH answers it, as it answers every other run of gh
-// there. Of the guards that run in such an environment, only `legion leak-check pre-push`'s, run
-// as git's hook, and the one answering the shared check's read come to read so: runGh refuses
-// every other call there before its guard runs (ghRunnable). For the read of slug it answers what
-// a `legion gh` started for that read would have run: ghVisibilityReadChild of the environment the
-// guard hands it, after the refusals runGh makes before it reads anything of a call
-// (ghUnsetRefusal, ghRunnable). It checks no leakguard.RunByRealGhVar: the guard blanks it in the
-// environment it hands, as for every child of its own, and the real gh is given it again. So the
-// guard's read runs one gh process, the read itself, where it ran a `legion gh` first, whose start
-// cost a loaded pod about 0.6 s before its real gh started.
+// (ghWrapperPath), and the guard then runs `gh` from PATH: a `legion gh` that read reaches
+// refuses it as it refuses every call with no real gh named, and a machine's own gh first on PATH
+// answers it, as it answers every other run of gh there. Of the guards that run in such an
+// environment, only `legion leak-check pre-push`'s, run as git's hook, and the one answering the
+// shared check's read come to read so: runGh refuses every other call there before its guard runs
+// (ghRunnable). For the read of slug it answers what a `legion gh` started for that read would
+// have run: ghVisibilityReadChild of the environment the guard hands it, after the refusals runGh
+// makes before it reads anything of a call (ghUnsetRefusal, ghRunnable). It checks no
+// leakguard.RunByRealGhVar: the guard blanks it in the environment it hands, as for every child
+// of its own, and the real gh is given it again. So the guard's read runs one gh process, the read
+// itself, and no `legion gh` before it, whose start would cost a loaded pod about 0.6 s before its
+// real gh started.
 //
 // The read counts itself as that `legion gh` counted it. gh runs under GH_DEBUG, and what it
 // prints for the guard to read goes through ghDebugFilter first (leakguard.GhReadChild.Output),

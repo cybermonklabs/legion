@@ -247,8 +247,8 @@ func legionWithTheProductsBounds(t *testing.T, env map[string]string, stdin stri
 // The leak guard's own bound: where the real gh of the guard's REST visibility read prints nothing
 // and sleeps past ghReadBound, as the real gh does while its TLS handshake stalls (it prints
 // `net/http: TLS handshake timeout` only at net/http's 10 s), the guard stops it at the bound,
-// reads the visibility through curl as before, and the command records the stall for api.github.com
-// once the call is over, as the last line it prints, naming the guard's bound as its event. `legion
+// reads the visibility through curl, and the command records the stall for api.github.com once
+// the call is over, as the last line it prints, naming the guard's bound as its event. `legion
 // gh`'s guarded write is cleared by curl's public and exits gh's 0, its record the one line of
 // standard error, with no child CPU since the gh stopped was the guard's; `legion leak-check
 // pre-push` is refused for curl's 404, exit 2 with the not-found words, and then records. Each runs

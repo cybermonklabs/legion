@@ -41,11 +41,10 @@ import (
 // In an issue pod every role runs as one user, so those checks keep out no other role; the volume
 // does: role-init binds it back inside the role's own mount namespace alone
 // (leakguard.RoleStateBase), so no other role of the pod sees it. A tmux pane has no role volume
-// and keeps its copies in $XDG_STATE_HOME/legion-gh/help, as before there was one; one user runs
-// every role there, so there another role is not kept out. Where the volume is there, no copy
-// under $XDG_STATE_HOME is read. With no GH_CONFIG_DIR, a gh path that is not absolute or whose
-// links end at a file not named gh, or neither a role volume nor an XDG_STATE_HOME, nothing is
-// kept and every help is read from gh.
+// and keeps its copies in $XDG_STATE_HOME/legion-gh/help; one user runs every role there, so there
+// another role is not kept out. Where the volume is there, no copy under $XDG_STATE_HOME is read.
+// With no GH_CONFIG_DIR, a gh path that is not absolute or whose links end at a file not named gh,
+// or neither a role volume nor an XDG_STATE_HOME, nothing is kept and every help is read from gh.
 type ghHelpKeep struct {
 	// fresh is gh's own answer for a path: ghroute.ReadHelp of the gh the keep is for, under the
 	// context the keep was made with.
@@ -115,7 +114,7 @@ var ghPrintingVariables = map[string]bool{"CLICOLOR": true, "CLICOLOR_FORCE": tr
 //
 // roleState is the role's own state volume, ghRoleStateBase (runGh): the copies are kept under it
 // where it is a directory this user can write, and under env's XDG_STATE_HOME where it is not, as
-// in a tmux pane, so a pane keeps them where it did before there was a volume.
+// in a tmux pane.
 func newGhHelpKeep(ctx context.Context, gh, roleState string, env map[string]string, helpEnv []string) *ghHelpKeep {
 	keep := &ghHelpKeep{fresh: func(path []string) (string, error) { return ghroute.ReadHelp(ctx, gh, helpEnv, path) }, uid: os.Getuid()}
 	state, config := env["XDG_STATE_HOME"], env["GH_CONFIG_DIR"]

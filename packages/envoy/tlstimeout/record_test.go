@@ -171,15 +171,14 @@ func newRecordRig(t *testing.T, curl string) *recordRig {
 	return rig
 }
 
-// Check c-tls-timeout-recorded, point 1: a record is one line, `<client>: tls handshake timeout
-// recorded: ` and then every field in its order: the host; the event it records (Record's is
-// net/http's own handshake timeout); the Go probe's phases from the record's start, with the TLS
-// version and curve and its error; curl's four timings and its exit; the process's CPU and the
-// child's; the cgroup's quota, period, usage and process count; the bound; and the time in RFC
-// 3339 UTC. Against a peer that never answers, the Go probe connects, starts its handshake and is
-// stopped by the bound, and a phase that never happened is `-`. curl is run with no .curlrc and no
-// netrc, no globbing, silent with its errors, its body dropped, under the bound, with the four
-// timings asked of it, for the host's root alone.
+// A record is one line, `<client>: tls handshake timeout recorded: ` and then every field in its
+// order: the host; the event it records (Record's is net/http's own handshake timeout); the Go
+// probe's phases from the record's start, with the TLS version and curve and its error; curl's
+// four timings and its exit; the process's CPU and the child's; the cgroup's quota, period, usage
+// and process count; the bound; and the time in RFC 3339 UTC. Against a peer that never answers,
+// the Go probe connects, starts its handshake and is stopped by the bound, and a phase that never
+// happened is `-`. curl is run with no .curlrc and no netrc, no globbing, silent with its errors,
+// its body dropped, under the bound, with the four timings asked of it, for the host's root alone.
 func TestARecordIsOneLineOfEveryFieldInOrder(t *testing.T) {
 	rig := newRecordRig(t, curlTimesOut)
 	rig.r.ChildCPU = func() (time.Duration, time.Duration, bool) {
@@ -346,12 +345,12 @@ func TestARecordStartsItsCurlThroughItsStart(t *testing.T) {
 	})
 }
 
-// Check c-tls-timeout-recorded, point 2: a record carries nothing of the call it records but its
-// host. A call through Transport whose URL holds a path and a query of tokens, and whose headers
-// carry an Authorization and a cookie, records a line that holds none of them, and runs curl with
-// none of them in its argv or its environment. curl's environment is PATH, HOME, TMPDIR and the
-// proxy variables that carry no credential alone: no token variable, no proxy with a password, no
-// trust store, no TLS key log and no curl configuration home, whatever the process holds.
+// A record carries nothing of the call it records but its host. A call through Transport whose
+// URL holds a path and a query of tokens, and whose headers carry an Authorization and a cookie,
+// records a line that holds none of them, and runs curl with none of them in its argv or its
+// environment. curl's environment is PATH, HOME, TMPDIR and the proxy variables that carry no
+// credential alone: no token variable, no proxy with a password, no trust store, no TLS key log
+// and no curl configuration home, whatever the process holds.
 func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	secrets := []string{
@@ -425,9 +424,9 @@ func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 // end and the stop of a curl that never ends, and the reads before the probes.
 const recordSlack = 1500 * time.Millisecond
 
-// Check c-tls-timeout-recorded, point 3: a record whose two probes never end ends at its bound,
-// the Go probe's error that bound's and curl's figures `-`; a second timeout inside a minute of
-// the first writes nothing and runs no curl; and one after a minute writes again.
+// A record whose two probes never end ends at its bound, the Go probe's error that bound's and
+// curl's figures `-`; a second timeout inside a minute of the first writes nothing and runs no
+// curl; and one after a minute writes again.
 func TestARecordEndsWithinItsBoundAndWritesOnceInEvery(t *testing.T) {
 	rig := newRecordRig(t, "exec sleep 30\n")
 	now := time.Date(2026, 11, 27, 21, 30, 0, 0, time.UTC)

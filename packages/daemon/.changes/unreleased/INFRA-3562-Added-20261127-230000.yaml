@@ -15,16 +15,18 @@ body: |-
     gh can print it. A read the guard's bound stops after GitHub's status line, one the caller's
     own deadline stops, and one stopped by a bound the caller's deadline made shorter than 8 s
     (as the capability report's `github` row's is) record nothing. To read gh's line, `legion gh`
-    hands gh a pipe for its standard error where its own is no terminal, and copies it on at once.
-    `legion`'s own HTTP clients write it as `legion`: the daemon's GitHub REST client and its
-    agent-secrets login; the trades at the secrets broker that the daemon and `legion controller
-    start` make, with their machine identity's exchanges; the launcher's and the session proxy's
-    token exchanges; workspace-init's downloads from the repository cache's bucket; the CLI's
-    reads of the daemon's API; and the Claude bridge's turn reports. None changes a call's error
-    or status, or what the leak guard allows. A SIGINT or SIGTERM that comes while `legion gh` or
-    `legion leak-check pre-push` records ends the record's probes at once, and the command exits
-    with 128+<signal>, as for such a signal during the call itself. A role's command's standard
-    error stays in the role's transcript and does not reach Cloud Logging.
+    hands gh a pipe for its standard error where its own is no terminal, and copies it on at once,
+    so where gh's standard output and standard error are one file, a line gh writes to its standard
+    error can come out in another order against its standard output. `legion`'s own HTTP clients
+    write it as `legion`: the daemon's GitHub REST client and its agent-secrets login; the trades at
+    the secrets broker that the daemon and `legion controller start` make, with their machine
+    identity's exchanges; the launcher's and the session proxy's token exchanges; workspace-init's
+    downloads from the repository cache's bucket; the CLI's reads of the daemon's API; and the
+    Claude bridge's turn reports. None changes a call's error or status, or what the leak guard
+    allows. A SIGINT or SIGTERM that comes while `legion gh` or `legion leak-check pre-push` records
+    ends the record's probes at once, and the command exits with 128+<signal>, as for such a signal
+    during the call itself. A role's command's standard error stays in the role's transcript and
+    does not reach Cloud Logging.
 time: 2026-11-27T23:00:00Z
 custom:
     Issue: INFRA-3562

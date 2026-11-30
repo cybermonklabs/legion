@@ -5,7 +5,9 @@ body: |-
     names the step it was in: `did not finish within 8 s; at <step>, <ms> ms after legion gh
     started`, or `did not finish within 8 s; legion gh wrote no step`. A call that fails at or after
     the deadline, as one `legion gh` stops there does, reads the same. The row's call and its bound
-    do not change.
+    do not change. The row reads the step from a file `legion gh` writes in a directory of mode 0700
+    that the row makes under the system's temporary directory and removes when the call ends or at
+    the deadline.
 time: 2026-11-27T21:15:03Z
 custom:
     Issue: INFRA-3562

@@ -765,8 +765,8 @@ var ghRequiredVariables = []string{"LEGION_GH_PATH", "GH_CONFIG_DIR", "LEGION_GH
 
 // ghUnsetRefusal is the refusal of env, naming the first of ghRequiredVariables it leaves unset,
 // and nil where it sets them all. runGh prints it, and its usage after it; the guard's own
-// visibility read made through ghGuardRead is refused with it as the `legion gh` it no longer
-// starts would have refused it.
+// visibility read made through ghGuardRead is refused with it, as a `legion gh` started for that
+// read would refuse it.
 func ghUnsetRefusal(env map[string]string) error {
 	for _, name := range ghRequiredVariables {
 		if env[name] == "" {

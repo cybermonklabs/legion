@@ -155,9 +155,9 @@ func quickRecorder(t *testing.T, stderr io.Writer) *Recorder {
 	return &Recorder{Client: "agent-secrets", Stderr: stderr, Curl: dir + "/no-curl", StampDir: dir + "/stamps", Bound: time.Second}
 }
 
-// Transport returns the base's answer except at the client's timeout (check c-tls-timeout-recorded,
-// point 5): it hands the caller the base's own answer, the very response and the very error,
-// whether or not it records, but for the client's own Timeout
+// Transport returns the base's answer except at the client's timeout: it hands the caller the
+// base's own answer, the very response and the very error, whether or not it records, but for
+// the client's own Timeout
 // (TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes). A real handshake timeout is recorded and
 // returned as the base returned it; the base's success, its failure that is no handshake timeout,
 // an answer that is both and `net/http: request canceled` on a request whose Cancel is open are
@@ -265,20 +265,19 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 	})
 }
 
-// Check c-tls-timeout-recorded, point 5: a client whose own Timeout ends its call fails over
-// Transport as it fails over the bare base: never with net/http's `request canceled`, which
-// redact's contextEnd does not take as a context's end; with the same Timeout() and the same
-// context.DeadlineExceeded; and with the same text, its URL among it, but in one case. The peer
-// completes TLS and never answers. Over Transport net/http's client ends the call on two signals
-// at the same deadline, its request's context and its request's Cancel, and which the base meets
-// first, and whether the client has marked its Timeout by then, varies from call to call, so each
-// client calls 20 times. The one case is the late timer: where the client's own timer goroutine
-// runs more than cancelGrace after the deadline, as on a starved CPU or under -race, Transport
-// hands back the base's context.DeadlineExceeded as it is, the client then stops its timer and
-// may read the call as unmarked, and the text lacks the client's mark (clientMark); contextEnd
-// still takes that error as a context's end, by the context.DeadlineExceeded down its chain. The
-// test logs how many calls read the bare base's very text, so a run shows how often the grace
-// reached the client's mark.
+// A client whose own Timeout ends its call fails over Transport as it fails over the bare base:
+// never with net/http's `request canceled`, which redact's contextEnd does not take as a
+// context's end; with the same Timeout() and the same context.DeadlineExceeded; and with the
+// same text, its URL among it, but in one case. The peer completes TLS and never answers. Over
+// Transport net/http's client ends the call on two signals at the same deadline, its request's
+// context and its request's Cancel, and which the base meets first, and whether the client has
+// marked its Timeout by then, varies from call to call, so each client calls 20 times. The one
+// case is the late timer: where the client's own timer goroutine runs more than cancelGrace after
+// the deadline, as on a starved CPU or under -race, Transport hands back the base's
+// context.DeadlineExceeded as it is, the client then stops its timer and may read the call as
+// unmarked, and the text lacks the client's mark (clientMark); contextEnd still takes that error
+// as a context's end, by the context.DeadlineExceeded down its chain. The test logs how many calls
+// read the bare base's very text, so a run shows how often the grace reached the client's mark.
 func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 	t.Parallel()
 	ended := make(chan struct{})
@@ -330,10 +329,10 @@ func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 	t.Logf("%d of %d calls over Transport failed with the bare base's very text, which the client marked in time; any other that passed met its timer late", same, calls)
 }
 
-// Check c-tls-timeout-recorded, point 4: a call that ends any other way than in a handshake
-// timeout writes no line, keeps no stamp and runs no curl: a success, an HTTP 500, a name that
-// does not resolve (a .invalid host, through a resolver of the test's own that sends nothing), a
-// refused dial, and a context's end while the handshake waits.
+// A call that ends any other way than in a handshake timeout writes no line, keeps no stamp and
+// runs no curl: a success, an HTTP 500, a name that does not resolve (a .invalid host, through a
+// resolver of the test's own that sends nothing), a refused dial, and a context's end while the
+// handshake waits.
 func TestNoRecordButForAHandshakeTimeout(t *testing.T) {
 	t.Parallel()
 	serving := func(status int) (string, http.RoundTripper) {

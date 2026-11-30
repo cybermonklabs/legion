@@ -249,11 +249,12 @@ func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T)
 
 // `legion leak-check pre-push` in a process whose environment names a real gh (LEGION_GH_PATH)
 // but whose PATH's first gh is not the wrapper that runs `legion gh` — a machine's own gh, in a
-// shell outside a pane — reads the destination's visibility with that gh from PATH, as the guard
-// read it before it ran its reads with the real gh itself (ghGuardRead), and the push is cleared.
-// `legion gh` refuses every call in such an environment (ghWrapperPath), since the git gh runs
-// would not authenticate through the wrapper; the hook's read is no such call, and the guard
-// refuses nothing for it. The real gh LEGION_GH_PATH names never runs.
+// shell outside a pane — reads the destination's visibility with that gh from PATH, since the
+// guard runs its reads with the real gh itself only where PATH's first gh is that wrapper
+// (ghGuardRead), and the push is cleared. `legion gh` refuses every call in such an environment
+// (ghWrapperPath), since the git gh runs would not authenticate through the wrapper; the hook's
+// read is no such call, and the guard refuses nothing for it. The real gh LEGION_GH_PATH names
+// never runs.
 func TestLeakCheckPrePushWithAnotherGhFirstOnPathReadsTheVisibilityWithThatGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -608,9 +609,9 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 // repository is public and the push goes on to the scan, which refuses this push's ref name,
 // exit 3. Where GitHub asks ls-remote for a credential, as it does for a private repository, the
 // push is refused as a setup failure naming both reads, exit 2. A push to a repository of an
-// owner the bundle holds is read by the real gh, as before, and git never runs. The fixture rule
-// file is named (LEGION_PRIVATE_NAME_RULES_FILE): with no rule file the guard reads no
-// destination's visibility.
+// owner the bundle holds is read by the real gh, and git never runs. The fixture rule file is
+// named (LEGION_PRIVATE_NAME_RULES_FILE): with no rule file the guard reads no destination's
+// visibility.
 func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables leakCheckStdin (leakCheck) and ghRoleStateBase.
 	root, defaultDir := gitCredentialBundle(t)

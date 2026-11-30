@@ -612,8 +612,8 @@ func connectorOptions(ctx context.Context, signer Signer, google googleEndpoints
 		if err != nil {
 			return nil, fmt.Errorf("exchange the writer token to impersonate %s: %w", account, err)
 		}
-		// The base is http.DefaultTransport when google.iam is nil, which is a pod's case, as
-		// oauth2.Transport's own nil Base was (tlstimeout.Transport).
+		// tlstimeout.Transport sends over http.DefaultTransport where google.iam is nil, a pod's
+		// case, as oauth2.Transport does where its own Base is nil.
 		iam = []option.ClientOption{option.WithHTTPClient(&http.Client{Timeout: writerCallTimeout, Transport: &oauth2.Transport{
 			Source: oauth2.ReuseTokenSourceWithExpiry(nil, federated, writerTokenEarlyRefresh),
 			Base:   tlstimeout.Transport(google.iam, &tlsTimeouts),

@@ -515,9 +515,9 @@ func TestGhHelpKeepReadsNoCopyInTheStateDirectoryWhereThereIsARoleVolume(t *test
 }
 
 // With no role volume this user can write, as in a tmux pane, which has none, the copies are kept
-// under $XDG_STATE_HOME/legion-gh/help as before there was one, and the call after reads them and
-// runs no gh. The volume's place is a missing path, a file, or a directory this user cannot write
-// (made only where the test does not run as root, which may write any), and nothing is made in it.
+// under $XDG_STATE_HOME/legion-gh/help, and the call after reads them and runs no gh. The volume's
+// place is a missing path, a file, or a directory this user cannot write (made only where the test
+// does not run as root, which may write any), and nothing is made in it.
 func TestGhHelpKeepIsInTheStateDirectoryWhereThereIsNoRoleVolume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -4,9 +4,22 @@ body: |-
     (Unix milliseconds), so where GitHub refuses the guard's visibility read for a spent core rate
     limit, the guard reads the visibility through GraphQL at once rather than wait for a reset the
     caller would not see. A value that is unset, does not parse or has passed is no deadline, and
-    gh is never handed it. Where a caller names a file in `LEGION_GH_STEP_FILE`, in a directory of
-    mode 0700 that its user owns, `legion gh` writes into it the step the call is in as each step
-    starts (`config`, `help`, `check`, `visibility`, `rules`, `gh`).
+    gh is never handed it. Under that deadline the guard also stops its own gh REST read of the
+    visibility 5 s before the deadline, where that is sooner than the read's own 8 s bound, so 5 s
+    of the caller's time is left for the reads after it; where 5 s or less is left as the read
+    starts, the deadline alone bounds it. A gh read that this shorter bound stops, whether or not
+    gh had printed GitHub's status line, goes on to a read through `curl` with the token gh sends
+    and, where `curl` fails on its connection to GitHub too or that read cannot be made, to an
+    unauthenticated `git ls-remote`, which can answer only `public`. Either read's answer stands in
+    for gh's, so either can let the call through. A refusal after these reads quotes one line of
+    what gh printed before the stop: GitHub's status line where gh had printed it, as `gh's read was
+    stopped by its bound after GitHub answered (<status line>)`, and gh's first line otherwise. A
+    stop by the read's own 8 s bound before gh printed GitHub's status line, which goes on to the
+    same reads, quotes gh's first line alone too. A deadline that passes while the guard runs stops
+    the programs the guard has running, and `legion gh` refuses a call whose guard was stopped so,
+    exit 2. Where a caller names a file in `LEGION_GH_STEP_FILE`, in a directory of mode 0700 that
+    its user owns, `legion gh` writes into it the step the call is in as each step starts
+    (`config`, `help`, `check`, `visibility`, `rules`, `gh`).
 time: 2026-11-27T21:15:02Z
 custom:
     Issue: INFRA-3562
