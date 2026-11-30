@@ -33,6 +33,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
@@ -276,6 +277,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
+  // Quote reply and Define on words of a comment, a message or an ask on the page
+  // (`threads/quote-reply.ts`).
+  useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
       id: "status",

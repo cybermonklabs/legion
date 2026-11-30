@@ -86,6 +86,15 @@ import { isCompositionKey, type RefPickerWords } from "../refs/ref-picker";
 import { partyOfAddress } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import {
+  onQuote,
+  ownWords,
+  quoteWaiting,
+  takeQuote,
+  useFieldTextarea,
+  useQuotePlacement,
+  withQuote,
+} from "../threads/quote-reply";
+import {
   retriesUnderItsKey,
   SendExpiredError,
   SendInterruptedError,
@@ -197,12 +206,15 @@ function draftRefusal(
   if (kind === "suggestion") {
     return replacement.trim() === "" ? "Type the replacement text first." : undefined;
   }
-  if (body.trim() === "") return kind === "ask" ? refusals.emptyQuestion : refusals.empty;
+  // A quote (`> ` lines, Quote reply's) is the words the reply answers, not the reader's own.
+  if (ownWords(body).trim() === "") {
+    return kind === "ask" ? refusals.emptyQuestion : refusals.empty;
+  }
   if (
     kind === "comment" &&
     outbound.delivery !== undefined &&
     outbound.delivery !== "steer" &&
-    outbound.body.trim() === ""
+    ownWords(outbound.body).trim() === ""
   ) {
     return `${refusals.afterCommand.before}${DELIVERY_COMMANDS[outbound.delivery]}${refusals.afterCommand.after}`;
   }
@@ -933,6 +945,35 @@ export function MentionComposer({
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
     setReplacement(draft.replacement ?? "");
   }, []);
+  /** A Quote reply's words (`threads/quote-reply.ts`), at the end of the draft, with the cursor on
+   *  the empty line under them once the field holds them (`useQuotePlacement`). */
+  const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
+  const insertQuote = useCallback(
+    (blocks: readonly string[]) => {
+      const quoted = withQuote(previousBody.current, blocks);
+      if (quoted === null) return;
+      previousBody.current = quoted.text;
+      followedBlocks.current = followEdit(
+        followedBlocks.current,
+        quoted.text,
+        undefined,
+        undefined
+      );
+      setBody(quoted.text);
+      placeQuote(quoted);
+    },
+    [placeQuote]
+  );
+  // A quote handed to this composer while it is mounted wakes it (`quoteInto`); the effect after
+  // the reply prefill below takes it.
+  const [quoteWake, setQuoteWake] = useState(0);
+  useEffect(
+    () =>
+      composerName === undefined
+        ? undefined
+        : onQuote(composerName, () => setQuoteWake((wake) => wake + 1)),
+    [composerName]
+  );
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
   const [multiple, setMultiple] = useState(initial.ask?.multiple ?? false);
   const [urgency, setUrgency] = useState<AskUrgency>(initial.ask?.urgency ?? "med");
@@ -1070,7 +1111,13 @@ export function MentionComposer({
     const takeFocus = () => {
       if (!standing) field.current?.textarea()?.focus();
     };
-    if (tookHeldDraft || holdsSend) {
+    // A Quote reply that names this reply over what the reader has written keeps that too: its
+    // quote goes at the end of it (below).
+    if (
+      tookHeldDraft ||
+      holdsSend ||
+      (quoteWaiting(composerName) && previousBody.current.trim() !== "")
+    ) {
       takeFocus();
       return;
     }
@@ -1093,7 +1140,14 @@ export function MentionComposer({
     prefilled.current = prefill.body;
     replaceDraft(prefill);
     takeFocus();
-  }, [holdsSend, outlined, replaceDraft, replyTo, standing]);
+  }, [composerName, holdsSend, outlined, replaceDraft, replyTo, standing]);
+  // After the reply prefill above, which a Quote reply that names a new reply runs in the same
+  // commit: the quote goes at the end of what the prefill wrote.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `quoteWake` is the trigger
+  useEffect(() => {
+    const selected = takeQuote(composerName);
+    if (selected !== undefined) insertQuote(selected);
+  }, [composerName, insertQuote, quoteWake]);
 
   /** A send the server took, while this composer is mounted: the store has refreshed what it
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now

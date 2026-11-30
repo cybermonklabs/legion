@@ -61,13 +61,19 @@ import {
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
+import {
+  defineSelectionKey,
+  quotableSelection,
+  quoteReplyKey,
+  quoteSelection,
+} from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe } from "./AssignToMe";
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
-import { ASKING_BACK_SELECTOR, useAskCardKeys } from "./ask-card-keys";
+import { ASKING_BACK_SELECTOR, askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { BlockedOnYou, waitingOnHuman } from "./BlockedOnYou";
@@ -1529,6 +1535,30 @@ export function Inbox({
   ];
   // The lead goes in with the card's other keys, in the help's order.
   useAskCardKeys(cardHand, cardLead, cardScope);
+  // Quote reply and Define on words of a thread the list or the column shows
+  // (`threads/quote-reply.ts`), the selection bar's two keys. The card in hand quotes and defines
+  // its own question's words with its own `q` and `d`, and these stand down while the card's apply
+  // (in the drawer all of them are the dialog's scope). An ask's card drawn in a thread row's body
+  // is the card in hand while the reading column is hidden (the drawer, a page too narrow for it)
+  // and the row itself holds the focus, where a press on the card's words leaves it. It is none
+  // with the column shown, which finds its card by the selected row's id, the thread's and never
+  // the ask's, and none with the focus off the row (the drawer's Close): there the bar's Define
+  // over its question needs its `d` here.
+  useKeymap(
+    keymapScope,
+    listKeys([
+      quoteReplyKey(
+        "Quote selected words in a reply",
+        quoteSelection,
+        () => askCardActions(cardHand())?.hasSelection() !== true && quotableSelection() !== null
+      ),
+      defineSelectionKey(
+        () =>
+          askCardActions(cardHand())?.hasSelection() !== true &&
+          quotableSelection()?.target.define !== undefined
+      ),
+    ])
+  );
   const listBindings: KeyBinding[] = [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
     // With the reading column on, movement is the selection's: the column follows it, and the

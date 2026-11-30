@@ -1,4 +1,5 @@
-import { type ReactNode, useContext, useId, useState } from "react";
+import type { MutationKey } from "@tanstack/react-query";
+import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
@@ -10,9 +11,10 @@ import type {
   CreateCommentInput,
 } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
+import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import { askUrgencyAccent, card, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { AskBody, askUploadOwner } from "../ask-body/AskBody";
+import { AskBody, answerTakesQuote, askUploadOwner } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
@@ -26,6 +28,7 @@ import {
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, itemRoute } from "../refs/routes";
+import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -211,6 +214,33 @@ export function AskCard({
         ) : null}
       </div>
     );
+  // Quote reply (`threads/quote-reply.ts`). An open ask's thread quotes into the body's answer box
+  // while the box takes a quote (`answerTakesQuote`); an answered or resolved ask quotes into the
+  // reply box of its thread (`AskReplyComposer`), from its record and its replies, while a reply
+  // is not out. Each box is named for this card alone, since the margin can draw another card of
+  // the same ask beside it, and a decision block's card offers no Quote reply.
+  const cardInstance = useId();
+  const answerQuoteKey = useMemo<MutationKey>(
+    () => ["ask-answer-quote", displayedAsk.id, cardInstance],
+    [cardInstance, displayedAsk.id]
+  );
+  const replyQuoteKey = useMemo<MutationKey>(
+    () => ["ask-reply-quote", displayedAsk.id, cardInstance],
+    [cardInstance, displayedAsk.id]
+  );
+  const { sending: replySending } = useSending(["ask-reply", displayedAsk.id]);
+  const openThreadQuoteRef = useQuoteTargetRef(
+    answerTakesQuote(form, frame) ? { quote: (blocks) => quoteInto(answerQuoteKey, blocks) } : null
+  );
+  const answeredQuoteRef = useQuoteTargetRef(
+    completed !== null && !inBlock && !replySending
+      ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) }
+      : null
+  );
+  const threadQuote = {
+    key: replyQuoteKey,
+    ref: completed === null ? openThreadQuoteRef : answeredQuoteRef,
+  };
   const threadNode =
     thread === "collapsed" ? (
       <AskThreadDisclosure
@@ -220,6 +250,7 @@ export function AskCard({
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
+        quote={threadQuote}
         thread={threadQuery}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
@@ -232,6 +263,7 @@ export function AskCard({
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
+        quote={threadQuote}
         thread={threadQuery}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
@@ -253,6 +285,7 @@ export function AskCard({
       onAnswered={onAnswered}
       owner={owner}
       provenanceSlot={provenanceSlot}
+      quote={{ answer: answerQuoteKey, record: answeredQuoteRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
     />

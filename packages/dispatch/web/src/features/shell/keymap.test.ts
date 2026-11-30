@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { renderHook } from "@testing-library/react";
 
+import { stripComments } from "../../__tests__/strip-comments";
 import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
 import {
   appKeymap,
@@ -914,4 +917,176 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       element.remove();
     }
   }
+});
+
+/**
+ * The browser and macOS keys Define's key avoids, as the four pages listed them when they were
+ * read on 2026-11-30: every shortcut of each page that holds Ctrl and Alt, or Cmd with Option or
+ * Control, and a letter or a digit. Each row cites its page; Firefox's live page served a bot
+ * challenge, so its copy of 2026-01-01 on the Internet Archive was read.
+ */
+const BROWSER_AND_MACOS_KEYS: readonly {
+  readonly page: string;
+  readonly keys: readonly string[];
+}[] = [
+  {
+    page: "Chrome, https://support.google.com/chrome/answer/157179 (no Ctrl+Alt letter key on Windows or Linux)",
+    keys: [
+      "Cmd+Option+B",
+      "Cmd+Option+F",
+      "Cmd+Option+I",
+      "Cmd+Option+J",
+      "Cmd+Option+N",
+      "Cmd+Option+P",
+      "Cmd+Option+U",
+      "Cmd+Option+Shift+A",
+      "Cmd+Option+Shift+I",
+    ],
+  },
+  {
+    page: "Firefox, https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly (its Internet Archive copy of 2026-01-01)",
+    keys: [
+      "Ctrl+Alt+G",
+      "Ctrl+Alt+P",
+      "Ctrl+Alt+R",
+      "Ctrl+Alt+Z",
+      "Cmd+Option+G",
+      "Cmd+Option+P",
+      "Cmd+Option+F",
+      "Cmd+Option+R",
+    ],
+  },
+  {
+    page: "Safari, https://support.apple.com/guide/safari/keyboard-and-other-shortcuts-cpsh003/mac",
+    keys: ["Control+Cmd+1", "Control+Cmd+2"],
+  },
+  {
+    page: "macOS, https://support.apple.com/en-us/102650, outside its Finder section (the keys that act in a browser window)",
+    keys: [
+      "Option+Cmd+H",
+      "Option+Cmd+M",
+      "Option+Cmd+W",
+      "Option+Cmd+D",
+      "Option+Cmd+F",
+      "Option+Cmd+T",
+      "Option+Cmd+C",
+      "Option+Cmd+V",
+      "Option+Cmd+I",
+      "Option+Shift+Cmd+Q",
+      "Option+Shift+Cmd+V",
+      "Control+Cmd+F",
+      "Control+Cmd+Q",
+      "Control+Cmd+D",
+      "Control+Option+Cmd+8",
+    ],
+  },
+];
+
+/** The macOS page's Finder section binds Option+Cmd+Y, a Quick Look slideshow of the selected
+ *  files, which acts in the Finder alone (INFRA-3231's spec, "The design as it runs"): named here,
+ *  and not counted among the keys Define's key avoids. */
+const FINDER_ONLY_KEY = {
+  key: "Option+Cmd+Y",
+  page: "macOS, https://support.apple.com/en-us/102650, its Finder section",
+} as const;
+
+/** One press: its modifiers, sorted, and its key, lower case, as `Alt+Meta+y`. */
+type Press = string;
+
+/** The modifiers each page and each keymap writes, by the key the browser reports. */
+const MODIFIERS: Readonly<Record<string, readonly string[]>> = {
+  $mod: ["Control", "Meta"],
+  Mod: ["Control", "Meta"],
+  Alt: ["Alt"],
+  Cmd: ["Meta"],
+  Control: ["Control"],
+  Ctrl: ["Control"],
+  Meta: ["Meta"],
+  Option: ["Alt"],
+  Shift: ["Shift"],
+};
+
+/** The presses `key` names, its parts split on `separator`: two for a `$mod` (Control off a Mac,
+ *  Meta on one), one otherwise, and none for a part that names no modifier this table knows. */
+function pressesOf(key: string, separator: "+" | "-"): Press[] {
+  const parts = key.split(separator);
+  const last = parts.pop();
+  if (last === undefined || last === "" || parts.length === 0) return [];
+  let presses: string[][] = [[]];
+  for (const part of parts) {
+    const choices = MODIFIERS[part];
+    if (choices === undefined) return [];
+    presses = presses.flatMap((held) => choices.map((modifier) => [...held, modifier]));
+  }
+  return presses.map((held) => [...new Set(held)].sort().concat(last.toLowerCase()).join("+"));
+}
+
+/** Every string a file holds that names a modified key in the form `pattern` matches, with its
+ *  file, its comments taken out first. */
+function modifiedKeysIn(
+  root: string,
+  pattern: RegExp,
+  separator: "+" | "-"
+): { readonly file: string; readonly key: string; readonly presses: Press[] }[] {
+  const found: { file: string; key: string; presses: Press[] }[] = [];
+  for (const entry of readdirSync(root, { recursive: true })) {
+    const file = String(entry);
+    if (!/\.tsx?$/.test(file) || /\.test\.tsx?$/.test(file) || file.includes("__tests__")) {
+      continue;
+    }
+    const source = stripComments(readFileSync(join(root, file), "utf8"), file);
+    for (const match of source.matchAll(pattern)) {
+      const key = match[2] ?? "";
+      found.push({ file, key, presses: pressesOf(key, separator) });
+    }
+  }
+  return found;
+}
+
+// Define in a document's edit view is Ctrl+Alt+Y, Cmd+Alt+Y on a Mac (INFRA-3231's spec, "The
+// design as it runs"): `doc/ProofDocument.tsx`'s `define-selection-in-editor`, `$mod+Alt+y`. No
+// other binding of the app, and no key of the document editor's own keymaps, may take that press,
+// and no browser or macOS takes it in a browser window before the page hears it.
+test("Define's modified key binds nothing else and is no browser's or macOS's key", () => {
+  const define = new Set(pressesOf("$mod+Alt+y", "+"));
+  expect([...define].sort()).toEqual(["Alt+Control+y", "Alt+Meta+y"]);
+
+  // Every modified key the app's sources name, as the keymap reads one (`$mod+Alt+y`).
+  const web = modifiedKeysIn(
+    join(import.meta.dir, "..", ".."),
+    /(["'`])((?:\$mod|Control|Ctrl|Meta|Alt|Shift)(?:\+[^"'`\s+]+)+)\1/g,
+    "+"
+  );
+  expect(web.length, "the scan found none of the app's modified keys").toBeGreaterThan(0);
+  expect(
+    web
+      .filter(({ presses }) => presses.some((press) => define.has(press)))
+      .map(({ file, key }) => ({ file, key }))
+  ).toEqual([{ file: join("features", "doc", "ProofDocument.tsx"), key: "$mod+Alt+y" }]);
+
+  // Every key the document editor's own keymaps name, as ProseMirror reads one (`Mod-Alt-y`).
+  const editor = modifiedKeysIn(
+    join(import.meta.dir, "..", "..", "..", "..", "..", "proof-editor", "src"),
+    /(["'`])((?:Mod|Ctrl|Control|Cmd|Meta|Alt|Shift)(?:-[^"'`\s-]+)+)\1/g,
+    "-"
+  );
+  expect(
+    editor
+      .filter(({ presses }) => presses.some((press) => define.has(press)))
+      .map(({ file, key }) => ({ file, key }))
+  ).toEqual([]);
+
+  // No browser's or macOS's key, row by row.
+  for (const { keys, page } of BROWSER_AND_MACOS_KEYS) {
+    for (const key of keys) {
+      const presses = pressesOf(key, "+");
+      expect(presses, `${page}: ${key} names a modifier this table does not know`).toHaveLength(1);
+      expect(
+        presses.filter((press) => define.has(press)),
+        `${page}: ${key} is Define's key`
+      ).toEqual([]);
+    }
+  }
+  // The Finder's Option+Cmd+Y is the Mac's press of Define's key, and acts in the Finder alone.
+  expect(pressesOf(FINDER_ONLY_KEY.key, "+"), FINDER_ONLY_KEY.page).toEqual(["Alt+Meta+y"]);
 });

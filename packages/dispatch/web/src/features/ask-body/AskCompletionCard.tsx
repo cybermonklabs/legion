@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -36,6 +36,7 @@ import { buildIssuePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
+import type { QuoteRef } from "../threads/quote-reply";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskOptionList } from "./AskOptionList";
@@ -281,6 +282,7 @@ function AnsweredAsk({
   markRef,
   onChangeAnswer,
   palette,
+  quoteRef,
   renderText,
 }: {
   agentNames: AgentNames;
@@ -293,8 +295,21 @@ function AnsweredAsk({
   markRef?: DwellRef;
   onChangeAnswer?: () => void;
   palette: AskPalette;
+  quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
+  // The record is the read mark's element and the text Quote reply reads, one element for both.
+  const recordRef = useCallback(
+    (element: HTMLElement | null) => {
+      const unmark = markRef?.(element);
+      const unquote = quoteRef?.(element);
+      return () => {
+        unmark?.();
+        unquote?.();
+      };
+    },
+    [markRef, quoteRef]
+  );
   const { answer } = ask;
   const tones = TONES[palette];
   // A chosen "Other" answer carries no real option (answer.selected is empty) but still has
@@ -309,7 +324,7 @@ function AnsweredAsk({
     <article
       className={`rounded-xl p-4 text-sm ${frame === "block" ? "mt-3" : ""} ${tones.answered}`}
       data-testid={`ask-${ask.id}`}
-      ref={markRef}
+      ref={recordRef}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
@@ -411,6 +426,7 @@ function ResolvedAsk({
   edits,
   frame,
   palette,
+  quoteRef,
   renderText,
 }: {
   agentNames: AgentNames;
@@ -419,6 +435,7 @@ function ResolvedAsk({
   edits: AskEditWithTrees[];
   frame: AskFrame;
   palette: AskPalette;
+  quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
   const { resolution } = ask;
@@ -428,6 +445,7 @@ function ResolvedAsk({
     <article
       className={`rounded-xl p-4 text-sm ${frame === "block" ? "mt-3" : ""} ${tones.resolved}`}
       data-testid={`ask-${ask.id}`}
+      ref={quoteRef}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
@@ -518,6 +536,10 @@ interface AskCompletionCardProps {
   /** The palette the record draws in (`TONES`): `main`'s, as every surface of today's pages
    *  draws it, unless the ask body it stands in hands the page's (`AskBodyProps.palette`). */
   palette?: AskPalette;
+  /** The record as a text of Quote reply (`useQuoteTargetRef` in `threads/quote-reply.ts`): the
+   *  card that draws the ask says what a quote of its words does, which for an answered or a
+   *  resolved ask is a quote into its thread's reply box. */
+  quoteRef?: QuoteRef;
   /** The renderer of every text of the record (`AskBodyProps.renderText`): `MarkdownBody`, as
    *  every surface of today's pages draws them, unless the ask body it stands in hands another. */
   renderText?: AskTextRenderer;
@@ -534,6 +556,7 @@ export function AskCompletionCard({
   markRef,
   onChangeAnswer,
   palette = "main",
+  quoteRef,
   renderText = markdownText,
 }: AskCompletionCardProps): ReactNode {
   if (ask.state === "resolved") {
@@ -548,6 +571,7 @@ export function AskCompletionCard({
         edits={edits}
         frame={frame}
         palette={palette}
+        quoteRef={quoteRef}
         renderText={renderText}
       />
     );
@@ -564,6 +588,7 @@ export function AskCompletionCard({
       markRef={markRef}
       onChangeAnswer={onChangeAnswer}
       palette={palette}
+      quoteRef={quoteRef}
       renderText={renderText}
     />
   );

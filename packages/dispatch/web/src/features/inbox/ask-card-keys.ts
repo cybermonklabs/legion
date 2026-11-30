@@ -1,4 +1,5 @@
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
+import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 
 /**
  * What an open ask's card does on its keys. Each mounted ask body (`ask-body/AskBody.tsx`) that
@@ -91,12 +92,12 @@ const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
  * The card's keys, under the `ask` scope the shortcut help lists as **Ask card**, in the order
  * and with the labels of the card's menu: `lead` first (`1`–`9` and Enter, `askCardLeadKeys`),
  * then `r` Rewrite, `b` Ask back, `a` Hand this question to, `n` Decline to answer, `d` Define
- * selected words, `w` the original wording, and, from the answer box, the modified Enter that
- * sends and Escape, which leaves Ask back. `card` names the card in hand, or null for none. The
- * ask body pushes the `ask` scope itself while the focus is inside its card (`AskBody`,
- * `appKeymap.pushScope`), and the Inbox pushes it above its own (`useKeymapScope`), so these act
- * before the host's keys. A host drawn in a dialog (the Inbox's drawer) registers them in
- * `scope`, the dialog's, which is the one scope a dialog consults.
+ * selected words, `q` Quote reply, `w` the original wording, and, from the answer box, the
+ * modified Enter that sends and Escape, which leaves Ask back. `card` names the card in hand, or
+ * null for none. The ask body pushes the `ask` scope itself while the focus is inside its card
+ * (`AskBody`, `appKeymap.pushScope`), and the Inbox pushes it above its own (`useKeymapScope`),
+ * so these act before the host's keys. A host drawn in a dialog (the Inbox's drawer) registers
+ * them in `scope`, the dialog's, which is the one scope a dialog consults.
  *
  * The command bar lists the card's keys that act with no text field in focus. A row presses
  * only its binding's first key, so `1`–`9` are one key binding and nine rows of their own, one
@@ -155,6 +156,13 @@ export function useAskCardKeys(
       run: () => actions()?.define(),
       when: () => actions()?.hasSelection() === true,
     },
+    // The selection bar's other action (`threads/SelectionBar.tsx`): the selected words, quoted
+    // in the answer box.
+    quoteReplyKey(
+      "Quote selected words in your answer",
+      quoteSelection,
+      () => actions()?.hasSelection() === true
+    ),
     {
       id: "original",
       keys: "w",

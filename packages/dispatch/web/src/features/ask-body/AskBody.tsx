@@ -1,11 +1,12 @@
 import { dispatchWritingBox } from "@legion/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -84,6 +85,16 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { appKeymap } from "../shell/keymap";
 import type { DwellRef } from "../shell/useDwell";
+import {
+  onQuote,
+  type QuoteRef,
+  takeQuote,
+  useFieldTextarea,
+  useQuotePlacement,
+  useQuoteTarget,
+  withQuote,
+} from "../threads/quote-reply";
+import { stepAsideFromSelection } from "../threads/SelectionBar";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite, useLiveRegistration } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
@@ -180,6 +191,21 @@ export function askUploadOwner(
       : { project: documentProject };
 }
 
+/** Whether the form's answer box takes a Quote reply (INFRA-3231's R7): an open question's, and
+ *  an answered one's while the reader changes the answer, while neither its answer nor its
+ *  question back is out. A decision block's, like every other text inside a document, takes
+ *  none. The body's own question and options quote into it, and so do the texts its caller draws
+ *  around it, its thread's replies (`AskBodyProps.quote`). */
+export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
+  return (
+    form.completed === null &&
+    form.displayedAsk.state !== "resolved" &&
+    frame !== "block" &&
+    !form.mutation.isPending &&
+    !form.clarification.isPending
+  );
+}
+
 export interface AskBodyProps {
   /** How the body names agents (`ask-agent.tsx`): `live` on today's surfaces and in the Inbox. */
   agentNames: AgentNames;
@@ -231,6 +257,13 @@ export interface AskBodyProps {
    *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
    *  hosts hand none, so every other surface draws the elements it always drew. */
   palette?: AskPalette;
+  /** Where the caller's texts around the body quote to (INFRA-3231's R7,
+   *  `threads/quote-reply.ts`): `answer` names the body's answer box, which takes a quote handed
+   *  under that name (`quoteInto`) - of a reply in the open ask's thread the caller draws - as it
+   *  takes one of its own question and options; `record` is the settled record as a text of Quote
+   *  reply, which the caller says a quote of goes into its thread's reply box. Without it the
+   *  question and options still quote into the answer box, and the record quotes nowhere. */
+  quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
   /** A decision block's header, where the body draws its first line - who asked, when, the
    *  rewrite's badge and `lineEnd` - above the document's text (`frame="block"`): null while the
    *  block has not mounted it yet. A block host that hands none gets the line in the body. */
@@ -295,6 +328,7 @@ export function AskBody({
   owner,
   palette = "main",
   provenanceSlot,
+  quote,
   renderText,
   rewrite,
 }: AskBodyProps): ReactNode {
@@ -556,8 +590,47 @@ export function AskBody({
   const openDefine = (picked: SelectedWords | null) => {
     if (picked === null) return false;
     setDefinition(picked);
+    // The answer beside the words is the one thing drawn over them.
+    stepAsideFromSelection();
     return true;
   };
+  // Quote reply (`threads/quote-reply.ts`): the selected words go into the answer box, and the
+  // cursor waits on the empty line under them once the box holds them (`useQuotePlacement`).
+  // The button that sends the answer comes into view with the box, where the page has room.
+  const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), answerText, () =>
+    actionsRef.current?.scrollIntoView({ block: "nearest" })
+  );
+  const quoteIntoAnswer = (blocks: readonly string[]) => {
+    const quoted = withQuote(answerText, blocks);
+    if (quoted === null) return;
+    setQuestionChoice(false);
+    setAnswerText(quoted.text);
+    placeQuote(quoted);
+  };
+  // The body that holds an answer box - an open question's, and an answered one's while the
+  // reader changes the answer - quotes into that box, from the question and the options, but not
+  // while its answer or question back is out; a decision block's body, like every other text
+  // inside a document, offers no Quote reply. Define is the question's and the options' alone.
+  const takesAnswer = answerTakesQuote(form, frame);
+  const rootRef = useMemo(() => ({ current: root }), [root]);
+  useQuoteTarget(
+    rootRef,
+    takesAnswer ? { define: () => openDefine(selectionInCard()), quote: quoteIntoAnswer } : null
+  );
+  // A quote of a text the caller draws around the body - a reply in its thread - is handed to the
+  // answer box by name: at once where it is mounted, or as it mounts.
+  const intake = useRef(quoteIntoAnswer);
+  intake.current = takesAnswer ? quoteIntoAnswer : () => {};
+  const answerQuoteName = quote === undefined ? undefined : hashKey(quote.answer);
+  useEffect(() => {
+    if (answerQuoteName === undefined) return undefined;
+    const take = () => {
+      const blocks = takeQuote(answerQuoteName);
+      if (blocks !== undefined) intake.current(blocks);
+    };
+    take();
+    return onQuote(answerQuoteName, take);
+  }, [answerQuoteName]);
   const changeMenuOpen = (open: boolean) => {
     if (open) setMenuSelection(selectionInCard());
     setMenuOpen(open);
@@ -887,6 +960,7 @@ export function AskBody({
           markRef={markRecord}
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
           palette={palette}
+          quoteRef={quote?.record}
           renderText={renderText}
         />
         {unsentAnswer === "" ? null : (

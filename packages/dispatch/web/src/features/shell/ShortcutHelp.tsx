@@ -43,6 +43,7 @@ function keyTokens(keys: string): { key: string; token: string }[] {
 /** Every scope's heading in `?`; the compiler checks this record covers `KeymapScope`. */
 export const SCOPE_LABELS: Record<KeymapScope, string> = {
   agents: "Agents",
+  answers: "Answered by you",
   architecture: "Architecture",
   ask: "Ask card",
   board: "Board",
@@ -75,6 +76,7 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "document",
   "inbox",
   "agents",
+  "answers",
   "delivery",
   "dialog",
 ];

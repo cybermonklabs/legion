@@ -2,7 +2,8 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "re
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { firstFocusableIn, focusableIn } from "../../components/focus-place";
-import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
+import { selectionBarKeys } from "../threads/quote-reply";
+import { DIALOG_SCOPE, type KeyBinding, useKeymap, useKeymapScope } from "./keymap";
 
 /** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. */
 export const COMPACT_VIEWPORT_QUERY = "(max-width: 1279px)";
@@ -208,6 +209,13 @@ export interface DialogHandle<T extends HTMLElement> {
  * and one whose Escape is a binding of the `dialog` scope (the Inbox drawer's way back to a row)
  * takes the key first, the close being that scope's `fallback`. Tab trapping listens on the
  * container.
+ *
+ * The selection bar (`threads/SelectionBar.tsx`) is drawn over words selected in a dialog as it
+ * is over the page's, with Quote reply `q` and Define `d` beside its buttons, and the page's
+ * bindings of those keys are masked here: so the innermost open dialog registers them in its
+ * own scope for the words selected inside it, as fallbacks under any binding of the scope that
+ * takes the key first (the Inbox drawer's own, an ask card's).
+ *
  * At close the focus goes back to the element that held it at open, or to the target another
  * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
  * nearest around it as a dialog opened from it, while that one is on the page; else to the body.
@@ -235,6 +243,24 @@ export function useDialog<T extends HTMLElement>({
             run: () => onCloseRef.current(),
             when: () => innermostOpenDialog() === containerRef.current,
           },
+          ...selectionBarKeys().map(
+            (binding): KeyBinding => ({
+              ...binding,
+              fallback: true,
+              when: () => {
+                const container = containerRef.current;
+                const selection = window.getSelection();
+                return (
+                  container !== null &&
+                  innermostOpenDialog() === container &&
+                  selection !== null &&
+                  selection.rangeCount > 0 &&
+                  container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
+                  binding.when?.() !== false
+                );
+              },
+            })
+          ),
         ]
       : []
   );

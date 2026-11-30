@@ -1,6 +1,6 @@
 import type { CreateMessageInput } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
@@ -22,6 +22,13 @@ import { composerNameOf } from "../../conversation/useKeptDrafts";
 import { registeredAgent } from "../../refs/agent-registry";
 import { roleHolders } from "../../refs/role-holders";
 import { partyOfAddress } from "../../refs/routes";
+import {
+  onQuote,
+  ownWords,
+  takeQuote,
+  useQuotePlacement,
+  withQuote,
+} from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { authorText, pageChrome } from "../page-structure";
@@ -78,7 +85,9 @@ function listedRecipient(agents: readonly Agent[], target: string): Agent | unde
  * refusal says why beside Retry with the words kept. A box with no address yet, New thread's
  * before the reader chose its agent, offers no Send (R10). A box whose message answers none, New
  * thread's, writes a new thread: its write is named New thread and its refusal says the message
- * was not sent, where a reply's says the reply was not.
+ * was not sent, where a reply's says the reply was not. A Quote reply on an entry of its record
+ * hands the box its words by the box's send name (`quoteInto`), which go at the end of what it
+ * holds; a quote alone is the words a reply answers, and the box offers no Send for it.
  *
  * Where the session the registry lists for the thread's target advertises no delivery mode
  * (`deliveryModesOf`), the box says before the send that a send to it records a failed attempt,
@@ -141,9 +150,27 @@ export function MessageBox({
   useEffect(() => {
     if (autoFocus) field.current?.focus();
   }, [autoFocus]);
+  // Quote reply (INFRA-3231's R7, `threads/quote-reply.ts`): the quote goes at the end of the
+  // words, and the cursor waits on the empty line under it once the field holds it
+  // (`useQuotePlacement`). One handed over while the box is mounted wakes it, and one handed
+  // before it mounted is taken as it mounts.
+  const placeQuote = useQuotePlacement(field, body);
+  const [quoteWake, setQuoteWake] = useState(0);
+  useEffect(() => onQuote(name, () => setQuoteWake((wake) => wake + 1)), [name]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `quoteWake` is the trigger
+  useEffect(() => {
+    const blocks = takeQuote(name);
+    if (blocks === undefined) return;
+    const quoted = withQuote(unsent.read(name)?.body ?? "", blocks);
+    if (quoted === null) return;
+    unsent.write(name, { body: quoted.text, replacement: "" });
+    placeQuote(quoted);
+  }, [name, placeQuote, quoteWake, unsent]);
   const words = body.trim();
+  // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
+  const empty = ownWords(body).trim() === "";
   const send = () => {
-    if (words === "" || sending || address === undefined) return;
+    if (empty || sending || address === undefined) return;
     write.mutate({ body, input: messageInput(words, address) });
   };
   return (
@@ -181,7 +208,7 @@ export function MessageBox({
         <div className={pageComposer.controls}>
           <button
             className={`${pageSend} disabled:cursor-default disabled:opacity-50`}
-            disabled={words === "" || sending || address === undefined}
+            disabled={empty || sending || address === undefined}
             type="submit"
             {...pageChrome}
           >

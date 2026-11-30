@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { AskWithTrees, IssueAskRow } from "../../api/types";
-import { AskBody } from "../ask-body/AskBody";
+import { AskBody, type AskBodyProps } from "../ask-body/AskBody";
 import type { AskPalette } from "../ask-body/ask-text";
 import {
   answerAsk,
@@ -22,13 +22,17 @@ import { rowText, textMarks } from "./row-text";
  *  body marks its own words apart from its values, as Dashboard's own parts do (`textMarks`). The
  *  body draws its split button, its menu and the card's keys as every card does (INFRA-3231's
  *  R7). The body's children and its record draw in `palette`: the page's on the new page, and
- *  `main`'s, as they always drew, on today's. */
+ *  `main`'s, as they always drew, on today's. `quote` is the host's, which draws the ask's thread
+ *  around the body: where a quote of its replies and of a settled record goes
+ *  (`AskBodyProps.quote`). */
 export function DashboardAskBody({
   ask,
   palette = "main",
+  quote,
 }: {
   ask: IssueAskRow | AskWithTrees;
   palette?: AskPalette;
+  quote?: AskBodyProps["quote"];
 }): ReactNode {
   const form = useAskAnswerForm({
     answer: answerAsk,
@@ -55,6 +59,7 @@ export function DashboardAskBody({
         kindWords
         marks={textMarks}
         palette={palette}
+        quote={quote}
         renderText={rowText}
         rewrite={rewriteAsk}
       />
