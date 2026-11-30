@@ -26,8 +26,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
+  type Announcement,
   accessLogRead,
-  announcedTerm,
+  announcementAnswer,
   announcementEntry,
   announcementRead,
   anotherSha,
@@ -74,10 +75,8 @@ interface Production {
   readonly log?: readonly string[];
   /** Whether that read fails, as a refused read does. */
   readonly logRefused?: boolean;
-  /** What `gcloud logging read` answers the read of the fleet's announcement: the entries it
-   *  prints (`announcementEntry`), none unless given, or `refused` where that read fails as a
-   *  refused read does. */
-  readonly announcement?: readonly string[] | "refused";
+  /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
+  readonly announcement?: Announcement;
   /** The time `date -u +%s` answers, `now` unless given. */
   readonly clock?: string;
 }
@@ -105,17 +104,9 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
   ];
-  // The read of the fleet's announcement answers the row's entries, or fails, and returns.
   const gcloud = [
     gcloudRecord(dir),
-    `if [[ "$*" == *'${announcedTerm}'* ]]; then`,
-    ...(production.announcement === "refused"
-      ? logReadRefused.map((line) => `  ${line}`)
-      : [
-          ...(production.announcement ?? []).map((entry) => `  printf '%s\\n' '${entry}'`),
-          "  return 0",
-        ]),
-    "fi",
+    ...announcementAnswer(production.announcement),
     ...(production.logRefused ? logReadRefused : []),
     `cat '${join(dir, "log")}'`,
   ];
@@ -373,16 +364,16 @@ for (const [label, production, wanted] of [
 const nowSeconds = secondsOf(now);
 
 /** The line that ends a look before the fleet's three hours have run: the commit the fleet
- *  serves, the moment it began to serve it, the time the three hours end, and that moment and the
- *  commit again as the next look takes them. */
+ *  serves, the start of the three hours, the time they end, and that start and the commit again
+ *  as the next look takes them. */
 function waitingLine(since: string, ends: string): string {
-  return `production's fleet serves ${fleetSha} since ${since}: read again at or after ${ends} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`;
+  return `production's fleet serves ${fleetSha}, and its three hours start at ${since}: read again at or after ${ends} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`;
 }
 
 for (const [label, inputs, nanoseconds, since, ends] of [
   ["on a first look", {}, 0, "2026-11-25T11:00:00Z", "2026-11-25T14:00:00Z"],
   [
-    "whatever FLEET_SINCE an earlier look named for that commit",
+    "an earlier look's FLEET_SINCE before the announcement, for that commit",
     settled,
     0,
     "2026-11-25T11:00:00Z",
@@ -701,6 +692,28 @@ test(
       code: 3,
       last: "the three hours from 2026-11-25T10:00:00Z end at 2026-11-25T13:00:00Z, which is still to come: read again at or after that time with WINDOW_START=2026-11-25T10:00:00Z",
       reads: 0,
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "the negative control with fewer than 200 reads of a form waits for the next three hours, and names WINDOW_START",
+  async () => {
+    const run = await look(
+      "control-fewer",
+      { testsNoCommit: true, log: fullLines(times(199, 90)) },
+      { WINDOW_START: "2026-11-23T20:00:00Z" }
+    );
+    expect({ code: run.code, verdict: verdict(run), last: run.lines.at(-1) }, said(run)).toEqual({
+      code: 3,
+      verdict: [
+        "the full read: p90 90 ms over 199 reads, at most 200 ms",
+        "the full read: smallest 25550 bytes, largest 25550 bytes",
+        "the full read: 199 reads, fewer than 200",
+        "the summary: 0 reads, fewer than 200",
+      ],
+      last: "read again at or after 2026-11-24T02:00:00Z with WINDOW_START=2026-11-23T23:00:00Z",
     });
   },
   rowLimit("short")

@@ -210,7 +210,8 @@ hold_roles() {
 # on stderr and exits 2, as a refusal above does; a look that waits prints its line on stdout and
 # exits 3. `fleet_commit` reads the caller's `base` and `work`, `carries` its `merge` (MERGE_SHA,
 # checked) and `work`, `container_log`, through which `access_log` reads, its `work` and
-# LOGGING_PROJECT, and `announcement`, through which `fleet_since` reads, its `fleet` and `work`.
+# LOGGING_PROJECT, `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and
+# `fleet_waits` its `fleet` and what `fleet_since` set.
 
 # cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
@@ -335,16 +336,19 @@ announcement() {
 }
 
 # fleet_since NOW: sets `since_s`, the moment the fleet began to serve its commit, in seconds since
-# the epoch, and `since`, that time as a look prints it. Where the server's newest announcement
-# names the fleet's commit, the fleet began to serve it at that entry's time (`announcement`).
-# Where it names another commit, or the log holds no such line, the fleet began at FLEET_SINCE
-# where FLEET_COMMIT is the fleet's commit, and at NOW otherwise, so a deploy between two looks
-# starts the three hours over.
-# shellcheck disable=SC2034 # $since_s and $since are this function's answer, read by its caller
+# the epoch; `since`, that time as a look prints it; and `earlier_s`, the moment FLEET_SINCE names
+# where FLEET_COMMIT is the fleet's commit, and 0 otherwise. Where the server's newest
+# announcement names the fleet's commit, the fleet began to serve it at that entry's time
+# (`announcement`). Where it names another commit, or the log holds no such line, the fleet began
+# at FLEET_SINCE where FLEET_COMMIT is the fleet's commit, and at NOW otherwise, so a deploy
+# between two looks starts the three hours over.
+# shellcheck disable=SC2034 # $since_s, $since and $earlier_s are this function's answer, read by
+# its caller
 fleet_since() {
+  earlier_s=0
   if [[ -n "${FLEET_SINCE:-}" && "${FLEET_COMMIT:-}" == "$fleet" ]]; then
     epoch FLEET_SINCE
-    since_s="$epoch_s" since="$FLEET_SINCE"
+    earlier_s="$epoch_s" since_s="$epoch_s" since="$FLEET_SINCE"
   else
     since_s="$1" since="$(stamp "$1")"
   fi
@@ -352,4 +356,15 @@ fleet_since() {
   if [[ "$announced" == "$fleet" ]]; then
     since_s="$announced_s" since="$(stamp "$announced_s")"
   fi
+}
+
+# fleet_waits NOW WAIT: where WAIT seconds from `since_s`, the start of the three hours this look
+# reads (`fleet_since`), are still to come at NOW, the look ends on the line that names what the
+# next look takes, and waits (exit 3).
+fleet_waits() {
+  local at="$1" wait_s="$2"
+  ((at < since_s + wait_s)) || return 0
+  printf "production's fleet serves %s, and its three hours start at %s: read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
+    "$fleet" "$since" "$(stamp $((since_s + wait_s)))" "$since" "$fleet"
+  exit 3
 }

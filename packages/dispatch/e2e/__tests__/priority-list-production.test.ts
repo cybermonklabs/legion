@@ -28,9 +28,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
+  type Announcement,
   accessLogRead,
   announcedMsgEscaped,
-  announcedTerm,
+  announcementAnswer,
   announcementEntry,
   announcementRead,
   anotherSha,
@@ -45,7 +46,6 @@ import {
   gcloudRecord,
   gh,
   healthz,
-  logReadRefused,
   logReadRefusedReason,
   lookEnv,
   mergeSha,
@@ -106,10 +106,8 @@ interface Production {
   readonly log?: readonly string[];
   /** How many reads of the probe's lines answer nothing before the reads that answer `log`. */
   readonly lateReads?: number;
-  /** What `gcloud logging read` answers the read of the fleet's announcement: the entries it
-   *  prints (`announcementEntry`), none unless given, or `refused` where that read fails as a
-   *  refused read does. */
-  readonly announcement?: readonly string[] | "refused";
+  /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
+  readonly announcement?: Announcement;
 }
 
 /** The four stand-ins of a look, as its environment carries them (`standInFunctions`), and the
@@ -142,15 +140,6 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
   ];
-  // The read of the fleet's announcement answers the row's entries, or fails, and returns: no
-  // row's `lateReads` counts it.
-  const announcement =
-    production.announcement === "refused"
-      ? logReadRefused.map((line) => `  ${line}`)
-      : [
-          ...(production.announcement ?? []).map((entry) => `  printf '%s\\n' '${entry}'`),
-          "  return 0",
-        ];
   // The probe id the filter names, a commit's 40 hex digits, a slash and 16 hex digits, is read
   // with a glob and not a regular expression, which would set the script's own BASH_REMATCH. The
   // log is read whole and written back with the probe id in it, its last newline or the lack of one
@@ -161,9 +150,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `local dir='${dir}' calls=0 probe='' argument='' text=''`,
     gcloudRecord(dir),
     `printf 'gcloud %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
-    `if [[ "$*" == *'${announcedTerm}'* ]]; then`,
-    ...announcement,
-    "fi",
+    ...announcementAnswer(production.announcement),
     'read -r calls 2>/dev/null <"$dir/gcloud-count" || calls=0',
     "calls=$((calls + 1))",
     `printf '%s\\n' "$calls" >"$dir/gcloud-count"`,
@@ -434,10 +421,10 @@ for (const [label, production, inputs, wanted] of [
 }
 
 /** The line that ends a look at a fleet that carries the merge before its three hours have run:
- *  the commit the fleet serves, FLEET_SINCE, the time the three hours end, and FLEET_SINCE and the
- *  commit again as the next look takes them. */
+ *  the commit the fleet serves, the start of the three hours, the time they end, and that start
+ *  and the commit again as the next look takes them. */
 const fleetLine =
-  /^production's fleet serves ([0-9a-f]{40}) since (\S+): read again at or after (\S+) with FLEET_SINCE=\2 FLEET_COMMIT=\1$/;
+  /^production's fleet serves ([0-9a-f]{40}), and its three hours start at (\S+): read again at or after (\S+) with FLEET_SINCE=\2 FLEET_COMMIT=\1$/;
 
 test(
   "a deploy during the wait starts it over for the new commit",
@@ -515,7 +502,7 @@ for (const [label, inputs, nanoseconds, since] of [
       ).toEqual({
         code: 3,
         lines: [
-          `production's fleet serves ${fleetSha} since ${stamp(at + since)}: read again at or after ${stamp(at + since + 10800)} with FLEET_SINCE=${stamp(at + since)} FLEET_COMMIT=${fleetSha}`,
+          `production's fleet serves ${fleetSha}, and its three hours start at ${stamp(at + since)}: read again at or after ${stamp(at + since + 10800)} with FLEET_SINCE=${stamp(at + since)} FLEET_COMMIT=${fleetSha}`,
         ],
         reads: 0,
         logReads: [announcementRead],
@@ -600,7 +587,7 @@ for (const [label, entries] of silentAnnouncements) {
       ).toEqual({
         code: 3,
         lines: [
-          `production's fleet serves ${fleetSha} since ${since}: read again at or after ${stamp(time.from + 2 * 3600)} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`,
+          `production's fleet serves ${fleetSha}, and its three hours start at ${since}: read again at or after ${stamp(time.from + 2 * 3600)} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`,
         ],
         reads: 0,
         logReads: [announcementRead],

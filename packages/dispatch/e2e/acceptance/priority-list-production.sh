@@ -21,7 +21,8 @@
 # logging read`, read again every 30 s for at most 10 minutes; and each form's p90, the value at
 # rank ceil(0.9 n).
 #
-# FLEET_SINCE is the moment the fleet began to serve its commit. The server writes the line
+# FLEET_SINCE is the start of the three hours a look reads: the moment the fleet began to serve
+# its commit. The server writes the line
 # `msg="dispatch: every live server process serves one build; announced it"` once, when every live
 # server process serves one build (packages/envoy/internal/dispatch/startup/started.go), and the
 # look reads the newest such line of the deployment's container logs over the 7 days before now.
@@ -34,18 +35,20 @@
 # PROBE_AT=<time> PROBE_STOPPED=<none or form:reads>`, and a line per form from the log: `<form>:
 # p90 N ms over M reads, at most 200 ms` (only with all 200 lines) or `..., over 200 ms`, `<form>:
 # not read`, or `<form>: stopped after M reads, K of them over 200 ms on the server`. A look that
-# waits for the fleet's three hours ends on `production's fleet serves <commit> since <FLEET_SINCE>:
-# read again at or after <FLEET_SINCE + 3 h> with FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`,
-# and one that waits for the probe's lines on `read again at or after <time> with ...`, each naming
-# what the next look takes. A look that waits for the fleet to carry the merge ends on a line of its
-# own that says which: the fleet serves no one commit, it does not (or, with BEFORE_DEPLOY=1, it
-# does) carry MERGE_SHA, GitHub did not answer, or GitHub's compare says neither way. That line
-# names no value: the next look takes the inputs this one took.
+# waits for the fleet's three hours ends on `production's fleet serves <commit>, and its three
+# hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with
+# FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`, and one that waits for the probe's lines on
+# `read again at or after <time> with ...`, each naming what the next look takes. A look that
+# waits for the fleet to carry the merge ends on a line of its own that says which: the fleet
+# serves no one commit, it does not (or, with BEFORE_DEPLOY=1, it does) carry MERGE_SHA, GitHub
+# did not answer, or GitHub's compare says neither way. That line names no value: the next look
+# takes the inputs this one took.
 #
 # Exit codes: 0 every form at most 200 ms; 1 a form over 200 ms, a line whose status is not 200,
 # or a first answer that holds no issue; 2 the look cannot measure (an input unset or malformed, a
-# first answer that is not 200, a `gcloud logging read` that fails, no line of the probe after 10
-# minutes, a probe id of another build); 3 a look that waits. Exit 1 comes before exit 3.
+# first answer that is not 200, a `gcloud logging read` that fails, an announcement of the fleet's
+# commit whose entry holds no time as Logging writes one, no line of the probe after 10 minutes, a
+# probe id of another build); 3 a look that waits. Exit 1 comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -162,11 +165,7 @@ else
   else
     now_s="$(now)"
     fleet_since "$now_s"
-    if ((now_s < since_s + fleet_wait_s)); then
-      printf "production's fleet serves %s since %s: read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
-        "$fleet" "$since" "$(stamp $((since_s + fleet_wait_s)))" "$since" "$fleet"
-      exit 3
-    fi
+    fleet_waits "$now_s" "$fleet_wait_s"
   fi
 
   # Third: the priority with the most open issues, and the probe's reads of it.

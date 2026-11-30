@@ -271,11 +271,28 @@ export function announcementEntry(seconds: number, commit: string, nanoseconds =
   return `${entryTime(seconds, nanoseconds)}\ttime=${written} level=INFO ${announcedMsg} commit=${commit} seq=31 processes=2`;
 }
 
-/** The lines of a stand-in `gcloud` whose `logging read` is refused, as one over logs the look's
- *  account cannot read answers, and the reason the look then prints. */
-export const logReadRefused: readonly string[] = [
-  "echo 'ERROR: (gcloud.logging.read) PERMISSION_DENIED: Permission denied for all log views.' >&2",
-  "return 1",
-];
-export const logReadRefusedReason =
-  "gcloud logging read failed: ERROR: (gcloud.logging.read) PERMISSION_DENIED";
+/** What a `gcloud logging read` over logs the look's account may not read prints on stderr. */
+const refusal =
+  "ERROR: (gcloud.logging.read) PERMISSION_DENIED: Permission denied for all log views.";
+
+/** The lines of a stand-in `gcloud` whose `logging read` is refused, and the reason the look then
+ *  prints. */
+export const logReadRefused: readonly string[] = [`echo '${refusal}' >&2`, "return 1"];
+export const logReadRefusedReason = `gcloud logging read failed: ${refusal}`;
+
+/** What `gcloud logging read` answers the read of the fleet's announcement in one row: the
+ *  entries it prints (`announcementEntry`), none where a row names none, or `refused` where that
+ *  read fails as a refused read does. */
+export type Announcement = readonly string[] | "refused";
+
+/** The lines of a stand-in `gcloud` that answer the read of the fleet's announcement with
+ *  `announcement` and return, so no row's count of the reads after it holds that one. */
+export function announcementAnswer(announcement: Announcement | undefined): string[] {
+  return [
+    `if [[ "$*" == *'${announcedTerm}'* ]]; then`,
+    ...(announcement === "refused"
+      ? logReadRefused.map((line) => `  ${line}`)
+      : [...(announcement ?? []).map((entry) => `  printf '%s\\n' '${entry}'`), "  return 0"]),
+    "fi",
+  ];
+}
