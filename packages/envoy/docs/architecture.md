@@ -371,8 +371,8 @@ answer carries. `outcome` is one of `accepted`, `invalid_request`, `too_large`,
 `session_stopped` for a
 `connected_only` send whose target is stopped, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
-and `role_unclaimed`, `role_lapsed`, `role_no_source_session`,
-`role_claim_unreadable` and a role send's one 504 reason, `delivery_failed`, for publish, where a
+and `role_unclaimed`, `role_lapsed`, `role_no_source_session`, `role_claim_unreadable`,
+`forward_unsettled`, `forward_key_conflict` and a role send's one 504 reason, `delivery_failed`, for publish, where a
 role send whose window ends with its forward in process is `earlier_attempt_in_process`. A role
 send whose message the listener kept is `accepted`, because its 202 is an answer and not a
 refusal, so `role_unclaimed` and `role_lapsed` name a send that kept nothing, and
@@ -582,31 +582,79 @@ above. That reason is always `delivery_failed`, the one 504 reason the route giv
 is not known to have been stored for its holder (no live holder to forward to, a holder lookup
 that failed or ran out of time, a publish or flush to the server that failed or timed out, or the
 stream did not acknowledge storing the forward,
-`bus.ErrForwardNotStored`). A forward the stream stored later than `roles.ForwardFenceAge` and the
-route's 3.5 s budget after the resolution that chose its holder (`roles.ForwardStoredTooLate`)
-may sit on a holder that lost the role. The route reads the role's claim from the role bucket
-stream's leader before it answers (`withdrawLateForward`). When the claim still names the
-forward's holder, the holder reads the forward from its own subject, a takeover copies it should
-the holder lose the role later, and the send is answered `200`. When the claim names another
-session or none, the route withdraws the forward. It publishes a withdrawal mark to the role's
-kept lane under the `Nats-Msg-Id` that a takeover pass's or the session relay's copy of that frame
-takes, and the stream's own duplicate window (72 hours, longer than any takeover record's life)
-decides which landed first. When the mark landed first, no copy of the frame can store, and the
-send is answered `504 delivery_failed` with an error that wraps `roles.ErrForwardStoredTooLate`;
-the sender's retry resolves the holder again and is the message's delivery, unless the role is
-back with the forward's holder by then, when the retry meets the withdrawn frame as a duplicate
-and is answered `200` for a frame no takeover copies. When a copy landed first, the mark comes
-back a duplicate, the copy is already on the kept lane, and the send is answered `200`. When the
-claim cannot be read, or no mark can be published at all, the send is answered `503` with
+`bus.ErrForwardNotStored`). A forward a send stored itself - a new copy, or a duplicate of a send
+of its own that went out unanswered - later than `roles.ForwardFenceAge` and the route's 3.5 s
+budget after the resolution that chose its holder (`roles.ForwardStoredTooLate`) may sit on a
+holder that lost the role. The route first judges that by the listener's clock when the stream
+acknowledges the forward, and then by the stream's own: it reads the forward back and treats it
+as late only when the time the stream stored it is late for the resolution too, and at least the
+fence and the budget, less one minute for the two clocks, after the forward's own `issued_at`
+(`frameStoredLate`). A forward the stream stored in time is answered `200`: a takeover record's
+passes copy it should its holder lose the role. For a late one the route reads the role's claim
+from the role bucket stream's leader before it answers (`withdrawLateForward`), for the role the
+forward's topic names. When the claim still names the forward's holder, the holder reads the
+forward from its own subject, a takeover copies it should the holder lose the role later, and the
+send is answered `200`. When the claim names another session or none, the route withdraws the
+forward. It publishes a withdrawal mark to the role's kept lane under the `Nats-Msg-Id` that a
+takeover pass's or the session relay's copy of that frame takes, and the stream's own duplicate
+window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
+stream answers as a duplicate is read back at the sequence it names. When the mark landed first,
+no copy of the frame can store, and the send is answered `504 delivery_failed` with an error that
+wraps `roles.ErrForwardStoredTooLate`; the sender's retry resolves the holder again and is the
+message's delivery. When a copy landed first, the mark comes back a duplicate, the copy is
+already on the kept lane, and the send is answered `200`. When the forward cannot be read back,
+the claim cannot be read, or no mark can be published at all, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy
 under a new event id if a later pass copies the forward and the sender retries: that duplicate is
-accepted in place of a loss nothing reports. Nothing is deleted: the forward stays on the holder's
-subject and the mark on the kept lane, where the walk ends it with an Info line and forwards it to
-no one. A send whose last attempt ended while the stream still refused its forward as in process
-is answered instead `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an
-earlier attempt of this message is still being stored: <reason>`, recorded
-`earlier_attempt_in_process`: the stream may yet store the earlier forward for the holder
-(`roleSend.maybeStored`). The route publishes no exception: its sender has the answer.
+accepted in place of a loss nothing reports.
+
+A forward the stream answers as a duplicate of a frame another send stored, a retry under the
+same key among them, withdraws nothing: it reads that frame back with the time the stream stored
+it. A frame that carries `kept_at` (the kept lane's drain, or Dispatch's outbox, forwarded a kept
+copy) or that the stream stored less than the fence and the budget, less one minute, after its
+own `issued_at` can carry no withdrawal mark, and is answered at once as the forward the stream
+holds, at any age, with no read of the kept lane. For a frame stored late the route asks the
+stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
+names, under the `Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the
+lane hands it to the role's holder, and the send is answered `200` for the frame. A duplicate is
+read back at the sequence the stream names. A copy is answered `200` the same way, whatever its
+age: nothing on the lane tells a copy a walk handed to a holder from one whose hour ended with no
+holder, and a copy that reached a session is not handed out again. A mark means the frame was
+withdrawn, so the route forwards the frame again, under its own event id and the id
+`<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the retries that
+meet the frame store one forward past it on that holder's subject, and answers `200` for that
+forward. That is one publish and at most one read of the lane. If the withdrawal cannot
+be written, the copy or its read fails, or an edge listener cannot use the kept lane, the
+send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener records
+`forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
+the publish route returns `409` and records `forward_key_conflict`. The sender must use a new key
+for a different message. A frame for another role that was not withdrawn still gets the duplicate
+answer for the frame that stands. The drain ends a conflicting kept copy with a dead letter to its
+sender or a notice to Dispatch, as applicable. If the copy names no sender session and is not
+Dispatch's, the listener logs the drop at ERROR and counts one failed delivery. The drain
+continues with the next copy.
+
+A retry under the same key is the same request, answered as the first send was. So when a frame's
+copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
+as a duplicate is answered `200` while no session receives the message. The sender had the copy's
+dead letter, which tells it to send the message again as a new message with a new key, when its
+publish named a sender session and a walk read the copy within an hour of the copy's hour ending
+(`judgeKeptRoleCopy`). A copy of a publish that named no sender session, and a stale copy, one no
+walk read until more than an hour after its hour ended (`roleKeepStaleAge`), end with the drop line
+(`listener dropped a kept role message older than the keep window`) and no notice to anyone: the
+retry's `200` is the only answer that sender gets. Dispatch's own copies end with an expiry notice
+to Dispatch in place of a dead letter. A
+holder can be handed one message more than once under one event id, which its host shows once: a
+holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
+forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
+judged late and its takeover copy stands too. Nothing is deleted: the forward stays on the
+holder's subject and the mark on
+the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
+last attempt ended while the stream still refused its forward as in process is answered instead
+`503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an earlier attempt of
+this message is still being stored: <reason>`, recorded `earlier_attempt_in_process`: the stream
+may yet store the earlier forward for the holder (`roleSend.maybeStored`). The route publishes no
+exception: its sender has the answer.
 
 The listener keeps a role message on a stored subject of its own,
 `notifications.envoy.kept.role.<role>`. No session may register that subject, and no consumer of
@@ -624,7 +672,29 @@ restart, a rolling deploy - is picked up by a sweep every five minutes, which ha
 that holds copies after its cursor, whether the role has a live holder, a holder that is not live
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
-five minutes of its start and two listeners started together do not sweep together. A walk that
+five minutes of its start and two listeners started together do not sweep together. A sweep's
+pass walks the kept copies of every role from where its last completed pass left off to the
+stream's end, one stored-message read each, and reads the head and cursor of each lane it finds
+there. Only the stream's leader answers such a read, and each read loads the file-store block that
+holds its message, so a pass that read every lane's head wherever in the stream's 72 hours it lies
+would load about the whole stream into the leader's memory. Its next pass starts at the oldest copy
+it found that its lane's cursor has not passed, or whose lane head it could not read, and past the
+last copy it walked when there is none; a copy waiting inside its hour keeps the walk about an hour
+and one interval behind the stream's end. The first pass of a listener process walks every kept
+copy the stream holds, and so does a pass that reads a stream identity other than the last
+(`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
+identity; and a pass that reads back the newest message any completed pass since the last reset
+rested on - a copy a pass set the walk start by, or a drain cursor a lane-head read returned that
+found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
+back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
+restored from an older snapshot under the same identity between two passes does, and as a stream
+does once that message left at its age (the last two at WARN). A pass reads the stream once,
+before it walks, so a stream restored while a pass runs can leave a copy that pass's loop walks no
+more.
+`envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
+`envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
+holds it back; a pass held at a copy two hours old or older names the role whose lane holds it at
+WARN (`listener kept role sweep's walk is held back at a copy two hours old or older`). A walk that
 finds no live holder ends each copy whose hour ended and stops at the first copy inside its hour,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
@@ -641,7 +711,10 @@ for a publish that names none, except a role publish that names a Dispatch post 
 also sends that session a dead letter for such a copy inside its hour whose live holder does not
 take the copy's delivery mode, and `envoy_role_dead_letters_total` counts both. The dead letter is
 a stored envelope from source `envoy` on the sender's agent subject, and it names the role, the copy's
-event id, its first line, why Envoy dropped it, and when Envoy kept it and dropped it. The summary
+event id, its first line, why Envoy dropped it, when Envoy kept it and dropped it, and the key the
+sender gave the message (`keptCopyKey`: a takeover copy's names the key of the message it copied),
+and tells the sender to send the message again as a new message with a new key, since a send
+under the same key is answered as the first one was. The summary
 of a copy from source `dispatch` is the head of a Dispatch comment's or message's body, which its
 author can edit or delete before the copy's hour ends, so that copy's dead letter quotes none of
 it: it names the post by its id and its `dispatch://` reference, read from the Dispatch event the
