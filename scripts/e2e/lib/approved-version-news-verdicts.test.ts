@@ -573,7 +573,9 @@ describe("the key-leak check's count", () => {
   const other = jwt("another-signing-key");
 
   test("counts a key that is no JWT by its first 8 characters", () => {
-    expect(keyLeaks("Kq81mvXz-a-model-key", "Kq81mvXz once\nand Kq81mvXz-a-model-key again\n")).toEqual({
+    expect(
+      keyLeaks("Kq81mvXz-a-model-key", "Kq81mvXz once\nand Kq81mvXz-a-model-key again\n")
+    ).toEqual({
       code: 0,
       out: "2",
     });
