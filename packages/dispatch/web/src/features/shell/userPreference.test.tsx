@@ -466,34 +466,37 @@ describe("a preference reaches every reader", () => {
     const user = userEvent.setup();
     for (const [preference, key] of Object.entries(ALICE_KEYS) as [UserPreference, string][]) {
       const storage = installCountingStorage();
-      const client = aliceSignedIn();
-      const reader = (
-        <QueryClientProvider client={client}>
-          <Reader
-            name={preference}
-            next={`the text of ${preference}`}
-            preference={preference}
-            read={(stored) => stored ?? "its default"}
-            write={(value) => value}
-          />
-        </QueryClientProvider>
-      );
-      const first = render(reader);
       try {
-        // Nothing stored: the reader holds what its read gives of nothing.
-        expect(shown(preference), preference).toBe("its default");
-        await user.click(screen.getByRole("button", { name: preference }));
-        // The text its write gives, under the key it has always had.
-        expect(storage.writes, preference).toEqual([[key, `the text of ${preference}`]]);
+        const client = aliceSignedIn();
+        const reader = (
+          <QueryClientProvider client={client}>
+            <Reader
+              name={preference}
+              next={`the text of ${preference}`}
+              preference={preference}
+              read={(stored) => stored ?? "its default"}
+              write={(value) => value}
+            />
+          </QueryClientProvider>
+        );
+        const first = render(reader);
+        try {
+          // Nothing stored: the reader holds what its read gives of nothing.
+          expect(shown(preference), preference).toBe("its default");
+          await user.click(screen.getByRole("button", { name: preference }));
+          // The text its write gives, under the key it has always had.
+          expect(storage.writes, preference).toEqual([[key, `the text of ${preference}`]]);
+        } finally {
+          first.unmount();
+        }
+        // A reader mounted after the write reads that text back from the same key.
+        const again = render(reader);
+        try {
+          expect(shown(preference), preference).toBe(`the text of ${preference}`);
+        } finally {
+          again.unmount();
+        }
       } finally {
-        first.unmount();
-      }
-      // A reader mounted after the write reads that text back from the same key.
-      const again = render(reader);
-      try {
-        expect(shown(preference), preference).toBe(`the text of ${preference}`);
-      } finally {
-        again.unmount();
         storage.restore();
       }
     }

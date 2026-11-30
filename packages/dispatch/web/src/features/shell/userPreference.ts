@@ -106,10 +106,14 @@ function publish(store: PreferenceStore, change: PreferenceChange): void {
 /** Another tab stored text under a key, or cleared every key (`key` is null then). Every reader
  *  of that key runs its own `read` over the text. */
 function onStorage(event: StorageEvent): void {
-  for (const [key, store] of stores) {
-    if (!store.stored) continue;
-    if (event.key === null) publish(store, { kind: "stored", text: null });
-    else if (event.key === key) publish(store, { kind: "stored", text: event.newValue });
+  const key = event.key;
+  if (key === null) {
+    for (const store of stores.values()) {
+      if (store.stored) publish(store, { kind: "stored", text: null });
+    }
+  } else {
+    const store = stores.get(key);
+    if (store?.stored) publish(store, { kind: "stored", text: event.newValue });
   }
 }
 
