@@ -24,11 +24,10 @@
 -- needs the census's size exemptions, which a pending `create extension` takes from every later
 -- pending migration, so, as 20261127114415 does, it sorts above 20261125125703_btree_gin, whose
 -- release note requires its release to be applied before any release that holds a later
--- migration. It is named by the moment it was created, so it sorts above
--- 20261129203708_pull_request_heads_open_unread, main's newest migration then, and above
--- 20261129073743_pull_request_window_facts, whose `create sequence`, a statement of a kind off the
--- census's keep-on list, takes the same exemptions from every later pending migration while it is
--- pending. Over a store where 20261129073743 is pending, the census therefore refuses this
+-- migration. It also sorts above 20261129073743_pull_request_window_facts, whose
+-- `create sequence`, a statement of a kind off the census's keep-on list, takes the same
+-- exemptions from every later pending migration while it is pending. Over a store where
+-- 20261129073743 is pending, the census therefore refuses this
 -- migration where graph_nodes or graph_tuples is above its limit, so this migration's release note
 -- requires legion-envoy-v35.69.0, the first release that holds 20261129073743, to be applied
 -- first. The rows are stated here rather than read from the file, since a migration states what
@@ -37,8 +36,9 @@
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
 -- after a backfill, with the census at a one-byte limit, and
 -- TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema runs it over a backfilled
--- store migrated through 20261129203708, the store of the release before, where it is the one
--- pending type migration. The runner applies the file once, in one transaction, and the triggers
+-- store of the release before (releaseBeforePlanRole in cmd/dispatch/supertag_nodes_test.go),
+-- where it is the one pending type migration. The runner applies the file once, in one
+-- transaction, and the triggers
 -- of 20261109051232 announce the change at its commit; its inserts are not repeatable, so it joins
 -- no second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go), and a run by hand stops
 -- at its first insert, on graph_nodes' primary key (kind, id), and writes nothing. Every row

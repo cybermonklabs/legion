@@ -233,16 +233,12 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 12, and taskMergesTypeMigration, 20261129030553_graph_supertags_plan_task_merges, the
-// type migration before it, which moved every block type to 11. releaseBeforePlanRole is
-// 20261129203708_pull_request_heads_open_unread, main's newest migration when planRoleTypeMigration
-// was created: the newest migration of the release before, which holds taskMergesTypeMigration and
-// meets planRoleTypeMigration as its one pending type migration, which moves the types from 11 to
-// 12.
+// version 12. releaseBeforePlanRole is the newest migration of the release before this one, which
+// holds 20261129030553_graph_supertags_plan_task_merges, the type migration that moved every block
+// type to 11, and meets planRoleTypeMigration as its one pending type migration.
 const (
-	planRoleTypeMigration   = 20261130203116
-	taskMergesTypeMigration = 20261129030553
-	releaseBeforePlanRole   = 20261129203708
+	planRoleTypeMigration = 20261130203116
+	releaseBeforePlanRole = 20261129203708
 )
 
 // TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema runs
@@ -258,8 +254,8 @@ const (
 // type migration runs after this one, as it does on a deployment, so the store ends at the file's
 // version whatever the later one moves the types to. The control is a plan_role migration that puts
 // plan_role at version 6 and moves no other block type: run over the store of the release before,
-// it leaves plan_role at 6 and the five other types at 11, below the file's 12, and this test
-// fails.
+// it leaves plan_role at 6 and the five other types at 11, below the file's 12, and this test fails
+// while no later type migration moves the types again.
 func TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -271,10 +267,6 @@ func TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema(t *te
 	backfilled := backfilledRows(t, ctx, pool)
 	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
-	}
-	var applied bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, taskMergesTypeMigration).Scan(&applied); err != nil || !applied {
-		t.Fatalf("the store records %d: %t, %v; want it applied before %d runs", taskMergesTypeMigration, applied, err, planRoleTypeMigration)
 	}
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
 	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, over, planRoleTypeMigration); judged != 1 {

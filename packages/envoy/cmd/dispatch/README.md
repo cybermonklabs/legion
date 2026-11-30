@@ -4674,7 +4674,7 @@ Migration `20261130203116` requires `20261129030553` to be applied first.
 It adds the typed block `plan_role`, after `check`, with its `type` and `model` attribute nodes, read from version 12 and created from version 13, and moves every block type from 11 to 12, writing on each type node the attributes `20261129030553` left on it but the version.
 At version 12 a build also creates `plan_task`'s `merges`, whose node `20261129030553` wrote with `creatable_since` 12; this migration leaves that attribute node as it is.
 It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
-`TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema` runs it over a backfilled store migrated through `20261129203708`, main's newest migration when it was created, the store of the release before.
+`TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema` runs it over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where it is the one pending type migration.
 
 ### The view over the store
 
