@@ -1770,7 +1770,7 @@ func (w *workflowRuntime) leaveUnread(repo ghrepo.Repository, reason string) {
 // at the boot, since a restart loses them all, so a recovery that lets it go — its issue having
 // left todo before GitHub answered — tells an architect only of a child released after the boot,
 // and what its notice says is true of that child: no todo issue labelled for Legion or under a
-// parent names the repository any longer.
+// parent of its own project names the repository any longer.
 func (w *workflowRuntime) leaveForRecovery(repo ghrepo.Repository) {
 	if _, held := w.markUnread(repo, unreadAtBoot); held {
 		return
@@ -1924,8 +1924,8 @@ func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, 
 // release_children left to the recovery of the repositories a pass has just let go
 // (settleRecovery), so that no recovery will ever record them. The notice opens with why the
 // repositories were let go, since that is what decides what is true of them: no todo issue
-// labelled for Legion or under a parent names any of them now, the only issues whose preparation
-// reads GitHub for such a repository. Its notices are written in one transaction.
+// labelled for Legion or under a parent of its own project names any of them now, the only issues
+// whose preparation reads GitHub for such a repository. Its notices are written in one transaction.
 //
 // Each child is named with the status listing, Dispatch's own project listing of this pass, gives
 // it, since that status is why nothing records it: a child a person moved out of todo is recorded
@@ -1958,7 +1958,7 @@ func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, l
 	for _, summary := range listing {
 		listed[summary.Key] = summary.Status
 	}
-	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent names it now; these children a release_children released while it was unread were never recorded",
+	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent of its own project names it now; these children a release_children released while it was unread were never recorded",
 		strings.Join(repos, ", "))
 	return w.tellWaitingArchitects(ctx, why, waits, func(child string, wait releaseWait, parentRecorded bool) string {
 		status := listed[child]
@@ -2100,9 +2100,12 @@ func (w *workflowRuntime) repositoryUnread(resolved string) bool {
 }
 
 // admissionBound is whether issue's event is one admission records an unrecorded issue from: in
-// todo, handed to Legion or a child of a tree.
+// todo, handed to Legion or under a parent of its own project (intake's UnderParentOfItsProject),
+// which makes it a child of that parent's tree. An unlabelled todo issue under a parent of another
+// project is at the top of a tree of its own, which nothing records until its own label hands it
+// over.
 func admissionBound(issue intake.DispatchIssue) bool {
-	return issue.Status == "todo" && (issue.HandedOver || issue.Parent != "")
+	return issue.Status == "todo" && (issue.HandedOver || issue.UnderParentOfItsProject())
 }
 
 // heardAtBoot is what GitHub intake hears when the boot opens it: every repository a record of
@@ -2610,13 +2613,12 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // another repository, which the record follows Dispatch onto and whose reads the correction is
 // written from (prepareRecorded). For an issue not yet recorded, a retained event's repository is
 // read from Dispatch's issue detail, a read that fails leaving the event to be retried; then, for
-// an event in todo that
-// admission would record (handed to Legion, or a child of a tree), what the workflow reads in
-// memory when it records the issue (ResolveRepository) is readied: a repository an entry records
-// issues on has its default branch read again once the read Legion holds is older than its TTL,
-// and any other is read from GitHub now (prepareRead), so a repository just made, or an App just
-// installed, is taken at this preparation. An unrecorded issue's event in any other status asks
-// GitHub nothing.
+// an event in todo that admission would record (handed to Legion, or under a parent of its own
+// project), what the workflow reads in memory when it records the issue (ResolveRepository) is
+// readied: a repository an entry records issues on has its default branch read again once the
+// read Legion holds is older than its TTL, and any other is read from GitHub now (prepareRead), so
+// a repository just made, or an App just installed, is taken at this preparation. An unrecorded
+// issue's event in any other status asks GitHub nothing.
 //
 // An unrecorded issue has no sequence to fence a stale event with, and its admission event may come
 // after the issue's newer events: redelivered after its preparation or apply failed or its
@@ -3442,9 +3444,9 @@ func parentKey(parent *string) string {
 // prepareUnrecorded readies the event of an issue the workflow does not record, as
 // prepareRepository says. Only an issue admission would record reads anything (admissionBound):
 // admission records an unrecorded issue only from a todo handed to Legion or released under a
-// parent (admission's putNewRoot, the engine's recordChild), so a person's own todo issue, whose
-// apply never resolves its repository, reads GitHub for nothing and leaves nothing unread, since
-// nothing would ever recover it.
+// parent of its own project (admission's putNewRoot, the engine's recordChild), so a person's own
+// todo issue, whose apply never resolves its repository, reads GitHub for nothing and leaves
+// nothing unread, since nothing would ever recover it.
 //
 // A repository an entry records issues on (lookup) is read from GitHub no further than its
 // default branch, which defaultBranches.Named reads again once the read Legion holds is older

@@ -643,8 +643,9 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 // waitsOnWorkOutsideItsTree says whether issue is a started issue that gave its slot back and
 // waits on work outside its own tree: an entry of the waiting line of the kind
 // record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits, blockers.waitsOf),
-// and every open child of which the daemon has released (record.OpenChild.Released). An entry of
-// that kind whose wait has ended waits for a row like any other entry and is no such issue.
+// and each open child of it either released by the daemon (record.OpenChild.Released) or of
+// another project than issue's (claim.KeyOfProject). An entry of that kind whose wait has ended
+// waits for a row like any other entry and is no such issue.
 // Outside is read from the waiting tree's side: nothing that tree has still to do itself moves
 // the wait, though a released child it waits on is a member of the tree, whose own work is its
 // own workers'.
@@ -656,8 +657,8 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 // finishes, and nothing of this project's slots decides that. Each issue such a wait names is
 // one of three:
 //
-//   - an issue of another project, through a Dispatch blocked-by link, which moves on its own
-//     project's slots and workers;
+//   - an issue of another project, through a Dispatch blocked-by link or as an open child, which
+//     moves on its own project's slots and workers;
 //   - an issue of this project that a tree of this daemon runs: a child of the waiter's own tree
 //     the daemon has released, which is a member of that tree and is judged by the every-member
 //     rule like any other, or a member of another tree, through a blocked-by link, which is
@@ -678,19 +679,24 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 // a tree whose own act cannot move it. The hold reaches its architect and the controller through
 // its own held notice, and this measure reads the tree again once the blocker closes.
 //
-// A children-first wait on an open child the daemon has not released — a child the architect
-// filed and left unreleased — is none of these: releasing that child is the tree's own work,
-// which nothing but that architect does. Such a waiter is answered false here and read by
-// waitsByDesign as every other wait of the daemon's is, so a project that fails every term of
-// lineCanMove names its tree (the architect's ruling on cybermonklabs/legion#3715).
+// A children-first wait on an open child of the waiter's own project that the daemon has not
+// released — a child the architect filed and left unreleased — is none of these: releasing that
+// child is the tree's own work, which nothing but that architect does. Such a waiter is answered
+// false here and read by waitsByDesign as every other wait of the daemon's is, so a project that
+// fails every term of lineCanMove names its tree (the architect's ruling on
+// cybermonklabs/legion#3715). An open child of another project (its key's project not the
+// waiter's, claim.KeyOfProject) is work outside the tree, as a released child is: this daemon
+// never releases it, since it runs as the top of a tree of its own in its own project, once it has
+// the legion label, and only its own architect or a person moves it, so no act of the waiting tree
+// can.
 //
 // A parent waiting in awaiting_children on its open children is read as that children-first
 // wait is (dispatch://INFRA-3320 R13): it stands in no line, since the phase keeps no slot, and
 // its wait is on its open children as the pass judged them (record.LineFacts.StartedParentWaits),
-// so it is answered true where it has an open child and the daemon has released every one, and
-// false where any is a child nobody released, which leaves it to waitsByDesign. One whose last
-// open child has gone waits on nothing here: the pass takes it back to the step its return takes
-// (workflow's ReturnFromChildren, record.ReturnStep).
+// so it is answered true where it has an open child and every one is released or of another
+// project, and false where any is a child of its own project nobody released, which leaves it to
+// waitsByDesign. One whose last open child has gone waits on nothing here: the pass takes it back
+// to the step its return takes (workflow's ReturnFromChildren, record.ReturnStep).
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
 	if issue.Phase == phase.AwaitingChildren {
@@ -705,8 +711,9 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		}
 		open = h.childWaits[issue.Key].Open
 	}
+	project := claim.ProjectOfKey(issue.Key)
 	for _, child := range open {
-		if !child.Released {
+		if !child.Released && claim.KeyOfProject(project, child.Key) {
 			return false
 		}
 	}

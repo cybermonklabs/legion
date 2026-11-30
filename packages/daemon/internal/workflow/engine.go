@@ -2733,10 +2733,19 @@ func endChildrenFirst(hold string) string {
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
-// children-first notice (ChildrenFirstNotice) say of ending a child: a released child and an
+// children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
+// not the architect's to release or end (otherProjectChild), and a released child and an
 // unreleased one leave by the architect's own status write, by the rules for ending a child
 // (record.EndChildRule).
-const childrenLeave = "A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
+const childrenLeave = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
+
+// otherProjectChild is what each text that tells a parent's architect to release and run each
+// open Dispatch child says of a child of another project, which counts as an open child of the
+// parent though no act of the parent's tree moves it: the children-first and the awaiting-children
+// notices (childrenLeave), and the sign-off's refusal over an open Dispatch child and the
+// retro-held notice of a parent such a child holds (childrenAcceptedAfter).
+const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+	"once it has the legion label, and its own architect or a person moves it."
 
 // The three holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
 // work under it, by their refusal codes, in the order the daemon answers them when more than one
@@ -2783,7 +2792,7 @@ const (
 	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
 	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
 	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
-	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released."
+	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " + otherProjectChild
 	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
 

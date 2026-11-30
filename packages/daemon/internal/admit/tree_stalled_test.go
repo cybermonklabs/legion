@@ -1398,6 +1398,46 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 	})
 }
 
+// A child of another project is never released by this daemon, since it runs as the top of a tree
+// of its own in its own project, so no act of the waiting tree moves it: a parent whose every open
+// child is of another project or released waits on work outside its tree, in awaiting_children and
+// in a children-first wait alike (lineHolds.waitsOnWorkOutsideItsTree), and is no stall. An open
+// child of the parent's own project that nobody released is still the tree's own work, beside a
+// child of another project or alone.
+func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
+	t.Parallel()
+	const parent = "LEGION-950"
+	other := record.OpenChild{Key: "OTHR-9", Status: "todo"}
+	own := record.OpenChild{Key: "LEGION-951", Status: "backlog"}
+	for _, tc := range []struct {
+		name    string
+		open    []record.OpenChild
+		outside bool
+	}{
+		{name: "only an unreleased child of another project", open: []record.OpenChild{other}, outside: true},
+		{name: "an unreleased child of its own project", open: []record.OpenChild{own}},
+		{name: "both", open: []record.OpenChild{other, own}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wait := record.ChildWait{Parent: parent, Open: tc.open}
+			awaiting := lineHolds{startedWaits: map[string]record.ChildWait{parent: wait}}
+			if got := awaiting.waitsOnWorkOutsideItsTree(record.Issue{Key: parent, Tree: parent, Phase: phase.AwaitingChildren}); got != tc.outside {
+				t.Errorf("a parent in awaiting_children on %+v waits on work outside its tree = %v, want %v", tc.open, got, tc.outside)
+			}
+			keys := make([]string, len(tc.open))
+			for i, child := range tc.open {
+				keys[i] = child.Key
+			}
+			first := lineHolds{line: map[string]record.LineEntry{parent: {Kind: record.LineWaitingOnIssue, Waits: keys}},
+				childWaits: map[string]record.ChildWait{parent: wait}}
+			if got := first.waitsOnWorkOutsideItsTree(record.Issue{Key: parent, Tree: parent, Phase: phase.Admitted}); got != tc.outside {
+				t.Errorf("a parent whose first phase waits on %+v waits on work outside its tree = %v, want %v", tc.open, got, tc.outside)
+			}
+		})
+	}
+}
+
 // A queued root in accepting, retro or merging holds no row and keeps none (slotFor), so its
 // promotion opens its tree whatever the cap says. The liveness clause's free-slot term reads that
 // same decision (capLets): a project whose only slot holder waits by design under a full cap, and
