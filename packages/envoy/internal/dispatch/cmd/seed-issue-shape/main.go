@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -88,14 +87,26 @@ type ItemLinks struct {
 
 // refusal is the first count of the shape that the seed cannot write, or "".
 func (s Shape) refusal() string {
-	for name, count := range map[string]int{
-		"docs": s.Docs, "files": s.Files, "images": s.Images, "versions": s.Versions, "version_bytes": s.VersionBytes,
-		"children": s.Children, "blocked_issues": s.BlockedIssues, "open_asks": s.OpenAsks,
-		"citing_documents": s.CitingDocuments, "block_relations": s.BlockRelations,
-		"current_relations": s.CurrentRelations, "tuple_rows": s.TupleRows, "document_mentions": s.DocumentMentions,
+	for _, field := range []struct {
+		name  string
+		count int
+	}{
+		{"docs", s.Docs},
+		{"files", s.Files},
+		{"images", s.Images},
+		{"versions", s.Versions},
+		{"version_bytes", s.VersionBytes},
+		{"children", s.Children},
+		{"blocked_issues", s.BlockedIssues},
+		{"open_asks", s.OpenAsks},
+		{"citing_documents", s.CitingDocuments},
+		{"block_relations", s.BlockRelations},
+		{"current_relations", s.CurrentRelations},
+		{"tuple_rows", s.TupleRows},
+		{"document_mentions", s.DocumentMentions},
 	} {
-		if count < 0 {
-			return name + " is below 0"
+		if field.count < 0 {
+			return field.name + " is below 0"
 		}
 	}
 	largest := 0
@@ -105,13 +116,16 @@ func (s Shape) refusal() string {
 		}
 		largest += versions
 	}
+	minimumVersions := largest + (s.Docs + s.Files + s.Images - len(s.LargestVersions))
 	switch {
 	case s.Docs < 1:
 		return "docs must be at least 1: the versions go round the issue's documents"
 	case len(s.LargestVersions) > s.Docs:
 		return "largest_versions names more documents than docs"
-	case s.Versions < largest+(s.Docs+s.Files+s.Images-len(s.LargestVersions)):
+	case s.Versions < minimumVersions:
 		return "versions is fewer than largest_versions and one for every other document and file"
+	case len(s.LargestVersions) == s.Docs && s.Versions > minimumVersions:
+		return "versions is more than largest_versions and one for every file, with no document left to take the rest"
 	case s.CurrentRelations > s.BlockRelations:
 		return "current_relations is more than block_relations"
 	case s.TupleRows < s.BlockRelations || s.TupleRows-s.BlockRelations > s.CurrentRelations:
@@ -121,9 +135,16 @@ func (s Shape) refusal() string {
 	case s.DocumentMentions > s.CitingDocuments || (s.DocumentMentions > 0 && s.CurrentRelations < s.CitingDocuments):
 		return "document_mentions needs a citing document with a current block for each"
 	}
-	for kind, links := range map[string]ItemLinks{"comments": s.Comments, "messages": s.Messages, "asks": s.Asks} {
-		if links.Items < 0 || links.Links < links.Items || links.Links > 2*links.Items {
-			return kind + " needs one or two links for each item"
+	for _, item := range []struct {
+		kind  string
+		links ItemLinks
+	}{
+		{"comments", s.Comments},
+		{"messages", s.Messages},
+		{"asks", s.Asks},
+	} {
+		if item.links.Items < 0 || item.links.Links < item.links.Items || item.links.Links > 2*item.links.Items {
+			return item.kind + " needs one or two links for each item"
 		}
 	}
 	return ""
@@ -206,12 +227,7 @@ func seed(ctx context.Context, databaseURL string, migrate bool, shape Shape) (R
 			return Report{}, fmt.Errorf("migrate the database: %w", err)
 		}
 	}
-	connection, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		return Report{}, errors.New("connect to the database: " + pgdsn.ConnectError("--database-url", databaseURL, err).Error())
-	}
-	defer connection.Close(ctx)
-	tx, err := connection.Begin(ctx)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return Report{}, fmt.Errorf("begin the seed: %w", err)
 	}
@@ -224,16 +240,23 @@ func seed(ctx context.Context, databaseURL string, migrate bool, shape Shape) (R
 	if err := openAsks(ctx, tx, shape.OpenAsks); err != nil {
 		return Report{}, err
 	}
+	// The citing asks itemSteps wrote under the host get their opening events here: a read that
+	// lists an ask without its opening fails (applyOpenedEventIDs in api/asks.go), so without them
+	// every read of the host's asks would.
+	if err := appendAskOpenings(ctx, tx, shapeHost, "open the citing asks",
+		`select id::text, question from asks where issue_key = $1 order by id`, shapeHost); err != nil {
+		return Report{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Report{}, fmt.Errorf("commit the seed: %w", err)
 	}
-	if _, err := connection.Exec(ctx, `analyze`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		return Report{}, fmt.Errorf("analyze the seeded database: %w", err)
 	}
 	report := Report{Issue: shapeIssue, Shape: shape, Counts: map[string]int64{}}
 	for name, statement := range readBacks {
 		var count int64
-		if err := connection.QueryRow(ctx, statement, shapeIssue).Scan(&count); err != nil {
+		if err := database.Pool.QueryRow(ctx, statement, shapeIssue).Scan(&count); err != nil {
 			return Report{}, fmt.Errorf("read back %s: %w", name, err)
 		}
 		report.Counts[name] = count
@@ -259,9 +282,15 @@ type step struct {
 // steps is every statement of the seed for shape, in order. Each writes one kind of row with
 // generate_series, its counts bound as arguments.
 func steps(shape Shape) []step {
-	others := shape.Docs + shape.Files + shape.Images - len(shape.LargestVersions)
+	// pgx binds a nil slice as null, whose cardinality is null, which would give every document
+	// one version and drop the spread: a shape without largest_versions binds an empty array.
+	largest := shape.LargestVersions
+	if largest == nil {
+		largest = []int{}
+	}
+	others := shape.Docs + shape.Files + shape.Images - len(largest)
 	spread := shape.Versions
-	for _, versions := range shape.LargestVersions {
+	for _, versions := range largest {
 		spread -= versions
 	}
 	spread -= others
@@ -307,7 +336,7 @@ func steps(shape Shape) []step {
 			       case when c.kind <> 'doc' then 1 end,
 			       jsonb_build_array($6::jsonb), 'Version ' || v, v = 1
 			from counted c cross join lateral generate_series(1, c.versions) v`,
-			[]any{shapeIssue, shape.LargestVersions, spread, shape.Docs, shape.VersionBytes, shapeActor}},
+			[]any{shapeIssue, largest, spread, shape.Docs, shape.VersionBytes, shapeActor}},
 		{"create the citing documents", `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			select $1, 'SHAPE', 'cite-' || n, 'cite-' || n, 'doc', $3::jsonb from generate_series(1, $2) n`,
@@ -347,36 +376,43 @@ func steps(shape Shape) []step {
 			where a.issue_key = $2 and substr(a.slug, 6)::int <= $3`,
 			[]any{shapeIssue, shapeHost, shape.DocumentMentions}},
 	}
-	all = append(all, itemSteps("comment", "comments", "body", "comment_blocks", "comment_block_refs", true, shape.Comments)...)
-	all = append(all, itemSteps("message", "messages", "body", "message_blocks", "message_block_refs", false, shape.Messages)...)
-	all = append(all, itemSteps("ask", "asks", "question", "ask_blocks", "ask_block_refs", true, shape.Asks)...)
+	all = append(all, itemSteps("comment", "body", true, shape.Comments)...)
+	all = append(all, itemSteps("message", "body", false, shape.Messages)...)
+	all = append(all, itemSteps("ask", "question", true, shape.Asks)...)
 	return all
 }
 
 // openAsks writes the issue's own open asks, each with the event that opened it, which the issue
-// read reads an open ask's identity from. The events go through the broker, the one writer of the
-// event log (events.Broker.Append), which takes the issue's next sequence under its row lock.
+// read reads an open ask's identity from.
 func openAsks(ctx context.Context, tx pgx.Tx, count int) error {
-	rows, err := tx.Query(ctx, `
+	return appendAskOpenings(ctx, tx, shapeIssue, "open the issue's asks", `
 		insert into asks (issue_key, author, question)
 		select $1, $2::jsonb, 'An open question of the issue ' || n || '?' from generate_series(1, $3) n
 		returning id::text, question`, shapeIssue, shapeActor, count)
+}
+
+// appendAskOpenings runs statement, which answers (id::text, question) of asks under issueKey,
+// and appends each ask's opening event through the broker, the one writer of the event log
+// (events.Broker.Append), which takes the issue's next sequence under its row lock. A failure
+// names what.
+func appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, what, statement string, args ...any) error {
+	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
-		return fmt.Errorf("open the issue's asks: %w", err)
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	opened, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, Question string }])
 	if err != nil {
-		return fmt.Errorf("open the issue's asks: %w", err)
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	broker := events.NewBroker()
-	issue := shapeIssue
+	issue := issueKey
 	actor := model.Actor{Kind: "user", ID: "shape-seed"}
 	for _, ask := range opened {
 		if _, err := broker.Append(ctx, tx, model.Event{
 			IssueKey: &issue, Type: "ask.opened", Actor: actor,
-			Payload: model.AskEventPayload{Ask: model.Ask{
+			Payload: model.NewAskEventPayload(model.Ask{
 				ID: ask.ID, IssueKey: &issue, Author: actor, Question: ask.Question, State: "open",
-			}},
+			}, model.ReferenceChanges{}),
 		}); err != nil {
 			return fmt.Errorf("append the opening of ask %s: %w", ask.ID, err)
 		}
@@ -388,11 +424,15 @@ func openAsks(ctx context.Context, tx pgx.Tx, count int) error {
 // reads its items back: the host holds no other.
 const itemCites = "Cites the shaped issue."
 
-// itemSteps writes links.Items items of kind into table under the host, its text column holding
-// itemCites, with the item's own mention of the issue; then one current block of each citing the
-// issue, and a second for the first (Links - Items) of them, in blocks (its blocks table) and refs
-// (its links table). revised says the blocks table carries the revision a block changed at.
-func itemSteps(kind, table, text, blocks, refs string, revised bool, links ItemLinks) []step {
+// itemSteps writes links.Items items of kind under the host, their text column holding itemCites,
+// with each item's own mention of the issue; then one current block of each citing the issue, and
+// a second for the first (Links - Items) of them, in its blocks and block-refs tables. revised
+// says the blocks table carries the revision a block changed at. The citing asks' opening events
+// are seed's to append, after every step.
+func itemSteps(kind, text string, revised bool, links ItemLinks) []step {
+	table := kind + "s"
+	blocks := kind + "_blocks"
+	refs := kind + "_block_refs"
 	revision, revisionValue := "", ""
 	if revised {
 		revision, revisionValue = ", changed_revision", ", 1"
