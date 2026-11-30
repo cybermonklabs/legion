@@ -35,7 +35,7 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 			"token_type":            "DPoP",
 			"expires_in":            lifetime,
 			"credential_id":         "cred-pod-1",
-			"credential_expires_at": "2026-12-01T00:00:00Z",
+			"credential_expires_at": "2099-01-01T00:00:00Z",
 		}
 	})
 
