@@ -12,49 +12,31 @@ import (
 )
 
 // mergeGroupHandler is the intake handler of a merge queue's group (intake.MergeGroup), and of
-// nothing else: on checks_requested it records the group (recordMergeGroup) and asks, on the
-// fact's commit, for a write of legion-verdict on the group's commit (queueMergeGroupWrite), which
-// the writer makes outside the fact's transaction; on destroyed, and on any other action, it
-// records and asks for nothing (spec R6).
+// nothing else: on checks_requested it asks, on the fact's commit, for a write of legion-verdict
+// on the group's commit (queueMergeGroupWrite), which the writer makes outside the fact's
+// transaction; on destroyed, and on any other action, it asks for nothing (spec R6).
 type mergeGroupHandler struct{ w *workflowRuntime }
 
-func (h mergeGroupHandler) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+func (h mergeGroupHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	group, ok := fact.(intake.MergeGroup)
 	if !ok || !group.ChecksRequested() {
 		return intake.Result{}, nil
 	}
-	return intake.Result{}, h.w.recordMergeGroup(ctx, tx, group)
-}
-
-// recordMergeGroup records group, a merge_group event's checks_requested on a verdict repository,
-// under the name its verdict entry gives the repository, and asks, on the fact's commit, for the
-// write of legion-verdict on the group's commit. Only a group recorded so is one the writers' sweep
-// writes on again (sweepRepository): GitHub sends merge_group for a group its queue made, while a
-// gh-readonly-queue/ branch can be any writer's push. A repository no verdict entry names records
-// and asks nothing.
-func (w *workflowRuntime) recordMergeGroup(ctx context.Context, tx pgx.Tx, group intake.MergeGroup) error {
 	repository, err := ghrepo.Parse("the repository of a merge group", group.Repo)
 	if err != nil {
-		return err
+		return intake.Result{}, err
 	}
-	entry, ok := w.verdictEntry(repository)
-	if !ok {
-		return nil
-	}
-	if _, err := store.RecordMergeGroupTx(ctx, tx, store.MergeGroup{Repository: entry.Repository, Head: group.HeadSHA, Number: group.Number,
-		RecordedAt: w.clockNow().UTC()}); err != nil {
-		return err
-	}
-	store.OnCommit(ctx, func() { w.queueMergeGroupWrite(entry.Repository, group.Number, group.HeadSHA, false) })
-	return nil
+	store.OnCommit(ctx, func() { h.w.queueMergeGroupWrite(repository, group.Number, group.HeadSHA, false) })
+	return intake.Result{}, nil
 }
 
 // queueMergeGroupWrite queues, for the writer (writeVerdicts), a write of legion-verdict on group,
 // the commit of a merge queue's group for pull request number of repository (spec R6): a
-// merge_group event's checks_requested asks for it, and so does the writers' sweep for each group
-// branch it lists. overForeign is writeDecided's. A repository no verdict entry names asks nothing,
-// as it asks nothing of queueVerdictWrite, and neither does a runtime with no writer. No merge-state
-// read waits on it: a group is no head an issue's reads are of.
+// merge_group event's checks_requested asks for it, and so does the writers' sweep for each entry
+// of the repository's merge queue that has a group commit (queueEntries). overForeign is
+// writeDecided's. A repository no verdict entry names asks nothing, as it asks nothing of
+// queueVerdictWrite, and neither does a runtime with no writer. No merge-state read waits on it: a
+// group is no head an issue's reads are of.
 func (w *workflowRuntime) queueMergeGroupWrite(repository ghrepo.Repository, number int, group string, overForeign bool) {
 	if w.verdicts == nil {
 		return

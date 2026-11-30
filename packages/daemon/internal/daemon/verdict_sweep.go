@@ -205,13 +205,28 @@ type opinionatedReview struct {
 	SubmittedAt *time.Time `json:"submittedAt"`
 }
 
-// groupRef is one of a merge queue's group branches as GitHub lists the repository's refs (GET
-// /git/matching-refs/heads/gh-readonly-queue/): its name, and the group's commit it points at.
-type groupRef struct {
-	Ref    string `json:"ref"`
-	Object struct {
-		SHA string `json:"sha"`
-	} `json:"object"`
+// sweptEntriesPerPage is how many entries of a merge queue one query of mergeQueueQuery reads.
+const sweptEntriesPerPage = 100
+
+// mergeQueueQuery reads one page of the merge queue of a repository's default branch, each entry's
+// group commit and pull request: the rulesets that require legion-verdict target the default
+// branch, so its queue is the one whose groups wait on the check. GitHub charges it 1 point a page.
+var mergeQueueQuery = fmt.Sprintf(`query($owner:String!,$name:String!,$after:String){
+rateLimit{cost}
+repository(owner:$owner,name:$name){mergeQueue{entries(first:%d,after:$after){pageInfo{hasNextPage endCursor}
+nodes{headCommit{oid}pullRequest{number}}}}}}`, sweptEntriesPerPage)
+
+// queueEntry is one entry of a repository's merge queue as mergeQueueQuery lists it: the commit of
+// its group, which GitHub's queue makes once it groups the entry and which waits on every required
+// check, and its pull request. An entry the queue has not grouped yet has no head commit, and a
+// node GitHub nulled has neither.
+type queueEntry struct {
+	HeadCommit *struct {
+		OID string `json:"oid"`
+	} `json:"headCommit"`
+	PullRequest *struct {
+		Number int `json:"number"`
+	} `json:"pullRequest"`
 }
 
 // tickVerdictSweep runs the writers' sweep (sweepVerdicts) once as the runtime starts and then
@@ -306,14 +321,13 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 // project's issue or another's, as a head no success stands at (spec R4, R19). Each head is decided,
 // and written, over one list of its open pull requests (sweptAtHead), which the write decides it
 // over too, reading GitHub for none of them (pullRequestsAt).
-// Last, it reads the merge queue's group branches (gh-readonly-queue/) and queues a write on the
-// commit of each that a merge_group event recorded (recordMergeGroup), for the pull request that
-// event named (queueMergeGroupWrite). A writer of the repository can push such a branch at any
-// commit under any name, so a branch whose commit no event recorded is logged and written on by
-// nobody (recordedGroups). Every write is made by the writer's one goroutine (writeVerdicts), so a
-// write the sweep queues runs beside no other write, and decides its head from the record as it
-// stands when the write is made. It logs what the pass read and queued, and what its queries cost
-// (verdictSwept).
+// Last, it reads the merge queue of the repository's default branch from GitHub (queueEntries) and
+// queues a write on each entry's group commit, for that entry's pull request (queueMergeGroupWrite).
+// It writes nothing on a gh-readonly-queue/ branch that is no entry of the queue: a writer of the
+// repository can push such a branch at any commit under any name, so a branch's name proves
+// nothing. Every write is made by the writer's one goroutine (writeVerdicts), so a write the sweep
+// queues runs beside no other write, and decides its head from the record as it stands when the
+// write is made. It logs what the pass read and queued, and what its queries cost (verdictSwept).
 //
 // A daemon whose token source mints no verdict token, as one in token mode does, reads nothing,
 // since no read here could lead to a write, and says so once, as the writer does. A daemon that
@@ -374,25 +388,20 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 				pulls: strings.Join(numbers, ",")})
 		}
 	}
-	if err := w.verdictLimit(serving.Owner(), githubrest.BudgetCore); err != nil {
-		return err
-	}
-	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(w.githubAPI, serving)}
-	read, cancel := context.WithTimeout(ctx, issueRead)
-	defer cancel()
-	refs, err := githubrest.GetPages[groupRef](read, client, "/git/matching-refs/heads/gh-readonly-queue/")
-	if err != nil {
-		return fmt.Errorf("list the merge queue's group branches of %s: %w", serving, err)
-	}
-	groups, err := w.recordedGroups(ctx, entry, refs)
+	entries, err := w.queueEntries(ctx, verdictLease.Token, serving, &listed)
 	if err != nil {
 		return err
 	}
-	for _, group := range groups {
-		w.queueMergeGroupWrite(entry.Repository, group.Number, group.Head, true)
+	groups := 0
+	for _, grouped := range entries {
+		if grouped.HeadCommit == nil || grouped.HeadCommit.OID == "" || grouped.PullRequest == nil {
+			continue
+		}
+		groups++
+		w.queueMergeGroupWrite(entry.Repository, grouped.PullRequest.Number, grouped.HeadCommit.OID, true)
 	}
 	w.log.Info(verdictSwept, "repository", entry.Repository.String(), "pull_requests", len(listed.pulls), "queries", listed.queries,
-		"graphql_points", listed.points, "queued", queued, "groups", len(groups))
+		"graphql_points", listed.points, "queued", queued, "groups", groups)
 	return nil
 }
 
@@ -464,40 +473,6 @@ func (w *workflowRuntime) sweptHeadOwed(ctx context.Context, entry config.Verdic
 	return status != nil && (status.Creator.DatabaseID != bot || !recorded.statusNodes[status.ID] || !strings.EqualFold(status.State, string(over))), nil
 }
 
-// unrecordedGroupBranch is what the sweep logs of a gh-readonly-queue/ branch whose commit no
-// merge_group event recorded (recordedGroups): it is no group GitHub's queue asked legion-verdict
-// of, so nothing is written on its commit.
-const unrecordedGroupBranch = "verdict: no merge_group event recorded the commit of a merge queue's group branch, so legion-verdict is not written on it"
-
-// recordedGroups is the merge group recorded at the commit of each of refs, the gh-readonly-queue/
-// branches of entry's repository, read in one transaction; a branch whose commit no merge_group
-// event recorded (store.MergeGroupTx) is logged (unrecordedGroupBranch) and left out.
-func (w *workflowRuntime) recordedGroups(ctx context.Context, entry config.VerdictRepository, refs []groupRef) ([]store.MergeGroup, error) {
-	var groups []store.MergeGroup
-	var unrecorded []groupRef
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		groups, unrecorded = nil, nil
-		for _, ref := range refs {
-			group, found, err := store.MergeGroupTx(ctx, tx, entry.Repository, ref.Object.SHA)
-			switch {
-			case err != nil:
-				return err
-			case found:
-				groups = append(groups, group)
-			default:
-				unrecorded = append(unrecorded, ref)
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	for _, ref := range unrecorded {
-		w.log.Warn(unrecordedGroupBranch, "repository", entry.Repository.String(), "ref", ref.Ref, "group", ref.Object.SHA)
-	}
-	return groups, nil
-}
-
 // openPullRequests is every open pull request of repository, read sweptPullsPerPage to a page
 // (openPullRequestsQuery) with token, with each author's last opinionated review where reviews is
 // set and each head's legion-verdict runs of the App and newest legion-verdict status, with the
@@ -550,6 +525,62 @@ func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, re
 		listing.pulls = append(listing.pulls, listed.Nodes...)
 		if !listed.PageInfo.HasNextPage {
 			return listing, nil
+		}
+		cursor := listed.PageInfo.EndCursor
+		after = &cursor
+	}
+}
+
+// queueEntries is every entry of the merge queue of repository's default branch (mergeQueueQuery),
+// sweptEntriesPerPage to a page, read with token, the verdict token, the one token of the daemon's
+// that holds merge_queues: read (appauth's verdictPermissions); it adds its queries, and the points
+// GitHub charged them, to listing. Before each query it makes none while GitHub's GraphQL limit
+// stands on repository's owner (verdictLimit). A repository whose default branch has no merge queue
+// has no entry. A page GitHub answered with errors fails the read, which the next pass makes again:
+// an entry it left out is a group no write of this pass reaches.
+func (w *workflowRuntime) queueEntries(ctx context.Context, token string, repository ghrepo.Repository, listing *sweptListing) ([]queueEntry, error) {
+	client := githubrest.Client{Token: token, API: githubrest.GraphQLEndpoint(w.githubAPI)}
+	var entries []queueEntry
+	var after *string
+	for {
+		var page struct {
+			RateLimit *struct {
+				Cost int `json:"cost"`
+			} `json:"rateLimit"`
+			Repository *struct {
+				MergeQueue *struct {
+					Entries struct {
+						PageInfo struct {
+							HasNextPage bool   `json:"hasNextPage"`
+							EndCursor   string `json:"endCursor"`
+						} `json:"pageInfo"`
+						Nodes []queueEntry `json:"nodes"`
+					} `json:"entries"`
+				} `json:"mergeQueue"`
+			} `json:"repository"`
+		}
+		if err := w.verdictLimit(repository.Owner(), githubrest.BudgetGraphQL); err != nil {
+			return nil, err
+		}
+		read, cancel := context.WithTimeout(ctx, issueRead)
+		err := client.GraphQL(read, mergeQueueQuery, map[string]any{"owner": repository.Owner(), "name": repository.Name(), "after": after}, &page)
+		cancel()
+		listing.queries++
+		if page.RateLimit != nil {
+			listing.points += page.RateLimit.Cost
+		}
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("read the merge queue of %s: %w", repository, err)
+		case page.Repository == nil:
+			return nil, fmt.Errorf("read the merge queue of %s: GitHub answered no repository", repository)
+		case page.Repository.MergeQueue == nil:
+			return entries, nil
+		}
+		listed := page.Repository.MergeQueue.Entries
+		entries = append(entries, listed.Nodes...)
+		if !listed.PageInfo.HasNextPage {
+			return entries, nil
 		}
 		cursor := listed.PageInfo.EndCursor
 		after = &cursor

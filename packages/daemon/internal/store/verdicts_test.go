@@ -57,7 +57,7 @@ func TestTheOutsidePullRequestsHeadIsItsNewestSightingByGitHubsClock(t *testing.
 	}
 }
 
-// The six tables of the daemon's writes of legion-verdict (migration 20261129230834_verdicts) keep
+// The five tables of the daemon's writes of legion-verdict (migration 20261129230834_verdicts) keep
 // what the store writes in them. Each row written through the store's write reads back through
 // its read with every field as it was written, the id the write answered and the repository's own
 // spelling included. A read keyed on a pull request, a pull request's head or a repository's head
@@ -97,8 +97,6 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 		Conclusion: VerdictConclusionSuccess, WrittenAt: minute(11)}
 	overForeignStatus := VerdictWrite{Repository: widgets, Head: "h2", Kind: VerdictWriteStatus, GitHubID: 900002, NodeID: "SC_kwDOAToIks8AAAAOAdQl1w",
 		Conclusion: VerdictConclusionFailure, ForeignID: 700001, WrittenAt: minute(10)}
-	firstGroup := MergeGroup{Repository: widgets, Head: "g1", Number: 42, RecordedAt: minute(13)}
-	groupAgain := MergeGroup{Repository: widgets, Head: "g1", Number: 43, RecordedAt: minute(12)}
 
 	written := func(id int64, err error) int64 {
 		t.Helper()
@@ -119,8 +117,6 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 		sideRefusal.ID = written(RecordVerdictTx(ctx, tx, sideRefusal))
 		ownRun.ID = written(RecordVerdictWriteTx(ctx, tx, ownRun))
 		overForeignStatus.ID = written(RecordVerdictWriteTx(ctx, tx, overForeignStatus))
-		firstGroup.ID = written(RecordMergeGroupTx(ctx, tx, firstGroup))
-		groupAgain.ID = written(RecordMergeGroupTx(ctx, tx, groupAgain))
 
 		// Each differs from a key read below in its repository, its number or its head alone.
 		for _, pr := range []OutsidePullRequest{
@@ -155,18 +151,12 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 		} {
 			written(RecordVerdictWriteTx(ctx, tx, w))
 		}
-		for _, g := range []MergeGroup{
-			{Repository: gadgets, Head: "g1", Number: 42, RecordedAt: minute(-1)},
-			{Repository: widgets, Head: "g2", Number: 42, RecordedAt: minute(-1)},
-		} {
-			written(RecordMergeGroupTx(ctx, tx, g))
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("write the rows of the verdict tables: %v", err)
 	}
 	// A later write of a key appends a row of its own: it never takes the earlier row's place.
-	for _, ids := range [][2]int64{{firstHead.ID, movedHead.ID}, {firstNamed.ID, namedAgain.ID}, {sideApproval.ID, sideRefusal.ID}, {firstGroup.ID, groupAgain.ID}} {
+	for _, ids := range [][2]int64{{firstHead.ID, movedHead.ID}, {firstNamed.ID, namedAgain.ID}, {sideApproval.ID, sideRefusal.ID}} {
 		if ids[0] >= ids[1] {
 			t.Fatalf("a later row of one key was written as row %d after row %d, want a row of its own with a higher id", ids[1], ids[0])
 		}
@@ -255,17 +245,6 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 		if writes, err := VerdictWritesTx(ctx, tx, widgets, "h9"); err != nil || len(writes) != 0 {
 			t.Errorf("the writes of legion-verdict on %s at h9, which no row records, read %+v (%v), want none", widgets, writes, err)
 		}
-		group, ok, err := MergeGroupTx(ctx, tx, spelledOtherwise, "g1")
-		if err != nil {
-			return err
-		}
-		group.RecordedAt = group.RecordedAt.UTC()
-		if !ok || !reflect.DeepEqual(group, groupAgain) {
-			t.Errorf("the merge group of %s at g1 reads %+v (found %v), want the later of its two rows, %+v", spelledOtherwise, group, ok, groupAgain)
-		}
-		if group, ok, err := MergeGroupTx(ctx, tx, widgets, "g9"); err != nil || ok {
-			t.Errorf("the merge group of %s at g9, which no row records, reads %+v (found %v, %v), want none", widgets, group, ok, err)
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read the rows of the verdict tables: %v", err)
@@ -275,13 +254,13 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 // The verdict tables keep the shape their migration gives them (20261129230834_verdicts): no table
 // holds a key, a check or another constraint, none has a unique index, and every column a row must
 // fill has a default. A daemon build from before them then runs on them however it inserts. The
-// six tables and their columns are counted first, so a catalog read that finds none of them fails
+// five tables and their columns are counted first, so a catalog read that finds none of them fails
 // rather than reading as a pass.
 func TestTheVerdictTablesHoldNoConstraintAndNoUniqueIndex(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	tables := []string{"outside_pull_requests", "verdict_reviews", "side_reviewers", "verdicts", "verdict_writes", "verdict_merge_groups"}
+	tables := []string{"outside_pull_requests", "verdict_reviews", "side_reviewers", "verdicts", "verdict_writes"}
 	const relations = `select c.oid from pg_class c where c.relname = any($1) and c.relnamespace = current_schema()::regnamespace`
 	var found, columns int
 	if err := st.Pool().QueryRow(ctx, `select count(*), (select count(*) from pg_attribute
@@ -330,7 +309,6 @@ func TestTheVerdictTableWritesRefuseAnIncompleteRow(t *testing.T) {
 	named := SideReviewer{Repository: widgets, Number: 42, Head: "h1", Session: "ses-side", RecordedAt: at}
 	verdict := Verdict{Repository: widgets, Number: 42, Head: "h1", Verdict: VerdictApprove, Session: "ses-side", RecordedAt: at}
 	written := VerdictWrite{Repository: widgets, Head: "h1", Kind: VerdictWriteCheckRun, GitHubID: 1, Conclusion: VerdictConclusionSuccess, WrittenAt: at}
-	group := MergeGroup{Repository: widgets, Head: "g1", Number: 42, RecordedAt: at}
 	for _, tc := range []struct {
 		row   string
 		write func(tx pgx.Tx) (int64, error)
@@ -426,16 +404,6 @@ func TestTheVerdictTableWritesRefuseAnIncompleteRow(t *testing.T) {
 			w.WrittenAt = time.Time{}
 			return RecordVerdictWriteTx(ctx, tx, w)
 		}, "time"},
-		{"a merge group of no head", func(tx pgx.Tx) (int64, error) {
-			g := group
-			g.Head = ""
-			return RecordMergeGroupTx(ctx, tx, g)
-		}, "head"},
-		{"a merge group of no number", func(tx pgx.Tx) (int64, error) {
-			g := group
-			g.Number = 0
-			return RecordMergeGroupTx(ctx, tx, g)
-		}, "number"},
 	} {
 		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if id, err := tc.write(tx); err == nil {

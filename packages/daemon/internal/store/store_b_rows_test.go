@@ -43,8 +43,6 @@ import (
 //     the CI reviewer, a review of the Legion head from a person with no submission time
 //     (verdict_reviews), the side reviewer a controller named for it (side_reviewers) and that
 //     reviewer's verdict, with no issue (verdicts);
-//   - the merge queue's group of the Legion pull request, as its merge_group event recorded it
-//     (verdict_merge_groups);
 //   - the writes of legion-verdict: the daemon's failure on the Legion head, its commit status over
 //     another writer's on the outside head, and the merge-group write, a check run on the commit
 //     of the merge queue's group (verdict_writes);
@@ -185,9 +183,6 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 			Session: "ses-side", RecordedAt: at}); err != nil {
 			return err
 		}
-		if _, err := RecordMergeGroupTx(ctx, tx, MergeGroup{Repository: widgets, Head: group, Number: number, RecordedAt: at}); err != nil {
-			return err
-		}
 		for _, write := range []VerdictWrite{
 			{Repository: widgets, Head: head, Kind: VerdictWriteCheckRun, GitHubID: int64(beforeBNumber(t)), Conclusion: VerdictConclusionFailure, WrittenAt: at},
 			{Repository: widgets, Head: outsideHead, Kind: VerdictWriteStatus, GitHubID: int64(beforeBNumber(t)), NodeID: "SC_kwDOAToIks8AAAAOAdQl1w",
@@ -238,11 +233,6 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 		} else if len(writes) != 1 || writes[0].Kind != VerdictWriteCheckRun {
 			t.Errorf("the merge-group write on %s reads back as %+v", group, writes)
 		}
-		if recorded, ok, err := MergeGroupTx(ctx, tx, widgets, group); err != nil {
-			return err
-		} else if !ok || recorded.Number != number {
-			t.Errorf("the merge group at %s reads back as %+v (found %t); want pull request #%d's", group, recorded, ok, number)
-		}
 		phases, err := records.Phases(ctx, tx, key)
 		if err != nil {
 			return err
@@ -262,7 +252,7 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read back B's rows: %v", err)
 	}
-	t.Logf("wrote issue %s with pull request %s#%d at %s, a person's refusal there, outside pull request #%d at %s, its side reviewer and verdict, its merge group at %s and the three writes of legion-verdict, the merge group's among them, and %d outbox rows of %d kinds, in %s",
+	t.Logf("wrote issue %s with pull request %s#%d at %s, a person's refusal there, outside pull request #%d at %s, its side reviewer and verdict, three writes of legion-verdict (the merge group's on %s), and %d outbox rows of %d kinds, in %s",
 		key, repo, number, head, outside, outsideHead, group, len(payloads), len(written), database)
 	if named {
 		t.Logf("left %s for TestTheBuildBeforeBReadsBsStore, which reads it with the same LEGION_TEST_PG_DSN and %s", database, beforeBDatabaseVariable)

@@ -6,26 +6,29 @@ body: |-
   optional `ci_reviewer` (a GitHub App's bot login) and an optional `side_reviews`. On a head that
   no Legion issue owns, the check concludes `success` from the CI reviewer's last review of that
   head, from a person's approval of it, or, where the entry sets `side_reviews`, from the verdict
-  the controller relays from the side reviewer it named. On every head, a Legion issue's included,
-  it concludes `failure` where a refusal stands: a person's or the CI reviewer's request for
-  changes at that head, or the side reviewer's `changes`. This release writes no `success` on a
-  Legion issue's head. Each merge-queue group gets the check from its pull request's verdict at
-  that pull request's head, and `failure` where none stands. At boot and every 10 minutes a sweep
-  reads each verdict repository's open pull requests in one GraphQL query for each 50, with each
-  head's `legion-verdict` runs of the App and its newest `legion-verdict` status, and calls GitHub's
-  REST API only for a head that shows a run or status of the App the daemon did not write, one at
-  another conclusion than the head's, or a verdict the daemon holds and has not written: there it
-  writes the head's conclusion, and `failure` where none stands, over each. It writes the check on
-  each merge-queue group again, which costs 2 to 4 REST calls a group each pass. A pass with
-  nothing else to write makes one REST call for each verdict repository, its read of the merge
-  queue's group branches, and logs the GraphQL points it spent. When GitHub refuses a call for its
-  rate limit, the writer and the sweep make no call in that budget (REST or GraphQL) on that owner
-  until the wait GitHub asks has passed: the writer makes that write then, and the sweep leaves
-  that repository to its first pass after the wait and sweeps the others at once. Calls on other
-  owners, and the review App's reads, go on. The check is written with a token of the implement
-  App of its own, asking for checks and commit statuses at write; a daemon in token mode writes
-  nothing and says so once. A merge-state read waits for the write a fact asked for on its issue's
-  head, up to 30 seconds, and not for one a rate limit holds.
+  the controller relays from the side reviewer it named; an approval GitHub dismissed counts for
+  nothing. On every head, a Legion issue's included, it concludes `failure` where a refusal
+  stands: a person's or the CI reviewer's request for changes at that head, or the side reviewer's
+  `changes`. This release writes no `success` on a Legion issue's head. A pull request from a fork
+  is no Legion issue's, whatever its branch is named. Each merge-queue group gets the check from
+  its pull request's verdict at that pull request's head, and `failure` where none stands. At boot
+  and every 10 minutes a sweep reads each verdict repository's open pull requests in one GraphQL
+  query for each 50, with each head's `legion-verdict` runs of the App and its newest
+  `legion-verdict` status, and calls GitHub's REST API only for a head that shows a run or status
+  of the App the daemon did not write, one at another conclusion than the head's, or a verdict the
+  daemon holds and has not written: there it writes the head's conclusion, and `failure` where none
+  stands, over each. It reads the default branch's merge queue in one more GraphQL query for each
+  100 entries, and writes the check again on each entry's group commit, which costs 2 to 4 REST
+  calls a group each pass; it writes nothing on a `gh-readonly-queue/` branch that is no entry of
+  the queue. A pass with nothing else to write makes no REST call, and logs the GraphQL points it
+  spent. When GitHub refuses a call for its rate limit, the writer and the sweep make no call in
+  that budget (REST or GraphQL) on that owner until the wait GitHub asks has passed: the writer
+  makes that write then, and the sweep leaves that repository to its first pass after the wait and
+  sweeps the others at once. Calls on other owners, and the review App's reads, go on. The check is
+  written with a token of the implement App of its own, asking for checks and commit statuses at
+  write and merge queues at read; a daemon in token mode writes nothing and says so once. A
+  merge-state read waits for the write a fact asked for on its issue's head, up to 30 seconds, and
+  not for one a rate limit holds.
 
   Name a repository in `verdict_repositories` only once Dispatch and the Envoy listener both run a
   build that keeps the verdict App's own `legion-verdict` runs out of a head's CI record: an
@@ -34,7 +37,8 @@ body: |-
 
   One migration adds five tables (`outside_pull_requests`, `verdict_reviews`, `side_reviewers`,
   `verdicts`, `verdict_writes`) and nothing else; an earlier release runs on the schema it leaves.
-  A task branch, `legion/<KEY>.<slug>`, is read as its issue's. Daemon API contract entry
+  The writer reads a task branch, `legion/<KEY>.<slug>`, as its issue's head; the workflow still
+  records a pull request on `legion/<KEY>` alone. Daemon API contract entry
   20261130015656 (side-reviews): the controller's `POST /legion/v1/pull-request-reviewer` names a
   running reviewer the side reviewer of a pull request no Legion issue owns at its current head,
   and `POST /legion/v1/pull-request-verdict` relays that reviewer's `approve` or `changes`. Both

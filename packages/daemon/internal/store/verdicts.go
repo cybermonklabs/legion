@@ -12,15 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/verdict"
 )
 
-// The records the daemon's writer of the required check legion-verdict keeps, in the six tables of
+// The records the daemon's writer of the required check legion-verdict keeps, in the five tables of
 // migration 20261129230834_verdicts: the pull requests of a verdict repository that no Legion issue
 // owns, with their heads; the reviews of a verdict repository's pull requests, Legion heads and
 // outside ones alike; the side reviewer a controller named for such a pull request and head; the
-// verdicts given on a head; the merge queue's groups GitHub's merge_group events named; and each
-// check run and commit status the writer wrote. Each table is a record of what was seen or done,
-// one row each time: a row is never changed, so the tables need no unique key, and a read of the
-// newest row takes the one with the highest id, of an outside pull request the newest by GitHub's
-// clock first (OutsidePullRequestTx).
+// verdicts given on a head; and each check run and commit status the writer
+// wrote. Each table is a record of what was seen or done, one row each time: a row is never
+// changed, so the tables need no unique key, and a read of the newest row takes the one with the
+// highest id, of an outside pull request the newest by GitHub's clock first (OutsidePullRequestTx).
 // The tables hold no constraint (the migration says why), so each write refuses, before
 // it reaches the database, a row that leaves out its repository, its head, its pull request's
 // number where the table has one, or its time, and a verdict, a write's kind or a conclusion its
@@ -154,21 +153,6 @@ type VerdictWrite struct {
 	ForeignID int64
 	// WrittenAt is when the daemon wrote it.
 	WrittenAt time.Time
-}
-
-// MergeGroup is one merge queue's group GitHub's merge_group event asked legion-verdict of: the
-// group's own commit and the pull request the event named. The writers' sweep writes again only on
-// a group recorded here, since anyone who may push to the repository can push a gh-readonly-queue/
-// branch at any commit under any name (MergeGroupTx).
-type MergeGroup struct {
-	// ID is the row's own id, which the store fills.
-	ID         int64
-	Repository ghrepo.Repository
-	// Head is the group's commit, which legion-verdict is written on.
-	Head   string
-	Number int
-	// RecordedAt is when the daemon recorded the event.
-	RecordedAt time.Time
 }
 
 // validPullRequestRow refuses a row whose pull request is not named whole, or that carries no
@@ -349,37 +333,6 @@ func VerdictTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, num
 		return Verdict{}, false, err
 	}
 	return v, true, nil
-}
-
-// RecordMergeGroupTx records a merge queue's group a merge_group event asked legion-verdict of and
-// answers the row's id.
-func RecordMergeGroupTx(ctx context.Context, tx pgx.Tx, g MergeGroup) (int64, error) {
-	what := fmt.Sprintf("the merge group of %s#%d at %s", g.Repository, g.Number, g.Head)
-	if err := validPullRequestRow(what, g.Repository, g.Number, g.Head, g.RecordedAt); err != nil {
-		return 0, err
-	}
-	return insertID(ctx, tx, what, `insert into verdict_merge_groups (repository, head, number, recorded_at)
-		values ($1, $2, $3, $4) returning id`, g.Repository.String(), g.Head, g.Number, g.RecordedAt)
-}
-
-// MergeGroupTx is the newest merge group recorded at commit head of repository, and whether any row
-// records one.
-func MergeGroupTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, head string) (MergeGroup, bool, error) {
-	var g MergeGroup
-	var stored string
-	err := tx.QueryRow(ctx, `select id, repository, head, number, recorded_at from verdict_merge_groups
-		where lower(repository) = lower($1) and head = $2 order by id desc limit 1`, repository.String(), head).
-		Scan(&g.ID, &stored, &g.Head, &g.Number, &g.RecordedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return MergeGroup{}, false, nil
-	}
-	if err != nil {
-		return MergeGroup{}, false, fmt.Errorf("read the merge group of %s at %s: %w", repository, head, err)
-	}
-	if g.Repository, err = parseRepository("verdict_merge_groups", g.ID, stored); err != nil {
-		return MergeGroup{}, false, err
-	}
-	return g, true, nil
 }
 
 // RecordVerdictWriteTx records one check run or commit status the daemon wrote and answers the

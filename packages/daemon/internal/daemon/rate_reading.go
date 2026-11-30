@@ -58,7 +58,7 @@ const (
 	// head's pull requests, runs and statuses, and its writes of runs and statuses.
 	callerVerdictWrites = "verdict_writes"
 	// callerVerdictSweep is the writers' sweep's own reads (tickVerdictSweep): each verdict
-	// repository's open pull requests and its merge queue's group branches.
+	// repository's open pull requests and its merge queue's entries.
 	callerVerdictSweep = "verdict_sweep"
 )
 

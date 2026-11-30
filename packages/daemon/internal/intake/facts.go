@@ -1103,8 +1103,7 @@ func (g MergeGroup) ChecksRequested() bool {
 var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-f]+$`)
 
 // MergeGroupNumber is the number of the pull request a merge queue's group ref names, and whether
-// it names one: the merge_group event's head_ref, and each gh-readonly-queue/ branch the writers'
-// sweep lists, are read by this one rule.
+// it names one: the merge_group event's head_ref, which GitHub sends for a group its queue made.
 func MergeGroupNumber(ref string) (int, bool) {
 	match := mergeGroupRef.FindStringSubmatch(ref)
 	if match == nil {
