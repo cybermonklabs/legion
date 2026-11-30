@@ -1,6 +1,5 @@
 import { type ReactNode, useRef, useState } from "react";
 
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import {
   backdrop50,
   borderDefault,
@@ -10,9 +9,8 @@ import {
 } from "../../theme/classes";
 import type { InboxRoute } from "../refs/routes";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { useCodeSettled } from "../shell/preloadable";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
-import { INBOX_CODE_LOADING, Inbox, inboxCode } from "./inbox-code";
+import { Inbox } from "./Inbox";
 
 /**
  * The Inbox as a peek over whatever page is open (LEGION-547): the same list, cards and actions
@@ -32,10 +30,7 @@ import { INBOX_CODE_LOADING, Inbox, inboxCode } from "./inbox-code";
  * (`scroller`): without it the anchor compensates a removed row with `window.scrollBy`, which
  * moves nothing here, and the row the reader's hand is on jumps by a card's height. What the
  * reader's browser keeps - the thread order, and which bands they folded - is theirs rather than
- * the address's, so the drawer and the page agree. The Inbox's code loads apart from the entry
- * (`inbox-code.ts`): the shell asks for it with its later parts, which this drawer is among, so it
- * is in before the reader opens it; opened before then, the drawer draws the skeleton the Inbox
- * draws while its reads are out until that code has settled.
+ * the address's, so the drawer and the page agree.
  */
 export function InboxDrawer({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -44,7 +39,6 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   const [filter, setFilter] = useState<InboxRoute>({});
   const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
   useCloseOnNavigation(open, onClose);
-  const codeSettled = useCodeSettled(inboxCode);
 
   if (!open) {
     return null;
@@ -71,17 +65,13 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
             Close
           </button>
         </div>
-        {codeSettled ? (
-          <Inbox
-            filter={filter}
-            keymapScope={DIALOG_SCOPE}
-            onFilterChange={setFilter}
-            pane={false}
-            scroller={dialog.containerRef}
-          />
-        ) : (
-          <LoadingSkeleton label={INBOX_CODE_LOADING} />
-        )}
+        <Inbox
+          filter={filter}
+          keymapScope={DIALOG_SCOPE}
+          onFilterChange={setFilter}
+          pane={false}
+          scroller={dialog.containerRef}
+        />
       </aside>
     </>
   );

@@ -6,7 +6,6 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { inboxQuery, projectsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { inboxCode } from "../inbox/inbox-code";
 import { firstScreenPainted, holdBootWork, releaseBootWork } from "./boot-work";
 import { LATER_PART_CODE } from "./later-parts";
 import { holdLaterShellReads, useLaterShellParts } from "./later-work";
@@ -71,20 +70,6 @@ test("with no hold the shell asks for its later parts' code as it first commits"
   const preloads = spyPreloads();
   render(<Parts />);
   for (const preload of preloads) expect(preload.mock.calls).toHaveLength(1);
-});
-
-// The Inbox's code loads apart from the entry (the architect's Option A): a page that does not
-// draw the Inbox as it loads, the Evals tab among them, asks for it with the later parts, so not
-// before its first screen has painted.
-test("held as the shell first renders, the Inbox's code is asked for once the route's first screen has painted, and not before", () => {
-  const preload = spyOn(inboxCode, "preload").mockImplementation(() => undefined);
-  spies.push(preload);
-  holdBootWork("tab");
-  render(<Parts />);
-  expect(preload).not.toHaveBeenCalled();
-
-  act(() => firstScreenPainted("tab"));
-  expect(preload).toHaveBeenCalledTimes(1);
 });
 
 test("held as the page starts, a later read of the shell's asks Dispatch only once the route's first screen has painted; any other read asks at once", async () => {

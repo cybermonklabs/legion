@@ -15,11 +15,6 @@
 /** The longest a hold delays the boot work. */
 export const BOOT_WORK_HOLD_MS = 2000;
 
-/** The mark the page's entry sets as its last statement (main.tsx), once every module of it has
- *  run and it has asked React to draw: a browser row reads when a chunk's request began against
- *  it (`e2e/first-byte-code.e2e.ts`). */
-export const ENTRY_EVALUATED_MARK = "dispatch:entry-evaluated";
-
 /** One holder's hold: the timer that ends it, and whether its route's first screen has still to
  *  paint, so that the shell's later work waits for it too. */
 interface Hold {

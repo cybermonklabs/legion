@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { build, defineConfig, type HtmlTagDescriptor, type Plugin } from "vite";
+import { build, defineConfig, type Plugin } from "vite";
 import {
   type GeneratedCode,
   packageRoot,
@@ -11,7 +11,6 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
-import { codeMetaName, type FirstByteCode } from "./src/features/shell/first-byte-code";
 import { precompressAssets } from "./src/precompressed-assets";
 
 /**
@@ -163,64 +162,6 @@ export function headScript(entry = fileURLToPath(new URL("src/head.ts", import.m
 }
 
 /**
- * Writes into index.html's head, ahead of the head script, the code of each page an address draws
- * as it loads whose code loads apart from the entry (src/features/shell/first-byte-code.ts): for
- * each of `pages`, the module the page's chunk holds (a chunk Rollup shares with other code gives
- * it no facade, so the chunk is found by its modules), a meta element (`codeMetaName`) whose
- * content is the path of that chunk and of every chunk it imports but the page's entry, its whole
- * import closure. The head script preloads the one the address draws at the first byte
- * (`preloadAtFirstByte`; dispatch://INFRA-2918, the architect's Option A). A build whose bundle
- * holds no chunk of its own for one of them fails: that page's code would be in the entry, and
- * every address would evaluate it there. The dev server serves no bundle, and writes none.
- */
-export function firstByteCode(
-  pages: Readonly<Record<FirstByteCode, string>> = {
-    inbox: fileURLToPath(new URL("src/features/inbox/Inbox.tsx", import.meta.url)),
-    "project-page": fileURLToPath(new URL("src/features/project/ProjectPage.tsx", import.meta.url)),
-  }
-): Plugin {
-  let base = "/";
-  return {
-    name: "first-byte-code",
-    configResolved(config) {
-      base = config.base;
-    },
-    transformIndexHtml: {
-      order: "post",
-      handler(_html, { bundle }) {
-        if (bundle === undefined) return [];
-        const chunks = Object.values(bundle).flatMap((one) => (one.type === "chunk" ? [one] : []));
-        const entries = new Set(chunks.filter((one) => one.isEntry).map((one) => one.fileName));
-        /** The path of `fileName` and of every chunk it imports but an entry, each once. */
-        const closure = (fileName: string, paths: string[] = []): string[] => {
-          if (entries.has(fileName) || paths.includes(fileName)) return paths;
-          paths.push(fileName);
-          const chunk = bundle[fileName];
-          if (chunk?.type === "chunk") for (const next of chunk.imports) closure(next, paths);
-          return paths;
-        };
-        const tags: HtmlTagDescriptor[] = [];
-        for (const [code, module] of Object.entries(pages) as [FirstByteCode, string][]) {
-          const own = chunks.find((one) => one.moduleIds.includes(module));
-          if (own === undefined || own.isEntry) {
-            throw new Error(`the build holds no chunk of its own for ${module} to preload`);
-          }
-          const content = closure(own.fileName)
-            .map((path) => `${base}${path}`)
-            .join(" ");
-          tags.push({
-            attrs: { content, name: codeMetaName(code) },
-            injectTo: "head-prepend",
-            tag: "meta",
-          });
-        }
-        return tags;
-      },
-    },
-  };
-}
-
-/**
  * Writes a brotli and a gzip copy beside each JavaScript, CSS and SVG file of the build worth
  * compressing (src/precompressed-assets.ts), which Dispatch sends to a browser that takes that
  * encoding. It is in the page's plugin list alone: the page's build writes each worker bundle into
@@ -240,14 +181,7 @@ const precompressedAssets: Plugin = {
 
 export default defineConfig({
   root: "web",
-  plugins: [
-    react(),
-    tailwindcss(),
-    notices.page,
-    headScript(),
-    firstByteCode(),
-    precompressedAssets,
-  ],
+  plugins: [react(), tailwindcss(), notices.page, headScript(), precompressedAssets],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: { format: "es", plugins: () => [notices.worker()] },
@@ -307,9 +241,9 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
-    // The two largest chunks are ECharts (an `index-*.js` of 1,134,772 bytes), which the Evals
-    // tab's merge timeline loads once it is opened (features/evals/OpenTimeline.tsx,
-    // features/delivery/Timeline.tsx), and the entry, 918,351 bytes raw, both past Vite's 500 kB
+    // The two largest chunks are the entry, 1,163,903 bytes raw, and ECharts (an `index-*.js` of
+    // 1,134,772 bytes), which the Evals tab's merge timeline loads once it is opened
+    // (features/evals/OpenTimeline.tsx, features/delivery/Timeline.tsx), both past Vite's 500 kB
     // default.
     // beautiful-mermaid and ELK live only in the Mermaid worker's bundle
     // (features/refs/mermaid-render.worker.ts, 1,565,608 bytes), fetched once a body or a

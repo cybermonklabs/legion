@@ -104,15 +104,9 @@
       document is parsed: on an address of a project's Evals tab it opens the page's live socket
       and subscribes the views of the tab's first paint, so Dispatch reads them while the page's
       scripts load, and keeps what Dispatch sends until the page's own live socket takes the socket
-      over (src/api/live-boot.ts). On that address, and on one that draws the Inbox as it loads
-      (`/`, `/credentials/*`, `/replies`), it also starts the page's own code at the first byte:
-      a module preload of each chunk of that code's whole import closure, the page's chunk and
-      every chunk it imports but the entry, which the build names in a meta element of this head
-      (web/vite.config.ts's firstByteCode; src/features/shell/first-byte-code.ts), so none of
-      them waits for the entry to run. This is the change to the shell of every page that the
-      Inbox's own chunk makes (dispatch://INFRA-2918, the architect's Option A). It stands before
-      the stylesheet the build links below it, which a classic script after it would wait for.
-      Dispatch sends no Content-Security-Policy; one would have to allow this script by its hash.
+      over (src/api/live-boot.ts). It stands before the stylesheet the build links below it, which
+      a classic script after it would wait for. Dispatch sends no Content-Security-Policy; one
+      would have to allow this script by its hash.
     -->
     <script data-head-script></script>
   </head>

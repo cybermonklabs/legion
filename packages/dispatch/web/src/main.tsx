@@ -9,10 +9,7 @@ import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App, preloadProjectPage } from "./app";
 import { holdBootWorkForTab } from "./features/evals/firstPaint";
 import { evalsTabProject } from "./features/evals/firstPaintViews";
-import { inboxAtLoad } from "./features/inbox/inbox-address";
-import { inboxCode } from "./features/inbox/inbox-code";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
-import { ENTRY_EVALUATED_MARK } from "./features/shell/boot-work";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
@@ -32,17 +29,11 @@ if (root === null) {
 }
 
 installChunkFailureRecovery();
-// On an address of a project's Evals tab, the page's code loads now, beside the sign-in check, so
-// the tab's route draws the page in the shell's first render rather than a fallback for it
-// (`features/shell/preloadable.ts`); its chunks' requests began at the page's first byte, in the
-// head script (`preloadAtFirstByte`).
+// On an address of a project's Evals tab, the page's code starts loading now, beside the sign-in
+// check, so the tab's route draws the page in the shell's first render rather than a fallback for
+// it (`features/shell/preloadable.ts`).
 const onEvalsTab = evalsTabProject(window.location.pathname) !== null;
 if (onEvalsTab) preloadProjectPage();
-// On an address that draws the Inbox as it loads, the Inbox's code, which loads apart from the
-// entry (`features/inbox/inbox-code.ts`), the same way: the head script started its chunks'
-// requests at the page's first byte, and this load evaluates them, so the shell's first render
-// draws the Inbox. Every other address asks for it only with the shell's later parts.
-if (inboxAtLoad(window.location.pathname)) inboxCode.preload();
 // An agent's browser may name the session its writes are made as on the address it opens the
 // dashboard at (`?session=`), which the first move inside the app leaves behind.
 keepPageSession(window.location.search);
@@ -74,6 +65,3 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>
 );
-// The entry's last statement: the moment a browser row reads a chunk's request against
-// (`ENTRY_EVALUATED_MARK`).
-performance.mark(ENTRY_EVALUATED_MARK);

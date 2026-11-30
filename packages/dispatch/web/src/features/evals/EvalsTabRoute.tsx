@@ -1,8 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, Suspense, useEffect } from "react";
+import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { Outlet, useLocation, useMatch } from "react-router-dom";
 
-import { type Preloadable, useCodeSettled } from "../shell/preloadable";
+import type { Preloadable } from "../shell/preloadable";
 import { bootWorkMayRun, holdFirstPaint } from "./firstPaint";
 
 /**
@@ -44,7 +44,18 @@ export function EvalsTabRoute({
   useEffect(() => bootWorkMayRun, []);
   // Whether the page's code has settled, loaded or refused: a refusal draws the page too, whose
   // lazy code throws it to the error boundary around, as it would have thrown it there anyway.
-  const settled = useCodeSettled(page);
+  const [settled, setSettled] = useState(() => page?.loaded() ?? true);
+  useEffect(() => {
+    if (settled || page === undefined) return;
+    let mounted = true;
+    const settle = (): void => {
+      if (mounted) setSettled(true);
+    };
+    void page.load().then(settle, settle);
+    return () => {
+      mounted = false;
+    };
+  }, [page, settled]);
   if (!settled) return fallback;
   return (
     <Suspense fallback={fallback}>
