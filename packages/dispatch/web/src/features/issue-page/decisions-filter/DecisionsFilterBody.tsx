@@ -1,4 +1,5 @@
 import {
+  type ComponentProps,
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -21,6 +22,7 @@ import {
   textMutedOnCanvas,
 } from "../../../theme/classes";
 import { useAgentText } from "../../refs/AgentName";
+import { useOwnerAgentText } from "../../refs/owner-agent-text";
 import {
   PublishedReferenceNames,
   type PublishedReferences,
@@ -48,6 +50,7 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
+import { RowReadsOwner } from "../row-reads";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
 import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
@@ -138,8 +141,20 @@ const NOTHING = (): void => {};
  * by (`useIssueTree.ts`), so the body costs no request of its own (R20), and the names its rows
  * draw are the page's batched read's, which the body hands every row in the render that draws it
  * (`published`), so no row reads a reference the page asks for.
+ *
+ * It is the owner of the reads every row of the view shares (`RowReadsOwner`), which stands above
+ * the rows and above the body's own read of the agent text, which names the focused row's keeper.
  */
-export function DecisionsFilterBody({
+export function DecisionsFilterBody(props: ComponentProps<typeof DecisionsList>): ReactNode {
+  return (
+    <RowReadsOwner>
+      <DecisionsList {...props} />
+    </RowReadsOwner>
+  );
+}
+
+/** `DecisionsFilterBody` under the owner of its rows' reads. */
+function DecisionsList({
   artifacts,
   emptyLine,
   holdsEscape,
@@ -217,8 +232,8 @@ export function DecisionsFilterBody({
   const { entriesHeld, failures, parts, readsHeld, retry, retrying, unreadable, writeUps } =
     useDecisionsEntries({ issue, reader, root, treePending, view });
   // The page's one rule for naming a person (`AgentText.author`), which the panel's facts of the
-  // focused row name its keeper by: a name, never an id (R9, R22).
-  const agentText = useAgentText();
+  // focused row name its keeper by: a name, never an id (R9, R22). The view's owner reads it.
+  const agentText = useOwnerAgentText(useAgentText);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
   const threads = useMemo(() => threadMarks(root), [root]);
   // The name each statement takes on a decision's "informs" line, as every chip of the page

@@ -13,6 +13,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { pageQuietText } from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
+import { useOwnerAgentText } from "../refs/owner-agent-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type RowSlices, useDrawnInSlices } from "./drawn-in-slices";
 import { documentOfNode } from "./issue-artifacts";
@@ -21,6 +22,7 @@ import { IndentGuides, NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
 import { type AuthorKind, authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import { RowReadsOwner } from "./row-reads";
 import { rowSelectorOf } from "./tree-focus";
 import { type DrawnRow, indentOf, type PageRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
@@ -40,8 +42,21 @@ import { nodeTakesTyping } from "./useNodeEditing";
  * (`drawn-in-slices.ts`): the anchor is the row the page's opening or the address names, and the
  * rows a key, an address or the Contents list takes the reader to are drawn first, with every row
  * between the anchor and them (`needed`, and the keys' `slices`).
+ *
+ * It is the owner of the reads every row of the outline's views shares (`RowReadsOwner`), which
+ * stands above the rows and above the one read of every row's author it makes for them, so the
+ * outline's crumb, drawn outside it, reads for itself.
  */
-export function TreeRows({
+export function TreeRows(props: ComponentProps<typeof DrawnTreeRows>): ReactNode {
+  return (
+    <RowReadsOwner>
+      <DrawnTreeRows {...props} />
+    </RowReadsOwner>
+  );
+}
+
+/** `TreeRows` under the owner of its rows' reads. */
+function DrawnTreeRows({
   anchor,
   artifacts,
   container,
@@ -130,8 +145,8 @@ export function TreeRows({
 }): ReactNode {
   // Each row's author by the page's one rule for naming one (`AgentText.author`), read once for
   // every row rather than once a row: a name and a shape for every node, the page's own words
-  // where the model holds no author.
-  const agentText = useAgentText();
+  // where the model holds no author. The view's owner reads it (`row-reads.tsx`).
+  const agentText = useOwnerAgentText(useAgentText);
   // Each author as one object, held across renders, so a row whose author is the same as at its
   // last render is given the object it was given then (`heldAuthor`, `NodeRow`'s `memo`).
   const [authors] = useState(() => new Map<string, RowAuthor>());

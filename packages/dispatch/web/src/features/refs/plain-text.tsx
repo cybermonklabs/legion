@@ -374,3 +374,4 @@ export function PlainText({
     </>
   );
 }
+export { useNameLookup, useOwnNameReads };

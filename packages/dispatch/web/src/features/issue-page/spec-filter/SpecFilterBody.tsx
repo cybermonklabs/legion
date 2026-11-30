@@ -33,6 +33,7 @@ import {
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
+import { useOwnerAgentText } from "../../refs/owner-agent-text";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { standsFailed } from "../../refs/reference-target";
 import {
@@ -78,6 +79,7 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { ROW_TIMING, RowText, rowTiming, useOutOfTabOrder } from "../RowText";
+import { RowReadsOwner } from "../row-reads";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { inShortSummary, specSummary } from "../spec-summary";
 import { treeContext } from "../tree-drafts";
@@ -967,7 +969,13 @@ export function SpecFilterBody({
       ) : null}
     </div>
   );
-  return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
+  // The owner of the reads every row of the view shares (`row-reads.tsx`), where the view draws
+  // its rows: below the view's own reads, the names of the issue's records among them.
+  return (
+    <RowReadsOwner>
+      <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>
+    </RowReadsOwner>
+  );
 }
 
 /**
@@ -1142,7 +1150,7 @@ function Legend(): ReactNode {
  *  (`NodeRow.tsx`). Where the model holds no author it draws nothing: only the focused cell says
  *  so (`UnknownAuthor`). */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useOwnerAgentText(useAgentText);
   const kind = authorKind(actor);
   if (kind === "unknown") return null;
   const name = agentText.author(actor);

@@ -49,6 +49,7 @@ import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { nodeReading } from "../presets";
 import { rowTiming } from "../RowText";
+import { RowReadsOwner } from "../row-reads";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import {
@@ -362,14 +363,20 @@ export function PlanFilterBody({
           />
         </>
       ) : (
-        <PlanChart
-          entries={entries}
-          holdsEscape={tree.holdsEscape}
-          inView={inView}
-          land={landing ? revealed : undefined}
-          onLanded={setTaken}
-          reveal={revealed}
-        />
+        // The chart's rows, a step's bar and a cycle's line, under the owner of the reads every
+        // row of the view shares (`row-reads.tsx`). Under Steps the rows are the outline's tree,
+        // whose owner is its own (`TreeRows`), and the cycles' lines over it are no rows of it and
+        // read for themselves, as the outline's crumb does.
+        <RowReadsOwner>
+          <PlanChart
+            entries={entries}
+            holdsEscape={tree.holdsEscape}
+            inView={inView}
+            land={landing ? revealed : undefined}
+            onLanded={setTaken}
+            reveal={revealed}
+          />
+        </RowReadsOwner>
       )}
     </div>
   );

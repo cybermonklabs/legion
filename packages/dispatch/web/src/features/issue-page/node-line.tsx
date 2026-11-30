@@ -4,15 +4,18 @@ import { Link } from "react-router-dom";
 import type { DisplayTree } from "../../api/types";
 import { pageQuietText } from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
+import { useOwnerAgentText } from "../refs/owner-agent-text";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { useLoadedEngine } from "../refs/parsed-references";
-import { usePlainHeadline } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { drawnLine, firstLineOf } from "./first-line";
 import { lineReading, type ParentLine, type TreeNode } from "./issue-tree";
 import { authorText, pageChrome } from "./page-structure";
 import { NODE_TYPE_NAMES, type NodeType } from "./page-words";
+// A node's line is drawn by today's projection, under its name, with no read for a line that
+// names no record (`row-headline.tsx`).
+import { useRowHeadline as usePlainHeadline } from "./row-headline";
 
 /**
  * A node's one line (R1), as every place that draws one draws it - a folded branch's line
@@ -185,7 +188,7 @@ function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean })
  * (deleted-post R3).
  */
 export function DeletedLine({ deleted }: { deleted: PostDeletion }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useOwnerAgentText(useAgentText);
   return (
     <DeletedBody
       {...(deleted.by === null ? {} : { actorName: agentText.author(deleted.by) })}

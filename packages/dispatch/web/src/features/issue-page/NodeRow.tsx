@@ -34,9 +34,8 @@ import {
 } from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
 import { HeadlineNow } from "../refs/headline-now";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { useOwnerAgentText } from "../refs/owner-agent-text";
 import { EditedMark } from "../refs/PostMarks";
-import { usePlainHeadline } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
@@ -81,6 +80,11 @@ import {
 } from "./page-words";
 import { isThreadContext, tagFilter } from "./presets";
 import { FOCUSABLE, ROW_TIMING, RowText, rowTiming, useOutOfTabOrder } from "./RowText";
+// A row's options, chosen options and chips are drawn by today's renderer and projection, under
+// their names: with no read where their words name nothing a read answers (`row-body.tsx`,
+// `row-headline.tsx`).
+import { RowBody as MarkdownBody } from "./row-body";
+import { useRowHeadline as usePlainHeadline } from "./row-headline";
 import { pressInWords } from "./spec-filter/pressed-words";
 import { titleReading } from "./statement-rules";
 import { indentOf } from "./tree-fold";
@@ -859,7 +863,7 @@ export function RowMargin({
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
   const time = node.at === undefined ? "" : shortDay(node.at);
   const authored = author.kind !== "unknown";
-  const agentText = useAgentText();
+  const agentText = useOwnerAgentText(useAgentText);
   if (node.child !== undefined) {
     // A child issue's tag is its key, which opens the child in the children's section above the
     // outline (R9, R14), where its entry links to its own page; its row names no author, no time
@@ -1452,7 +1456,7 @@ function Chip({
   const line = blockLine ? lines.get(chip.ref) : undefined;
   // A deleted comment or message by its deleted line, named from the delete as its row names
   // the actor; a block of one is gone, and the model names it by nothing.
-  const agentText = useAgentText();
+  const agentText = useOwnerAgentText(useAgentText);
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
   const deletedLine =
     ambiguous || gone || deleted === null || chip.reading === undefined

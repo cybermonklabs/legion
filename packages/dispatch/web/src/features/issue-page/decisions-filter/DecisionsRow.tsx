@@ -13,6 +13,7 @@ import {
   pageWordsText,
 } from "../../../theme/classes";
 import { useAgentText } from "../../refs/AgentName";
+import { useOwnerAgentText } from "../../refs/owner-agent-text";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
 import { DecisionActions, rowActionSelector } from "../DecisionActions";
@@ -169,8 +170,9 @@ export function DecisionsRow({
 }): ReactNode {
   const node = entry.node;
   // Each person the row names, by the page's one rule for naming one (`AgentText.author`): a
-  // name and a shape, never an id, and whether they are the reader (R9, R22, R34).
-  const agentText = useAgentText();
+  // name and a shape, never an id, and whether they are the reader (R9, R22, R34). The view's
+  // owner reads it (`row-reads.tsx`).
+  const agentText = useOwnerAgentText(useAgentText);
   const person = (actor: Actor | undefined): RowPerson => ({
     kind: authorKind(actor),
     name: agentText.author(actor),

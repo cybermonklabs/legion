@@ -427,3 +427,5 @@ function PaintedBody({
     </>
   );
 }
+
+export { paintBlock, paintBlockInSlices, paintInline };

@@ -31,6 +31,7 @@ import {
   pageWordsText,
 } from "../../../theme/classes";
 import { useAgentText } from "../../refs/AgentName";
+import { useOwnerAgentText } from "../../refs/owner-agent-text";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
 import {
@@ -67,6 +68,7 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { ROW_TIMING, RowText, rowTiming } from "../RowText";
+import { RowReadsOwner } from "../row-reads";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
 import { moveToRow } from "../useTreeKeymap";
@@ -661,7 +663,13 @@ export function VerificationFilterBody({
       </div>
     </div>
   );
-  return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
+  // The owner of the reads every row of the view shares (`row-reads.tsx`), where the view draws
+  // its rows.
+  return (
+    <RowReadsOwner>
+      <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>
+    </RowReadsOwner>
+  );
 }
 
 /** What one part of the body draws of its checks, a statement's or the table's own after its
@@ -1672,7 +1680,7 @@ function LatestResult({
  *  (`agent-role.ts`), never an identifier, and the page's own words where the model holds none.
  *  An agent's whole title is drawn nowhere in the view, which opens no body that would give it. */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useOwnerAgentText(useAgentText);
   const kind = authorKind(actor);
   const name = agentText.author(actor);
   return (

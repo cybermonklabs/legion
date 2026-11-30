@@ -16,6 +16,7 @@ import type { DisplayTree } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
+import { useOwnerAgentText } from "../refs/owner-agent-text";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
@@ -30,6 +31,7 @@ import { placedStorePath, placeStoreLinks } from "./lenses/store-link";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { readsOnlyWhereNamed } from "./row-body";
 import {
   knownIssueKeys,
   linkRowReferences,
@@ -38,6 +40,7 @@ import {
   rowReferenceWords,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
+import { tabOrderObserver } from "./tree-tab-order";
 
 /** The Element Timing identifier (`elementtiming`) every row of the issue page gives the element
  *  that paints the start of its first line, by which the load rows read when the row was first
@@ -244,6 +247,12 @@ interface RowNames {
   readonly reads: ReactNode;
 }
 
+/** The agent text a row's words name an author by: the one the view's owner reads for every row
+ *  (`row-reads.tsx`), and where no owner stands above, the row's own read, as before. */
+function useRowWordsAgentText() {
+  return useOwnerAgentText(useAgentText);
+}
+
 /**
  * What a row draws each reference in `words` as, by the one rule every plain line of a record
  * names a reference by (`useReferenceNames`), so a node's one line and its row draw one
@@ -268,6 +277,9 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
   // the store's value unchanged.
   const useKnownReferences = () => useHeldKnownReferences(words);
   const { ambiguous, deleted: deletions, edited, lines, names: known } = useKnownReferences();
+  // The agent text the view's owner reads once for every row (`useRowWordsAgentText`), read under
+  // the name the line below calls, as `useKnownReferences` is above.
+  const useAgentText = useRowWordsAgentText;
   const { author } = useAgentText();
   const issues = useMemo(() => knownIssueKeys(known), [known]);
   const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
@@ -631,6 +643,9 @@ export function useOutOfTabOrder(
     };
     sizes?.observe(element);
     untab();
+    // Under a tree, the tree's one observer watches the box (`tree-tab-order.ts`), made and let go
+    // of under the name the lines below call; a box no tree holds keeps an observer of its own.
+    const MutationObserver = tabOrderObserver(element);
     const watching = new MutationObserver(untab);
     watching.observe(element, { childList: true, subtree: true });
     return () => {
@@ -664,6 +679,12 @@ function linkOfAddress(root: HTMLElement, link: HTMLAnchorElement): HTMLAnchorEl
   if (address === null) return undefined;
   return root.querySelector<HTMLAnchorElement>(`a[${mark}="${CSS.escape(address)}"]`) ?? undefined;
 }
+
+/** The body a row's words are painted by: `MarkdownBody`, which mounts no read for words that
+ *  name nothing it reads (`row-body.tsx`), as a row's words, which the row links itself, never do.
+ *  A row reads it as it draws its words (`DrawnText`), so a case that records each drawing of a
+ *  row's words spies it. */
+export const RowWordsBody = readsOnlyWhereNamed(MarkdownBody);
 
 /** A text drawn from its reading, with every control it holds taken out of the tab order unless
  *  `tabStops` holds: the ones it is drawn with, and the ones the reading puts in after - a
@@ -802,6 +823,9 @@ function DrawnText({
       if (held !== null && held === left && held.isConnected) focusedLink.current = null;
     });
   };
+  // The body the words are painted by (`RowWordsBody`), drawn under the name the element below
+  // draws.
+  const MarkdownBody = RowWordsBody;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the press is the links' own, followed in place.
     // biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, which this follows.
