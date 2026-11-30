@@ -121,11 +121,11 @@ func TestAChangeAnsweredInProseIsHeldBackAndThenProposed(t *testing.T) {
 	if text := check.Text(); !strings.Contains(text, words) || !strings.Contains(text, prose) || strings.Contains(text, agenttest.Asked) {
 		t.Errorf("the check is given %q, want the words and the reply, and not as a step gives the words", text)
 	}
-	if effort, tools := check.Field("reasoning_effort"), check.Field("tools"); effort != noPlanEffort || tools != nil {
-		t.Errorf("the check asks for effort %v with the tools %v, want %s and none", effort, tools, noPlanEffort)
+	if effort, tools := check.Field("reasoning_effort"), check.Field("tools"); effort != checkEffort || tools != nil {
+		t.Errorf("the check asks for effort %v with the tools %v, want %s and none", effort, tools, checkEffort)
 	}
-	if tokens := check.Field("max_tokens"); tokens != float64(noPlanOutputTokens) {
-		t.Errorf("the check asks for max_tokens %v, want %d", tokens, noPlanOutputTokens)
+	if tokens := check.Field("max_tokens"); tokens != float64(checkOutputTokens) {
+		t.Errorf("the check asks for max_tokens %v, want %d", tokens, checkOutputTokens)
 	}
 	if !toldAfter(steps[1], prose, noPlanNote) {
 		t.Errorf("the step after the held reply is given %v, want the reply as the model's own and the note that nothing changed after it", steps[1].Messages())
@@ -248,7 +248,7 @@ func TestACheckedReplysFrameSaysWhatItsCheckTook(t *testing.T) {
 			// The check's time is what the frame says, so the fake takes a known time over it.
 			time.Sleep(checkWait)
 			reply := verdict(noPlanPasses)
-			if strings.Contains(request.Text(), noPlanText(words, prose)) {
+			if strings.Contains(request.Text(), checkText(words, prose)) {
 				reply = verdict(noPlanFlagged)
 			}
 			reply.Prompt, reply.Output = 120, 9

@@ -26,7 +26,7 @@ const noteLimit = 500
 
 // modelBody is the body of a saved model step: the reply's prose and the tool calls it asked
 // for, the output tokens the call wrote, and whether the reply is one in prose that a guard held
-// back, so the turn went on past it: the plan guard (saveNoPlan), after which conversation tells
+// back, so the turn went on past it: the no-plan guard (saveNoPlan), after which conversation tells
 // the model that nothing changed (noPlanTold), or the block guard (saveBlockClaim), after which it
 // tells the model that no block was drawn (blockClaimNote).
 type modelBody struct {

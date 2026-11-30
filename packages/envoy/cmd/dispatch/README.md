@@ -5062,7 +5062,7 @@ Where the server generates text is one setting, `DISPATCH_ANSWERER`, and the mod
 The route names the models and no endpoint and no credential, so any caller Dispatch admits may read it.
 
 `POST /api/v1/going/requests` takes a question, the project to ask it of and the item the bar's context chip names (`{path, project, issue, block}`), records the run and answers `201` with it;
-the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`decision`, `text`, `item`, `cut`, `changed`, `none`, `block`, `roster`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
+the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`decision`, `text`, `item`, `cut`, `changed`, `none`, `replace`, `block`, `roster`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
 The two are separate requests because the server wraps every `POST` in its idempotency layer and that layer holds a whole answer rather than streaming it (Keyed writes, below), and because a deployment of more than one pod spreads two requests across pods:
 the run's frames are rows of `going_events`, so any pod serves any reader, and a reader that drops resumes with `Last-Event-ID` after the last sequence it saw.
 A repeat of the `POST` under one `Idempotency-Key` answers the first run's id, and its stream replays the same stored frames.
@@ -5096,6 +5096,7 @@ The one link a text frame carries is a time, `[5 days ago](dispatch-time:2026-11
 it is passed on as the model wrote it and counted in nothing, its words escaped, judged and counted as every word is;
 a target of that scheme that is no RFC 3339 time is reduced to its words as every other link is, and a time link whose first or last word is dropped, or that the cut falls inside, goes out as its words alone.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
+Where the server's check refuses a short answer some of whose words had already streamed, the run writes `replace` once, which voids every `text`, `item`, `cut`, `changed` and `none` frame before it, and the answer the model is asked for again follows from its first word.
 
 A run has 30 seconds, and that window belongs to the record:
 `going_requests.ends_at` is written by the `POST`, never held as a timer in the process running the answer.

@@ -111,8 +111,8 @@ type toolFrame struct {
 // token of prose, left out for a reply of tool calls alone, how long the agent's pacer held it,
 // the tokens of its prompt, those of the provider's cache included, of its reply, its reasoning
 // among them, and of that reasoning, the tokens the pacer reserved for it before it was made, and
-// the tokens the pacer charged it in the end. A reply in prose that the plan guard checked before
-// it could end the turn (checkProse), held back or not, also says what the check took: its
+// the tokens the pacer charged it in the end. A reply in prose that the no-plan guard checked
+// before it could end the turn (checkProse), held back or not, also says what the check took: its
 // milliseconds and its tokens; one it did not check because Jev read the turn's words as Ask says
 // so; one the block guard checked (checkBlockClaim) says what that check took; and each says what
 // Jev read them as.
@@ -148,9 +148,9 @@ type replyFrame struct {
 	// call's HTTP attempts, at most a minute's share each, and the tokens the call spent past
 	// them (going.Pacer.Owe), counted where no quota is named too.
 	ChargedTokens int `json:"charged_tokens"`
-	// CheckMS is the milliseconds the plan guard's check of the reply took (checkProse), from its
-	// request to its end, which the run's working time counts and its model time does not, and
-	// CheckTokens the tokens the check spent, its prompt's and its reply's (going.SpentTokens).
+	// CheckMS is the milliseconds the no-plan guard's check of the reply took (checkProse), from
+	// its request to its end, which the run's working time counts and its model time does not,
+	// and CheckTokens the tokens the check spent, its prompt's and its reply's (going.SpentTokens).
 	// endProse sets both, 0 included, on a reply the check was made for, held back or not, and
 	// whatever the check answered; every other reply leaves both out: one that called a tool,
 	// asked the person or was cut, one in a turn that holds a plan, a new-issue run's, which is
@@ -168,7 +168,7 @@ type replyFrame struct {
 	// reply's (going.SpentTokens). endProse sets both, 0 included, on a reply the check was made
 	// for, held back or not, and whatever the check answered; every other reply leaves both out:
 	// one that called a tool, asked the person or was cut, one in a turn that holds a plan or drew
-	// a block, one the plan guard held back, one that names no chart, table, graph or plot, a
+	// a block, one the no-plan guard held back, one that names no chart, table, graph or plot, a
 	// new-issue run's, and one whose run had no working time left for the check.
 	BlockCheckMS     *int64 `json:"block_check_ms,omitempty"`
 	BlockCheckTokens *int   `json:"block_check_tokens,omitempty"`
@@ -764,8 +764,8 @@ func (w *worker) saveReply(base int, step agentloop.Step, call *modelCall) (bool
 		reply.Tools, reply.Labels = []string{}, []string{}
 	}
 	if !asked && len(tools) == 0 && step.Finish != finishLength {
-		if !w.turnSoFar().planned {
-			return true, &proseReply{body: body, frame: reply}
+		if turn := w.turnSoFar(); !turn.planned {
+			return true, &proseReply{body: body, frame: reply, turn: turn}
 		}
 	}
 	ends := asked || len(tools) == 0

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -55,33 +54,15 @@ func newBlockServer(t *testing.T) (*fakeServer, agentwire.Client) {
 	return server, client
 }
 
-// isBlockCheck reports whether request is the block guard's check of a reply (checkBlockClaim): a
-// check whose schema offers the verdict blockClaimFlagged, which the plan guard's does not.
-func isBlockCheck(request *agenttest.Request) bool {
-	format, _ := json.Marshal(request.Field("response_format"))
-	return strings.Contains(string(format), `"`+blockClaimFlagged+`"`)
-}
-
-// blockChecks is the block guard's checks among fake's requests, in order.
-func blockChecks(fake *agenttest.Model) []*agenttest.Request {
-	var checks []*agenttest.Request
-	for _, request := range fake.Requests() {
-		if isBlockCheck(request) {
-			checks = append(checks, request)
-		}
-	}
-	return checks
-}
-
 // scriptedSteps answers each step's model call of a run with the next of replies, in order, the
-// block guard's check with the verdict blockClaimFlagged, and the plan guard's with noPlanPasses.
-// A model call of a step past the last reply fails t.
+// block guard's check with the verdict blockClaimFlagged, and the no-plan guard's with
+// noPlanPasses. A model call of a step past the last reply fails t.
 func scriptedSteps(t *testing.T, replies ...agenttest.Reply) func(*agenttest.Request) agenttest.Reply {
 	var mu sync.Mutex
 	next := 0
 	return func(request *agenttest.Request) agenttest.Reply {
 		switch {
-		case isBlockCheck(request):
+		case strings.Contains(request.Text(), blockClaimPrompt):
 			return verdict(blockClaimFlagged)
 		case isCheck(request):
 			return verdict(noPlanPasses)
@@ -115,7 +96,7 @@ func (s *fakeServer) blockFrames() int {
 // TestAReplyThatSaysABlockIsShownWhereNoneWasDrawnIsHeldBack: two replies a real model wrote to
 // chartWords say a chart is beside them where their turn drew none: one in a turn that called no
 // draw_block, one after two draw_block calls the server refused. Jev reads the words as Ask, so
-// the plan guard makes no check, and the block guard checks the reply: one call at low effort,
+// the no-plan guard makes no check, and the block guard checks the reply: one call at low effort,
 // offered no tool, given the words and the reply, written as no step writes the words. The reply
 // it flags is held back: saved marked NoBlock, its frame marked with no prose and with what the
 // check took, and the next step's model is given the reply as its own with the note that no chart
@@ -163,15 +144,15 @@ func TestAReplyThatSaysABlockIsShownWhereNoneWasDrawnIsHeldBack(t *testing.T) {
 				if bodies[held].Text != row.prose || bodies[len(bodies)-1].Text != then.answer {
 					t.Errorf("the run saved the held reply %q and the answer %q, want %q and %q as written", bodies[held].Text, bodies[len(bodies)-1].Text, row.prose, then.answer)
 				}
-				checks := blockChecks(fake)
+				checks := fake.Matching(blockClaimPrompt)
 				if len(checks) != 1 || len(checkRequests(fake)) != 1 {
 					t.Fatalf("the run made %d block checks and %d checks in all, want the one block check of the held reply", len(checks), len(checkRequests(fake)))
 				}
 				if text := checks[0].Text(); !strings.Contains(text, chartWords) || !strings.Contains(text, row.prose) || strings.Contains(text, agenttest.Asked) {
 					t.Errorf("the block check is given %q, want the words and the reply, and not as a step gives the words", text)
 				}
-				if effort, tools := checks[0].Field("reasoning_effort"), checks[0].Field("tools"); effort != noPlanEffort || tools != nil {
-					t.Errorf("the block check asks for effort %v with the tools %v, want %s and none", effort, tools, noPlanEffort)
+				if effort, tools := checks[0].Field("reasoning_effort"), checks[0].Field("tools"); effort != checkEffort || tools != nil {
+					t.Errorf("the block check asks for effort %v with the tools %v, want %s and none", effort, tools, checkEffort)
 				}
 				steps := stepRequests(fake)
 				if len(steps) != len(script) || !toldAfter(steps[held+1], row.prose, blockClaimNote) {
@@ -221,7 +202,7 @@ func TestAReplyFlaggedTwiceEndsSayingNoBlockWasDrawn(t *testing.T) {
 		if frame := server.lastReply(t); frame.Text != want || frame.NoBlock || frame.BlockCheckMS == nil {
 			t.Errorf("the answer's frame is %+v, want %q, not held back, with what its check took", frame, want)
 		}
-		if steps, checks := len(stepRequests(fake)), len(blockChecks(fake)); steps != 2 || checks != 2 {
+		if steps, checks := len(stepRequests(fake)), len(fake.Matching(blockClaimPrompt)); steps != 2 || checks != 2 {
 			t.Errorf("the run made %d steps' calls and %d block checks, want 2 of each", steps, checks)
 		}
 	})
@@ -239,7 +220,7 @@ func TestAReplyFlaggedTwiceEndsSayingNoBlockWasDrawn(t *testing.T) {
 		if frame := server.lastReply(t); frame.Text != want || frame.NoBlock {
 			t.Errorf("the answer's frame is %+v, want %q, not held back", frame, want)
 		}
-		steps, checks := stepRequests(fake), blockChecks(fake)
+		steps, checks := stepRequests(fake), fake.Matching(blockClaimPrompt)
 		if len(steps) != 1 || len(checks) != 1 {
 			t.Fatalf("the run made %d steps' calls and %d block checks, want the last call and its check", len(steps), len(checks))
 		}

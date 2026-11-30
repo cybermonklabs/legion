@@ -21,7 +21,8 @@ body: |-
   chart or a table. The model is asked for a refused answer once more. The short answer to words
   that ask for a chart, a table, a metric, a progress block or a count reaches the reader whole once
   its reply is checked, so a refused reply of such words reaches no reader. Every other short
-  answer streams as the model writes it; where the check refuses one some of whose words had
-  already streamed, the stream carries a `replace` frame before the answer the model is asked for
-  again, which voids every text, item, cut, changed and none frame before it, and the bar's card
-  then shows that answer alone with the line "Dispatch checked the first answer and replaced it."
+  answer, but one that opens with "Dispatch holds no answer", streams as the model writes it;
+  where the check refuses one some of whose words had already streamed, the stream carries a
+  `replace` frame before the answer the model is asked for again, which voids every text, item,
+  cut, changed and none frame before it, and the bar's card then shows that answer alone with the
+  line "Dispatch checked the first answer and replaced it."

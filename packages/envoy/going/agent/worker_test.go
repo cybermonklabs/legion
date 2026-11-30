@@ -1601,7 +1601,7 @@ func TestThePromptSaysWhatAnAnswerAndAStatusGive(t *testing.T) {
 }
 
 // TestThePromptsExamplesNameNoItemOfTheEvalsSeed: every
-// issue key the system prompt, the new-issue prompt, the prompt and notes of the plan guard's
+// issue key the system prompt, the new-issue prompt, the prompt and notes of the no-plan guard's
 // check of a reply in prose (noplan.go), and the prompt and note of the block guard's check
 // (blockclaim.go) name is of the project ACME, and neither the prompts nor the text of a tool the
 // agent is offered or find_tools answers - its description and its arguments' schema - names a
