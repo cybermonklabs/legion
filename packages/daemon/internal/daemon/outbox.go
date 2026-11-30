@@ -6149,7 +6149,7 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 			return "", false, nil
 		}
 	}
-	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, made, declined, round), true, nil
+	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, nil, made, declined, round), true, nil
 }
 
 // waitGroup is each claim of issue in claims that is not retired, as the update round's walk

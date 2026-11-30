@@ -89,8 +89,9 @@ type ownerCheckWait struct {
 // runtime still says the launcher of the owner's slot in pod, the issue's live pod, answers no
 // credential check (runtime.SlotCredentialChecks), with the slot it is read in (waitSlot, the
 // owner's own slot, the architect's). It is the one reading of whether an owner's act waits on the
-// pod, which both the drift (ownerCheckDrift) and the date of the waits on the pod (waitBegan) read.
-// A runtime with no pods, and no pod, answer none.
+// pod, which the drift (ownerCheckDrift), the date of the waits on the pod (waitBegan) and the
+// controller's notice of a wait a decline holds back (ownerCheckWaiters) read. A runtime with no
+// pods, and no pod, answer none.
 func ownerCheckWaitsOn(rt runtime.Runtime, sup *supervisor, issue, pod string) []ownerCheckWait {
 	checks, ok := rt.(runtime.SlotCredentialChecks)
 	if !ok || pod == "" || sup == nil {
@@ -123,10 +124,35 @@ func ownerCheckDrift(rt runtime.Runtime, sup *supervisor, issue, pod string) run
 	return reasons
 }
 
+// ownerCheckWaiters is each act told to an owner of issue that waits on pod's launcher of the
+// owner's slot, which answers no credential check (ownerCheckWaitsOn), as the controller is told of
+// it while a decline holds back the pod's round (tellWaitHeld): under a key of its own, the owner's
+// token with ownerCheckWaitKey, so it is told once for each decline and apart from any claim that
+// waits; the owner's role, the architect; and how the pod was made, before its launchers answered a
+// credential check. The owner's claim runs, so the wait is of its act (podWaiter.act).
+func ownerCheckWaiters(rt runtime.Runtime, sup *supervisor, issue, pod string) []podWaiter {
+	var waiters []podWaiter
+	for _, held := range ownerCheckWaitsOn(rt, sup, issue, pod) {
+		waiters = append(waiters, podWaiter{key: string(held.owner) + ownerCheckWaitKey, role: claim.RoleArchitect,
+			made: "before " + launchersAnsweredCredentialCheck, act: true})
+	}
+	return waiters
+}
+
+// ownerCheckWaitKey ends the key of an owner's act that waits on its slot's launcher
+// (ownerCheckWaiters), which a claim token never ends in, so the act is told apart from a wait of
+// the same claim.
+const ownerCheckWaitKey = "#credential-check"
+
+// launchersAnsweredCredentialCheck is how the words of an owner's act that waits on its slot's
+// launcher say the pod was made: the reason of runtime.DriftCredentialCheck the act adds to the
+// pod's round (credentialCheckReason), and the controller's notice of the wait (ownerCheckWaiters).
+const launchersAnsweredCredentialCheck = "its launchers answered a credential check"
+
 // credentialCheckReason is the text of the reason of runtime.DriftCredentialCheck that
 // ownerCheckDrift adds to a round, read as credentialWaitReason is: the owner's slot whose act
 // waits, and the pod it waits for.
 func credentialCheckReason(slot claim.Agent, pod string) string {
 	return "an act of the owner in the slot " + string(slot) + " waits for pod " + pod +
-		", built before its launchers answered a credential check"
+		", built before " + launchersAnsweredCredentialCheck
 }

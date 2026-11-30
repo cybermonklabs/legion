@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -101,4 +104,61 @@ func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 			t.Fatalf("the sweep reads the pod after the acceptance's owner-step as %+v, want no reason", drift)
 		}
 	})
+}
+
+// While a decline of the pod holds its round back (podKeepStands), the walk tells the controller of
+// each wait on the pod once (tellWaitHeld), and an act told to the owner that waits on its slot's
+// launcher, which cannot answer a credential check, is one: LEGION-1's decline of pod-1 stands for
+// work the read found, the implementer's launch waits on the pod, and the owner's act waits on the
+// launcher of the slot architect. One pod-wait-held notice names both: the implementer cannot
+// start, the daemon cannot tell the architect its act, and the pod was made before its launchers
+// answered a credential check. The next sweep under the same decline tells nothing more.
+//
+// The control: tellWaitHeld over the awaiting claims alone names the implementer, and says nothing
+// of the architect's act.
+func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *testing.T) {
+	t.Parallel()
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	owner := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+	sup.slotChecks.asked(owner, true, time.Now())
+	var told []record.ControllerNotice
+	s := &supervision{cfg: config.Config{Project: "LEGION"}, log: quietLogger(), runtime: checklessRuntime{rt}, supervisor: sup,
+		plan: plan{project: "legion", enqueue: func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+			for _, payload := range payloads {
+				if notice, ok := payload.(record.ControllerNotice); ok && issue == "LEGION-1" {
+					told = append(told, notice)
+				}
+			}
+			return true, nil
+		}}}
+	implementer := mustClaimToken(t, "LEGION-1", claim.RoleImplementer)
+	group := []supervise.Claim{
+		{Token: owner, Issue: "LEGION-1", Role: claim.RoleArchitect, State: supervise.StateWorking, Locator: podUpdateLocator(owner, "LEGION-1", "pod-1")},
+		{Token: implementer, Issue: "LEGION-1", Role: claim.RoleImplementer, AwaitsPod: podUpdateLocator(implementer, "LEGION-1", "pod-1")},
+	}
+	declined := pods.IdleDecline{PodUID: "pod-1", Reason: pods.DeclineUnpushedWork, At: time.Now().Add(-time.Minute)}
+
+	s.tellWaitHeld(context.Background(), "LEGION-1", "pod-1", group, declined)
+	if len(told) != 1 || told[0].Kind != record.PodWaitHeldNotice {
+		t.Fatalf("the sweep under the decline told the controller %+v, want one pod-wait-held notice", told)
+	}
+	for _, want := range []string{
+		"implementer of LEGION-1 cannot start.",
+		"The daemon cannot tell architect of LEGION-1 its next step, retro or merge forward",
+		"The pod pod-1 of LEGION-1 was made before the deployment defined implementer and before " + launchersAnsweredCredentialCheck + ".",
+		"work that no branch or tag on origin holds",
+		"opens no update round for implementer, architect while that read stands",
+	} {
+		if !strings.Contains(told[0].Reason, want) {
+			t.Errorf("the notice %q does not say %q", told[0].Reason, want)
+		}
+	}
+	if strings.Contains(told[0].Reason, "architect of LEGION-1 cannot start") {
+		t.Errorf("the notice %q says the architect cannot start, want its act named: its claim runs", told[0].Reason)
+	}
+
+	s.tellWaitHeld(context.Background(), "LEGION-1", "pod-1", group, declined)
+	if len(told) != 1 {
+		t.Fatalf("the next sweep under the same decline told the controller %d notices, want the one: each wait is told once for each decline", len(told))
+	}
 }

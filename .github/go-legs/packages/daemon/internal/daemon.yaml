@@ -69,6 +69,7 @@
   - TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild  # 5.2 s
   - TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing  # 0.3 s
   - TestADeclineIsStampedWithTheMomentItsReadBegan  # 0.2 s
+  - TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck
   - TestADeclinedIdleReleaseAsksThePodOnceUntilATurn  # 1.0 s
   - TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher  # 0.5 s
   - TestADeliveryThePodIsGivenAroundTheMarkCancelsTheRelease  # 1.1 s

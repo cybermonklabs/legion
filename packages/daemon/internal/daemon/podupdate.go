@@ -660,11 +660,13 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		return nil
 	}
 	if open == "" && !drift.reasons.Breaks() {
-		// Only a start or a claim that waits on the pod, or a slot of the issue's plan the pod was
-		// built without, opens this round (waitingStartDrift, rolesDrift: a slot or role the pod was
-		// built without, or a slot whose launcher was built before the credential wait;
-		// runtime.PlanSlotsDrift), and nothing of the drift breaks the pod, so the round's read
-		// keeps a pod whose workspace holds work that origin does not hold (roundKeeps). While a
+		// Only a start or a claim that waits on the pod, an act told to the issue's owner that waits
+		// on its slot's launcher, or a slot of the issue's plan the pod was built without, opens this
+		// round (waitingStartDrift, rolesDrift: a slot or role the pod was built without, or a slot
+		// whose launcher was built before the credential wait; ownerCheckDrift: a slot whose
+		// launcher was built before the credential check; runtime.PlanSlotsDrift), and nothing of
+		// the drift breaks the pod, so the round's read keeps a pod whose workspace holds work
+		// that origin does not hold (roundKeeps). While a
 		// decline of this pod stands whose read came after the oldest such wait began
 		// (podKeepStands, waitBegan) — an earlier round's keep, the idle release's own decline or a
 		// left pod's close, one row of the issue — the walk opens none: no role of the issue has
@@ -673,9 +675,10 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// that waits for its slot's credential wait is dated by its row as a start the pod lacks a
 		// name of is. A slot of the plan is no wait waitBegan dates, so where nothing else waits a
 		// decline that stands holds its round back, as every decline did before waits were dated.
-		// The controller is told of each claim that waits on the pod then, once for the decline
-		// (tellWaitHeld); a start that waits on its row is told by its own fence (the outbox's
-		// podWaitPrefix). A decline read before every wait began holds nothing back: no round has
+		// The controller is told of each claim and each owner's act that waits on the pod then,
+		// once for the decline (tellWaitHeld); a start that waits on its row is told by its own
+		// fence (the outbox's podWaitPrefix). A decline read before every wait began holds
+		// nothing back: no round has
 		// asked the roles to push for these waits, so the round opens, and its own read keeps the
 		// pod again or replaces it. Once the decline ends, the next sweep opens the round. A
 		// decline that cannot be read opens nothing at this sweep, since nobody has read whether it
