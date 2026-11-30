@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closedByClientLine is the one line closedByClient writes for a request its client closed.
-const closedByClientLine = `level=DEBUG msg="dispatch: API request closed by its client"`
+// closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
+// closed.
+const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureDebugLog is captureLog with debug lines kept, so a test reads the closed request's line.
 func captureDebugLog(t *testing.T) *logBuffer {
@@ -195,8 +196,8 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 // (context.WithoutCancel in keyedWrites), so a client that closes while the write waits leaves it
 // to finish: the write commits, its key stores the answer, which a repeat under the key is
 // replayed, and the request line keeps the 201 the write answered, with no level=ERROR line from
-// the close. The insert waits on a lock this test holds on projects, so the close lands while the
-// write runs.
+// the close. The create's first statement on projects, its read of whether the key is taken, waits
+// on a lock this test holds on projects, so the close lands while the write runs.
 func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
@@ -226,8 +227,8 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 		defer close(served)
 		handler.ServeHTTP(response, keyedCreate(ctx))
 	}()
-	testwait.Until(t, "the keyed write's insert to wait on the lock", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%insert into projects%")
+	testwait.Until(t, "the keyed write's read of its key to wait on the lock", func() (int, bool) {
+		waiting, err := storetest.CountLockWaits(context.Background(), database, "%select exists (select 1 from projects where key = $1)%")
 		if err != nil {
 			t.Fatal(err)
 		}

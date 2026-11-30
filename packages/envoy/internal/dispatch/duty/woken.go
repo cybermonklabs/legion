@@ -44,7 +44,7 @@ type WokenLoop struct {
 	// Clock is the time the loop's one timer and its gaps run on (MinGap, a pass's due time, a
 	// held attempt's Retry wait): clock.Real when nil, and production runs on the real clock. A
 	// test sets a clocktest.Fake, which moves the loop past a gap or a due time only when the test
-	// moves it. A pass that answers a due time reads it from this clock too, so the two agree.
+	// moves it.
 	Clock clock.Clock
 	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
 	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
@@ -144,10 +144,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 	if l.Lease != "" && l.Retry <= 0 {
 		panic("duty: a leased WokenLoop needs a positive Retry")
 	}
-	c := l.Clock
-	if c == nil {
-		c = clock.Real()
-	}
+	c := orReal(l.Clock)
 	var (
 		// owed is whether a pass is owed regardless of any due time: the boot pass, a wake, or an
 		// attempt whose pass did not run.
