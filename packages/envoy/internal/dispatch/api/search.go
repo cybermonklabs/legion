@@ -62,11 +62,14 @@ const (
 	// found by its spec alone, and a hit at the floor (0.10) beside the weakest keyword hit
 	// there is, so meaning fills what the words miss without displacing an exact match.
 	searchMeaningWeight = 0.4
-	// searchOwnKeyLead is what q.own_key is worth: an issue whose key is the whole query leads
-	// the page, since ts_rank_cd scores its own key no higher than the title of another issue
-	// citing it (TestSearchListsAnIssueFirstForItsOwnKey). 1 is above every score the legs can
-	// reach together, (searchKeywordWeight + searchMeaningWeight) / (searchFusionK + 1), about
-	// 0.023, so the lead is absolute rather than one more term to be outweighed.
+	// searchOwnKeyLead is what naming an issue by key (q.own_keys) is worth: every issue the
+	// query names leads the page, since ts_rank_cd scores its own key no higher than the title of
+	// another issue citing it (TestSearchListsAnIssueFirstForItsOwnKey), and an issue named beside
+	// words it does not hold matches none of them (TestSearchLeadsWithEveryIssueTheQueryNamesByKey).
+	// 1 is above every score the legs can reach together, (searchKeywordWeight +
+	// searchMeaningWeight) / (searchFusionK + 1), about 0.023, so the lead is absolute rather than
+	// one more term to be outweighed. Among themselves the named issues stand in the order the
+	// query names them (searchPageAndTailSQL).
 	searchOwnKeyLead = 1.0
 	// searchBroadenWords is how many of a query's own words the fallback searches for when the
 	// query as typed answers nothing at all (searchRarestWords): its rarest words, and no more of
@@ -373,8 +376,9 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // many of a leg's rows reach legs at all ($7, contracts.SearchKindDepth), and nothing else. An
 // issue the query names by key leads the page by searchOwnKeyLead, read from the own column the
 // issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
-// order such issues among themselves by their key, which for one number is their project's order
-// (searchPageAndTailSQL).
+// order such issues among themselves: in a search of the present by their place in q.own_keys,
+// which is the order the query names them in and, for one number, their project's order, and at
+// a cut by their key (searchPageAndTailSQL).
 //
 // The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
 // passed to both bodies rather than kept as two near-identical copies, as the keyword legs
@@ -409,13 +413,25 @@ var (
 // legsSource is always one of those two Go identifiers below, never caller input, so there is no
 // SQL injection surface in formatting it directly into the query text.
 //
-// The order is the fused score, then the key of an issue the query named (own_lead), then
-// recency, then id, and no kind is named in it: a kind leads only by scoring highest. id breaks
-// what is left, so the order is total and consecutive offsets walk the reachable rows once while
-// the corpus holds still. The own_lead term orders nothing but those issues: for every other row
-// it is null, and every issue it does order already stands above them by searchOwnKeyLead. A
-// number alone names one issue of each project (searchOwnIssueKeys), and their ids are their
-// keys, so ordering them by id is ordering them by project key.
+// In every statement of the present the page orders first by the place in q.own_keys of an issue
+// the query names by key (array_position), then by the fused score, then by the key of such an
+// issue (own_lead), then by recency, then by id, and no kind is named in it: a kind leads only by
+// scoring highest. id breaks what is left, so the order is total and consecutive offsets walk the
+// reachable rows once while the corpus holds still. The two own_lead terms order nothing but those
+// issues: for every other row each is null, which an ascending order puts last, and every issue
+// they do order already stands above every other row by searchOwnKeyLead, so the place changes the
+// order of no other row. What it changes is the order among the named issues, which the score
+// alone put by how well each matched the query's words and then by key: it puts them in the order
+// searchOwnIssueKeys answers them, the order the query names them in, and for a number alone,
+// which names one issue of each project, project order. The page CTE joins no q, so it reads
+// q.own_keys through a scalar subquery, which runs once for the statement, and the select that
+// lists the page orders by the same terms, so the rows a page holds are the rows it lists, in
+// that order.
+//
+// The statements at a cut keep main's order (searchPageAndTailReading's shown): the score, then
+// the key of a named issue, then recency, then id. A search at a cut names more than one issue
+// only for a number alone (searchOwnIssueKeys), and their ids are their keys, so ordering them by
+// id is ordering them by project key there too.
 //
 // The page also names the block a meaning hit matched (hit.block_id, INFRA-370). A meaning leg
 // matched one window of an owner's blocks, and that window covers a run of them (r.covers); the
@@ -464,22 +480,27 @@ const searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/doc
 // hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut
 // searchAsOfTexts. texts, like legsSource, is always one of this package's own constants.
 //
-// shown is empty for every statement of the present, and the page is the CTE `page`. At a cut it
-// is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this text
-// follows with nothing but the select, defines `page` over it, with the columns a hit only shows
-// read for the page's own rows. An empty shown leaves the text as it was before the hook existed.
+// shown is empty for every statement of the present, and the page is the CTE `page`, whose order
+// and the select's lead with the issues the query names by key, by their place in q.own_keys. At
+// a cut it is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this
+// text follows with nothing but the select, defines `page` over it, with the columns a hit only
+// shows read for the page's own rows. Both orders then have no place term, so the text at a cut
+// is the text main's statements at a cut ran, byte for byte (searchPageAndTailSQL).
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
 	visibleBlock := refs.VisibleEnd(`case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
 	page := "page"
+	pageLead := "case when f.own_lead then array_position((select own_keys from q), l.id) end, "
+	selectLead := "case when r.own_lead then array_position(q.own_keys, r.id) end, "
 	if shown != "" {
 		page = searchAsOfRankedPage
+		pageLead, selectLead = "", ""
 	}
 	return fmt.Sprintf(`%[4]s as (
   select l.*, f.score, f.own_lead
     from %[1]s l join fused f using (kind, id)
-   order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
+   order by %[6]sf.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
    limit $3 offset $6
 )%[5]s
 select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end,
@@ -526,8 +547,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
- order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown)
+ order by %[7]sr.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
+`, legsSource, texts, visibleBlock, page, shown, pageLead, selectLead)
 }
 
 // searchQuery scores every kind of content on one list, so a page holds the query's best matches
@@ -537,13 +558,14 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // same partition's count(*), taken before any cut, is that kind's every match (matches).
 // Filtering to pos <= $7 (contracts.SearchKindDepth) then keeps each kind's best $7 as legs,
 // which is how deep a kind is read and no longer where it is ranked: fused (searchFusedSQL)
-// scores what survives by each row's own rank, and the page orders by that score, then the key of
-// an issue the query named (own_lead, which orders nothing else), then recency, then id, which
-// makes the order total, so consecutive offsets cover the reachable rows once
-// while the corpus holds still. A kind's one weak match therefore no longer outranks the second
-// of fifty strong ones in another kind, and no kind leads a tie by being named first. An issue
-// the query names by key leads the page (searchOwnKeyLead), since ts_rank_cd scores its own key
-// no higher than the title of another issue citing it. legs and fused carry no row's text, so
+// scores what survives by each row's own rank, and the page orders the issues the query names by
+// key first, in the order the query names them, then every row by that score, then the key of a
+// named issue (own_lead, which orders nothing else), then recency, then id, which makes the order
+// total, so consecutive offsets cover the reachable rows once while the corpus holds still. A
+// kind's one weak match therefore no longer outranks the second of fifty strong ones in another
+// kind, and no kind leads a tie by being named first. An issue the query names by key leads the
+// page (searchOwnKeyLead), since ts_rank_cd scores its own key no higher than the title of
+// another issue citing it. legs and fused carry no row's text, so
 // the union, the window and the fused score cost nothing per kind's full body; only the page's
 // own rows pay for one lateral fetch of their text and, after that, a snippet. totals is joined
 // outside the page, so a page past the end still answers how many rows the query matches. This is
@@ -1755,10 +1777,13 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 // (plainto_tsquery of each word, stopWordsOnly), which a search at a cut chooses its post
 // pipeline by (ranksFirstAtACut); a search of the present reads no such value, so it sends
 // numnode alone. A query that names an issue by key answers that issue even when it holds no
-// lexeme any item matches, so numnode cannot refuse it and its round trip is not made: the key
-// forms need no statement at all (searchOwnIssueKeys), and typing a key is what the bar does on
-// every keystroke. Nor does such a query need the lexeme read: the plain word that holds its
-// key's number gives a lexeme, so its words alone choose rightly.
+// lexeme any item matches, so numnode cannot refuse it and its round trip is not made: a key
+// needs no statement at all, wherever it stands in the query (searchOwnIssueKeys), and typing a
+// key is what the bar does on every keystroke. Such a query always holds a plain word, the one the
+// key stands in, so the check above that a full search has one never refuses it. Nor does such a
+// query need the lexeme read: at a cut only a query that is wholly a key or a number names an
+// issue, and the plain word that holds its key's number gives a lexeme, so its words alone choose
+// rightly.
 //
 // It tries meaning search first when an embedder is configured. The text it embeds is the
 // query's plain words joined by single spaces (RB3): every operator is left out, and so is every
@@ -1790,7 +1815,12 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 // costs what it cost before there was a fallback at all. A query that matches nothing - no row of
 // any kind, which is what the answer's own total says - is run a second time over its rarest
 // words (searchRarestWords, searchBroadenWords), and that second answer alone is stamped
-// broadened. The query's embedding is taken once and both runs share it, so a broadened search
+// broadened. An issue the query names by key is a match like any other and counted in that total,
+// so a query that names an issue that exists, and that its filters keep, is never broadened:
+// `SRCH-12 quokka`, where no item holds quokka, answers SRCH-12, which is what the person asked
+// for, and not the rows the rarest of its words match. A key that names no issue, or one the
+// filters leave out, adds nothing to the total, and such a query is broadened as any other is.
+// The query's embedding is taken once and both runs share it, so a broadened search
 // still costs one model-service call. A search at a cut (parameters.versions) is never broadened:
 // the fallback picks its words by counts of the present text (search_term_stats), which keep no
 // history, so a query that matched nothing at the cut answers no results (D2). The page answered
@@ -1802,7 +1832,7 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 		parameters.noteShape(ctx, searchShapeNone)
 		return model.SearchResponse{Results: []model.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 	}
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
+	keys, err := s.searchOwnIssueKeys(ctx, parameters)
 	if err != nil {
 		return model.SearchResponse{}, err
 	}

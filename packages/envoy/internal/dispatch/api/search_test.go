@@ -478,6 +478,160 @@ func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	}
 }
 
+// In a search of the present a key names its issue wherever it stands among the query's plain
+// words, and every issue the query names leads the page, in the order the query names them
+// (searchOwnIssueKeys, searchKeysIn): a key alone, a key beside words its issue does not hold, a
+// key inside a link, and two keys at once. Only a key in its hyphen form names one: beside other
+// words, a project and a number with a space between them, or a number alone, names nothing, nor
+// does a key no issue holds or a key the query excludes, and a project filter still leaves a named
+// issue out. A search at a cut reads the whole query alone, as main's search at a cut does.
+//
+// Each row is read by the full search and by the keystroke request (keywords_only=true). This
+// server has no embedder, so its full search answers keyword-only, degraded; the cut's world is
+// the fixture a search at a cut is tested on, with its stand-in embedder, and embeds no window
+// (processAllPending never runs), so the meaning arms of its full search find nothing.
+func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	named := createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "").Key
+	logbook := createSearchIssue(t, handler, "SRCH", "Harbour logbook", "")
+	lamp := createSearchIssue(t, handler, "SRCH", "Lighthouse lamp", "")
+	chain := createSearchIssue(t, handler, "SRCH", "Anchor chain", "")
+	// The query of two keys names chain first. By key logbook sorts first, and the score ties
+	// the two, so only the query's own order puts chain ahead of it.
+	if chain < logbook {
+		t.Fatalf("%s sorts before %s by key, so a query naming %s first cannot tell the query's order from the keys'", chain, logbook, chain)
+	}
+	citing := createSearchIssue(t, handler, "SRCH", named+" follow-up", "")
+	// Three issues hold the three words of a query whose key names an issue holding none of them.
+	for _, pier := range []string{"north", "south", "east"} {
+		createSearchIssue(t, handler, "SRCH", "Tide gauge survey of the "+pier+" pier", "")
+	}
+	kernel := createSearchIssue(t, handler, "SRCH", "Linux 5 kernel upgrade", "")
+	deploy := createSearchIssue(t, handler, "SRCH", "Deploy 5 now, before the freeze", "")
+	tokenizer := createSearchIssue(t, handler, "SRCH", "GPT-4 tokenizer notes", "")
+	// LINUX-5 is the issue `linux 5 kernel` would name if a project and a number with a space
+	// between them named one inside a longer query, and LINUX-5 and citing, SRCH-5, the issues
+	// `deploy 5 now` would name if a number alone did. Neither title holds another word of them.
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "LINUX", "name": "LINUX project",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project LINUX: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if _, err := database.Pool.Exec(context.Background(), "update projects set next_number = 5 where key = 'LINUX'"); err != nil {
+		t.Fatalf("move LINUX to number 5: %v", err)
+	}
+	if boot := createSearchIssue(t, handler, "LINUX", "Boot loader", ""); boot != "LINUX-5" || citing != "SRCH-5" {
+		t.Fatalf("the issues numbered 5 are %q and %q, want LINUX-5 and SRCH-5", boot, citing)
+	}
+
+	// both reads query by the full search and by the keystroke request, and checks each answer.
+	both := func(t *testing.T, handler http.Handler, query url.Values, check func(*testing.T, model.SearchResponse)) {
+		t.Helper()
+		for _, mode := range []struct{ name, suffix string }{{"full search", ""}, {"keywords_only", "&keywords_only=true"}} {
+			t.Run(mode.name, func(t *testing.T) { check(t, searchResponse(t, handler, query.Encode()+mode.suffix)) })
+		}
+	}
+	// leads fails t unless the page lists the issues of keys first, in that order.
+	leads := func(t *testing.T, body model.SearchResponse, keys ...string) {
+		t.Helper()
+		want := make([]string, 0, len(keys))
+		for _, key := range keys {
+			want = append(want, "issue "+key)
+		}
+		if listed := searchRowsOf(body); len(listed) < len(want) || !slices.Equal(listed[:len(want)], want) {
+			t.Fatalf("results = %v, want %v first", listed, want)
+		}
+	}
+	// namesNone fails t unless the page lists the issue first first and no result scores the lead
+	// an issue the query names takes (searchOwnKeyLead).
+	namesNone := func(t *testing.T, body model.SearchResponse, first string) {
+		t.Helper()
+		listed := searchRowsOf(body)
+		if len(listed) == 0 || listed[0] != "issue "+first {
+			t.Fatalf("results = %v, want the issue %s, which holds every word of the query, first", listed, first)
+		}
+		for _, result := range body.Results {
+			if result.Rank >= searchOwnKeyLead {
+				t.Fatalf("the %s %s scored %v, a named issue's lead, though the query names no issue (results %v)",
+					result.Kind, result.ID, result.Rank, listed)
+			}
+		}
+	}
+	absent := func(t *testing.T, body model.SearchResponse, key string) {
+		t.Helper()
+		if searchResultOf(body, "issue", key) != nil {
+			t.Fatalf("results = %v, want no %s", searchRowsOf(body), key)
+		}
+	}
+
+	rows := []struct {
+		name  string
+		query url.Values
+		check func(*testing.T, model.SearchResponse)
+	}{
+		{"a key alone", url.Values{"q": {named}}, func(t *testing.T, body model.SearchResponse) {
+			leads(t, body, named)
+			if searchResultOf(body, "issue", citing) == nil {
+				t.Fatalf("results = %v, want %s, whose title cites the key, after it", searchRowsOf(body), citing)
+			}
+		}},
+		// The three survey issues hold every word but the key, and the named issue none of them,
+		// so only the key can put it among the first three, and it is first.
+		{"a lowercase key and three words three other issues hold", url.Values{"q": {strings.ToLower(named) + " tide gauge survey"}},
+			func(t *testing.T, body model.SearchResponse) { leads(t, body, named) }},
+		{"a key and words no item holds", url.Values{"q": {logbook + " quokka marmalade"}},
+			func(t *testing.T, body model.SearchResponse) { leads(t, body, logbook) }},
+		{"a key and a word another issue holds", url.Values{"q": {named + " harbour"}},
+			func(t *testing.T, body model.SearchResponse) { leads(t, body, named) }},
+		{"a project and a number with a space between them, among words", url.Values{"q": {"linux 5 kernel"}},
+			func(t *testing.T, body model.SearchResponse) { namesNone(t, body, kernel) }},
+		{"a number alone among words", url.Values{"q": {"deploy 5 now"}},
+			func(t *testing.T, body model.SearchResponse) { namesNone(t, body, deploy) }},
+		{"a key inside a link", url.Values{"q": {"see dispatch://" + lamp + "/spec harbour"}},
+			func(t *testing.T, body model.SearchResponse) { leads(t, body, lamp) }},
+		{"two keys, the higher-numbered first", url.Values{"q": {chain + " " + logbook}},
+			func(t *testing.T, body model.SearchResponse) { leads(t, body, chain, logbook) }},
+		{"a key no issue holds", url.Values{"q": {"gpt-4 tokenizer"}},
+			func(t *testing.T, body model.SearchResponse) { namesNone(t, body, tokenizer) }},
+		{"an excluded key", url.Values{"q": {"-" + lamp + " harbour"}}, func(t *testing.T, body model.SearchResponse) {
+			namesNone(t, body, logbook)
+			absent(t, body, lamp)
+		}},
+		{"a key and a filter of another project", url.Values{"q": {named + " harbour"}, "project": {"LINUX"}},
+			func(t *testing.T, body model.SearchResponse) { absent(t, body, named) }},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) { both(t, handler, row.query, row.check) })
+	}
+
+	t.Run("at a cut", func(t *testing.T) {
+		w := newSearchAtCutWorld(t, "CUTK", "Navigation instruments", "")
+		for _, pier := range []string{"north", "south", "east"} {
+			createSearchIssue(t, w.handler, "CUTK", "Tide gauge survey of the "+pier+" pier", "")
+		}
+		cut := w.cut(t)
+		w.fill(t, cut)
+		atCut := func(q string) url.Values { return url.Values{"q": {q}, asOfParameter: {cut.String()}} }
+		withWords := strings.ToLower(w.issue) + " tide gauge survey"
+		t.Run("a key alone", func(t *testing.T) {
+			both(t, w.handler, atCut(w.issue), func(t *testing.T, body model.SearchResponse) { leads(t, body, w.issue) })
+		})
+		t.Run("a lowercase key and three words three other issues hold", func(t *testing.T) {
+			both(t, w.handler, atCut(withWords), func(t *testing.T, body model.SearchResponse) {
+				if len(body.Results) > 0 && body.Results[0].Kind == "issue" && body.Results[0].ID == w.issue {
+					t.Fatalf("results = %v, want %s not first: a search at a cut reads no key inside a longer query", searchRowsOf(body), w.issue)
+				}
+			})
+		})
+		// The same query of the present leads with the issue, so what keeps it from leading
+		// above is the cut.
+		t.Run("the same query at the present", func(t *testing.T) {
+			both(t, w.handler, url.Values{"q": {withWords}}, func(t *testing.T, body model.SearchResponse) { leads(t, body, w.issue) })
+		})
+	})
+}
+
 // Each kind lists only its best contracts.SearchKindDepth matches: total counts every match and
 // reachable the rows the pages can return. Consecutive offsets walk those rows in one order, and
 // an offset past them answers no rows with the same counts.
