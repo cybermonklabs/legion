@@ -104,14 +104,15 @@ of the workflow this one replaced, three calls included, took 9 s at most (the p
 The step's STEP_TIMEOUT_MINUTES is 216 with it, so gh-read.sh's wait for a spent API budget stays
 within the step's limit as well as the job's.
 
-The job's key is 1500 s plus its slowest retried step alone, at the next whole minute, the rule
-.github/ci-budgets.md#the-budgets-note gives a job whose slowest step holds unretried work beside
-its calls, rather than that note's first term with its measured duration, which here is the
-5 minutes main's #6266 wrote. 1500 + 12960 = 14460 s, itself a whole number of
-minutes, so the key is the minute above it, 242 min, as
-.github/ci-notes/ci.md#the-cancel-started-jobs-budget takes the minute above its own whole sum.
-The Budgets note's second sum, the checkout before the step plus the step's 12960 s, is the
-smaller. JOB_TIMEOUT_MINUTES is 242 with it.
+The job's key follows the rule .github/ci-budgets.md#the-budgets-note gives a job whose slowest
+step holds unretried work beside its calls, rather than that note's first term with its measured
+duration, which here is the 5 minutes main's #6266 wrote: at least 1500 s plus the step's figure,
+1500 + 12910 = 14410 s -> 241 min. The key adds 1500 s to the step's rounded limit instead,
+1500 + 12960 = 14460 s, itself a whole number of minutes, so the minute above it, 242 min, as
+.github/ci-notes/ci.md#the-cancel-started-jobs-budget takes the minute above its own whole sum;
+that gives the larger key, and the rule asks for at least the smaller. The Budgets note's second
+sum, the checkout before the step plus the step's 12960 s, is the smaller. JOB_TIMEOUT_MINUTES is
+242 with it.
 
 Both figures are ceilings, not spends: the step reaches its 216 minutes only when every call of
 every ladder stalls, a host that accepts the connection and then sends nothing through each

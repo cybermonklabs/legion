@@ -143,17 +143,15 @@ so the 7200 s is 3.7 times its slowest run. issue-pod-start-small-kind.sh's took
 140891055344, 140904686573, 140981654080 and 140992657984 of the runs 46059914333,
 46093131672, 46096204148, 46116348341, 46120277261, 46145821892 and 46149413570 (2026-11-27
 and 2026-11-28), 13.3 times its slowest. Each step carries the bullet's 7200 + 2250 = 9450 s ->
-158 min, above main's job limit of 120. That step is each job's slowest retried step,
-its 2250 s above the module download's 1050 s, so each job's limit is the larger of the sums of
-.github/ci-budgets.md#the-budgets-note, the second, as shared-clone-kind.sh's is: the time
-before the proof step, at most 46 s in the first row's runs (job 140992651647) and 41 s in the
-second's (job 140711545182), plus the module download's 1050 s, a bound, since none of those
-runs had that step, plus the step's rounded 9480 s: 46 + 1050 + 9480 = 10576 s and
-41 + 1050 + 9480 = 10571 s, each -> 177 min. The first sum is the smaller: 46 + 7200 + 2250 =
-9496 s and 41 + 7200 + 2250 = 9491 s, each -> 159 min. Rounding leaves 44 s and 49 s to spare,
-so the 46 s and 41 s are no bound: with the module download's whole bound spent and more than
-90 s spent by the other steps before the proof, either job can stop the proof before its own
-limit (dispatch://INFRA-1545).
+158 min, above main's job limit of 120. That step is each job's slowest retried step, its 2250 s
+above the module download's 1050 s, and it holds the script's own work beside its ladders, so
+each job's limit follows the rule .github/ci-budgets.md#the-budgets-note gives such a step: 1500 s
+for everything else the job runs plus the step's figure, 1500 + 9450 = 10950 s -> 183 min, as
+shared-clone-kind.sh's does. That first sum is the larger. The second, the time before the proof
+step, at most 46 s in the first row's runs (job 140992651647) and 41 s in the second's (job
+140711545182), plus the module download's 1050 s, a bound, since none of those runs had that
+step, plus the step's rounded 9480 s, is 46 + 1050 + 9480 = 10576 s and 41 + 1050 + 9480 =
+10571 s, each -> 177 min.
 
 Every figure here is derived by hand. What holds them is
 `.github/scripts/select-e2e-proofs.sh`, which refuses a row whose `run_timeout_minutes` is
@@ -165,10 +163,13 @@ the step's own would cut the step before the step's limit could name it.
 shared-clone-kind.sh's row is `dispatch_only`, so no label run and no nightly makes a job of it,
 and a `workflow_dispatch` that names it is the only run that does. Its `timeout_minutes` follows
 the Budgets note, .github/ci-budgets.md#the-budgets-note. Its slowest retried step is the proof
-step, whose 1350 s is above the module download's 1050 s, and the larger of that note's two sums is
-the second: the time before the proof step plus the proof step's rounded limit, 98 minutes, 5880 s.
+step, whose 1350 s is above the module download's 1050 s, and that step holds the script's own
+75 minutes beside its ladders, so the key is that note's rule for such a step: 1500 s for
+everything else the job runs plus the step's figure, 4500 + 1350 = 5850 s.
 
-The time before the proof step is two figures, one observed and one a bound:
+1500 + 5850 = 7350 s -> 123 min, the larger of the note's two sums. The second is the time before
+the proof step plus the proof step's rounded limit, 98 minutes, 5880 s, and the time before the
+proof step is two figures, one observed and one a bound:
 
 - 42 s, observed: the longest of four `workflow_dispatch` runs of `e2e.yaml` that ran this row,
   from the job's start to the start of its step `Run the proof`: 35 s in run 45875411054 (job
@@ -180,8 +181,4 @@ The time before the proof step is two figures, one observed and one a bound:
 - 1050 s, a bound: this branch's step "Download the Go modules this job builds",
   5 x 180 + 150 = 1050 s, which those runs did not have.
 
-42 + 1050 + 5880 = 6972 s -> 117 min. The first sum is 42 + 4500 + 1350 = 5892 s -> 99 min:
-the job's measured duration, its 42 s of setup and the script's 75 minutes, plus the proof
-step's 1350 s. Rounding the larger sum leaves 48 s to spare. The 42 s is not a bound: with the
-full module retry bound spent and more than 90 s spent by the other setup steps, the job can
-stop the proof before its own deadline (dispatch://INFRA-1545, round 72).
+42 + 1050 + 5880 = 6972 s -> 117 min, below the first sum.
