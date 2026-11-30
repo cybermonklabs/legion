@@ -35,33 +35,33 @@ func agentStartsOf(t *testing.T, pool *pgxpool.Pool, key string, agent claim.Age
 // 'agent' with its moment, no start counted and no step record of it).
 //
 // Engine.start has six callers:
-//   - tasks.go:143 (Engine.startReady): a task's first start ("startReady");
-//   - engine.go:3781 (Engine.transition): a transition to the next step ("transition"), a move
-//     back ("move back"), and a retry of a held review whose round settles ("retry");
-//   - plan_stop.go:457 (Engine.startAtFirstStep): the restart of a stopped task at its first step
+//   - Engine.startReady (tasks.go): a task's first start ("startReady");
+//   - Engine.transition (engine.go): a transition to the next step ("transition"), a move back
+//     ("move back"), and a retry of a held review whose round settles ("retry");
+//   - Engine.startAtFirstStep (plan_stop.go): the restart of a stopped task at its first step
 //     ("restart");
-//   - run_end.go:220 (Engine.handOn): the settle's hand-on of a freed agent ("settle's hand-on");
-//   - awaiting_children.go:810 (Engine.ReturnFromChildren): the return from a wait on open
-//     children ("return from children");
-//   - retro_hold.go:314 (Engine.StartHeldRetro): the release of a parent held before its retro
+//   - Engine.handOn (run_end.go): the settle's hand-on of a freed agent ("settle's hand-on");
+//   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
+//     ("return from children");
+//   - Engine.StartHeldRetro (retro_hold.go): the release of a parent held before its retro
 //     ("release of a held retro").
 //
 // An ordinary retry (retryOrEscalate -> retryHold -> retryPhase -> restart) does not call
 // Engine.start: a held task still holds its agent in RunningSteps (pods.RunningColumn keeps
-// state in ('running', 'held') and step_wait = ”), so no other task can hold that agent while
-// the task is held. The one path from retryOrEscalate to Engine.start is a retry of a task held
-// from reviewing whose review round is already decided (retryPhase -> settleRound -> transition
-// at engine.go:3781), which the "retry" row drives.
+// state in ('running', 'held') with an empty step_wait), so no other task can hold that agent
+// while the task is held. The one path from retryOrEscalate to Engine.start is a retry of a task
+// held from reviewing whose review round is already decided (retryPhase -> settleRound ->
+// Engine.transition), which the "retry" row drives.
 //
 // In production a parent held before its retro cannot meet another task running its agent: only
 // the unique sink (StoredPlan.MergingTask) has a retro, every other task is needed by it, and
 // issuePhaseOfTasks leaves record.HeldForChildren false while another task runs or is held at an
 // earlier phase. The "release of a held retro" row seeds that held-for-children parent and held
-// retro task directly so the fixture reaches retro_hold.go:314 with x running on k.
+// retro task directly so the fixture reaches Engine.StartHeldRetro with x running on k.
 //
 // The fault it catches is any start of a step that bypasses waitForAgent (its controls,
-// p5-every-start-restart.patch and p5-every-start-transition.patch: plan_stop.go:457 or
-// engine.go:3781 calling a copy of Engine.start without waitForAgent, failing its own row).
+// p5-every-start-restart.patch and p5-every-start-transition.patch: Engine.startAtFirstStep or
+// Engine.transition calling a copy of Engine.start without waitForAgent, failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
