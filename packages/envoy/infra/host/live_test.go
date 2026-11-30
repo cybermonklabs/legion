@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -320,7 +321,10 @@ func goOutput(t *testing.T, dir string, args ...string) string {
 // writeConsumerModule writes the SDK consumer's go.mod and go.sum in dir from this module's own,
 // and returns the version of pulumiSDK that this module's go.mod requires. The go.mod takes the go
 // line of ../go.mod and every module it requires, at its version, but each module it replaces,
-// since the consumer copies none of its replace directives. The go.sum is a copy of ../go.sum.
+// since the consumer copies none of its replace directives. The go.sum is the union of ../go.sum,
+// ../../go.sum and ../go.work.sum, each line once and in sorted order, as a go.sum is. This module
+// is tested in the workspace of ../go.work, which uses .. too, so the workspace keeps the sums of
+// this module's graph in those three files.
 func writeConsumerModule(t *testing.T, dir string) string {
 	t.Helper()
 	var mod struct {
@@ -348,10 +352,22 @@ func writeConsumerModule(t *testing.T, dir string) string {
 	}
 	goMod.WriteString(")\n")
 	require.NotEmpty(t, pinned, "../go.mod requires no %s", pulumiSDK)
-	sum, err := os.ReadFile(filepath.Join("..", "go.sum"))
-	require.NoError(t, err)
+	var sums []string
+	for _, file := range []string{
+		filepath.Join("..", "go.sum"), filepath.Join("..", "..", "go.sum"), filepath.Join("..", "go.work.sum"),
+	} {
+		b, err := os.ReadFile(file)
+		require.NoError(t, err)
+		for line := range strings.Lines(string(b)) {
+			if line = strings.TrimSpace(line); line != "" {
+				sums = append(sums, line)
+			}
+		}
+	}
+	slices.Sort(sums)
+	sums = slices.Compact(sums)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod.String()), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), sum, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), []byte(strings.Join(sums, "\n")+"\n"), 0o600))
 	return pinned
 }
 
@@ -390,8 +406,9 @@ func main() {
 
 	// package add writes the SDK under sdks/, points go.mod at it and resolves the program's
 	// imports with go mod tidy. The program is a module of its own, outside this workspace. It
-	// starts from this module's requirements and sums, so tidy resolves this module's pinned
-	// graph and needs no read of the checksum database.
+	// starts from this module's requirements and from every sum the workspace keeps for this
+	// module's graph, in ../go.sum, ../../go.sum and ../go.work.sum, so tidy resolves this module's
+	// pinned graph and needs no read of the checksum database.
 	t.Setenv("GOWORK", "off")
 	pulumitest.NewCLI(t, dir).Run("package", "add", plugin)
 	// A consumer that loses the pin builds against a Pulumi SDK this module never built with.
