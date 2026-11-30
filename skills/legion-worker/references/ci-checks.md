@@ -12,32 +12,30 @@ The architect writes it as `skill://legion-architect/references/design-gate.md` 
 
 A check carrying `ci_check` is CI's.
 No role runs its work in the pod or records a result for it: Dispatch refuses one with `409 CHECK_PROVED_BY_CI`.
-`dispatch results --issue <issue>` reads the named run at each open pull request head of the issue, or, with none open, at the final head of the newest merged one, and derives a result at each.
-It prints the result derived at the open pull request of the highest number, the `A pass stands:` line, and then one line for each head, each followed by the line for that head's pull request body:
+`dispatch results --issue <issue>` reads the named run at the head of the issue's pull request and prints the one result it derives, its `A pass stands:` line, and the line for the PR body:
 
 ```
 - <id> (before_merge): <verdict> at <sha> by ci (CI run <name>, <conclusion>), <currency>. <text>
-  A pass stands: <yes, from ci | no, as <k> of <h> heads read yes | not known>.
-  - #<number> at <sha> (<when Dispatch learned it>): <state at that head>
-    Pull request line: - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <words>
+  A pass stands: <yes, from ci | no | not known>.
+  Pull request line: - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <words>
 ```
 
-When the run gives no result at a head, that head's `Pull request line` reads `- Check <id> (before_merge): CI run <name> has no result (<case>)`, the case one of:
+When the run gives no result, the line reads `CI run <name> has no result (<case>)`, the case one of:
 
 - `not_completed`: the run is still going.
 
 - `absent`: no run of that name is at the head.
 
+- `no_head`: Dispatch holds no pull request head of the issue.
+
 - `neutral`, `skipped` or `cancelled`: the run concluded and proved nothing.
 
 - `github_unreadable`: Dispatch could not read GitHub; treat it as a run still going.
 
-When Dispatch holds no pull request head of the issue, the first line reads `no result:` and says so (`no_head`), and the command prints no `Pull request line`, since there is no pull request body to write it in.
-
 ## What each role does
 
-- The implementer copies the `Pull request line` under each head's line into the `Checks` block of that head's pull request, and only that one: a check of an issue with two open pull requests has a line for each, and each body takes its own.
-  The next role that writes a body reads `dispatch results` again and replaces a no-result line.
+- The implementer copies each such check's `Pull request line` into the `Checks` block.
+  The next role that writes the body reads `dispatch results` again and replaces a no-result line.
 
 - The tester runs and records only the checks with no `ci_check`.
   A `ci_check` check goes in `failures` only when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` until the label is on (the last bullet below).

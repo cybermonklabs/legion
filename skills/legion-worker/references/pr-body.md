@@ -35,9 +35,8 @@ Where the diff the round reads touches no runtime code, each row reads `not run 
 With no reviewer step, the implementer writes the pair as the one line `thermonuclear pair: not run (no reviewer step in this task)` instead of the two rows, whatever the diff touches; do not record a second pair.
 
 **Checks:** one line per `check` block of the issue's Verification document, in the document's
-order. Each is the line `dispatch result` printed when the result was recorded, or, for a check
-with `ci_check`, the `Pull request line` that `dispatch results` prints under this pull request's
-head, never the one under another pull request's head:
+order. Each is the line `dispatch result` printed when the result was recorded, or the
+`Pull request line` that `dispatch results` prints for a check with `ci_check`:
 - Check <block id> (<when>): <pass|fail> at <the commit>, recorded by <role>. <the reading that role recorded, cut with an ellipsis where it is long>
 - Check <block id> (<when>): <pass|fail> at <the commit>, recorded with no role of the issue. <the reading that session recorded, cut with an ellipsis where it is long>
 - Check <block id> (before_merge): <pass|fail> at <the commit>, from CI run <name>. <the check's words>
