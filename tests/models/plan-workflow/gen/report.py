@@ -3,16 +3,18 @@
     MODELS_JAVA=1 python3 tests/models/plan-workflow/gen/report.py <out.md> [<unit>...] [--budget SECONDS]
         [--sim-samples N] [--sim-steps N]
 
-A unit is `ci` (the main module of the `ci` depth, `plan_workflow.qnt`) or a corpus plan file name without `.qnt`
-(`INFRA-1232-normal`); with no unit given, every one. Each unit runs once for each text, `approved` and `variant`:
-the `ci` unit with its setups of that text, a corpus plan alone with one failed report for each step and no other act
-of the environment or the owner. For each run, TLC checks the hold invariants of the manifest entry
-(`measureDecreases` among them) together (each alone after a violation) and each violate invariant alone, each within
-the budget (default 1800 seconds). A corpus unit skips the `*OnFixtures` properties, which read only the fixture
-setups marked for them. Once a TLC check does not end within the budget, TLC checks nothing more of that run, and
-Quint's Rust simulator checks each invariant of the run that TLC neither proved nor broke (the hold invariants
-together), with seed 0x6542 and `--sim-samples` samples (default 500) of `--sim-steps` steps (default 200), within
-three times the budget. Each TLC counterexample is printed step by step: the paths of the state whose value changed,
+A unit is the main module of a depth (`ci`: `plan_workflow.qnt`; `deep`: `deep.qnt`; `sim_deep`: `sim_deep.qnt`) or
+a corpus plan file name without `.qnt` (`INFRA-1232-normal`); with no unit given, `ci` and every corpus plan. Each
+unit runs once for each text, `approved` and `variant`: a main module with its plans and setups of that text, a corpus
+plan alone with one failed report for each step and no other act of the environment or the owner. For each run, TLC
+checks the hold invariants of the manifest entry (`measureDecreases` among them) together (each alone after a
+violation) and each violate invariant alone, each within the budget (default 1800 seconds). A corpus unit skips the
+`*OnFixtures` properties, which read only the fixture setups marked for them. Once a TLC check does not end within the
+budget, TLC checks nothing more of that run, and Quint's Rust simulator checks each invariant of the run that TLC
+neither proved nor broke (the hold invariants together), with seed 0x6542 and `--sim-samples` samples (default 500) of
+`--sim-steps` steps (default 200), within three times the budget. `sim_deep`, the deeper run's simulator, runs no TLC:
+the simulator checks each of its invariants with the seed, samples and steps of the manifest's `depths.deep.simulate`.
+Each counterexample, TLC's or the simulator's, is printed step by step: the paths of the state whose value changed,
 except `measured`, a function of the rest of the state. TLC runs only with MODELS_JAVA=1, in CI or in a build Job, as
 models.py says (tests/models/README.md)."""
 import argparse
@@ -32,6 +34,8 @@ import models  # noqa: E402
 TEXTS = ('approved', 'variant')
 SEED = '--seed=0x6542'
 SAMPLES, STEPS = 500, 200
+# The main module of each depth, a unit of its own.
+MAINS = {'ci': 'plan_workflow.qnt', 'deep': 'deep.qnt', 'sim_deep': 'sim_deep.qnt'}
 DECIDED = ('holds', 'counterexample')
 TOKEN = re.compile(r'\s*(\|->|:>|@@|<<|>>|"(?:[^"\\]|\\.)*"|-?\d+|[A-Za-z_][A-Za-z0-9_]*|[\[\](){},])')
 
@@ -55,14 +59,14 @@ def plan_entry():
 
 def unit_module(name, unit, text, props):
     """Write the Quint module `name` of one unit and one text into the model's directory."""
-    if unit == 'ci':
-        src = (HERE / 'plan_workflow.qnt').read_text()
+    if unit in MAINS:
+        src = (HERE / MAINS[unit]).read_text()
         for pattern, repl in ((r'module \w+ \{', f'module {name} {{'),
                               (r'TEXTS = Set\([^)]*\)', f'TEXTS = Set("{text}")'),
                               (r'SETUPS = ([^,]*?\)),', rf'SETUPS = (\1).select(s => s.text == "{text}"),')):
             src, count = re.subn(pattern, repl, src)
             if count != 1:
-                raise RuntimeError(f'plan_workflow.qnt: {pattern!r} matches {count} times, not once')
+                raise RuntimeError(f'{MAINS[unit]}: {pattern!r} matches {count} times, not once')
     else:
         lines = [f'module {name} {{',
                  f'  import corpus_{module_name(unit)} as P from "./corpus/{unit}"',
@@ -111,15 +115,22 @@ class Runner:
             r'([\d,]+) distinct states found', out)
         return verdict, secs, states[-1] if states else '', out
 
-    def simulate(self, module, names):
-        out, code, secs = self.quint(['run', f'{module}.qnt', '--main', module, '--backend=rust', '--n-threads=1', *self.sim,
-                                      '--verbosity=3', '--invariants', *names], 3 * self.budget)
-        found = re.findall(r'^\s*❌\s+(\S+)\s*$', out, re.M)
-        if found:
-            return 'counterexample: ' + ', '.join(found), secs, out
-        if re.search(r'^\[(?:ok|warning)\] No violation found', out, re.M):
-            return 'no violation found', secs, out
-        return f'no result (exit {code})', secs, out
+    def simulate(self, module, names, sim):
+        """The simulator's verdict on `names`, its time, and the trace of a violation (or None)."""
+        fd, itf = tempfile.mkstemp(prefix='report-trace-', suffix='.itf.json')
+        os.close(fd)
+        try:
+            out, code, secs = self.quint(['run', f'{module}.qnt', '--main', module, '--backend=rust', '--n-threads=1',
+                                          *sim, '--verbosity=3', '--invariants', *names, f'--out-itf={itf}'],
+                                         3 * self.budget)
+            found = re.findall(r'^\s*❌\s+(\S+)\s*$', out, re.M)
+            if found:
+                return 'counterexample: ' + ', '.join(found), secs, itf_trace(json.loads(Path(itf).read_text()))
+            if re.search(r'^\[(?:ok|warning)\] No violation found', out, re.M):
+                return 'no violation found', secs, None
+            return f'no result (exit {code})', secs, None
+        finally:
+            Path(itf).unlink(missing_ok=True)
 
 
 def parse_value(toks, i):
@@ -168,6 +179,50 @@ def changes(a, b, path, out):
         out.append(f"{'.'.join(path)}: {show(a)} -> {show(b)}")
 
 
+def itf_value(v):
+    """A value of an ITF trace as the TLC trace's parser gives it."""
+    if isinstance(v, dict):
+        if '#bigint' in v:
+            return int(v['#bigint'])
+        if '#set' in v:
+            return '{' + ', '.join(sorted(show(itf_value(x)) for x in v['#set'])) + '}'
+        if '#tup' in v:
+            return '<<' + ', '.join(show(itf_value(x)) for x in v['#tup']) + '>>'
+        if '#map' in v:
+            return {show(itf_value(k)): itf_value(x) for k, x in v['#map']}
+        if set(v) == {'tag', 'value'}:
+            return v['tag'] if v['value'] in ({}, {'#tup': []}) else f"{v['tag']}({show(itf_value(v['value']))})"
+        return {k: itf_value(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return '<<' + ', '.join(show(itf_value(x)) for x in v) + '>>'
+    return v
+
+
+def steps(states):
+    """States, each a map of variable to value, as the state-by-state changes that the report prints."""
+    lines, prev = [], None
+    for i, cur in enumerate(states, 1):
+        # A function of the rest of the state (README.md) that changes at nearly every step.
+        cur.get('state', {}).pop('measured', None)
+        if prev is None:
+            info = cur.get('state', {}).get('info', {})
+            lines.append(f"State {i}: the run of {info.get('name')!r}, text {info.get('text')!r}")
+        else:
+            out = []
+            for key in cur:
+                changes(prev.get(key), cur[key], [key], out)
+            lines.append(f'State {i}:')
+            lines += ['  ' + line for line in out] or ['  (no change)']
+        prev = cur
+    return lines
+
+
+def itf_trace(itf):
+    """The simulator's trace (an ITF document), step by step."""
+    return steps([{re.sub(r'^.*::', '', k): itf_value(v) for k, v in s.items() if not k.startswith('#')}
+                  for s in itf['states']])
+
+
 def trace(text):
     """The first TLC counterexample of a log, step by step."""
     start = re.search(r'^Error: The behavior up to this point is:', text, re.M)
@@ -177,7 +232,7 @@ def trace(text):
     end = re.search(r'^[\d,]+ states generated', chunk, re.M)
     chunk = chunk[:end.start()] if end else chunk
     parts = re.split(r'^State (\d+):[^\n]*$', chunk, flags=re.M)
-    lines, prev = [], None
+    states = []
     for i in range(1, len(parts), 2):
         body = re.split(r'^(?:Back to state|Stuttering)', parts[i + 1], flags=re.M)[0]
         cur = {}
@@ -185,25 +240,15 @@ def trace(text):
             name, _, rest = part.strip().partition(' = ')
             if name:
                 cur[re.sub(r'^.*_wf_', '', name)] = parse_value(TOKEN.findall(rest), 0)[0]
-        # A function of the rest of the state (README.md) that changes at nearly every step.
-        cur.get('state', {}).pop('measured', None)
-        if prev is None:
-            info = cur.get('state', {}).get('info', {})
-            lines.append(f"State {parts[i]}: the run of {info.get('name')!r}, text {info.get('text')!r}")
-        else:
-            out = []
-            for key in cur:
-                changes(prev.get(key), cur[key], [key], out)
-            lines.append(f'State {parts[i]}:')
-            lines += ['  ' + line for line in out] or ['  (no change)']
-        prev = cur
+        states.append(cur)
+    lines = steps(states)
     loop = re.search(r'^(Back to state: ?\d+|Stuttering)', chunk, re.M)
     if loop:
         lines.append(loop.group(1))
     return lines
 
 
-def report_unit(runner, unit, props, md):
+def report_unit(runner, unit, props, md, sim):
     holds = [p['name'] for p in props if p['kind'] == 'hold' and not p.get('temporal')]
     others = [p for p in props if p['kind'] != 'hold' or p.get('temporal')]
     for text in TEXTS:
@@ -218,15 +263,17 @@ def report_unit(runner, unit, props, md):
             def row(name, verdict, secs, states, out):
                 md.append(f'| `{name}` | TLC | {verdict} | {states} | {secs:.0f} s |')
                 if verdict == 'counterexample':
-                    traces.append((name, trace(out)))
+                    traces.append((f'`{name}` (TLC)', trace(out)))
 
-            verdict, secs, states, out = runner.tlc(module, ['--invariants', *holds])
-            row(f'the {len(holds)} hold invariants together', verdict, secs, states, out)
-            undecided = [] if verdict in DECIDED else [holds]
-            fits = verdict != 'does not fit the budget'
-            if verdict == 'counterexample':
-                for name in holds:
-                    row(name, *runner.tlc(module, [f'--invariant={name}']))
+            undecided, fits = [holds], unit != 'sim_deep'
+            if fits:
+                verdict, secs, states, out = runner.tlc(module, ['--invariants', *holds])
+                row(f'the {len(holds)} hold invariants together', verdict, secs, states, out)
+                undecided = [] if verdict in DECIDED else [holds]
+                fits = verdict != 'does not fit the budget'
+                if verdict == 'counterexample':
+                    for name in holds:
+                        row(name, *runner.tlc(module, [f'--invariant={name}']))
             for p in others:
                 verdict = None
                 if fits:
@@ -238,12 +285,14 @@ def report_unit(runner, unit, props, md):
                     undecided.append([p['name']])
             if not fits:
                 for names in undecided:
-                    v, s, _ = runner.simulate(module, names)
+                    v, s, lines = runner.simulate(module, names, sim)
                     label = names[0] if len(names) == 1 else f'the {len(names)} hold invariants together'
-                    md.append(f"| `{label}` | Quint simulator, {' '.join(runner.sim)} | {v} | | {s:.0f} s |")
+                    md.append(f"| `{label}` | Quint simulator, {' '.join(sim)} | {v} | | {s:.0f} s |")
+                    if lines:
+                        traces.append((f'`{label}` (the simulator)', lines))
             md.append('')
             for name, lines in traces:
-                md.append(f'Counterexample of `{name}`:\n')
+                md.append(f'Counterexample of {name}:\n')
                 md.append('```')
                 md += lines
                 md.append('```\n')
@@ -265,6 +314,7 @@ def main():
     entry = plan_entry()
     props = [p for p in entry['properties'] if p['kind'] != 'witness']
     units = args.units or ['ci'] + sorted(p.stem for p in (HERE / 'corpus').glob('INFRA-*.qnt'))
+    deep = entry['depths']['deep']['simulate']
     runner = Runner(entry, args.budget, args.sim_samples, args.sim_steps)
     try:
         head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=models.ROOT, capture_output=True,
@@ -272,8 +322,10 @@ def main():
         md = [f'Made by `gen/report.py` at commit {head or "(not a git checkout)"}, budget {args.budget} s for each '
               f"TLC run, Quint {runner.tools['QUINT_VERSION']}, Apalache {runner.tools['APALACHE_VERSION']}.\n"]
         for unit in units:
-            unit_props = props if unit == 'ci' else [p for p in props if not p['name'].endswith('OnFixtures')]
-            report_unit(runner, unit, unit_props, md)
+            unit_props = props if unit in MAINS else [p for p in props if not p['name'].endswith('OnFixtures')]
+            sim = runner.sim if unit != 'sim_deep' else [f"--max-samples={deep['samples']}",
+                                                          f"--max-steps={deep['steps']}", f"--seed={deep['seed']}"]
+            report_unit(runner, unit, unit_props, md, sim)
             Path(args.out).write_text('\n'.join(md) + '\n')
     finally:
         runner.config.unlink(missing_ok=True)
