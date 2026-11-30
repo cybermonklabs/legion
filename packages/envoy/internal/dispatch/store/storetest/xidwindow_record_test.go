@@ -34,8 +34,6 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 	}
 	tracer := NewXidTracer()
 	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
-	// transaction runs write in a transaction of the traced pool on ctx, runs inside while the
-	// transaction is open, and then ends it with end: pgx.Tx.Commit or pgx.Tx.Rollback.
 	transaction := func(ctx context.Context, write string, end func(pgx.Tx, context.Context) error, inside func()) {
 		tx, err := traced.Pool.Begin(ctx)
 		if err != nil {

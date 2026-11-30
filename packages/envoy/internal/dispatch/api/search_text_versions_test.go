@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -299,11 +300,12 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 // TestTheKeywordFillWritesWhileTheServerAnswers runs the fill as a serving process runs it
 // (textversions.Run, its process serving) beside the handler of a server whose log holds 2,000
 // earlier events, and once the fill has begun catching them up, runs rounds of requests that write
-// issues, comments, asks and messages and read them, until the fill has caught up. A second server,
-// with the same log and no fill, answers the same rounds: each request answers alike, status and
-// body, but for the ids and times each server draws. At the end every event has its rows: each
-// earlier event the rows it starts, and the table is the one a fill run on the quiet database from
-// no row writes.
+// issues, comments, asks and messages and read them, until the fill has caught up. Each batch after
+// the fill's first waits at its first statement until a round runs (keywordBatchTurns). A second
+// server, with the same log and no fill, answers the same rounds: each request answers alike,
+// status and body, but for the ids and times each server draws. At the end every event has its
+// rows: each earlier event the rows it starts, and the table is the one a fill run on the quiet
+// database from no row writes.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t, nil), newKeywordServer(t, nil)
@@ -311,35 +313,33 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, 2000)
 	last := backlog[len(backlog)-1].ID
 
-	fill := startKeywordFill(t, filled)
+	turns := newKeywordBatchTurns()
+	fill := runKeywordFill(t, filled, reserveKeywordFillLeases(t, storetest.Traced(t, filled.database.Pool, turns, nil)))
 	keywordAwaitLineFrom(t, fill, 0, keywordBatchLine)
 	if cursor := textversionstest.Cursor(t, filled.database); cursor >= last {
 		t.Fatalf("the fill's first batch took the cursor to %d, the backlog's last event %d: nothing is left to catch up beside the requests", cursor, last)
 	}
-	// Only the batches the fill logs inside a round's own span count, so a fill that writes only
-	// between rounds, while no request runs, counts none. A round runs only once the cursor has
-	// moved since the round before began, so a fill that stalls fails at the cursor's wait, not
-	// inside a round.
+	// Each later batch waits at its first statement until a round runs, so every batch after the
+	// first runs while the server answers, however long it or its rest takes, and only the batches
+	// that ran while a round ran count. A round runs only while a batch waits, so a fill that stops
+	// writing fails at the cursor's wait.
 	var rounds [][]keywordAnswer
-	during, stood := 0, int64(-1)
 	testwait.Until(t, fmt.Sprintf("the keyword fill's cursor to reach the backlog's last event %d while rounds of requests run", last), func() (int64, bool) {
 		cursor := textversionstest.Cursor(t, filled.database)
 		if cursor >= last {
 			return cursor, true
 		}
-		if cursor == stood {
+		if !turns.waiting() {
 			fill.Wake()
 			return cursor, false
 		}
-		stood = cursor
-		before := len(fill.Lines(t, keywordBatchLine))
-		rounds = append(rounds, keywordRound(t, filled, len(rounds)+1, fill.Wake))
-		during += len(fill.Lines(t, keywordBatchLine)) - before
+		turns.during(func() { rounds = append(rounds, keywordRound(t, filled, len(rounds)+1, fill.Wake)) })
 		cursor = textversionstest.Cursor(t, filled.database)
 		return cursor, cursor >= last
 	})
-	if during < 2 {
-		t.Fatalf("the fill wrote %d batches while %d rounds of requests ran, want at least two", during, len(rounds))
+	turns.open()
+	if batches := turns.overlapping(); batches < 2 {
+		t.Fatalf("the fill wrote %d batches while %d rounds of requests ran, want at least two", batches, len(rounds))
 	}
 
 	for index, filledAnswers := range rounds {
@@ -625,15 +625,6 @@ func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 	return keywordServer{handler: mux, database: database, deps: deps, served: served, latency: latency, fillClock: fillClock}
 }
 
-// startKeywordFill runs the fill as a serving process runs it (textversions.Run, through
-// textversionstest.StartFill) beside server, until the test stops it or ends: its lease pool
-// reserved as the server reserves it (reserveKeywordFillLeases), its process serving, its answers
-// reads the server's and its clock the one they are timed on.
-func startKeywordFill(t *testing.T, server keywordServer) *textversionstest.Fill {
-	t.Helper()
-	return runKeywordFill(t, server, reserveKeywordFillLeases(t, server.database.Pool))
-}
-
 // reserveKeywordFillLeases reserves the keyword fill's connections of pool's lease pool, as the
 // server reserves them (textversions.ReserveLeases), and answers the pool.
 func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
@@ -649,8 +640,10 @@ func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
 	return leases
 }
 
-// runKeywordFill runs the fill beside server as startKeywordFill does, on leases, the pool
-// reserveKeywordFillLeases reserved.
+// runKeywordFill runs the fill as a serving process runs it (textversions.Run, through
+// textversionstest.StartFill) beside server, until the test stops it or ends: on leases, the pool
+// reserveKeywordFillLeases reserved as the server reserves it, its process serving, its answers
+// reads the server's and its clock the one they are timed on.
 func runKeywordFill(t *testing.T, server keywordServer, leases *pgxpool.Pool) *textversionstest.Fill {
 	t.Helper()
 	serving := make(chan struct{})
@@ -716,6 +709,125 @@ func (g *keywordBatchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 }
 
 func (g *keywordBatchGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// keywordBatchTurns is a tracer (storetest.Traced) that lets the batches of the keyword fill on
+// the pool it traces go at their first statement (keywordBatchFirstStatement) in turn: the first at
+// once, and each later one while a round runs (during) or once open has run. Until then it holds
+// the batch, which has run only its BEGIN: it holds no lock and has set no timeout yet. A batch
+// whose context ends stops waiting. It records each round's span and, for each batch it let go
+// that committed, the span from the moment it let it go to the end of the COMMIT on its connection;
+// a batch that rolled back or whose statement failed is dropped. Every other statement passes, the
+// transactions of the fill's hold on the same pool among them.
+type keywordBatchTurns struct {
+	mu sync.Mutex
+	// free is how many batches still go with no round: the fill's first.
+	free            int
+	running, opened bool
+	// held is how many batches wait at their first statement for turn to close, which during and
+	// open do, each making the next turn.
+	held int
+	turn chan struct{}
+	// inFlight is when each batch let go and not yet ended was let go, by its connection.
+	inFlight        map[*pgx.Conn]time.Time
+	batches, rounds []keywordSpan
+}
+
+// keywordSpan is when a batch or a round of keywordBatchTurns began and ended.
+type keywordSpan struct{ from, to time.Time }
+
+// newKeywordBatchTurns is a keywordBatchTurns that lets the first batch it sees go at once.
+func newKeywordBatchTurns() *keywordBatchTurns {
+	return &keywordBatchTurns{free: 1, turn: make(chan struct{}), inFlight: map[*pgx.Conn]time.Time{}}
+}
+
+func (k *keywordBatchTurns) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.HasPrefix(data.SQL, keywordBatchFirstStatement) {
+		return ctx
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for k.free == 0 && !k.running && !k.opened {
+		turn := k.turn
+		k.held++
+		k.mu.Unlock()
+		select {
+		case <-turn:
+		case <-ctx.Done():
+		}
+		k.mu.Lock()
+		k.held--
+		if ctx.Err() != nil {
+			return ctx
+		}
+	}
+	if k.free > 0 {
+		k.free--
+	}
+	k.inFlight[conn] = time.Now()
+	return ctx
+}
+
+func (k *keywordBatchTurns) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	from, ok := k.inFlight[conn]
+	if !ok {
+		return
+	}
+	switch tag := data.CommandTag.String(); {
+	case data.Err == nil && tag == "COMMIT":
+		k.batches = append(k.batches, keywordSpan{from: from, to: time.Now()})
+		delete(k.inFlight, conn)
+	case data.Err != nil || tag == "ROLLBACK":
+		delete(k.inFlight, conn)
+	}
+}
+
+// waiting is whether a batch is held at its first statement now.
+func (k *keywordBatchTurns) waiting() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.held > 0
+}
+
+// during runs round and lets go every batch that waits or reaches its first statement meanwhile.
+func (k *keywordBatchTurns) during(round func()) {
+	k.mu.Lock()
+	k.running = true
+	k.rounds = append(k.rounds, keywordSpan{from: time.Now()})
+	close(k.turn)
+	k.turn = make(chan struct{})
+	k.mu.Unlock()
+	defer func() {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		k.running = false
+		k.rounds[len(k.rounds)-1].to = time.Now()
+	}()
+	round()
+}
+
+// open lets every batch go at once from now on.
+func (k *keywordBatchTurns) open() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.opened = true
+	close(k.turn)
+	k.turn = make(chan struct{})
+}
+
+// overlapping is how many of the recorded batches overlap a round's span.
+func (k *keywordBatchTurns) overlapping() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	count := 0
+	for _, b := range k.batches {
+		if slices.ContainsFunc(k.rounds, func(r keywordSpan) bool { return !b.from.After(r.to) && !b.to.Before(r.from) }) {
+			count++
+		}
+	}
+	return count
+}
 
 // keywordFillClock moves the fake clock a keyword fill runs on (textversions.Config.Clock) to the
 // moments the fill armed its timers for, as time passing does, and keeps the fill's hold live
