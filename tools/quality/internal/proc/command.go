@@ -1,4 +1,6 @@
-package run
+// Package proc runs every child process of the quality command, the one primitive each frontend
+// starts, captures, times out and cancels a process with.
+package proc
 
 import (
 	"context"
