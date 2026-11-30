@@ -24,7 +24,6 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
-import { sentenceCase } from "../issue-page/page-words";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
@@ -120,9 +119,12 @@ export function requestDocumentsApproved(documents: readonly RequestDocument[]):
 }
 
 /** A document's name as a phone's strip says it: without its extension, its first letter
- *  capital, so "verification.md" reads "Verification". */
+ *  capital, so "verification.md" reads "Verification". It does not use the new page's
+ *  `sentenceCase`: `page-words.ts` belongs to the new page, and no chunk of today's pages may
+ *  hold it (`web/scripts/today-chunks.ts`, rule 1). */
 function stripName(name: string): string {
-  return sentenceCase(name.replace(/\.[a-z0-9]+$/i, ""));
+  const bare = name.replace(/\.[a-z0-9]+$/i, "");
+  return `${bare.charAt(0).toUpperCase()}${bare.slice(1)}`;
 }
 
 /**
