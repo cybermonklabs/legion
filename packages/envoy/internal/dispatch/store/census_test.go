@@ -1396,14 +1396,14 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 // The database is a copy of the newest template, which many tests take, with each version's down
 // file run and its row taken out of schema_migrations. Before it runs a version's down file, the
 // test checks three things on the texts with their comments blanked (pgmigrate.WithoutComments):
-// that the down file holds one drop index statement (lateIndexDrop); that the version's own up
-// migration builds an index of the name that statement drops (lateIndexBuild), each name read as
-// Postgres reads it (sqlName) and the drop's schema left out; and that no other forward migration
-// of the shipped set holds that name, in any case, with no ASCII letter, digit, _ or $ on either
-// side. The other versions' down and census files are not read: no runner applies them. So the
-// copy holds what applying every other migration in order holds. Applying them in order needed a
-// template at the version before the first, which no other test asks for, and every migration
-// above it, one at a time.
+// that the down file holds one statement (pgmigrate.Statements) and that statement is one drop
+// index of one index (lateIndexDrop); that the version's own up migration builds an index of the
+// name that statement drops (lateIndexBuild), each name read as Postgres reads it (sqlName) and
+// the drop's schema left out; and that no other forward migration of the shipped set holds that
+// name, in any case, with no ASCII letter, digit, _ or $ on either side. The other versions' down
+// and census files are not read: no runner applies them. So the copy holds what applying every
+// other migration in order holds. Applying them in order needed a template at the version before
+// the first, which no other test asks for, and every migration above it, one at a time.
 func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	t.Helper()
 	ctx := context.Background()
@@ -1426,11 +1426,15 @@ func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		drops := lateIndexDrop.FindAllStringSubmatch(pgmigrate.WithoutComments(string(down)), -1)
-		if len(drops) != 1 {
-			t.Fatalf("migration %d: %s drops %d indexes, comments aside, want one", version, names[0], len(drops))
+		statements := pgmigrate.Statements(string(down))
+		if len(statements) != 1 {
+			t.Fatalf("migration %d: %s holds %d statements, comments aside, want one drop index: %q", version, names[0], len(statements), statements)
 		}
-		index := sqlName(drops[0][1])
+		drop := lateIndexDrop.FindStringSubmatch(statements[0])
+		if drop == nil {
+			t.Fatalf("migration %d: %s holds %q, which is not one drop index of one index (lateIndexDrop)", version, names[0], statements[0])
+		}
+		index := sqlName(drop[1])
 		mentions := regexp.MustCompile(`(?i)(?:^|[^a-z0-9_$])` + regexp.QuoteMeta(index) + `(?:[^a-z0-9_$]|$)`)
 		built := false
 		var namers []string
@@ -1489,13 +1493,13 @@ func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	}
 }
 
-// lateIndexDrop matches a drop index statement on text whose comments are blanked: drop index,
-// then concurrently and if exists where it has them, then the index under its schema or not, then
-// the semicolon that ends the statement, so a drop of a list of indexes, or with cascade or
-// restrict, is no match. Each name is a SQL identifier, bare or quoted (sqlIdentifier, read through
-// sqlName). It captures the index's own name, without its schema.
-var lateIndexDrop = regexp.MustCompile(`(?i)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?` +
-	`(?:` + sqlIdentifier + `\s*\.\s*)?(` + sqlIdentifier + `)\s*;`)
+// lateIndexDrop matches one whole drop index statement as pgmigrate.Statements cuts it, with its
+// comments blanked and no semicolon: drop index, then concurrently and if exists where it has
+// them, then the index under its schema or not, and nothing after it, so a drop of a list of
+// indexes, or with cascade or restrict, is no match. Each name is a SQL identifier, bare or quoted
+// (sqlIdentifier, read through sqlName). It captures the index's own name, without its schema.
+var lateIndexDrop = regexp.MustCompile(`(?i)^drop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?` +
+	`(?:` + sqlIdentifier + `\s*\.\s*)?(` + sqlIdentifier + `)$`)
 
 // lateIndexBuild matches the head of a create index statement on text whose comments are blanked:
 // create, then unique where it has it, then index, then concurrently and if not exists where it has
