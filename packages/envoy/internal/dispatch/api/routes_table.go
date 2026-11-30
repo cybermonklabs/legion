@@ -499,10 +499,11 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 // in it are read from what this build holds - the specs contracts carries, and the tools the
 // catalogue names a row of - rather than written as words: a number written as prose has no
 // test and no merge conflict to protect it, and this one was falsified twice, once by this
-// change's own four specs and once by a merge that added a tool (INFRA-1523).
+// change's own four specs and once by a merge that added a tool (INFRA-1523). The tools it leaves
+// out, and why, are read from goingToolsLeftOut for the same reason.
 func goingCatalogueDescription() string {
-	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: %d of the %d tool specs agents operate Dispatch with, every one that writes but dispatch_review and dispatch_project_update, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves the two out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
-		len(goingToolRoutes), len(contracts.DispatchTools))
+	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: %d of the %d tool specs agents operate Dispatch with, every one that writes but %s, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: %s. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
+		len(goingToolRoutes), len(contracts.DispatchTools), goingToolsLeftOutNames(), goingToolsLeftOutReasons())
 }
 
 // replyQuoteDescription is what each of the six rows that write a reply to a block says of the

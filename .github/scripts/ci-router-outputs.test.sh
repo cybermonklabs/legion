@@ -89,10 +89,10 @@ others_equal() {
   pattern=${pattern%|}
   [ "$(grep -Ev "$pattern" <<<"$got")" = "$(grep -Ev "$pattern" <<<"$base")" ] && echo true || echo false
 }
-# held_of <workflow>: the outputs whose expression reads the pull request's labels, one per line,
-# found in the text (ci_router_outputs.py --label-readers), so no broken term of an output can
-# take it out of the set the cases below test.
-held_of() { "$script_dir/ci_router_outputs.py" "$1" --label-readers; }
+# held_of <workflow>: the outputs a pull request holds back without a label, one per line, found
+# by the label read in each expression's text (ci_router_outputs.py --held-back), so no broken
+# term of an output can take it out of the set the cases below test.
+held_of() { "$script_dir/ci_router_outputs.py" "$1" --held-back; }
 # not_value <workflow> <want> <argument>...: each output of held_of that does not read <want>
 # for that event and those labels.
 not_value() {
@@ -116,7 +116,7 @@ off_under() {
 baseline=$(outputs --event pull_request)
 mapfile -t held < <(held_of "$repo/.github/workflows/ci.yaml")
 
-echo "case: exactly the sixteen gated outputs read the pull request's labels"
+echo "case: exactly the sixteen slow suites' outputs are held back"
 # A count and the names, so an output whose label term is deleted outright fails here by name
 # rather than leaving the set. A seventeenth gated suite adds its name to this list.
 gated='daemon_go_tests dispatch_browser dispatch_memory dispatch_multiprocess dispatch_two_builds envoy_go envoy_go_checks envoy_go_claim_model envoy_go_race envoy_go_race_api envoy_go_race_docs envoy_infra_go envoy_smoke pi_legion step_models_chain test'
@@ -140,8 +140,10 @@ echo "case: a lane label turns on its own output and no other"
 for name in "${held[@]}"; do
   got=$(outputs --event pull_request --label "lane:$name")
   check "lane:$name turns $name on" "$(is "$(value "$got" "$name")" true)"
-  check "lane:$name leaves every other output as an unlabelled pull request has it" \
-    "$(others_equal "$got" "$baseline" "$name")"
+  allowed=("$name")
+  [ "$name" != dispatch_browser ] || allowed+=(dispatch_browser_pr)
+  check "lane:$name leaves every unrelated output as an unlabelled pull request has it" \
+    "$(others_equal "$got" "$baseline" "${allowed[@]}")"
 done
 
 echo "case: two lane labels turn on their two outputs"
@@ -161,6 +163,25 @@ for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x"
   got=$(outputs --event pull_request --label "$label")
   check "$label leaves every output as an unlabelled pull request has it" "$(is "$got" "$baseline")"
 done
+
+echo "case: the full browser lane replaces its pull-request subset on the same head"
+for label in full-ci lane:dispatch_browser LANE:DISPATCH_BROWSER; do
+  got=$(outputs --event pull_request --label "$label")
+  check "$label selects the full lane" "$(is "$(value "$got" dispatch_browser)" true)"
+  check "$label does not run the pull-request subset twice" "$(is "$(value "$got" dispatch_browser_pr)" false)"
+  got=$(outputs --event pull_request --label "$label" --verdict dispatch_browser=false)
+  check "$label keeps the subset when the full lane's filter did not match" \
+    "$(is "$(value "$got" dispatch_browser_pr)" true)"
+done
+for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_extra; do
+  got=$(outputs --event pull_request --label "$label")
+  check "$label keeps the ordinary pull-request lane" "$(is "$(value "$got" dispatch_browser_pr)" true)"
+done
+got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispatch_browser_pr=false)
+check "the full lane does not need the subset's filter" "$(is "$(value "$got" dispatch_browser)" true)"
+got=$(outputs --event pull_request --label full-ci --verdict dispatch_browser=false --verdict dispatch_browser_pr=false)
+check "neither lane runs when neither filter matches" "$(is "$(value "$got" dispatch_browser)" false)"
+check "nor does the subset" "$(is "$(value "$got" dispatch_browser_pr)" false)"
 
 echo "case: a verdict for a filter the computed filters do not hold is refused, naming their file"
 set +e

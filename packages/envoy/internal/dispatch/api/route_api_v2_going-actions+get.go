@@ -20,11 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT "+
 			"/api/v2/asks/{id}/state; an argument that picks between two routes of one action "+
 			"is sent to neither. "+
-			"A review records an approval or a changes request in a person's name, "+
-			"dispatch_project_update turns a check of a project on or off, and the loop that proposes operations "+
-			"must never propose either. The actions are on one page unless the "+
+			"It leaves out %s on purpose: %s. The actions are on one page unless the "+
 			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
-			len(goingToolRoutesV2), len(contracts.DispatchTools)),
+			len(goingToolRoutesV2), len(contracts.DispatchTools), goingToolsLeftOutNames(), goingToolsLeftOutReasons()),
 		Handler:  s.listGoingActionsV2,
 		Resource: "going-actions", Kind: kindCollection,
 		Query:    goingActionsV2Query{},
