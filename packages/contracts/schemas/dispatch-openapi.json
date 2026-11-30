@@ -26852,6 +26852,16 @@
               "null"
             ]
           },
+          "threads": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MyRepliesResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "user_state": {
             "anyOf": [
               {
@@ -26868,6 +26878,7 @@
           "user_state",
           "comments",
           "asks",
+          "threads",
           "subscribers",
           "decisions",
           "coverage",

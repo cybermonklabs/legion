@@ -2104,15 +2104,17 @@ const SIX_READS = {
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
+  // The reader's unread threads of the issue and the reader's state, each by whichever request
+  // carries it: a cold page reads both inside its issue's landing, whose one answer seeds each
+  // under the key the page reads it by (`web/src/api/queries.ts`, `seedIssuePage`), and asks
+  // neither route; a page given a landing without one reads it on its own route. Either request
+  // is one read of it.
   replies: (url: URL, key: string) =>
-    url.pathname === "/api/v1/me/replies" &&
-    url.searchParams.get("issue") === key &&
-    url.searchParams.get("state") === "unread" &&
-    !url.searchParams.has("limit"),
-  // The reader's state, by whichever request carries it: a cold page reads it inside its issue's
-  // landing, whose one answer seeds it under the key the page reads it by
-  // (`web/src/api/queries.ts`, `seedIssuePage`), and asks `/me/state` not at all; a page given a
-  // landing without it reads it on its own route. Either request is one read of it.
+    (url.pathname === "/api/v1/me/replies" &&
+      url.searchParams.get("issue") === key &&
+      url.searchParams.get("state") === "unread" &&
+      !url.searchParams.has("limit")) ||
+    isIssueLanding(url, key),
   state: (url: URL, key: string) => url.pathname === "/api/v1/me/state" || isIssueLanding(url, key),
 } as const;
 

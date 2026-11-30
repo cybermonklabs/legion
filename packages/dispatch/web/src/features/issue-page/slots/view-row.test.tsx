@@ -4,14 +4,17 @@ import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
+import {
+  dashboardRepliesQuery,
+  issueResultsQuery,
+  referenceTargetsQuery,
+} from "../../../api/queries";
 import type {
   ArtifactBlock,
   MyRepliesResponse,
   MyReplyRow,
   ReferenceTarget,
 } from "../../../api/types";
-import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { buildDispatchReference } from "../../refs/routes";

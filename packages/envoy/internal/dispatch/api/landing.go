@@ -176,6 +176,11 @@ type landingIssuePage struct {
 	// reader asks for no thread: the list is unpaged, so only a reader that draws the threads asks
 	// for them (listIssueAskThreads), and it reads them from the route.
 	Asks []issueAskRow `json:"asks"`
+	// Threads is GET /api/v1/me/replies?issue={key}&state=unread: every thread of the issue
+	// somebody else has written in since the caller read it. The new issue page's Dashboard reads
+	// each of them by its thread's own route as it mounts, so with these rows in the landing those
+	// reads wait on no other answer.
+	Threads *model.MyRepliesResponse `json:"threads"`
 	// Subscribers is GET /api/v1/issues/{key}/subscribers; null when the listener did not answer
 	// within landingServiceBound.
 	Subscribers []subscriber `json:"subscribers"`
@@ -713,6 +718,13 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 	// unpaged, so a thread read here is read for every ask of the issue and drawn by no one.
 	asks, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "all", false, trees)
 	page.Asks = landingPart(ctx, "issue.asks", asks, err)
+
+	// As GET /api/v1/me/replies reads ?issue=<key>&state=unread with no ?kind=: the Reply rows of
+	// that one issue, unpaged, each with its subject's tree where the request asked for trees.
+	threads, err := s.readMyReplies(ctx, caller, myRepliesRead{
+		reply: true, state: myRepliesStateUnread, issue: key, trees: trees,
+	})
+	page.Threads = landingPart(ctx, "issue.threads", &threads, err)
 
 	decisions, err := s.loadIssueDecisions(ctx, caller, key, trees)
 	page.Decisions = landingPart(ctx, "issue.decisions", &decisions, err)

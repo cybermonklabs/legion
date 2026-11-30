@@ -532,6 +532,18 @@ export const myRepliesOwnerQuery = (owner: ListOwner) =>
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
+/** The reader's unread threads of one issue, every one, with no `limit`
+ *  (`GET /api/v1/me/replies?issue=<KEY>&state=unread`): what waits on the reader among the
+ *  issue's threads, which Dashboard lists and reads each thread of by its own route, and which
+ *  the header's count, the view row and Threads read too. Its key is its own beneath
+ *  `myRepliesKey`, so each refresh of that prefix reaches it and it replaces no other reader's
+ *  data (`myRepliesOwnerQuery` reads 200 under `[...myRepliesKey, {issue}]`). */
+export const dashboardRepliesQuery = (key: string) =>
+  queryOptions({
+    queryKey: [...myRepliesKey, "dashboard", key],
+    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
+  });
+
 /** One session's stored conversations: the direct messages and issue messages sent to it, with
  *  their replies. The Agents page row and the live view read this one key. */
 export const agentMessagesQuery = (sessionId: string) =>
@@ -1033,6 +1045,12 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   // reader of this key asks for (`ownerAsksQuery`, through `listIssueAsks`). The Conversation,
   // which draws each ask's thread, reads the threads under a key of its own, from the route.
   if (page.asks !== null) client.setQueryData(ownerAsksQuery({ issue: key }).queryKey, page.asks);
+  // The reader's unread threads of the issue (`dashboardRepliesQuery`), which the new page's
+  // Dashboard reads each thread of by its own route as it mounts: seeded, those reads go out
+  // with Dashboard's first reads rather than once this list has answered on its own route.
+  if (page.threads !== null) {
+    client.setQueryData(dashboardRepliesQuery(key).queryKey, page.threads);
+  }
   // Who follows this issue (`ownerSubscribersQuery`).
   if (page.subscribers !== null) {
     client.setQueryData(ownerSubscribersQuery({ issue: key }).queryKey, page.subscribers);

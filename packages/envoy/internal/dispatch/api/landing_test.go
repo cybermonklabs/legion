@@ -59,7 +59,11 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	// The spec marks two requirements, so the coverage part carries requirements and gap lines
 	// rather than the one line a spec that marks none earns.
 	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nThe landing reads this document.\n\n"+twoRequirements)
-	createThreadComment(t, handler, issue.Key, map[string]any{"body": "a comment the landing carries"}, "alice")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "a comment the landing carries"}, "alice")
+	// A reply of somebody else's under alice's comment, so the issue holds a thread alice has not
+	// read and the threads part carries a row rather than the empty list.
+	createThreadComment(t, handler, issue.Key,
+		map[string]any{"body": "a reply alice has not read", "reply_to": root.ID}, "bob")
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
 		map[string]any{"question": "Does the landing carry this ask?"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
@@ -144,6 +148,20 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	} {
 		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 	}
+
+	// The caller's unread threads of the issue: every field but as_of, the database time of the
+	// snapshot each read took, which is a different moment on the two reads by design
+	// (listMyReplies). The route's answer must hold the thread, or the comparison proves nothing.
+	threads := getBody(t, handler, "/api/v1/me/replies?issue="+issue.Key+"&state=unread")
+	var unreadThreads model.MyRepliesResponse
+	if err := json.Unmarshal(threads, &unreadThreads); err != nil {
+		t.Fatalf("decode GET /api/v1/me/replies?issue=%s&state=unread %s: %v", issue.Key, threads, err)
+	}
+	if len(unreadThreads.Rows) != 1 || unreadThreads.Rows[0].ThreadID != root.ID {
+		t.Fatalf("GET /api/v1/me/replies?issue=%s&state=unread answered %s, want alice's one comment thread %s",
+			issue.Key, threads, root.ID)
+	}
+	assertSameJSONExcept(t, "page.issue.threads", page["threads"], threads, "as_of")
 
 	// The unread-reply count is one field of one route's answer, not a whole body: the landing
 	// carries the total of a one-row read, which is the number the Inbox badge shows.
@@ -399,9 +417,9 @@ func TestLandingCoverageCarriesTheTreesTheCoverageRouteAnswers(t *testing.T) {
 
 // An issue key that is no issue leaves the issue's own parts null rather than refusing the whole
 // landing: the shell is still what every page draws, and the dashboard reads the issue itself,
-// which answers the 404 it already draws. The decisions part is no exception to that rule: its
-// own route answers an issue it has no row of with empty content rather than a refusal
-// (getIssueDecisions), and the landing carries exactly that.
+// which answers the 404 it already draws. The decisions and threads parts are no exception to
+// that rule: each one's own route answers an issue it has no row of with empty content rather
+// than a refusal (getIssueDecisions, listMyReplies), and the landing carries exactly that.
 func TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -417,6 +435,8 @@ func TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell(t *testing.T) {
 	}
 	assertSameJSON(t, "page.issue.decisions", issue["decisions"],
 		getBody(t, handler, "/api/v1/issues/LAND-404/decisions"))
+	assertSameJSONExcept(t, "page.issue.threads", issue["threads"],
+		getBody(t, handler, "/api/v1/me/replies?issue=LAND-404&state=unread"), "as_of")
 	assertSameJSON(t, "shell.projects", landing.Shell["projects"], getBody(t, handler, "/api/v1/projects"))
 }
 

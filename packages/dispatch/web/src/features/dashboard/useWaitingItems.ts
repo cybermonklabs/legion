@@ -3,10 +3,10 @@ import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import {
+  dashboardRepliesQuery,
   issueCoverageQuery,
   issueDecisionsQuery,
   issueQuery,
-  myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
 import type {
@@ -294,16 +294,7 @@ const decisionChangesQuery = (key: string, artifact: string) =>
     queryFn: () => api.listComments(key, artifact),
   });
 
-/** The reader's unread threads of the issue, every one, with no `limit`, under a key of its own
- *  beneath `myRepliesKey`, so each refresh of that prefix reaches it and it replaces no other
- *  reader's data (`myRepliesOwnerQuery` reads 200 under `[...myRepliesKey, {issue}]`). */
-const dashboardRepliesQuery = (key: string) =>
-  queryOptions({
-    queryKey: [...myRepliesKey, "dashboard", key],
-    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
-  });
-
-export { dashboardRepliesQuery, isDaemon };
+export { isDaemon };
 
 /** What waits on the reader, as `useWaitingItems` answers it. */
 export interface WaitingView {

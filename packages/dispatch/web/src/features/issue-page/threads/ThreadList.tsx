@@ -15,11 +15,11 @@ import {
   useState,
 } from "react";
 
-import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { dashboardRepliesQuery, userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
-import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
+import { isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";

@@ -28,6 +28,7 @@ import { dispatchOrigins } from "../api/origins";
 import {
   artifactBlocksQuery,
   artifactQueryOptions,
+  dashboardRepliesQuery,
   documentReadQuery,
   inboxQuery,
   inboxThreadsQuery,
@@ -66,6 +67,7 @@ import { credentialPendingQuery } from "../features/credentials/pending";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
 import { agentsQuery } from "../features/refs/agent-registry";
 import { referenceRouteFromHref } from "../features/refs/routes";
+import { replyRow } from "../features/threads/replies-fixture";
 
 /** The project document the document landing opens, and the artifact it names. */
 const projectDocument: Artifact = {
@@ -89,6 +91,16 @@ const threads: MyRepliesResponse = {
   offset: 0,
   rows: [],
   total: 2,
+};
+
+/** The reader's unread threads of the issue the issue landing opens: one comment thread
+ *  somebody else has written in since the reader read it. */
+const unreadThreads: MyRepliesResponse = {
+  as_of: "2026-09-09T00:00:00Z",
+  limit: 0,
+  offset: 0,
+  rows: [replyRow("comment-root")],
+  total: 1,
 };
 
 /** What the issue's spec lacks, as the Spec tab draws it. */
@@ -183,6 +195,7 @@ function issueLanding(): LandingResponse {
       },
       issue,
       subscribers: [],
+      threads: unreadThreads,
       user_state: {},
     },
   });
@@ -289,6 +302,9 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
     expect(await client.fetchQuery(ownerCommentsQuery({ issue: "CORE-1" }))).toEqual([comment]);
     expect(await client.fetchQuery(ownerAsksQuery({ issue: "CORE-1" }))).toEqual([]);
     expect(await client.fetchQuery(ownerSubscribersQuery({ issue: "CORE-1" }))).toEqual([]);
+    // The reader's unread threads of the issue, which the new page's Dashboard reads each thread
+    // of by its own route as it mounts (`features/dashboard/DashboardTab.tsx`).
+    expect(await client.fetchQuery(dashboardRepliesQuery("CORE-1"))).toEqual(unreadThreads);
     expect(await client.fetchQuery(issueDecisionsQuery("CORE-1"))).toEqual({
       decisions: [],
       document: null,
