@@ -23,7 +23,9 @@ import {
   causedByReader,
   inSightNow,
   landNearest,
+  pressOfWrite,
   useFocusPlace,
+  type WritePress,
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -1225,26 +1227,40 @@ export function Inbox({
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
   const dismissedAt = useRef(-1);
   const dismissSelector = "[data-inbox-dismiss]";
-  const readingDismiss = useRef<{ origin: HTMLElement; next?: string } | null>(null);
+  const readingDismiss = useRef<{
+    origin: HTMLElement;
+    target: "dismiss" | "scroller";
+    press?: WritePress;
+    next?: string;
+  } | null>(null);
   const readingDismissFallback = (container: Element) => {
     const handoff = readingDismiss.current;
-    // The optimistic removal commit has no reading view. Remember the next button only
-    // when the shared hand-off is answering the loss of the pressed button.
+    // The optimistic removal leaves a commit with no pane. Remember where the shared hand-off
+    // owes focus once the replacement is drawn.
     if (handoff?.origin === container) {
       const next = paneSelection.nextAfterSelected();
-      readingDismiss.current =
-        next !== undefined && byId.get(next)?.kind === "thread"
-          ? { origin: handoff.origin, next }
-          : null;
+      const row = next === undefined ? undefined : byId.get(next);
+      if (
+        next !== undefined &&
+        row !== undefined &&
+        (handoff.target === "scroller" || row.kind === "thread")
+      ) {
+        readingDismiss.current = { ...handoff, next };
+        return inboxRef.current;
+      }
+      readingDismiss.current = null;
     }
-    return inboxRef.current;
+    return mode === "reading" ? inboxRef.current : listScroller.current;
   };
   const finishReadingDismiss = useCallback(
-    (control: HTMLButtonElement) => {
+    (control: HTMLElement, scrollerRow?: string) => {
       const handoff = readingDismiss.current;
-      if (handoff?.next === undefined || handoff.next !== control.dataset.inboxDismiss) return;
+      const target = scrollerRow === undefined ? "dismiss" : "scroller";
+      const id = scrollerRow ?? control.dataset.inboxDismiss;
+      if (handoff?.target !== target || handoff.next === undefined || handoff.next !== id) return;
       const canFinish = () =>
         readingDismiss.current === handoff &&
+        (handoff.press === undefined || pressOfWrite() === handoff.press) &&
         document.activeElement === inboxRef.current &&
         paneRef.current?.contains(control) &&
         causedByReader(handoff.origin);
@@ -1258,24 +1274,14 @@ export function Inbox({
     },
     [reach]
   );
-  const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null) => {
-    dismissedAt.current = rows().findIndex((row) => row.dataset.inboxRow === named.id);
-    const root = inboxRef.current;
-    if (keyTarget instanceof Element && root?.contains(keyTarget)) {
-      armHandOff(keyTarget, root);
-    }
-    const active = document.activeElement;
-    readingDismiss.current =
-      mode === "reading" &&
-      active instanceof HTMLElement &&
-      active.dataset.inboxDismiss === named.id &&
-      paneRef.current?.contains(active)
-        ? { origin: active }
-        : null;
-    dismissRows([named]);
-  };
   const noteDismissFocus = useFocusPlace(
     (element) => {
+      if (
+        readingDismiss.current?.target === "scroller" &&
+        readingDismiss.current.origin === element
+      ) {
+        return element;
+      }
       if (element.matches(dismissSelector)) {
         // In the reading view the replacement Dismiss is the only destination in the pane.
         if (mode === "reading" && paneRef.current?.contains(element)) return element;
@@ -1286,7 +1292,9 @@ export function Inbox({
         : null;
     },
     (container) => {
-      if (mode === "reading") return readingDismissFallback(container);
+      if (mode === "reading" || readingDismiss.current?.origin === container) {
+        return readingDismissFallback(container);
+      }
       const remaining = rows();
       const clips = new Map<Element, boolean>();
       const start = Math.min(Math.max(dismissedAt.current, 0), remaining.length - 1);
@@ -1297,6 +1305,29 @@ export function Inbox({
       return listScroller.current;
     }
   );
+  const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null) => {
+    dismissedAt.current = rows().findIndex((row) => row.dataset.inboxRow === named.id);
+    const root = inboxRef.current;
+    if (keyTarget instanceof Element && root?.contains(keyTarget)) {
+      armHandOff(keyTarget, root);
+    }
+    readingDismiss.current = null;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && paneRef.current?.contains(active)) {
+      if (keyTarget === active) {
+        const press = pressOfWrite();
+        readingDismiss.current = { origin: active, press, target: "scroller" };
+        // Count this control for this key only; its other actions keep their own focus rules.
+        noteDismissFocus(
+          { target: active },
+          () => readingDismiss.current?.origin === active && pressOfWrite() === press
+        );
+      } else if (mode === "reading" && active.dataset.inboxDismiss === named.id) {
+        readingDismiss.current = { origin: active, target: "dismiss" };
+      }
+    }
+    dismissRows([named]);
+  };
   const step = (delta: 1 | -1) => roveFocus(rows(), rowAround(document.activeElement), delta);
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
@@ -1492,6 +1523,19 @@ export function Inbox({
    *  is rendered. */
   const paneScroller = () =>
     paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
+  // The selection settles after the empty-pane commit. Its next commit mounts the new stop.
+  useLayoutEffect(() => {
+    const handoff = readingDismiss.current;
+    if (
+      handoff?.target !== "scroller" ||
+      handoff.next === undefined ||
+      paneSelection.id !== handoff.next
+    ) {
+      return;
+    }
+    const control = paneScroller();
+    if (control !== null) finishReadingDismiss(control, handoff.next);
+  });
   /** Where the answer keys - Enter and 1-9 - act: the selected question's own card, not the
    *  whole column. The column of a question written as a decision block draws the whole live
    *  document, and `ProofDocument` hosts an answerable card for every open block of it
