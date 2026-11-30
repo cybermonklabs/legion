@@ -843,7 +843,7 @@ const sweptLine = "verdict: the writers' sweep read a verdict repository"
 // its newest legion-verdict status in the GraphQL query that lists the open pull requests, and calls
 // GitHub's REST API for a head only where that listing shows something to write. A pass over 10 and
 // over 200 open pull requests where nothing is owed - half of them at the daemon's own success, which
-// the record holds, half with no verdict and nothing of the App's - makes one query for each hundred
+// the record holds, half with no verdict and nothing of the App's - makes one query for each 50
 // and one REST call, the read of the merge queue's group branches, writes nothing, and logs one line
 // naming the pull requests it read, its queries, the points GitHub charged them and the writes it
 // queued.

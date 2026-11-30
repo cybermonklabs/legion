@@ -11,7 +11,7 @@ body: |-
   changes at that head, or the side reviewer's `changes`. This release writes no `success` on a
   Legion issue's head. Each merge-queue group gets the check from its pull request's verdict at
   that pull request's head, and `failure` where none stands. At boot and every 10 minutes a sweep
-  reads each verdict repository's open pull requests in one GraphQL query for each 100, with each
+  reads each verdict repository's open pull requests in one GraphQL query for each 50, with each
   head's `legion-verdict` runs of the App and its newest `legion-verdict` status, and calls GitHub's
   REST API only for a head that shows a run or status of the App the daemon did not write, one at
   another conclusion than the head's, or a verdict the daemon holds and has not written: there it

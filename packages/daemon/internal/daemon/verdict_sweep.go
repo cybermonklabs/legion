@@ -38,18 +38,24 @@ const verdictSwept = "verdict: the writers' sweep read a verdict repository"
 // data: each head on it is written over REST (sweptPullRequest.legionVerdicts).
 const verdictSweptPageRefused = "verdict: GitHub answered a page of the open pull requests with errors, so the sweep reads each head on it over REST"
 
-// The page sizes of openPullRequestsQuery, written into its text once each: the pull requests of a
-// page, the check suites of the implement App on a head, and the legion-verdict runs of a suite. GitHub
-// makes one check suite of an App for each commit it makes check runs on, and a run that is rerun
-// counts as another, so a head that fills either page is read over REST (legionVerdicts).
+// The page sizes of openPullRequestsQuery, written into its text once each: the pull requests of
+// a page, the check suites of the implement App on a head, and the legion-verdict runs of a suite.
+// GitHub makes one check suite of an App for each commit it makes check runs on, and a run that is
+// rerun counts as another, so a head that fills either page is read over REST (legionVerdicts). A
+// page is 50 pull requests, not 100: on 2026-11-30, two of five reads of a page of 100 with the
+// head checks failed on GitHub's side (a 504 after 11.5 seconds, and an error page), and a failed
+// page fails the repository's pass, while 24 pages of 50 over two whole passes of 563 open pull
+// requests all answered, in 0.6 to 4.4 seconds each. GitHub charges by the nodes a query could
+// answer, so 50 a page costs about what 100 does: 2 points a page without reviews and 3 with them,
+// against 4 and 5.
 const (
-	sweptPullsPerPage  = 100
+	sweptPullsPerPage  = 50
 	sweptSuitesPerHead = 2
 	sweptRunsPerSuite  = 20
 )
 
-// openPullRequestsQuery reads one page of a repository's open pull requests, a hundred at most:
-// each one's number, head branch, head commit and GitHub's clock of its last change and, where
+// openPullRequestsQuery reads one page of a repository's open pull requests, sweptPullsPerPage at
+// most: each one's number, head branch, head commit and GitHub's clock of its last change and, where
 // $reviews asks for them, each author's last opinionated review - an approval or a request for
 // changes - with its id, author, state, body and submission time. That is the review
 // verdict.Decide reads as an author's word: a comment left after it decides nothing and hides
@@ -63,10 +69,10 @@ const (
 // the check suites of the App $app; and the newest status of that name, as the commit's combined
 // status holds one for each name, with its node id, its state and the id of its creator where that
 // is a bot. So a head needs a REST call only where that shows a write is owed (sweptHeadOwed): one
-// query of 100 pull requests stands for the two REST listings each head took before. GitHub
-// charges it by its documented rule: one request for the pull requests, one for each pull
-// request's commits and reviews, one for each commit's suites, and one for each suite's runs, 501
-// at most, so 5 points. rateLimit's cost reads what GitHub charged each page.
+// query of a page stands for the two REST listings each head on it took before. GitHub charges it
+// by its documented rule: one request for the pull requests, one for each pull request's commits
+// and reviews, one for each commit's suites, and one for each suite's runs, 251 at most, so 3
+// points. rateLimit's cost reads what GitHub charged each page.
 var openPullRequestsQuery = fmt.Sprintf(`query($owner:String!,$name:String!,$after:String,$reviews:Boolean!,$app:Int!,$check:String!){
 rateLimit{cost}
 repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:%d,after:$after){
@@ -252,7 +258,7 @@ func (w *workflowRuntime) sweepVerdicts(ctx context.Context) {
 }
 
 // sweepRepository sweeps one verdict repository (spec R6, R19, "The writers' sweep"). It reads the
-// repository's open pull requests with one GraphQL query for each hundred, with each author's last
+// repository's open pull requests with one GraphQL query for each 50, with each author's last
 // opinionated review where the entry names a ci_reviewer and each head's legion-verdict runs of the
 // App and newest legion-verdict status, and records what a webhook may have lost of a pull request
 // on a branch that is no issue's (recordSwept): its head, and the CI reviewer's review of that head.
@@ -409,7 +415,7 @@ func (w *workflowRuntime) sweptHeadOwed(ctx context.Context, entry config.Verdic
 // timeout.
 const unnamedGroupBranch = "verdict: a merge queue's group branch names no pull request, so legion-verdict is not written on its commit"
 
-// openPullRequests is every open pull request of repository, read a page of a hundred at a time
+// openPullRequests is every open pull request of repository, read sweptPullsPerPage to a page
 // (openPullRequestsQuery) with token, with each author's last opinionated review where reviews is
 // set and each head's legion-verdict runs of the App and newest legion-verdict status, with the
 // queries it made and the points GitHub charged them. It waits out GitHub's rate limit before each
