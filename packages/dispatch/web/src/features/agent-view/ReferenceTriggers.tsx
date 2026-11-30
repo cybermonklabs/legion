@@ -12,6 +12,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -231,8 +232,8 @@ function DoorBody({
   }, [door, onQuery, open, query]);
   // The door closing takes its rows with it.
   useEffect(() => () => onQuery(door, undefined), [door, onQuery]);
-  // Restore the selected ID after the popover publishes its new list and resets the index.
-  useEffect(() => {
+  // Keep the highlighted ID across list replacements before the browser can accept a pick.
+  useLayoutEffect(() => {
     if (!open) {
       previousItems.current = items;
       return;
