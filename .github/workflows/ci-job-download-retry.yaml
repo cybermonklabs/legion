@@ -66,21 +66,24 @@ jobs:
   # timeout-minutes (ci-budgets.md's Budgets note): this job's unretried duration is what it costs
   # when its own injected faults are the only thing wrong — the sum of the budgets the report
   # steps enforce, plus its rig. The five reports' 89 + 280 + 210 + 280 + 620 = 1479 s, and
-  # about 330 s for the checkout, the bypass clearing, the tool install, the cache emptying and
-  # the rig steps (every step that is neither a site nor its report): the figure this job
-  # carried for 29 rig steps, one more tool install, more cache emptyings and an unfaulted
-  # install before dispatch://INFRA-2037, and an upper bound now that rig steps only go. In job
-  # 138409596939 everything outside the fifteen sites' reports, 31 rig steps among it, took
-  # 7352 - 7295 = 57 s. That is 1809 s. Each faulted site's report holds it to its budget, and
-  # the term the rule adds is this job's slowest retried step: setup-bun's two `ci_tools_fetch`
-  # calls, 3416 s (ci-budgets.md's Budgets note), above every faulted site's own key
-  # (install-changie's 29 minutes the longest), the carried install's 1050 s and the ci-ok
-  # report's 2460 s. So 1809 + 3416 = 5225 s -> 88 min, the whole minute above the 87.08 that
-  # sum gives. The second sum, the steps before setup-bun (the bypass clearing and the checkout,
-  # inside the rig's 330 s) and setup-bun's own 57-minute limit, is 330 + 3420 = 3750 s, under
-  # the first. The job holds no build, so the 1500 s floor the note gives a job whose slowest
-  # step holds one does not apply. The key read 280 while this job drove eighteen faulted arms
-  # at their production bounds, 13342 + 3416 = 16758 s; 285 until round 65 dropped the Go
+  # about 330 s for the checkout, the bypass clearing, the tool install, the unfaulted workspace
+  # install before the arm `carried`, the cache emptying and the rig steps (every step that is
+  # neither a site nor its report): the figure this job carried before dispatch://INFRA-2037,
+  # when it held that install too. This job's own run bounds it: in job 142014972887 of run
+  # 46461010141 (at 7743e0c9), which ran without that install, the job took 595 s, and
+  # everything outside the five arms' start, site and report steps took 595 - 569 = 26 s by
+  # the steps' times; with the install at the 89 s the arm `carried`'s cold install took
+  # there, 26 + 89 = 115 s, under the 330. That is 1809 s. Each faulted site's report holds it
+  # to its budget, and the term the rule adds is this job's slowest retried step: setup-bun's
+  # two `ci_tools_fetch` calls, 3416 s (ci-budgets.md's Budgets note), above every faulted
+  # site's own key (install-changie's 29 minutes the longest), the two workspace installs'
+  # 1050 s each and the ci-ok report's 2460 s. So 1809 + 3416 = 5225 s -> 88 min, the whole
+  # minute above the 87.08 that sum gives. The second sum, the steps before setup-bun (the
+  # bypass clearing and the checkout, 20 s in job 142014972887 and inside the rig's 330 s) and
+  # setup-bun's own 57-minute limit, is 330 + 3420 = 3750 s, under the first. The job holds no
+  # build, so the 1500 s floor the note gives a job whose slowest step holds one does not
+  # apply. The key read 280 while this job drove eighteen faulted arms at their production
+  # bounds, 13342 + 3416 = 16758 s; 285 until round 65 dropped the Go
   # download's sum.golang.org run, 303 until round 64 split three recover arms into a run per
   # faulted host, 298 until round 63 gave those arms a window per host, and 305 before that,
   # from install-jj's 3866 s, while this job installed jj for the mise install-omp ran. What
@@ -105,8 +108,8 @@ jobs:
         with:
           persist-credentials: false
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
-      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min. The arm `carried` below
-      # installs the workspace with the Bun this puts on PATH.
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min. The unfaulted install and
+      # the arm `carried` below install the workspace with the Bun this puts on PATH.
       - uses: ./.github/actions/setup-bun
         timeout-minutes: 57
 
@@ -279,12 +282,32 @@ jobs:
 
       # --- the dependency the tree carries, which no fault can reach (check #662bc39b) --------
 
+      # The one unfaulted workspace install of this job, which keeps the arm below off
+      # github.com: keep it, so that the next change to the lane does not delete it again.
+      # better-sqlite3's install script is `prebuild-install || node-gyp rebuild --release`, and
+      # prebuild-install fetches its prebuilt binary from a github.com release unless
+      # ~/.npm/_prebuilds already holds it; refused, node-gyp reads node's headers from
+      # nodejs.org and builds from source. So a cold runner's install asks github.com once,
+      # which the arm's fault refuses: in run 46461010141 (job 142014972887, at 7743e0c9),
+      # which ran this job without this step, the proxy refused one CONNECT github.com:443 at
+      # +9 s, the arm's install built from source and passed in 89 s, and its report failed it.
+      # This install fills that cache, as the base's earlier installs did, and the arm's
+      # emptying leaves it, so the arm proves what it proved at the base: that the workspace's
+      # install asks none of proof-sdk's old hosts.
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+
       # The other half of this change: proof-sdk used to come from api.github.com on every
       # install, and over the 884 merge-group runs from 2026-11-03 to 2026-11-06 that fetch was
       # 79 of the 222 failures. It is a tarball beside packages/proof-editor/package.json now,
       # so the four GitHub hosts an install used to read it from answer 504 for the whole of
-      # this step and the install does not notice. The caches are emptied first, because an
-      # install that reads a warm one proves nothing about what it would fetch.
+      # this step and the install does not notice. Bun's cache and every node_modules are
+      # emptied first, because an install that reads a warm one proves nothing about what it
+      # would fetch; the prebuild cache the step above filled stays, for the reason it gives.
       - name: Empty Bun's install cache and every node_modules
         run: |
           rm -rf ~/.bun/install/cache

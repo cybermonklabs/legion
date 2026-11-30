@@ -333,8 +333,10 @@ Only the report knows which, so only the report decides.
 The stall half's `::error::` annotations are the retry helper saying it exhausted its attempts, which is the behaviour under test.
 
 The recover half runs first, on a runner whose caches are empty, and a download that reads a warm cache never reaches the network, so a fault no download meets proves nothing.
-Neither of its sites fills a cache the stall half would read - `ci_tools_fetch` fetches the asset anew on every call, and a `gh api` read keeps nothing - so since R4 no step empties one between the halves, where one emptied what the Bun, Go and Playwright sites had filled; the arm `carried` still empties Bun's install cache and every node_modules before its install.
+Neither of its sites fills a cache the stall half would read - `ci_tools_fetch` fetches the asset anew on every call, and a `gh api` read keeps nothing - so since R4 no step empties one between the halves, where one emptied what the Bun, Go and Playwright sites had filled.
 The stall half's reports hold each site to account all the same - a site that fetched nothing ends in seconds, under the floor its attempts alone cost.
+One unfaulted `bun install --frozen-lockfile` stays, after the stall half and before the arm `carried`, which then empties Bun's install cache and every node_modules and installs again under its fault:
+better-sqlite3's install script fetches its prebuilt binary from a github.com release unless ~/.npm/_prebuilds already holds it, and in run 46461010141 (job 142014972887, at 7743e0c9), which ran without that install, the arm's install asked github.com once, was refused, built from source and passed, and its report failed it; the unfaulted install fills that cache, as the earlier installs of the base did, so the arm's install again asks none of proof-sdk's old hosts.
 
 No matrix, though two lanes would halve the wall time:
 ci-ok's report is one artifact per job id (`ci-ok-<job>-<run attempt>-<status>`, .github/actions/ci-ok-report), so two lanes would upload one name twice, and ci-ok.sh refuses a reported job CI_OK_SELECTED_BY does not map, which a lane's name can never be (check-ci-filters.sh holds that map to ci.yaml's jobs).
