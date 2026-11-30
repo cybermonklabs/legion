@@ -1481,6 +1481,9 @@ func TestADefaultsPublishIsRecomputedAtOnce(t *testing.T) {
 func TestARebuildsCommitSendsTheEvalsPageOneDeltaAtOnce(t *testing.T) {
 	t.Parallel()
 	page := newSettingsRewritePage(t, nil)
+	// Every mark the page's setup left (the feed's seeding marks every view) is answered first, as
+	// saveSettings answers it, so a recompute after the write is the rebuild's.
+	page.rig.quiesce(t, page.frame)
 	mark, _ := page.writeDaysAs(t, time.Second, delivery.EvalDaysWrittenByRebuild)
 	delta := page.dayRowsDelta(t, "the rebuild")
 	page.apply(t, delta, page.route(t))

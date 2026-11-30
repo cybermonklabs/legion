@@ -25,6 +25,7 @@ import (
 // sets, the five evalReadingInput names as refused on a row, are the registry's serverSetKeys,
 // which the evals test named above holds to that list.
 func TestTheDocumentedEvalReadingKeysAreTheKeysARowTakes(t *testing.T) {
+	t.Parallel()
 	documented := bodyKeysOf(reflect.TypeFor[evalReadingInput]())
 	stored := bodyKeysOf(reflect.TypeFor[evals.Reading]())
 	less := func(keys bodyKeys, set ...string) []string {
@@ -54,6 +55,7 @@ func TestTheDocumentedEvalReadingKeysAreTheKeysARowTakes(t *testing.T) {
 // series; the slug, the actor and the series list are what the registration is of, not fields it
 // sets.
 func TestEveryEvalRegisterKeySetsOneFieldOfTheRegistration(t *testing.T) {
+	t.Parallel()
 	decode := func(t *testing.T, body string) evals.Registration {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/projects/EVL/evals", strings.NewReader(body))
@@ -101,6 +103,7 @@ func TestEveryEvalRegisterKeySetsOneFieldOfTheRegistration(t *testing.T) {
 // value and pass over the first. It takes one key named in two objects, and the same key at two
 // depths; and it names the first refused key in the order the body holds them.
 func TestABodyNamingAKeyTwiceInOneObjectIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		what  string
 		keys  bodyKeys
