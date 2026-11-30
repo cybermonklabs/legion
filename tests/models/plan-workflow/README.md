@@ -21,12 +21,22 @@ From the repository's root (`tests/models/README.md` has the command's rules):
 python3 tests/models/models.py validate
 python3 tests/models/models.py run plan-workflow --depth ci     # typecheck, tests, simulate; exhaustive is NOTRUN in a pod
 python3 tests/models/models.py run plan-workflow --depth deep
-bun test tests/models/plan-workflow/gen                          # the plan writers and their drift tests
+bun test tests/models/plan-workflow/gen                          # the tests of gen/'s scripts, drift tests among them
 ```
 
 The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` CI job, or in a build Job that
 `python3 tests/models/models.py job plan-workflow --depth ci --stage exhaustive --image <image>` prints
 (`tests/models/README.md` says which image and which placement options). Never in a development pod.
+
+`gen/report.ts` (the results of "Results") and `gen/deadends.ts` (the witness of R1 and R2, "Reductions") run TLC too,
+so they run only in a build Job, with `MODELS_JAVA=1`. Each reads the tools from the environment, as the models
+command prints them, and refuses to run without them, naming each one missing:
+
+```text
+while IFS='=' read -r key value; do export "$key=$value"; done < <(python3 tests/models/models.py tools --java)
+MODELS_JAVA=1 bun tests/models/plan-workflow/gen/report.ts report.md [<unit>...] [--budget SECONDS]
+MODELS_JAVA=1 bun tests/models/plan-workflow/gen/deadends.ts [--budget SECONDS]
+```
 
 ### Where R4's three depths are
 
@@ -57,8 +67,9 @@ each stage.
 | `corpus/` | The corpus of real plans, with its own README. |
 | `plans/` | Generated plan families (`gen/families.ts`). |
 | `gen/` | The scripts that write every generated file, and their tests (`bun test`). |
-| `gen/report.py` | Writes the per-text and per-plan results that `report.md` gives (`MODELS_JAVA=1`, in a build Job). |
-| `gen/deadends.py` | The witness of the reductions R1 and R2: the states where no work can happen, counted with and without them (`MODELS_JAVA=1`, in a build Job). |
+| `gen/report.ts` | Writes the per-text and per-plan results that `report.md` gives (`MODELS_JAVA=1`, in a build Job). |
+| `gen/deadends.ts` | The witness of the reductions R1 and R2: the states where no work can happen, counted with and without them (`MODELS_JAVA=1`, in a build Job). |
+| `gen/testdata/` | Recorded output of TLC and of the simulator, and an ITF trace, that the tests of `gen/report.ts` read. |
 
 ## The plan form
 
@@ -364,16 +375,16 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   maps to an R1 run through states that differ only in that CI value, with the same monitor verdicts (the step to the
   last group keeps both choices, so the measure's verdict on that step stays too), and every R1 run is a run of the
   unreduced model, with the pass reported just before the step that sets it. `DROP = "reduction-r1"` turns R1 off.
-  Witness: `gen/deadends.py` counts, with TLC, the states where no work can happen with R1 and R2 and without them, on
+  Witness: `gen/deadends.ts` counts, with TLC, the states where no work can happen with R1 and R2 and without them, on
   INFRA-1232 normal and on `plans/ci_shape_1232_sample.qnt`, each text, with one failed report for each step and every
   other bound 0, and exits 1 when a count differs or a TLC run gives no count; `report.md` gives its counts at the head it
   names.
 - **The witness-only flags behind `WITNESS_FLAGS` (R2).** `tookHead`, `joinedReturn` and `nextChanged` record the last
   act for the witnesses `didTakeHead`, `didJoinedReturn` and `didNextChange`, and change only when `WITNESS_FLAGS` is
   true. Each module that looks for a witness binds it true (`plan_workflow`, `deep`, `sim_deep`, `fault_basis` and the
-  instances of `workflow_test.qnt`); a corpus unit of `gen/report.py`, which checks no witness, binds it false. No guard,
+  instances of `workflow_test.qnt`); a corpus unit of `gen/report.ts`, which checks no witness, binds it false. No guard,
   effect, monitor or property reads the flags, so with it false each run passes through states that differ only in
-  them, with the same verdicts. Witness: `gen/deadends.py`, as for R1 (it compares R1 and R2 on, against both off).
+  them, with the same verdicts. Witness: `gen/deadends.ts`, as for R1 (it compares R1 and R2 on, against both off).
 - **Plans up to renaming of tasks.** A generated family holds one plan for each class of plans that differ only in the
   names of their tasks (`canonicalise` in `gen/families.ts`). `canonicalise` tries every permutation of the tasks of a
   plan of up to seven tasks. Above 720 permutations that keep the tasks' refined colours, it keeps the refined order,

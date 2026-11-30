@@ -40,7 +40,7 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 ## Depth and last measured run
 
 Each plan's depth is its `depth` in the manifest entry (`tests/models/manifest.json`), whose schema holds no
-time, so the time of each plan's last measured run is here. The run is `gen/report.py` at the head the row names, one
+time, so the time of each plan's last measured run is here. The run is `gen/report.ts` at the head the row names, one
 Job for each plan, with one failed report for each step and every other bound 0: TLC's run of the hold invariants for each
 text, within 1,800 s, and where it does not end, Quint's simulator (500 samples of 200 steps, seed 0x6542) on each
 invariant. `report.md` (README.md, "Results") gives every row and trace. A plan at `deep` is in the deeper run's simulator (`sim_deep.qnt`):

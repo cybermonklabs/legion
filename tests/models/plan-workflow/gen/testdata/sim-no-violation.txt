@@ -1,0 +1,287 @@
+An example execution:
+
+[State 0]
+{
+  report_ci_approved::wf::state:
+    {
+      announce: Set(),
+      base: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      ci: Map(0 -> "none", 1 -> "none", 2 -> "none"),
+      closed: false,
+      defects: 0,
+      early: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      fix:
+        Map(
+          0 -> { from: Set(), gotRep: false, pushed: false, st: "none" },
+          1 -> { from: Set(), gotRep: false, pushed: false, st: "none" },
+          2 -> { from: Set(), gotRep: false, pushed: false, st: "none" }
+        ),
+      fixedAt: Set(),
+      head: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      info:
+        {
+          addBranch: Map(0 -> Set(0), 1 -> Set(1), 2 -> Set(2)),
+          added: Set(),
+          assignedOf: Map(0 -> 1, 1 -> 2, 2 -> 3),
+          attestedBy: Map(0 -> Set(), 1 -> Set(0), 2 -> Set()),
+          attesters: Map(0 -> Set(1), 1 -> Set(), 2 -> Set()),
+          attesting: Set(1),
+          bounds:
+            {
+              ciFails: 0,
+              ciTasks: Set(),
+              cleanups: 0,
+              defects: 0,
+              k: 0,
+              mergeRefusals: 0,
+              stops: 0,
+              versions: 0
+            },
+          defaultShape: Set(),
+          downstream: Map(0 -> Set(1, 2), 1 -> Set(), 2 -> Set()),
+          drop: "",
+          firstImpl: Map(0 -> 0, 1 -> -1, 2 -> -1),
+          freshAgent: 4,
+          groupAt:
+            Map(
+              (0, -1) -> Set(),
+              (0, 0) -> Set(0),
+              (0, 1) -> Set(),
+              (1, -1) -> Set(),
+              (1, 0) -> Set(1),
+              (1, 1) -> Set(),
+              (2, -1) -> Set(),
+              (2, 0) -> Set(2),
+              (2, 1) -> Set()
+            ),
+          implOf: Map(0 -> Set(0), 1 -> Set(), 2 -> Set()),
+          implTasks: Set(0),
+          initial: Set(0, 1, 2),
+          lastImpl: Map(0 -> 0, 1 -> -1, 2 -> -1),
+          mergesBy: Set(1, 2),
+          name: "early",
+          needs: Map(0 -> Set(), 1 -> Set(0), 2 -> Set(0)),
+          ngroups: Map(0 -> 1, 1 -> 1, 2 -> 1),
+          parent: Map(0 -> -1, 1 -> -1, 2 -> -1),
+          parts: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+          posOf: Map(0 -> 0, 1 -> 0, 2 -> 0),
+          positionsOf: Map(0 -> Set(0), 1 -> Set(0), 2 -> Set(0)),
+          reduce: true,
+          roleOf: Map(0 -> Impl, 1 -> Test, 2 -> Other),
+          steps: Set(0, 1, 2),
+          stepsOf: Map(0 -> Set(0), 1 -> Set(1), 2 -> Set(2)),
+          sub: Set(),
+          subtree: Map(0 -> Set(0), 1 -> Set(1), 2 -> Set(2)),
+          targetsOf: Map(0 -> Set(), 1 -> Set(0), 2 -> Set()),
+          taskOf: Map(0 -> 0, 1 -> 1, 2 -> 2),
+          tasks: Set(0, 1, 2),
+          text: "approved",
+          tracked: Map(0 -> Set(), 1 -> Set(0), 2 -> Set(0)),
+          twins: Set(),
+          upstream: Map(0 -> Set(), 1 -> Set(0), 2 -> Set(0))
+        },
+      joinedReturn: false,
+      left:
+        {
+          ciFails: Map(0 -> 0, 1 -> 0, 2 -> 0),
+          cleanups: Map(0 -> 0, 1 -> 0, 2 -> 0),
+          defects: 0,
+          mergeRefusals: Map(0 -> 0, 1 -> 0, 2 -> 0),
+          stops: 0,
+          versions: 0
+        },
+      mainSet: Set(),
+      measured: [0, 0, 0, 0, 0, 0, 0, 0, 0, 108, 0, 3, 60, 0, 0, 0, 1],
+      merges: Map(0 -> 0, 1 -> 0, 2 -> 0),
+      nextChanged: false,
+      nfail: Map(0 -> 0, 1 -> 0, 2 -> 0),
+      notices: Set(),
+      offers: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      passes: Set(),
+      paused: Set(),
+      phase: Map(0 -> Wait, 1 -> Wait, 2 -> Wait),
+      pos: Map(0 -> -1, 1 -> -1, 2 -> -1),
+      present: Set(0, 1, 2),
+      probe: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      probeBack:
+        Map(
+          0 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() },
+          1 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() },
+          2 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() }
+        ),
+      rep:
+        Map(
+          0 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false },
+          1 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false },
+          2 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false }
+        ),
+      repairing: Set(),
+      restarted: Set(),
+      retros: Map(0 -> 0, 1 -> 0, 2 -> 0),
+      sent:
+        Map(
+          0 -> { head: Set(), known: false },
+          1 -> { head: Set(), known: false },
+          2 -> { head: Set(), known: false }
+        ),
+      sst: Map(0 -> Idle, 1 -> Idle, 2 -> Idle),
+      startHead: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      subst: Map(0 -> -1, 1 -> -1, 2 -> -1),
+      toTell:
+        Map(
+          0 -> { head: Set(), known: false },
+          1 -> { head: Set(), known: false },
+          2 -> { head: Set(), known: false }
+        ),
+      tookHead: false,
+      waitOn: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      writes: Map(0 -> 0, 1 -> 0, 2 -> 0)
+    },
+  report_ci_approved::wf::viol: Set()
+}
+
+[State 1]
+{
+  report_ci_approved::wf::state:
+    {
+      announce: Set(),
+      base: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      ci: Map(0 -> "none", 1 -> "none", 2 -> "none"),
+      closed: false,
+      defects: 0,
+      early: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      fix:
+        Map(
+          0 -> { from: Set(), gotRep: false, pushed: false, st: "none" },
+          1 -> { from: Set(), gotRep: false, pushed: false, st: "none" },
+          2 -> { from: Set(), gotRep: false, pushed: false, st: "none" }
+        ),
+      fixedAt: Set(),
+      head: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      info:
+        {
+          addBranch: Map(0 -> Set(0), 1 -> Set(1), 2 -> Set(2)),
+          added: Set(),
+          assignedOf: Map(0 -> 1, 1 -> 2, 2 -> 3),
+          attestedBy: Map(0 -> Set(), 1 -> Set(0), 2 -> Set()),
+          attesters: Map(0 -> Set(1), 1 -> Set(), 2 -> Set()),
+          attesting: Set(1),
+          bounds:
+            {
+              ciFails: 0,
+              ciTasks: Set(),
+              cleanups: 0,
+              defects: 0,
+              k: 0,
+              mergeRefusals: 0,
+              stops: 0,
+              versions: 0
+            },
+          defaultShape: Set(),
+          downstream: Map(0 -> Set(1, 2), 1 -> Set(), 2 -> Set()),
+          drop: "",
+          firstImpl: Map(0 -> 0, 1 -> -1, 2 -> -1),
+          freshAgent: 4,
+          groupAt:
+            Map(
+              (0, -1) -> Set(),
+              (0, 0) -> Set(0),
+              (0, 1) -> Set(),
+              (1, -1) -> Set(),
+              (1, 0) -> Set(1),
+              (1, 1) -> Set(),
+              (2, -1) -> Set(),
+              (2, 0) -> Set(2),
+              (2, 1) -> Set()
+            ),
+          implOf: Map(0 -> Set(0), 1 -> Set(), 2 -> Set()),
+          implTasks: Set(0),
+          initial: Set(0, 1, 2),
+          lastImpl: Map(0 -> 0, 1 -> -1, 2 -> -1),
+          mergesBy: Set(1, 2),
+          name: "early",
+          needs: Map(0 -> Set(), 1 -> Set(0), 2 -> Set(0)),
+          ngroups: Map(0 -> 1, 1 -> 1, 2 -> 1),
+          parent: Map(0 -> -1, 1 -> -1, 2 -> -1),
+          parts: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+          posOf: Map(0 -> 0, 1 -> 0, 2 -> 0),
+          positionsOf: Map(0 -> Set(0), 1 -> Set(0), 2 -> Set(0)),
+          reduce: true,
+          roleOf: Map(0 -> Impl, 1 -> Test, 2 -> Other),
+          steps: Set(0, 1, 2),
+          stepsOf: Map(0 -> Set(0), 1 -> Set(1), 2 -> Set(2)),
+          sub: Set(),
+          subtree: Map(0 -> Set(0), 1 -> Set(1), 2 -> Set(2)),
+          targetsOf: Map(0 -> Set(), 1 -> Set(0), 2 -> Set()),
+          taskOf: Map(0 -> 0, 1 -> 1, 2 -> 2),
+          tasks: Set(0, 1, 2),
+          text: "approved",
+          tracked: Map(0 -> Set(), 1 -> Set(0), 2 -> Set(0)),
+          twins: Set(),
+          upstream: Map(0 -> Set(), 1 -> Set(0), 2 -> Set(0))
+        },
+      joinedReturn: false,
+      left:
+        {
+          ciFails: Map(0 -> 0, 1 -> 0, 2 -> 0),
+          cleanups: Map(0 -> 0, 1 -> 0, 2 -> 0),
+          defects: 0,
+          mergeRefusals: Map(0 -> 0, 1 -> 0, 2 -> 0),
+          stops: 0,
+          versions: 0
+        },
+      mainSet: Set(),
+      measured: [0, 0, 0, 0, 0, 0, 0, 0, 0, 108, 0, 3, 45, 0, 0, 0, 1],
+      merges: Map(0 -> 0, 1 -> 0, 2 -> 0),
+      nextChanged: false,
+      nfail: Map(0 -> 0, 1 -> 0, 2 -> 0),
+      notices: Set(),
+      offers: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      passes: Set(),
+      paused: Set(),
+      phase: Map(0 -> Run, 1 -> Wait, 2 -> Wait),
+      pos: Map(0 -> 0, 1 -> -1, 2 -> -1),
+      present: Set(0, 1, 2),
+      probe: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      probeBack:
+        Map(
+          0 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() },
+          1 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() },
+          2 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() }
+        ),
+      rep:
+        Map(
+          0 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false },
+          1 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false },
+          2 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false }
+        ),
+      repairing: Set(),
+      restarted: Set(),
+      retros: Map(0 -> 0, 1 -> 0, 2 -> 0),
+      sent:
+        Map(
+          0 -> { head: Set(), known: false },
+          1 -> { head: Set(), known: false },
+          2 -> { head: Set(), known: false }
+        ),
+      sst: Map(0 -> Ready, 1 -> Idle, 2 -> Idle),
+      startHead: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      subst: Map(0 -> -1, 1 -> -1, 2 -> -1),
+      toTell:
+        Map(
+          0 -> { head: Set(), known: false },
+          1 -> { head: Set(), known: false },
+          2 -> { head: Set(), known: false }
+        ),
+      tookHead: false,
+      waitOn: Map(0 -> Set(), 1 -> Set(), 2 -> Set()),
+      writes: Map(0 -> 0, 1 -> 0, 2 -> 0)
+    },
+  report_ci_approved::wf::viol: Set()
+}
+
+[ok] No violation found (1033ms at 1 traces/second).
+Checked invariants: attestedDone
+Trace length statistics: max=2, min=2, average=2.00
+You may increase --max-samples and --max-steps.
+Use --verbosity to produce more (or less) output.

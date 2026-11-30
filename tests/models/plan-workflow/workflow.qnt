@@ -1007,7 +1007,7 @@ module workflow {
   // A CI pass of a task that the run's bounds give no CI failure is not reported while its task runs, unless
   // nothing else can happen: nothing reads it there, and a later write resets it. The pass that came while the
   // task ran is the one it holds when its last step passes (recordStep), or it comes later. This is the reduction
-  // R1 (README.md, "Reductions"); DROP = "reduction-r1" turns it off, for its witness (gen/deadends.py).
+  // R1 (README.md, "Reductions"); DROP = "reduction-r1" turns it off, for its witness (gen/deadends.ts).
   pure def ciPassOnly(w: WorkflowState, t: int): bool = actionOn(w, "reduction-r1") and
     (w.info.bounds.ciFails == 0 or not(w.info.bounds.ciTasks.contains(t)))
   // With the reduction, Legion's moves outside REDUCE_OUTSIDE are offered alone while one is enabled, its moves in

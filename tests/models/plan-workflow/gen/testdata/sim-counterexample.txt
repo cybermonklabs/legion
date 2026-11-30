@@ -1,0 +1,581 @@
+An example execution:
+
+[State 0]
+{
+  report_ci_approved::wf::state:
+    {
+      announce: Set(),
+      base: Map(0 -> Set()),
+      ci: Map(0 -> "none"),
+      closed: false,
+      defects: 0,
+      early: Map(0 -> Set()),
+      fix: Map(0 -> { from: Set(), gotRep: false, pushed: false, st: "none" }),
+      fixedAt: Set(),
+      head: Map(0 -> Set()),
+      info:
+        {
+          addBranch: Map(0 -> Set(0)),
+          added: Set(),
+          assignedOf: Map(0 -> 1, 1 -> 2),
+          attestedBy: Map(0 -> Set(0)),
+          attesters: Map(0 -> Set(0)),
+          attesting: Set(0),
+          bounds:
+            {
+              ciFails: 0,
+              ciTasks: Set(),
+              cleanups: 0,
+              defects: 0,
+              k: 1,
+              mergeRefusals: 0,
+              stops: 0,
+              versions: 0
+            },
+          defaultShape: Set(),
+          downstream: Map(0 -> Set()),
+          drop: "",
+          firstImpl: Map(0 -> 1),
+          freshAgent: 3,
+          groupAt:
+            Map(
+              (0, -1) -> Set(),
+              (0, 0) -> Set(0),
+              (0, 1) -> Set(1),
+              (0, 2) -> Set()
+            ),
+          implOf: Map(0 -> Set(1)),
+          implTasks: Set(0),
+          initial: Set(0),
+          lastImpl: Map(0 -> 1),
+          mergesBy: Set(0),
+          name: "stale",
+          needs: Map(0 -> Set()),
+          ngroups: Map(0 -> 2),
+          parent: Map(0 -> -1),
+          parts: Map(0 -> Set()),
+          posOf: Map(0 -> 0, 1 -> 1),
+          positionsOf: Map(0 -> Set(0, 1)),
+          reduce: false,
+          roleOf: Map(0 -> Test, 1 -> Impl),
+          steps: Set(0, 1),
+          stepsOf: Map(0 -> Set(0, 1)),
+          sub: Set(),
+          subtree: Map(0 -> Set(0)),
+          targetsOf: Map(0 -> Set(0), 1 -> Set()),
+          taskOf: Map(0 -> 0, 1 -> 0),
+          tasks: Set(0),
+          text: "approved",
+          tracked: Map(0 -> Set()),
+          twins: Set(),
+          upstream: Map(0 -> Set())
+        },
+      joinedReturn: false,
+      left:
+        {
+          ciFails: Map(0 -> 0),
+          cleanups: Map(0 -> 0, 1 -> 0),
+          defects: 0,
+          mergeRefusals: Map(0 -> 0),
+          stops: 0,
+          versions: 0
+        },
+      mainSet: Set(),
+      measured: [0, 0, 0, 0, 0, 2, 0, 0, 0, 36, 0, 1, 36, 0, 0, 0, 1],
+      merges: Map(0 -> 0),
+      nextChanged: false,
+      nfail: Map(0 -> 0, 1 -> 0),
+      notices: Set(),
+      offers: Map(0 -> Set()),
+      passes: Set(),
+      paused: Set(),
+      phase: Map(0 -> Wait),
+      pos: Map(0 -> -1),
+      present: Set(0),
+      probe: Map(0 -> Set()),
+      probeBack:
+        Map(0 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() }),
+      rep:
+        Map(
+          0 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false },
+          1 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false }
+        ),
+      repairing: Set(),
+      restarted: Set(),
+      retros: Map(0 -> 0),
+      sent: Map(0 -> { head: Set(), known: false }),
+      sst: Map(0 -> Idle, 1 -> Idle),
+      startHead: Map(0 -> Set()),
+      subst: Map(0 -> -1, 1 -> -1),
+      toTell: Map(0 -> { head: Set(), known: false }),
+      tookHead: false,
+      waitOn: Map(0 -> Set()),
+      writes: Map(0 -> 0, 1 -> 0)
+    },
+  report_ci_approved::wf::viol: Set()
+}
+
+[State 1]
+{
+  report_ci_approved::wf::state:
+    {
+      announce: Set(),
+      base: Map(0 -> Set()),
+      ci: Map(0 -> "none"),
+      closed: false,
+      defects: 0,
+      early: Map(0 -> Set()),
+      fix: Map(0 -> { from: Set(), gotRep: false, pushed: false, st: "none" }),
+      fixedAt: Set(),
+      head: Map(0 -> Set()),
+      info:
+        {
+          addBranch: Map(0 -> Set(0)),
+          added: Set(),
+          assignedOf: Map(0 -> 1, 1 -> 2),
+          attestedBy: Map(0 -> Set(0)),
+          attesters: Map(0 -> Set(0)),
+          attesting: Set(0),
+          bounds:
+            {
+              ciFails: 0,
+              ciTasks: Set(),
+              cleanups: 0,
+              defects: 0,
+              k: 1,
+              mergeRefusals: 0,
+              stops: 0,
+              versions: 0
+            },
+          defaultShape: Set(),
+          downstream: Map(0 -> Set()),
+          drop: "",
+          firstImpl: Map(0 -> 1),
+          freshAgent: 3,
+          groupAt:
+            Map(
+              (0, -1) -> Set(),
+              (0, 0) -> Set(0),
+              (0, 1) -> Set(1),
+              (0, 2) -> Set()
+            ),
+          implOf: Map(0 -> Set(1)),
+          implTasks: Set(0),
+          initial: Set(0),
+          lastImpl: Map(0 -> 1),
+          mergesBy: Set(0),
+          name: "stale",
+          needs: Map(0 -> Set()),
+          ngroups: Map(0 -> 2),
+          parent: Map(0 -> -1),
+          parts: Map(0 -> Set()),
+          posOf: Map(0 -> 0, 1 -> 1),
+          positionsOf: Map(0 -> Set(0, 1)),
+          reduce: false,
+          roleOf: Map(0 -> Test, 1 -> Impl),
+          steps: Set(0, 1),
+          stepsOf: Map(0 -> Set(0, 1)),
+          sub: Set(),
+          subtree: Map(0 -> Set(0)),
+          targetsOf: Map(0 -> Set(0), 1 -> Set()),
+          taskOf: Map(0 -> 0, 1 -> 0),
+          tasks: Set(0),
+          text: "approved",
+          tracked: Map(0 -> Set()),
+          twins: Set(),
+          upstream: Map(0 -> Set())
+        },
+      joinedReturn: false,
+      left:
+        {
+          ciFails: Map(0 -> 0),
+          cleanups: Map(0 -> 0, 1 -> 0),
+          defects: 0,
+          mergeRefusals: Map(0 -> 0),
+          stops: 0,
+          versions: 0
+        },
+      mainSet: Set(),
+      measured: [0, 0, 0, 0, 0, 2, 0, 0, 0, 36, 0, 1, 21, 0, 0, 0, 1],
+      merges: Map(0 -> 0),
+      nextChanged: false,
+      nfail: Map(0 -> 0, 1 -> 0),
+      notices: Set(),
+      offers: Map(0 -> Set()),
+      passes: Set(),
+      paused: Set(),
+      phase: Map(0 -> Run),
+      pos: Map(0 -> 0),
+      present: Set(0),
+      probe: Map(0 -> Set()),
+      probeBack:
+        Map(0 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() }),
+      rep:
+        Map(
+          0 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false },
+          1 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false }
+        ),
+      repairing: Set(),
+      restarted: Set(),
+      retros: Map(0 -> 0),
+      sent: Map(0 -> { head: Set(), known: false }),
+      sst: Map(0 -> Ready, 1 -> Idle),
+      startHead: Map(0 -> Set()),
+      subst: Map(0 -> -1, 1 -> -1),
+      toTell: Map(0 -> { head: Set(), known: false }),
+      tookHead: false,
+      waitOn: Map(0 -> Set()),
+      writes: Map(0 -> 0, 1 -> 0)
+    },
+  report_ci_approved::wf::viol: Set()
+}
+
+[State 2]
+{
+  report_ci_approved::wf::state:
+    {
+      announce: Set(),
+      base: Map(0 -> Set()),
+      ci: Map(0 -> "none"),
+      closed: false,
+      defects: 0,
+      early: Map(0 -> Set()),
+      fix: Map(0 -> { from: Set(), gotRep: false, pushed: false, st: "none" }),
+      fixedAt: Set(),
+      head: Map(0 -> Set()),
+      info:
+        {
+          addBranch: Map(0 -> Set(0)),
+          added: Set(),
+          assignedOf: Map(0 -> 1, 1 -> 2),
+          attestedBy: Map(0 -> Set(0)),
+          attesters: Map(0 -> Set(0)),
+          attesting: Set(0),
+          bounds:
+            {
+              ciFails: 0,
+              ciTasks: Set(),
+              cleanups: 0,
+              defects: 0,
+              k: 1,
+              mergeRefusals: 0,
+              stops: 0,
+              versions: 0
+            },
+          defaultShape: Set(),
+          downstream: Map(0 -> Set()),
+          drop: "",
+          firstImpl: Map(0 -> 1),
+          freshAgent: 3,
+          groupAt:
+            Map(
+              (0, -1) -> Set(),
+              (0, 0) -> Set(0),
+              (0, 1) -> Set(1),
+              (0, 2) -> Set()
+            ),
+          implOf: Map(0 -> Set(1)),
+          implTasks: Set(0),
+          initial: Set(0),
+          lastImpl: Map(0 -> 1),
+          mergesBy: Set(0),
+          name: "stale",
+          needs: Map(0 -> Set()),
+          ngroups: Map(0 -> 2),
+          parent: Map(0 -> -1),
+          parts: Map(0 -> Set()),
+          posOf: Map(0 -> 0, 1 -> 1),
+          positionsOf: Map(0 -> Set(0, 1)),
+          reduce: false,
+          roleOf: Map(0 -> Test, 1 -> Impl),
+          steps: Set(0, 1),
+          stepsOf: Map(0 -> Set(0, 1)),
+          sub: Set(),
+          subtree: Map(0 -> Set(0)),
+          targetsOf: Map(0 -> Set(0), 1 -> Set()),
+          taskOf: Map(0 -> 0, 1 -> 0),
+          tasks: Set(0),
+          text: "approved",
+          tracked: Map(0 -> Set()),
+          twins: Set(),
+          upstream: Map(0 -> Set())
+        },
+      joinedReturn: false,
+      left:
+        {
+          ciFails: Map(0 -> 0),
+          cleanups: Map(0 -> 0, 1 -> 0),
+          defects: 0,
+          mergeRefusals: Map(0 -> 0),
+          stops: 0,
+          versions: 0
+        },
+      mainSet: Set(),
+      measured: [0, 0, 0, 0, 0, 2, 0, 0, 0, 36, 0, 1, 20, 0, 0, 0, 1],
+      merges: Map(0 -> 0),
+      nextChanged: false,
+      nfail: Map(0 -> 0, 1 -> 0),
+      notices: Set(),
+      offers: Map(0 -> Set()),
+      passes: Set(),
+      paused: Set(),
+      phase: Map(0 -> Run),
+      pos: Map(0 -> 0),
+      present: Set(0),
+      probe: Map(0 -> Set()),
+      probeBack:
+        Map(0 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() }),
+      rep:
+        Map(
+          0 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false },
+          1 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false }
+        ),
+      repairing: Set(),
+      restarted: Set(),
+      retros: Map(0 -> 0),
+      sent: Map(0 -> { head: Set(), known: false }),
+      sst: Map(0 -> Active, 1 -> Idle),
+      startHead: Map(0 -> Set()),
+      subst: Map(0 -> -1, 1 -> -1),
+      toTell: Map(0 -> { head: Set(), known: false }),
+      tookHead: false,
+      waitOn: Map(0 -> Set()),
+      writes: Map(0 -> 0, 1 -> 0)
+    },
+  report_ci_approved::wf::viol: Set()
+}
+
+[State 3]
+{
+  report_ci_approved::wf::state:
+    {
+      announce: Set(),
+      base: Map(0 -> Set()),
+      ci: Map(0 -> "none"),
+      closed: false,
+      defects: 0,
+      early: Map(0 -> Set()),
+      fix: Map(0 -> { from: Set(), gotRep: false, pushed: false, st: "none" }),
+      fixedAt: Set(),
+      head: Map(0 -> Set()),
+      info:
+        {
+          addBranch: Map(0 -> Set(0)),
+          added: Set(),
+          assignedOf: Map(0 -> 1, 1 -> 2),
+          attestedBy: Map(0 -> Set(0)),
+          attesters: Map(0 -> Set(0)),
+          attesting: Set(0),
+          bounds:
+            {
+              ciFails: 0,
+              ciTasks: Set(),
+              cleanups: 0,
+              defects: 0,
+              k: 1,
+              mergeRefusals: 0,
+              stops: 0,
+              versions: 0
+            },
+          defaultShape: Set(),
+          downstream: Map(0 -> Set()),
+          drop: "",
+          firstImpl: Map(0 -> 1),
+          freshAgent: 3,
+          groupAt:
+            Map(
+              (0, -1) -> Set(),
+              (0, 0) -> Set(0),
+              (0, 1) -> Set(1),
+              (0, 2) -> Set()
+            ),
+          implOf: Map(0 -> Set(1)),
+          implTasks: Set(0),
+          initial: Set(0),
+          lastImpl: Map(0 -> 1),
+          mergesBy: Set(0),
+          name: "stale",
+          needs: Map(0 -> Set()),
+          ngroups: Map(0 -> 2),
+          parent: Map(0 -> -1),
+          parts: Map(0 -> Set()),
+          posOf: Map(0 -> 0, 1 -> 1),
+          positionsOf: Map(0 -> Set(0, 1)),
+          reduce: false,
+          roleOf: Map(0 -> Test, 1 -> Impl),
+          steps: Set(0, 1),
+          stepsOf: Map(0 -> Set(0, 1)),
+          sub: Set(),
+          subtree: Map(0 -> Set(0)),
+          targetsOf: Map(0 -> Set(0), 1 -> Set()),
+          taskOf: Map(0 -> 0, 1 -> 0),
+          tasks: Set(0),
+          text: "approved",
+          tracked: Map(0 -> Set()),
+          twins: Set(),
+          upstream: Map(0 -> Set())
+        },
+      joinedReturn: false,
+      left:
+        {
+          ciFails: Map(0 -> 0),
+          cleanups: Map(0 -> 0, 1 -> 0),
+          defects: 0,
+          mergeRefusals: Map(0 -> 0),
+          stops: 0,
+          versions: 0
+        },
+      mainSet: Set(),
+      measured: [0, 0, 0, 0, 0, 1, 3, 0, 0, 36, 0, 1, 19, 0, 0, 0, 1],
+      merges: Map(0 -> 0),
+      nextChanged: false,
+      nfail: Map(0 -> 1, 1 -> 0),
+      notices: Set(),
+      offers: Map(0 -> Set()),
+      passes: Set(),
+      paused: Set(),
+      phase: Map(0 -> Run),
+      pos: Map(0 -> 0),
+      present: Set(0),
+      probe: Map(0 -> Set()),
+      probeBack:
+        Map(0 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() }),
+      rep:
+        Map(
+          0 -> { failed: Set(0), ok: false, rd: Set(), ret: -1, toFix: false },
+          1 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false }
+        ),
+      repairing: Set(),
+      restarted: Set(),
+      retros: Map(0 -> 0),
+      sent: Map(0 -> { head: Set(), known: false }),
+      sst: Map(0 -> Reported, 1 -> Idle),
+      startHead: Map(0 -> Set()),
+      subst: Map(0 -> -1, 1 -> -1),
+      toTell: Map(0 -> { head: Set(), known: false }),
+      tookHead: false,
+      waitOn: Map(0 -> Set()),
+      writes: Map(0 -> 0, 1 -> 0)
+    },
+  report_ci_approved::wf::viol: Set()
+}
+
+[State 4]
+{
+  report_ci_approved::wf::state:
+    {
+      announce: Set(0),
+      base: Map(0 -> Set()),
+      ci: Map(0 -> "none"),
+      closed: false,
+      defects: 0,
+      early: Map(0 -> Set()),
+      fix: Map(0 -> { from: Set(), gotRep: false, pushed: false, st: "none" }),
+      fixedAt: Set(),
+      head: Map(0 -> Set()),
+      info:
+        {
+          addBranch: Map(0 -> Set(0)),
+          added: Set(),
+          assignedOf: Map(0 -> 1, 1 -> 2),
+          attestedBy: Map(0 -> Set(0)),
+          attesters: Map(0 -> Set(0)),
+          attesting: Set(0),
+          bounds:
+            {
+              ciFails: 0,
+              ciTasks: Set(),
+              cleanups: 0,
+              defects: 0,
+              k: 1,
+              mergeRefusals: 0,
+              stops: 0,
+              versions: 0
+            },
+          defaultShape: Set(),
+          downstream: Map(0 -> Set()),
+          drop: "",
+          firstImpl: Map(0 -> 1),
+          freshAgent: 3,
+          groupAt:
+            Map(
+              (0, -1) -> Set(),
+              (0, 0) -> Set(0),
+              (0, 1) -> Set(1),
+              (0, 2) -> Set()
+            ),
+          implOf: Map(0 -> Set(1)),
+          implTasks: Set(0),
+          initial: Set(0),
+          lastImpl: Map(0 -> 1),
+          mergesBy: Set(0),
+          name: "stale",
+          needs: Map(0 -> Set()),
+          ngroups: Map(0 -> 2),
+          parent: Map(0 -> -1),
+          parts: Map(0 -> Set()),
+          posOf: Map(0 -> 0, 1 -> 1),
+          positionsOf: Map(0 -> Set(0, 1)),
+          reduce: false,
+          roleOf: Map(0 -> Test, 1 -> Impl),
+          steps: Set(0, 1),
+          stepsOf: Map(0 -> Set(0, 1)),
+          sub: Set(),
+          subtree: Map(0 -> Set(0)),
+          targetsOf: Map(0 -> Set(0), 1 -> Set()),
+          taskOf: Map(0 -> 0, 1 -> 0),
+          tasks: Set(0),
+          text: "approved",
+          tracked: Map(0 -> Set()),
+          twins: Set(),
+          upstream: Map(0 -> Set())
+        },
+      joinedReturn: false,
+      left:
+        {
+          ciFails: Map(0 -> 0),
+          cleanups: Map(0 -> 0, 1 -> 0),
+          defects: 0,
+          mergeRefusals: Map(0 -> 0),
+          stops: 0,
+          versions: 0
+        },
+      mainSet: Set(),
+      measured: [0, 0, 0, 0, 0, 1, 0, 1, 0, 36, 0, 1, 5, 0, 1, 0, 1],
+      merges: Map(0 -> 0),
+      nextChanged: false,
+      nfail: Map(0 -> 1, 1 -> 0),
+      notices: Set(),
+      offers: Map(0 -> Set()),
+      passes: Set(),
+      paused: Set(),
+      phase: Map(0 -> Run),
+      pos: Map(0 -> 1),
+      present: Set(0),
+      probe: Map(0 -> Set()),
+      probeBack:
+        Map(0 -> { base: Set(), phase: Wait, pos: -1, readOnly: Set() }),
+      rep:
+        Map(
+          0 -> { failed: Set(0), ok: false, rd: Set(), ret: -1, toFix: false },
+          1 -> { failed: Set(), ok: false, rd: Set(), ret: -1, toFix: false }
+        ),
+      repairing: Set(0),
+      restarted: Set(),
+      retros: Map(0 -> 0),
+      sent: Map(0 -> { head: Set(), known: false }),
+      sst: Map(0 -> Reported, 1 -> Ready),
+      startHead: Map(0 -> Set()),
+      subst: Map(0 -> -1, 1 -> -1),
+      toTell: Map(0 -> { head: Set(), known: false }),
+      tookHead: false,
+      waitOn: Map(0 -> Set()),
+      writes: Map(0 -> 0, 1 -> 0)
+    },
+  report_ci_approved::wf::viol: Set("onlyAllowedStarts")
+}
+
+[violation] Found an issue (2613ms at 54 traces/second).
+  ❌ onlyAllowedStarts
+Use --verbosity=3 to show executions.
+error: Invariant violated
