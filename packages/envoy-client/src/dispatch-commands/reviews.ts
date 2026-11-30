@@ -49,7 +49,6 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
     // a build without the route refuses NOT_FOUND, so the code reaches the caller.
     throw refusalWithCode(error);
   }
-  // The read that prints each document's approval names the owner as this call named it.
   const readOwner =
     resolved.issue === undefined
       ? { project: resolved.owner.project }

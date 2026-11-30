@@ -2354,21 +2354,24 @@ the version the request names. The output names the state, the version and the a
 Dispatch recorded, and says when the review also answered an open request. A refusal starts with
 Dispatch's code.
 
-`dispatch answer --ask <id> [--option <label>]... [--text-file <path>]` answers an open ask in the
-name of the person the credential names: what that person's answer on the ask's card records
-(`answerCommand`, `src/dispatch-commands/answer.ts`). `--option` names an option by its label, as
-the ask lists it, and is repeated for a multi-select ask; `--text-file` reads the answer's own words
-(`-` reads stdin), and `--text` gives them inline. The command refuses a call with neither, and an
-`--ask` that is not a whole ask id or a `dispatch://` reference holding one, before any request
-(exit 2). It reads the ask first (`GET /api/v1/asks/{id}`), then posts
-`{selected, text, expected_edited_at, actor}` to `POST /api/v1/asks/{id}/answer`
-(`DispatchClient.answerAsk`): the options chosen, or an empty list; the text, or null; the
-`edited_at` the read gave, null for an ask never edited; and the session as the actor, which
-Dispatch records beside the person on a credential that proves no session of its own. An ask
-edited between the read and the write is refused `409 ASK_EDITED`, and nothing is recorded: the
-command prints the code, says the ask changed after its read, and names the `dispatch read --ref`
-that reads it again (exit 1). An approval request is refused after the read and before any write
-(exit 2): its answer is a review of a document version, and the refusal names
+`dispatch answer --ask <id> [--option <label>]... [--text-file <path>] [--edited-at <time|null>]`
+answers an open ask in the name of the person the credential names: what that person's answer on
+the ask's card records (`answerCommand`, `src/dispatch-commands/answer.ts`). `--option` names an
+option by its label, as the ask lists it, and is repeated for a multi-select ask; `--text-file`
+reads the answer's own words (`-` reads stdin), and `--text` gives them inline. `--edited-at` names
+the `edited_at` of the ask the caller judged, or the literal `null` for an ask never edited. The
+command refuses a call with neither an option nor a text, an `--ask` that is not a whole ask id or
+a `dispatch://` reference holding one, and an `--edited-at` that is neither an RFC 3339 timestamp
+with seconds nor `null`, before any request (exit 2). It reads the ask first
+(`GET /api/v1/asks/{id}`), then posts `{selected, text, expected_edited_at, actor}` to
+`POST /api/v1/asks/{id}/answer` (`DispatchClient.answerAsk`): the options chosen, or an empty list;
+the text, or null; the `edited_at` that `--edited-at` names, else the one the read gave, null for an
+ask never edited; and the session as the actor, which Dispatch records beside the person on a
+credential that proves no session of its own. An ask whose `edited_at` is no longer that one is
+refused `409 ASK_EDITED`, and nothing is recorded: the command prints the code, says the ask
+changed after you reviewed it (with `--edited-at`) or after its read (without), and names the
+`dispatch read --ref` that reads it again (exit 1). An approval request is refused after the read
+and before any write (exit 2): its answer is a review of a document version, and the refusal names
 `dispatch review --issue <KEY> [--artifact <document>] --version <N>`, or for a project's document
 `dispatch review --project <KEY> --artifact <slug> --version <N>`, at the version the request
 names. The route holds the `person`

@@ -29,8 +29,6 @@ export function normalizeUUID(value: string): string | undefined {
 }
 
 export const askIdProblem = "ask must be a bare ask id or a dispatch://.../ask/<id> reference";
-/** An answer names one whole ask id, never a prefix matched against unread asks. Commands keep
- *  the check after argument validation to narrow and canonicalize the id for their reads. */
 export const answerAskIdProblem =
   "ask must be a whole ask id (uuid) or a dispatch://.../ask/<uuid> reference that holds the whole id: an answer names the one ask it answers";
 export const commentIdProblem =

@@ -384,7 +384,6 @@ function placeholder(info: FieldInfo): string {
 export const DRY_RUN_HELP =
   "Checks the arguments as the call would, then prints them as JSON and sends nothing.";
 
-/** `--token-file`'s help, every spec command's alike. */
 export const TOKEN_FILE_HELP =
   "The file whose contents, trimmed, are this call's one credential: a bearer sent to DISPATCH_URL, else to dispatch.serverUrl of the envoy.json this session reads, never to a checkout's server. It replaces every other Dispatch credential the shell or the session holds, a person's sign-in on this machine and its approve route through Cipher's proxy included. A file that cannot be read or is blank refuses the call and its dry run, naming the file, and the dry run names the file and the server on standard error, never the token.";
 
@@ -617,7 +616,6 @@ export function parseCommand(
     const readValue = (): string | undefined => {
       if (inline !== undefined) return inline;
       const next = rest[index + 1];
-      // A value beginning with -- uses --flag=--value; a next flag means a missing value.
       if (next === undefined || next.startsWith("--")) return undefined;
       index++;
       return next;
@@ -633,8 +631,6 @@ export function parseCommand(
       continue;
     }
     if (action === "token-file") {
-      // The path of the call's one credential, which no field holds: given once, naming a file,
-      // which is read once the call resolves Dispatch (`dispatchTarget` in dispatch-config.ts).
       const value = readValue();
       if (value === undefined) problems.push(`${flag} needs a value`);
       else if (tokenFile !== undefined) problems.push(`${flag} is given twice`);

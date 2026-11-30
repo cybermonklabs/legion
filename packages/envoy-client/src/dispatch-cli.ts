@@ -620,19 +620,17 @@ export async function runDispatchCli(
     if (problems.length > 0) {
       return refuse(new ToolInputError(parsed.tool, problems).message, USAGE, parsed.tool);
     }
-    if (parsed.dryRun) {
-      // A call `--token-file` gives its credential reads that file in its dry run too: refused as
-      // the call is where it gives none, and named on stderr where it does.
-      if (tokenCredential !== undefined) {
-        const resolved = await unhostedDispatch(env, { credential: unhostedCredential });
-        if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
-        noteTokenFile(resolved.config.url);
-      }
+    if (parsed.dryRun && tokenCredential === undefined) {
       print(JSON.stringify(parsed.args, null, 2));
       return OK;
     }
     const resolved = await unhostedDispatch(env, { credential: unhostedCredential });
     if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
+    if (parsed.dryRun) {
+      noteTokenFile(resolved.config.url);
+      print(JSON.stringify(parsed.args, null, 2));
+      return OK;
+    }
     const { url, credential } = resolved.config;
     try {
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
@@ -668,8 +666,6 @@ export async function runDispatchCli(
       credential,
     });
     const settings = resolved.dispatch;
-    // A call `--token-file` gives its credential is refused, as the call is (`hostedDispatch`),
-    // where that file gives none, and otherwise names the file and the server on stderr.
     if (tokenCredential !== undefined) {
       if (!settings.enabled) {
         return refuse(
@@ -738,8 +734,6 @@ export async function runDispatchCli(
     print(JSON.stringify(parsed.args, null, 2));
     return OK;
   }
-  // The session this call acts as is the session a broker trade writes under, and the command
-  // takes the token files and `--token-file` (hostedDispatch).
   const resolved = await hostedDispatch(file, env, {
     cwd: io.cwd,
     credential,

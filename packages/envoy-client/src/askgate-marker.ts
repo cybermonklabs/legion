@@ -152,7 +152,6 @@ export function gatedWrite(
   args: Readonly<Record<string, unknown>>,
   cwd: string
 ): boolean {
-  // Own keys only: a name on Object's prototype (constructor) is no gated tool.
   if (Object.hasOwn(ALWAYS_GATED, tool)) return true;
   const { spec } = args;
   if (tool === "dispatch_issue") return spec !== undefined;

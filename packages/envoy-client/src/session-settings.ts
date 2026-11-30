@@ -210,7 +210,6 @@ export async function sessionDispatchSettings(
   };
 }
 
-/** The dispatch command's file read, with its explicit credential source. */
 export async function sessionCommandDispatchSettings(
   file: SessionConfigFile,
   env: DispatchEnvironment,

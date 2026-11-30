@@ -72,7 +72,6 @@ function parseLogin(argv: readonly string[]): ParsedLogin {
     if (word === "--device") {
       device = true;
     } else if (word === "--token-file" || word.startsWith("--token-file=")) {
-      // Every spec command takes it; this command sends no Dispatch call to give it to.
       return {
         kind: "refused",
         problem:

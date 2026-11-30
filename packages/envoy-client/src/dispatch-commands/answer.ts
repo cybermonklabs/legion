@@ -1,6 +1,7 @@
 import type { AskWithTrees } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { actorText } from "../actor-text";
+import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { refuseAskOffRef } from "./asks";
 import {
@@ -15,26 +16,17 @@ import { dispatchAnswered, refusalWithCode } from "./failures";
 import { answerAskIdProblem, askId, normalizeUUID } from "./refs";
 import { askOwnerDetails } from "./results";
 
-/** The reference `dispatch read --ref` reads `ask` by: the one the caller gave, else the ask's
- *  issue's, else its document's; undefined for a document ask whose document the read names not. */
 function askReference(ask: AskWithTrees, given: string): string | undefined {
   if (given.startsWith("dispatch://")) return given;
-  if (ask.issue_key !== null) return `dispatch://${ask.issue_key}/ask/${ask.id}`;
+  if (ask.issue_key !== null) {
+    return dispatchChildRef(dispatchIssueRef(ask.issue_key), "ask", ask.id);
+  }
   const document = ask.anchor_artifact ?? ask.approval_artifact;
   return document === undefined
     ? undefined
-    : `dispatch://${document.project}/artifact/${document.slug}/ask/${ask.id}`;
+    : dispatchChildRef(dispatchDocumentRef(document.project, document.slug), "ask", ask.id);
 }
 
-/**
- * The refusal of an approval request: its answer is a review of a document version, which
- * `dispatch review` records, at the version the request names for its first document (the version
- * the review route takes while a request is open on the document). A review of that document
- * answers the request, and records the same verdict on every document the request names. The
- * command names the document as `dispatch review` takes it: an issue's spec by its issue alone,
- * another document of the issue by its id too, and a project's document by its project and its
- * current slug (`approval_artifact`, which Dispatch hydrates live).
- */
 function approvalRefusal(ask: AskWithTrees): string {
   const approval = ask.approval;
   const head = `ask ${ask.id} is an approval request: its answer is a review of`;
@@ -84,7 +76,6 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   if (ask.kind === "approval") {
     throw new ToolInputError(input.tool, [approvalRefusal(ask)], { aboutAFlag: false });
   }
-  // Resolve display metadata before the write: a later failed read must not hide a kept answer.
   const ownerDetails = await askOwnerDetails(client, ask);
   const text = optionalString(args, "text");
   const editedAt = optionalString(args, "edited_at");

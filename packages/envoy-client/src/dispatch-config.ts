@@ -228,7 +228,6 @@ export async function dispatchSettings(
   return resolveDispatchSettings(env, config, { kind: "plugin" }, options);
 }
 
-/** A plugin's settings never select command-only credentials. */
 type PluginDispatchOptions = {
   readonly commands?: CommandMode | undefined;
   readonly session?: BrokerSessionName | undefined;
@@ -601,7 +600,7 @@ function readTradeSetting(env: DispatchEnvironment): ReadTrade | undefined | Sec
   return { asOf: cut };
 }
 
-const ENVIRONMENT_CONFIG: ReadEnvoyConfig = {
+const UNHOSTED_CONFIG: ReadEnvoyConfig = {
   kind: "read",
   path: "the environment",
   dispatch: {},
@@ -621,8 +620,7 @@ async function dispatchTarget(
   if (config?.kind === "failed") return offWithError(config.error);
   if (credentialSource.kind === "token-file")
     return tokenFileTarget(env, config, credentialSource.path);
-  // No file participates in an unhosted command. This label is not a missing-path sentinel.
-  config ??= ENVIRONMENT_CONFIG;
+  config ??= UNHOSTED_CONFIG;
   const files = tokenFilesTarget(env, config, credentialSource.kind === "session");
   if (files !== undefined) return files;
   const brokerOnly = brokerRouteForced(env);

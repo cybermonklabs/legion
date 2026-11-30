@@ -110,16 +110,16 @@ const NAMED_DOCUMENT_OWNER_RULE =
 
 function documentOwnerValidation(
   requireArtifact: boolean,
-  alwaysRequireArtifact = false,
-  options: { readonly ref: boolean } = { ref: true }
+  options: { readonly alwaysRequireArtifact?: boolean; readonly ref?: boolean } = {}
 ): NonNullable<DispatchToolSpec["validation"]> {
+  const { alwaysRequireArtifact = false, ref = true } = options;
   return {
     check: (value) => {
       if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
       const hasIssue = "issue" in value && typeof value.issue === "string";
       const hasProject = "project" in value && typeof value.project === "string";
       const hasArtifact = "artifact" in value && typeof value.artifact === "string";
-      const hasRef = options.ref && "ref" in value && typeof value.ref === "string";
+      const hasRef = ref && "ref" in value && typeof value.ref === "string";
       return (
         (hasIssue !== hasProject || (!hasIssue && !hasProject && hasRef)) &&
         (!hasProject || !requireArtifact || hasArtifact) &&
@@ -1157,10 +1157,7 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
-/** The rules of a review, its owner's and its reason's, each named only when the call breaks it:
- *  a review addresses an issue's document or a project's, as `dispatch doc-read` does
- *  (`DOCUMENT_OWNER_RULE`). */
-const reviewOwner = documentOwnerValidation(true, false, { ref: false });
+const reviewOwner = documentOwnerValidation(true, { ref: false });
 const REVIEW_RULE = `${DOCUMENT_OWNER_RULE} ${REVIEW_REASON_RULE}`;
 
 function reviewProblem(value: unknown): string | undefined {
@@ -2258,7 +2255,7 @@ export const dispatchToolSpecs = [
         .describe("Optional zero-based occurrence of quote.")
         .optional(),
     }),
-    validation: documentOwnerValidation(true, true),
+    validation: documentOwnerValidation(true, { alwaysRequireArtifact: true }),
   },
   {
     name: "dispatch_edit_comment",

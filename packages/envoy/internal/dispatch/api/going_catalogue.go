@@ -12,10 +12,9 @@ package api
 // is under the count where a model's choice measurably falls apart, so the list is read whole:
 // nothing searches it, and no second schema is authored per route. It leaves the three out on
 // purpose: a review records an approval or a changes request in a person's name,
-// dispatch_answer records a person's answer in their name and answers an approval request with
-// a review of its document, dispatch_project_update turns a check of a project on or off (its
-// proven-sessions setting), and the loop that proposes operations on Dispatch's graph must never
-// propose any of them, so goingToolRoutes names no row for them.
+// dispatch_answer records a person's answer in their name, dispatch_project_update turns a check
+// of a project on or off (its proven-sessions setting), and the loop that proposes operations on
+// Dispatch's graph must never propose any of them, so goingToolRoutes names no row for them.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -99,9 +98,8 @@ type goingToolRoute struct {
 // related-item check and records none of it); and `dispatch_review`, `dispatch_answer` and
 // `dispatch_project_update`, which write and are left out on purpose. A review records an
 // approval or a changes request in a person's name, an answer records a person's answer in their
-// name and answers an approval request with a review, and dispatch_project_update turns a check
-// of a project on or off; the loop that proposes operations on Dispatch's graph must never propose
-// any of them, so none gets a row here.
+// name, and dispatch_project_update turns a check of a project on or off; the loop that proposes
+// operations on Dispatch's graph must never propose any of them, so none gets a row here.
 //
 // The rows of one tool are tried in order, so the row a call performs is the first whose guard
 // it satisfies and whose placeholders it fills: a document write names its issue, else its

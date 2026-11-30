@@ -248,7 +248,6 @@ function openAskHints(asks: readonly Pick<OpenAsk, "id" | "question">[]): string
   return `your open asks: ${hints.join("; ")}`;
 }
 
-/** Holds an ask to the issue or document its dispatch:// reference names. */
 export async function refuseAskOffRef(
   tool: string,
   client: DispatchClient,

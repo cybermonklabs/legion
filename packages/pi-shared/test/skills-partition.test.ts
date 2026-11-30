@@ -51,8 +51,10 @@ function expectSkillBytes(staged: string, skill: string): void {
     files(root)
       .map((file) => path.relative(root, file))
       .sort();
-  expect(relativeFiles(stagedRoot)).toEqual(relativeFiles(sourceRoot));
-  for (const file of relativeFiles(sourceRoot)) {
+  const stagedFiles = relativeFiles(stagedRoot);
+  const sourceFiles = relativeFiles(sourceRoot);
+  expect(stagedFiles).toEqual(sourceFiles);
+  for (const file of sourceFiles) {
     expect(readFileSync(path.join(stagedRoot, file))).toEqual(
       readFileSync(path.join(sourceRoot, file))
     );
@@ -60,7 +62,6 @@ function expectSkillBytes(staged: string, skill: string): void {
 }
 
 test("a staged skill contains every source file with unchanged bytes", () => {
-  // A names-only check misses this fault: the relative file still exists, with different bytes.
   const reference = path.join(envoy, "owner-proxy", "references", "never-decide.md");
   const original = readFileSync(reference);
   try {

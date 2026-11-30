@@ -36,7 +36,6 @@ export interface JobResultIo {
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly resultBound?: ResultBound | undefined;
-  /** Where a dry run with `--token-file` names the credential it chose (`tokenFileLine`). */
   stderr(text: string): void;
   /** The `User-Agent` every Dispatch request of the call sends (`dispatchCommandUserAgent`). */
   readonly userAgent?: string | undefined;

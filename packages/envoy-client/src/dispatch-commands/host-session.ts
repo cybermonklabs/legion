@@ -31,13 +31,6 @@ const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHos
 const NO_DISPATCH =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
 
-/**
- * The line a dry run prints on standard error where `--token-file` gives its call the one
- * credential, without its newline: the file, as the command opens it, and the server its bearer
- * goes to, never the bearer. Every dry run that takes the flag prints it, a spec command's from
- * `dispatch-cli.ts` and a CI job's from job-result.ts, which writes it in the runner log's
- * printable form. It opens with no `dispatch: `, which `cliRefusals` would read as a refusal.
- */
 export function tokenFileLine(tokenFile: string, url: string): string {
   return `This call's credential: the bearer in --token-file ${JSON.stringify(tokenFile)}, sent to ${url}`;
 }
