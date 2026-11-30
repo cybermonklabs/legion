@@ -6681,13 +6681,14 @@ test("merging the last epic group before No epic focuses the No epic heading's t
   const heading = toggle.closest("tr");
   if (heading === null) throw new Error("No epic has no heading row");
   const source = lineOf("CORE-2");
-  expect(source?.nextElementSibling?.nextElementSibling).toBe(heading);
+  if (!source) throw new Error("The source epic has no heading row");
+  expect(source.nextElementSibling?.nextElementSibling).toBe(heading);
   expect(heading.nextElementSibling).toHaveAttribute("data-issue-row", "CORE-4");
   const rect = spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 48, 160, 32));
   restores.push(() => rect.mockRestore());
 
   await letClose();
-  expect(heading.getAttribute("data-index")).toBe(source?.getAttribute("data-index"));
+  expect(heading.getAttribute("data-index")).toBe(source.getAttribute("data-index"));
   await waitFor(() => expect(focusedName()).toBe(name));
   await afterFrameAndTasks();
   expect(toggle).toHaveFocus();
