@@ -226,13 +226,14 @@ func ReadRunJobs(ctx context.Context, gh, repo string, id int64) ([]CIJob, error
 var mergeLine = regexp.MustCompile(`HEAD is now at [0-9a-f]+ Merge ([0-9a-f]{40}) into ([0-9a-f]{40})`)
 
 // ReadMergeTarget is the target T a pull request run's merge was built on, read from the log of
-// its job named job: the line actions/checkout prints.
-func ReadMergeTarget(ctx context.Context, gh, repo string, jobs []CIJob, job string) (head, target string, err error) {
+// its job named job: the line actions/checkout prints. ghArgs are added to the gh call (a gh
+// wrapper that refuses a log's terminal escapes takes a flag for them).
+func ReadMergeTarget(ctx context.Context, gh, repo string, jobs []CIJob, job string, ghArgs ...string) (head, target string, err error) {
 	j, ok := latest(jobs)[job]
 	if !ok {
 		return "", "", fmt.Errorf("the run holds no job %s", job)
 	}
-	res, err := proc.RunCommand(ctx, proc.Command{ID: "gh job log", Args: []string{gh, "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", repo, j.ID)}, Timeout: 2 * time.Minute})
+	res, err := proc.RunCommand(ctx, proc.Command{ID: "gh job log", Args: append([]string{gh, "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", repo, j.ID)}, ghArgs...), Timeout: 2 * time.Minute})
 	if err != nil {
 		return "", "", err
 	}
