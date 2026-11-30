@@ -421,6 +421,19 @@ html:has([data-issue-page]) {
   html:has([data-issue-page]) {
     scroll-padding-bottom: 0;
   }
+}
+
+/* The 44 px floor holds below 1280 px only where a pointer of the device is coarse
+   (dispatch://INFRA-6757/spec#b-r-floor): a phone, a tablet, and a laptop with a touch screen
+   beside its mouse, since `any-pointer` reads every pointer of the device where `pointer` reads
+   the primary one alone (https://drafts.csswg.org/mediaqueries-4/#any-input). With a mouse alone
+   each control below 1280 px takes the size and the display its own classes give it, as at
+   1280 px: the floor gave every button and link of every page 44 px there, which made a 24 px
+   toggle 44 px and a menu of seven 34 px items 324 px tall at 1024 px. The exceptions to the
+   floor below - the new page's view row and header, a link inside a sentence, a row of the new
+   page, the Inbox's thread title, the new page's box - are keyed to the same condition, since
+   each only gives back what the floor took. */
+@media (max-width: 1279px) and (any-pointer: coarse) {
   button,
   a:not(.prose a):not(.dispatch-inline-link),
   input:not([type="checkbox"]):not([type="radio"]),
@@ -512,8 +525,8 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Below 1280 px a row of the new issue page takes none of the 44 px floor above on its fold
-   control and its inline controls (part G, R1; the floor itself stays as
+/* Below 1280 px, where the floor above holds, a row of the new issue page takes none of it on its
+   fold control and its inline controls (part G, R1; the floor itself stays as
    it is on every other page and control). A node's bullet is its fold control, the prototype's
    18 by 24 px `.bul`, and 24 by 24 px at 760 px and below (`NODE_ROW_LAYOUT.foldControl`):
    nothing else in its row is a target beside it, so a 24 px circle on it meets no other target
@@ -529,7 +542,7 @@ html:has([data-issue-page]) {
    the page added recalculated the style of every button and link of the page. A
    link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    which a link outside a `.prose` text matches, as the scope did. */
-@media (max-width: 1279px) {
+@media (max-width: 1279px) and (any-pointer: coarse) {
   [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
@@ -558,7 +571,7 @@ html:has([data-issue-page]) {
    whichever kind of row it is. The link keeps the floor's `inline-flex`, inside which
    `ThreadTitle` cuts its line. Its `[href]` keeps it above the floor's
    `a:not(.prose a):not(.dispatch-inline-link)`. */
-@media (max-width: 767px) {
+@media (max-width: 767px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
     min-width: 0;
     min-height: 0;
@@ -569,12 +582,12 @@ html:has([data-issue-page]) {
    target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
    ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
    which their own classes draw shorter (`pageComposerControl` only centres their words). Below
-   1280 px that 24 px stands in place of the 44 px floor above on its buttons, and its line takes
-   none of the floor: at rest it is one line, its form at most 40 px tall, its line 26 px, the
-   height its own classes give it. There each button also takes back the display its own classes
-   give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's chip is hidden at
-   760 px and below until the box holds the caret (`pageComposer.chip`). A menu or a dialog the
-   box opens, and the reference picker's list, keep the floor, as every box's do. */
+   1280 px, where the 44 px floor above holds, that 24 px stands in place of it on its buttons,
+   and its line takes none of the floor: at rest it is one line, its form at most 40 px tall, its
+   line 26 px, the height its own classes give it. There each button also takes back the display
+   its own classes give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's
+   chip is hidden at 760 px and below until the box holds the caret (`pageComposer.chip`). A menu
+   or a dialog the box opens, and the reference picker's list, keep the floor, as every box's do. */
 html:has([data-issue-page])
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
@@ -582,7 +595,7 @@ html:has([data-issue-page])
   min-height: 24px;
 }
 
-@media (max-width: 1279px) {
+@media (max-width: 1279px) and (any-pointer: coarse) {
   html:has([data-issue-page])
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {

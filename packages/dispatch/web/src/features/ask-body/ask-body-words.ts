@@ -37,7 +37,7 @@ export const ASK_CARD_WORDS = Object.freeze({
 export const ASK_LINE_WORDS = Object.freeze({
   /** The asker of a block ask the server indexed with no author. */
   asked: "asked",
-  /** The kind of every ask, at the right end of the first line: the new issue page's one word
+  /** The kind of every ask, on the first line above the question: the new issue page's one word
    *  for an ask (`NODE_TYPE_NAMES.ask` in `issue-page/page-words.ts`). */
   kind: "question",
   /** The urgency words the first line draws beside the kind (R17), only for an ask so urgent it

@@ -183,9 +183,9 @@ export interface AskBodyProps {
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
   renderText: AskTextRenderer;
-  /** Whether the body draws the ask's urgency word ("Blocking", "High") beside its kind at the
-   *  right end of the first line, where an urgency so high carries one (R17). Off, it draws
-   *  none: the card's notch says it. */
+  /** Whether the body draws the ask's urgency word ("Blocking", "High") beside its kind on the
+   *  first line, where an urgency so high carries one (R17). Off, it draws none: the card's
+   *  notch says it. */
   urgencyWord: boolean;
 }
 
@@ -199,12 +199,12 @@ export interface AskBodyProps {
  * (`inbox/ask-card.ts`).
  *
  * An open ask is root R34's row, as the new issue page draws a question's (`NodeRow.tsx`): a
- * bullet in the question's colour, then the question's words, with the kind, who asked and when
- * at the right end of their first line, or under the words in a body narrower than 32rem
- * (`firstLineEnd`), and under the words everything else the body draws. In a document's ask
- * block the block's frame draws the question and its kind, so the body draws neither, and no
- * bullet; its first line keeps who asked and when. The answer box always stands in place under
- * the options.
+ * bullet in the question's colour, then its first line - the kind, who asked and when - on a
+ * line of its own (`firstLine`), the question's words under it at the body's whole width, and
+ * under the words everything else the body draws. In a document's ask block the block's frame
+ * draws the question and its kind, so the body draws neither, and no bullet; its first line
+ * keeps who asked and when, at the right end of its row. The answer box always stands in place
+ * under the options.
  *
  * It sends no request of its own: it draws from the ask its caller hands it and the form
  * (`useAskAnswerForm`), and a control reads only when the reader presses it or reaches for it
@@ -340,11 +340,12 @@ export function AskBody({
       : sessionAuthor === undefined
         ? agentText.label(displayedAsk.author)
         : `${agentText.label(sessionAuthor)} · ${sessionAuthor.id}`;
-  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: beside
-  // the words the first line's end leaves it little room. In a narrow body, where that end stands
-  // under the words and the name shares its line with the time (`firstLineEnd`), it wraps onto a
-  // second line before it is cut, so a name two lines hold stays whole. Inside `NoTooltips`,
-  // where no tooltip gives back what an ellipsis cut, it is a value that breaks anywhere instead.
+  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: the
+  // first line holds the kind and the time beside it. In a narrow body, where each part of that
+  // line takes a line of its own before it gives up width and the name shares its line with the
+  // time (`firstLine`), it wraps onto a second line before it is cut, so a name two lines hold
+  // stays whole. Inside `NoTooltips`, where no tooltip gives back what an ellipsis cut, it is a
+  // value that breaks anywhere instead.
   const askerName = (name: ReactNode) =>
     tooltips ? (
       <TruncatedText
@@ -595,30 +596,31 @@ export function AskBody({
     ) : (
       askerControl(askerName(authored(marks, agentText.label(sessionAuthor))))
     );
-  // What stands at the right end of the first line: an approval request's mark and the urgency
-  // word a caller asked for beside the kind, the kind in its colour (the new page's tag,
-  // `NodeRow.tsx`'s `RowMargin`), then who asked and when. In a document's ask block the block's
-  // frame draws the kind, so the line holds who asked and when alone. Outside `NoTooltips` it is
+  // The first line: an approval request's mark and the urgency word a caller asked for beside the
+  // kind, the kind in its colour (the new page's tag, `NodeRow.tsx`'s `RowMargin`), then who asked
+  // and when. Above an open ask's words it stands on a line of its own, from the words' left edge
+  // beside the bullet, so the words take the body's whole width at every width of the body
+  // (dispatch://INFRA-6757/spec#b-r-source-line): beside the words it took up to three quarters
+  // of the row and left the words the left half of the Inbox's card. Outside `NoTooltips` it is
   // one line, and the asker's name is what gives up width, cut with its tooltip; inside it no
   // title gives back what an ellipsis cut, and a name and an instant are values, which wrap. In a
   // body narrower than 32rem - the comments margin at its default 384 px, the Inbox's drawer, a
-  // phone - the line stands under the words, in the same order from the left, and each of its
-  // parts moves to a line of its own before it gives up width. The rule reads the body's own box
-  // (`@container/ask-body` on its root), never the window's: at 1440 px the margin's body is
-  // about 320 px wide, and beside the words there the line left them some 90 px, which broke a
-  // word such as "troubleshooting" over two lines, and the asker's name a few letters. Beside the
-  // words the line takes up to three quarters of the row, about 200 px for a kind, a short name
-  // and a time, so a body of 32rem still leaves the words a column of some 270 px. Who asked and
+  // phone - each of its parts moves to a line of its own before it gives up width. The rule reads
+  // the body's own box (`@container/ask-body` on its root), never the window's. Who asked and
   // when are one part, narrow and wide: the time never opens a line of its own. Outside
   // `NoTooltips` the time is held whole and the asker's name gives up the width the time needs
   // (`askerName` says how); inside, the time is a value that breaks anywhere as the name does,
   // and the part's one flex line keeps the two together. Each word of the body's on it, and each
   // dot between two parts, carries the mark of the body's words on its own element
   // (`AskBodyProps.marks`); the line itself carries none.
+  //
+  // In a document's ask block the block's frame draws the question and its kind, so the line
+  // holds who asked and when alone, at the right end of a row of its own, as before: up to three
+  // quarters of the row, and under nothing in a body narrower than 32rem.
   const dot = ownPart(marks, <Dot />);
-  const firstLineEnd = (
+  const firstLine = (
     <div
-      className={`flex min-w-0 max-w-[75%] items-center justify-end gap-x-1.5 text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+      className={`flex min-w-0 items-center gap-x-1.5 text-xs leading-6 @max-[32rem]/ask-body:flex-wrap ${inBlock ? "max-w-[75%] justify-end @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-start" : ""} ${tooltips ? `${inBlock ? "shrink-0 " : ""}whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
     >
       {inBlock ? null : (
         <>
@@ -653,10 +655,15 @@ export function AskBody({
   );
   const rest = (
     <>
-      <div className="flex items-start justify-end gap-x-3 @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start">
-        {inBlock ? null : (
+      {inBlock ? (
+        <div className="flex items-start justify-end gap-x-3 @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start">
+          {firstLine}
+        </div>
+      ) : (
+        <>
+          {firstLine}
           <div
-            className={`min-w-0 flex-1 text-[15px] leading-relaxed font-medium @max-[32rem]/ask-body:basis-full ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            className={`min-w-0 text-[15px] leading-relaxed font-medium ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
           >
             {renderText({
               markdown: displayedAsk.question,
@@ -665,9 +672,8 @@ export function AskBody({
               tree: displayedAsk.question_tree,
             })}
           </div>
-        )}
-        {firstLineEnd}
-      </div>
+        </>
+      )}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
           <AskApprovalLink ask={displayedAsk} marks={marks} />
@@ -814,7 +820,7 @@ export function AskBody({
     </>
   );
 
-  // The root is the size container the first line reads (`firstLineEnd`). Every caller draws it
+  // The root is the size container the first line reads (`firstLine`). Every caller draws it
   // as a block as wide as the box it gives the body, so the inline-size containment a container
   // takes - its own content no longer widens it - takes no width from the body.
   return (

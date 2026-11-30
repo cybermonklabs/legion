@@ -1327,7 +1327,9 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
 test("with half the recipients unable to take the mode, the compact composer keeps its budget, and the last exclusion and its reason can be read on a phone, in the notice and on its own chip", async ({
   browser,
 }) => {
-  const alice = await asUser(browser, "alice");
+  // A phone's touch screen, which keeps the 44 px floor below 1280 px that the budget below
+  // counts its rows by (dispatch://INFRA-6757/spec#b-r-floor).
+  const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await alice.newPage();
     // Planners 21 to 40 advertise `aside` only, so the fixture's BTW excludes them. Every earlier
@@ -1417,7 +1419,8 @@ test("with half the recipients unable to take the mode, the compact composer kee
 test("on a phone the closed composer keeps its budget and its one chip one line when the first chosen agent's title is seventy characters", async ({
   browser,
 }) => {
-  const alice = await asUser(browser, "alice");
+  // With touch on, as on a phone: one line of a chip is then its 44 px floor.
+  const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await alice.newPage();
     const long = "Planner 01 · Legion architect · INFRA-5201 · Dispatch layout rule and its seed";

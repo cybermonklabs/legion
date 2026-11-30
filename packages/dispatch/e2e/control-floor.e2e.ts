@@ -1,0 +1,278 @@
+/**
+ * The 44 px floor of `styles.css` below 1280 px holds only where a pointer of the device is coarse
+ * (dispatch://INFRA-6757/spec#b-r-floor): with a mouse alone each control takes the size its own
+ * classes give it, as at 1280 px; with touch on every control keeps the floor, a menu or a dialog
+ * of the new page's view row included; and from 1280 px nothing changes.
+ *
+ * Each row reads a seeded issue opened at `?issue_page=new` and today's Inbox. The controls it
+ * reads, with the size their own classes give them:
+ *
+ * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
+ *   `py-px` and a 1 px border, 24 px tall at every width;
+ * - each item of the view row's menu, which stands for the row of seven below 1280 px
+ *   (`IssuePresets.tsx`): `pageMenuItem`, whose `md:min-h-0` leaves `py-[7px]` and `text-sm` at
+ *   20 px, 34 px tall from 768 px;
+ * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
+ *   give it, read there.
+ *
+ * Chromium's emulation reads touch as a coarse primary pointer, and its media-feature overrides
+ * do not take `any-pointer`, so no row can drive a device whose primary pointer is a mouse and
+ * which also has a touch screen: the last row reads the rule's own condition instead.
+ */
+
+import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
+
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { createAsk, createIssue, createProject } from "./api";
+import { inboxRow } from "./inbox-pane";
+import {
+  contentsPane,
+  gotoIssue,
+  openMenu,
+  outlineControl,
+  outlineSheet,
+  presetChooser,
+  presetToggles,
+  presetToolbar,
+  viewportAt,
+} from "./issue-page";
+import { focusBranchControl } from "./issue-page-j";
+import { expect, test } from "./test";
+import { asUser } from "./users";
+
+const SPEC = "# Control floor\n\n## Requirements\n\nThe controls take their own size.\n";
+const QUESTION = "Which size does a control take with a mouse?";
+
+interface FloorSeed {
+  readonly askId: string;
+  readonly key: string;
+}
+
+/** One issue with a spec, assigned to alice, and one open question of hers on it, which today's
+ *  Inbox lists. */
+async function seedFloor(): Promise<FloorSeed> {
+  await createProject({ key: "FLR", name: "Control floor" });
+  const issue = await createIssue({
+    assignee: "alice",
+    project: "FLR",
+    spec: SPEC,
+    title: "Floor",
+  });
+  const ask = await createAsk(
+    issue.key,
+    { question: QUESTION },
+    { actor: { id: "e2e-control-floor", kind: "session" }, as: "agent" }
+  );
+  return { askId: ask.id, key: issue.key };
+}
+
+/** alice's context, with touch on or off: off is a desktop's mouse alone. */
+function aliceWith(browser: Browser, hasTouch: boolean): Promise<BrowserContext> {
+  return asUser(browser, "alice", { hasTouch });
+}
+
+/** The box of `control`, which must be drawn. */
+async function box(control: Locator, what: string): Promise<{ height: number; width: number }> {
+  await expect(control, `${what} is not drawn`).toBeVisible();
+  const read = await control.boundingBox();
+  if (read === null) throw new Error(`${what} has no box`);
+  return { height: read.height, width: read.width };
+}
+
+/** The new page of the seeded issue at `width`, with the Contents list's Focus branch toggle:
+ *  the pane's from 1024 px, the Outline sheet's below it. */
+async function focusToggle(page: Page, key: string, width: number): Promise<Locator> {
+  await page.setViewportSize(viewportAt(width));
+  await gotoIssue(page, `/issues/${key}?issue_page=new`);
+  if (width >= 1024) return focusBranchControl(contentsPane(page));
+  await outlineControl(page).click();
+  return focusBranchControl(outlineSheet(page));
+}
+
+/** The items of the view row's menu, which the row's one control opens below 1280 px. */
+async function menuItems(page: Page): Promise<Locator> {
+  await presetChooser(page).click();
+  const items = openMenu(page).getByRole("menuitemradio");
+  await expect(items.first()).toBeVisible();
+  return items;
+}
+
+/** The owner link of the seeded question's row in today's Inbox, at `width`. */
+async function inboxLink(page: Page, askId: string, width: number): Promise<Locator> {
+  await page.setViewportSize(viewportAt(width));
+  await page.goto("/?assignee=everyone");
+  return inboxRow(page, askId).locator("a[data-inbox-owner]").first();
+}
+
+// SLOW(>=2s): an issue and a question seeded, and each control read at three widths.
+// @pr: R4's fix: with a mouse below 1280 px a control takes the size its own classes give it.
+test("with a mouse below 1280 px a control takes its 1280 px height @pr", async ({ browser }) => {
+  const seed = await seedFloor();
+  const context = await aliceWith(browser, false);
+  try {
+    const page = await context.newPage();
+    const atDesktop = await box(await inboxLink(page, seed.askId, 1280), "the Inbox link at 1280");
+    for (const width of [1024, 1100]) {
+      const toggle = await box(
+        await focusToggle(page, seed.key, width),
+        `Focus branch at ${width}`
+      );
+      expect(toggle.height, `Focus branch at ${width} px is not its own 24 px`).toBeCloseTo(24, 0);
+      for (const item of await (await menuItems(page)).all()) {
+        expect(
+          (await box(item, `a view menu item at ${width}`)).height,
+          `a view menu item at ${width} px is not its own 34 px`
+        ).toBeCloseTo(34, 0);
+      }
+      await page.keyboard.press("Escape");
+      const link = await box(
+        await inboxLink(page, seed.askId, width),
+        `the Inbox link at ${width}`
+      );
+      expect(link.height, `the Inbox link at ${width} px is not its 1280 px height`).toBeCloseTo(
+        atDesktop.height,
+        0
+      );
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): an issue and a question seeded, and each control read with touch on.
+// @pr: R4 keeps the floor for touch: every control below 1280 px is at least 44 by 44 px.
+test("with touch the floor holds @phone @pr", async ({ browser }, testInfo) => {
+  const seed = await seedFloor();
+  const width = testInfo.project.name === "iphone" ? 390 : 1024;
+  const context = await aliceWith(browser, true);
+  try {
+    const page = await context.newPage();
+    const atLeast44 = (read: { height: number; width: number }, what: string) => {
+      expect(read.height, `${what} is under 44 px tall at ${width} px`).toBeGreaterThanOrEqual(44);
+      expect(read.width, `${what} is under 44 px wide at ${width} px`).toBeGreaterThanOrEqual(44);
+    };
+    atLeast44(await box(await focusToggle(page, seed.key, width), "Focus branch"), "Focus branch");
+    if (width < 1024) await page.keyboard.press("Escape");
+    for (const item of await (await menuItems(page)).all()) {
+      expect(
+        (await box(item, "a view menu item")).height,
+        `a view menu item is under 44 px at ${width} px`
+      ).toBeGreaterThanOrEqual(44);
+    }
+    await page.keyboard.press("Escape");
+    atLeast44(
+      await box(await inboxLink(page, seed.askId, width), "the Inbox link"),
+      "the Inbox link"
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): an issue seeded and the view row's Keys dialog opened with touch on.
+// @pr: R4 keeps the floor for a dialog the view row opens, with touch on.
+test("a dialog keeps the floor with touch @pr", async ({ browser }) => {
+  const seed = await seedFloor();
+  const context = await aliceWith(browser, true);
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(1024));
+    await gotoIssue(page, `/issues/${seed.key}?issue_page=new`);
+    await page.getByRole("button", { exact: true, name: CONTROL_LABELS.keys }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const buttons = await dialog.getByRole("button").all();
+    expect(buttons.length, "the Keys dialog draws no button").toBeGreaterThan(0);
+    for (const button of buttons) {
+      expect(
+        (await box(button, "a button of the Keys dialog")).height,
+        "a button of the Keys dialog is under 44 px with touch on at 1024 px"
+      ).toBeGreaterThanOrEqual(44);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): an issue seeded and read at two widths, with a mouse and with touch.
+// @pr: R4 changes nothing from 1280 px: the toolbar and Focus branch are the same with a mouse and with touch.
+test("at 1280 px and above nothing changes @pr", async ({ browser }) => {
+  const seed = await seedFloor();
+  /** The heights each pointer gives, by width: Focus branch's, then each toolbar toggle's. */
+  const heights = new Map<string, number[]>();
+  for (const hasTouch of [false, true]) {
+    const context = await aliceWith(browser, hasTouch);
+    try {
+      const page = await context.newPage();
+      for (const width of [1280, 1440]) {
+        const toggle = await box(
+          await focusToggle(page, seed.key, width),
+          `Focus branch at ${width}`
+        );
+        await expect(presetToolbar(page)).toBeVisible();
+        const toolbar: number[] = [];
+        for (const one of await presetToggles(page).all()) {
+          toolbar.push((await box(one, `a toolbar toggle at ${width}`)).height);
+        }
+        expect(toolbar.length, `the toolbar draws no toggle at ${width} px`).toBeGreaterThan(0);
+        expect(toggle.height, `Focus branch at ${width} px is not its own 24 px`).toBeCloseTo(
+          24,
+          0
+        );
+        const key = `${width}`;
+        const read = [toggle.height, ...toolbar].map((height) => Math.round(height));
+        const mouse = heights.get(key);
+        if (mouse === undefined) heights.set(key, read);
+        else expect(read, `touch changes the heights at ${width} px`).toEqual(mouse);
+        test.info().annotations.push({
+          description: `${hasTouch ? "touch" : "mouse"} at ${width}: ${read.join(" ")}`,
+          type: "heights",
+        });
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+/** A media condition with its width written as Media Queries 4's range, `(width <= Npx)`, as a
+ *  minifier may write it, in the form `styles.css` writes it, `(max-width: Npx)`. */
+function legacyWidth(condition: string): string {
+  return condition.replace(/\(width\s*<=\s*(\d+px)\)/g, "(max-width: $1)");
+}
+
+// @pr: R4's condition: a device whose primary pointer is a mouse and which also has a touch screen keeps the floor.
+test("the floor's rule is keyed to any coarse pointer @pr", async ({ browser }) => {
+  const seed = await seedFloor();
+  const context = await aliceWith(browser, false);
+  try {
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seed.key}?issue_page=new`);
+    // Every media rule of the page's stylesheets that holds a rule setting a button's
+    // min-height to 44px: the floor, wherever the build put it.
+    const conditions = await page.evaluate(() => {
+      const found: string[] = [];
+      const visit = (rules: CSSRuleList, condition: string | null) => {
+        for (const rule of rules) {
+          if (rule instanceof CSSMediaRule) {
+            visit(rule.cssRules, rule.conditionText);
+          } else if (rule instanceof CSSStyleRule) {
+            const floor =
+              rule.style.minHeight === "44px" && /(^|,)\s*button\s*(,|$)/.test(rule.selectorText);
+            if (floor) found.push(condition ?? "");
+            if (rule.cssRules.length > 0) visit(rule.cssRules, condition);
+          } else if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList) {
+            visit(rule.cssRules, condition);
+          }
+        }
+      };
+      for (const sheet of document.styleSheets) visit(sheet.cssRules, null);
+      return found;
+    });
+    expect(conditions.map(legacyWidth), "the floor stands under another condition").toEqual([
+      "(max-width: 1279px) and (any-pointer: coarse)",
+    ]);
+  } finally {
+    await context.close();
+  }
+});
