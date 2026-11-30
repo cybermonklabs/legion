@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -279,25 +280,29 @@ func TestTwoRunsGetTwoGrants(t *testing.T) {
 
 // TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime: under an access lifetime
 // of 900 s a grant lasts 900 s, and under 300 s it lasts 300 s; its row ends when its answer says.
+// The three lifetimes run beside each other as subtests, each on a fixture of its own.
 func TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ access, want time.Duration }{{15 * time.Minute, 15 * time.Minute}, {5 * time.Minute, 5 * time.Minute}, {time.Hour, 15 * time.Minute}} {
-		f := newResultsFixture(t, func(config *oauth.Config) { config.AccessLifetime = c.access })
-		asked := time.Now()
-		status, body := f.exchange(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t))
-		if status != http.StatusOK {
-			t.Fatalf("the exchange under an access lifetime of %v = %d %v, want 200", c.access, status, body)
-		}
-		if expires, _ := body["expires_in"].(float64); time.Duration(expires)*time.Second > c.want || time.Duration(expires)*time.Second < c.want-10*time.Second {
-			t.Errorf("under an access lifetime of %v, expires_in = %v, want %v", c.access, body["expires_in"], c.want.Seconds())
-		}
-		grants := f.resultGrants(t)
-		if len(grants) != 1 {
-			t.Fatalf("result_grants holds %d rows, want 1", len(grants))
-		}
-		if end := grants[0].ExpiresAt.Sub(asked); end < c.want-10*time.Second || end > c.want+10*time.Second {
-			t.Errorf("under an access lifetime of %v the grant ends %v after the request, want %v", c.access, end, c.want)
-		}
+		t.Run(fmt.Sprintf("an access lifetime of %v", c.access), func(t *testing.T) {
+			t.Parallel()
+			f := newResultsFixture(t, func(config *oauth.Config) { config.AccessLifetime = c.access })
+			asked := time.Now()
+			status, body := f.exchange(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t))
+			if status != http.StatusOK {
+				t.Fatalf("the exchange under an access lifetime of %v = %d %v, want 200", c.access, status, body)
+			}
+			if expires, _ := body["expires_in"].(float64); time.Duration(expires)*time.Second > c.want || time.Duration(expires)*time.Second < c.want-10*time.Second {
+				t.Errorf("under an access lifetime of %v, expires_in = %v, want %v", c.access, body["expires_in"], c.want.Seconds())
+			}
+			grants := f.resultGrants(t)
+			if len(grants) != 1 {
+				t.Fatalf("result_grants holds %d rows, want 1", len(grants))
+			}
+			if end := grants[0].ExpiresAt.Sub(asked); end < c.want-10*time.Second || end > c.want+10*time.Second {
+				t.Errorf("under an access lifetime of %v the grant ends %v after the request, want %v", c.access, end, c.want)
+			}
+		})
 	}
 }
 
