@@ -1171,35 +1171,14 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmCarrying(ctx, news)
 		}
 	}
-	// Every role of an issue works one jj workspace, so a task that adopts its working copy adopts
-	// it for all of them: an adoption run while another role is in a turn moves that role's worker
-	// onto a fresh commit mid-write, and the work it goes on to do lands authored by this role —
-	// a review App's adoption took the implementer's next commit that way (dispatch://INFRA-714).
-	// The task waits for that turn instead. Nothing is written and nothing moves: the delivery is
-	// left exactly as it was, and the hold is decided again, from the claims as they stand then,
-	// at the next trigger — the turn's end elsewhere on the issue, which the daemon posts here
-	// (IssueTurnEnded), the sweep's observation, the shim's hello, this claim's own ready. That is
-	// what keeps the task from being stranded by a turn that never ends: a claim whose process
-	// died, that was suspended, or whose issue closed is not in a turn any more, so the next
-	// trigger sends the task. It cannot be sent twice either, because every one of those triggers
-	// comes back through here, where a delivery already on its way (m.send), one waiting for its
-	// turn (TimerTurn), and a confirmed one each stop the send.
-	//
-	// The hold stays a check followed by an act, and counting a send in flight narrows that
-	// window rather than closing it: this machine holds its own lock across both halves, but the
-	// claim it asked about is another machine, free to start a send of its own the instant after
-	// it answered. What changes is how long such a send stays invisible. It used to be invisible
-	// for the whole of itself — an adoption of the working copy and a prompt RPC, seconds of it
-	// — because only StateWorking counted and no turn had started yet, so the miss was the rule
-	// rather than a race. Now it is invisible only from where startSend records it to where that
-	// machine's decision publishes (ClaimView.SendInFlight), a tail of its own locked section
-	// with no agent round trip in it. Two sends that start inside each other's tail are what
-	// remains, and no answer read outside the other machine's lock can rule that out.
+	// Every role of an issue works one jj workspace, so a phase task that adopts its working copy
+	// waits while another claim of the issue is in a turn or sending, while any claim of the issue
+	// reports background work running, or while this claim's own agent says it is in a turn
+	// (adoptionHeld).
 	if m.adopts(*p) {
-		if other, inTurn := m.issueInTurn(); inTurn {
-			m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
-				"delivery", p.ID, "issue", m.claim.Issue, "inTurn", other)
-			return nil
+		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
+		if err != nil || held {
+			return err
 		}
 	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
@@ -1250,10 +1229,10 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // askFirstNeverTakes says whether a turn the agent started by itself is never taken for d's turn
 // by the question a restart left (askFirst): a root architect's task of a run (asksRoot), which
 // may be a task nobody has sent, a task carrying news no acknowledged prompt carried
-// (unsentNews), and a production check look task no prompt of its own carried to an
-// acknowledgement (unacknowledgedLook).
+// (unsentNews), a production check look task no prompt of its own carried to an
+// acknowledgement (unacknowledgedLook), or an adopting phase task no prompt carried to an acknowledgement.
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
-	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d)
+	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || (m.adopts(d) && d.DeliveredAt.IsZero())
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
@@ -1899,8 +1878,10 @@ func (m *Machine) retirePending(ctx context.Context) error {
 		}
 	}
 	p := m.claim.Pending
-	// The ladder's wait is this task's, so it ends with it (providererror.go).
+	// The ladder's wait is this task's, so it ends with it (providererror.go), and so does the
+	// grace deadline of a hold on its adoption (armAdoptionRetry).
 	m.disarm(TimerPromptRetry)
+	m.disarm(TimerAdoptionRetry)
 	retired := m.stored()
 	if !p.ConfirmedAt.IsZero() {
 		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
