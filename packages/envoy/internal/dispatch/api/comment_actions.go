@@ -178,8 +178,12 @@ func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
 }
 
 // reopenComment answers POST /api/v1/comments/{id}/reopen: the reopen reopenCommentAs makes, by
-// the writer correctionActor resolves from the optional body's actor.
+// the writer correctionActor resolves from the optional body's actor. A path id that is no id is
+// refused 400 COMMENT_ID_INPUT before the body is read (requireUUIDPath).
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+		return
+	}
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
 		return
@@ -460,8 +464,12 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 // commentAction answers POST /api/v1/comments/{id}/resolve, /accept and /reject: the work
 // commentActionAs does, by the writer resolved from the optional body's actor. A resolve resolves
 // it through requireActor; an accept and a reject through correctionActor, which also takes a
-// person's own credential that names no writer as that person.
+// person's own credential that names no writer as that person. A path id that is no id is refused
+// 400 COMMENT_ID_INPUT before the body is read (requireUUIDPath).
 func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+		return
+	}
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
 		return
