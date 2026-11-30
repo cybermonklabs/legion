@@ -34,8 +34,9 @@ module="$(dirname "${BASH_SOURCE[0]}")/../../packages/envoy"
 mkdir -p "$module_cache" "$build_cache" "$(dirname "$binary")"
 cd "$module"
 # Each setting keeps the caller's job out of this build:
-# - GOWORK=off: the repository's root go.work sits above the action's directory, and the build
-#   reads packages/envoy/go.mod alone.
+# - GOWORK=off: the build reads packages/envoy/go.mod and go.sum alone, whatever go.work lies in or
+#   above packages/envoy (its own, or the repository's root one) and whatever GOWORK the caller's
+#   job set.
 # - GOTOOLCHAIN=local: a Go older than go.mod's go line fails by name, and the go command fetches
 #   no other toolchain in its place.
 # - GOFLAGS empty and GOENV=off: the go command reads an empty GOFLAGS from the user's

@@ -1015,10 +1015,12 @@ func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAt time.T
 }
 
 // waitForTheServerToReadThePage waits, until rowDeadline, until the server has read every byte
-// the page has written to its connection. One of the page's frames with its header is larger than
-// the server's read buffer (net/http's 4096 bytes, which gorilla reads frames through). So the
-// server reads the last bytes of a frame only within ygo's read of that message, after its read
-// loop has taken the message's first frame and checked for a close.
+// the page has written to its connection. The server reads the socket through the document
+// filter's 4096-byte bufio.Reader (newAwarenessLimitConn), which net/http's reader and gorilla
+// read through in turn. The filter hands on the rest of a frame only as ygo reads it. One of the
+// page's frames with its header is larger than that buffer. So the server reads the last bytes of
+// a frame only within ygo's read of that message, after its read loop has taken the message's
+// first frame and checked for a close.
 func waitForTheServerToReadThePage(t *testing.T, server *serverSocket, page *pageSocket) {
 	t.Helper()
 	deadline := rowDeadline(t)

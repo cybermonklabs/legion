@@ -10,6 +10,6 @@ GATE = harness("go_work_sum", "Check that every checksum a download in the root 
     (f"{ENVOY}/go.sum", "the envoy module's hashes, copied beside its go.mod"),
     (f"{ENVOY}/go.work", "the envoy module's own workspace: its use list names the module the check copies"),
     (f"{ENVOY}/go.work.sum", "the envoy workspace's hashes: a missing hash sends every go command run in "
-                             f"{ENVOY}, such as the release builds of envoy-listener and agent-secrets, to "
-                             "sum.golang.org, and Go writes the hash into the tracked file"),
+                             f"{ENVOY} in workspace mode, such as the release builds of envoy-listener and "
+                             "agent-secrets, to sum.golang.org, and Go writes the hash into the tracked file"),
 ], lib=False)

@@ -10,14 +10,17 @@
 # A workspace download asks the checksum database only for a hash no committed file holds.
 # With every hash committed, the download needs only the module proxy.
 # packages/envoy has a workspace of its own (.github/ci-notes/ci.md, "The envoy module's own
-# workspace"). So every go command run there reads packages/envoy/go.work.sum: CI's envoy jobs,
-# the release builds of envoy-listener and agent-secrets, and the issue pods' checks among them.
+# workspace"). So every go command run there in workspace mode reads packages/envoy/go.work.sum:
+# CI's envoy jobs, the release builds of envoy-listener and agent-secrets, and the issue pods'
+# checks among them.
 # A hash missing from that file sends each of those commands to sum.golang.org.
 # Go then writes the hash into the tracked file.
 # This check does not cover downloads that read neither go.work.sum: go install pkg@version
 # outside a module (the go-licenses install in scripts/go-third-party-notices.sh, whose database
-# request failed the listener image's job 138687314598), module-mode downloads such as the
-# listener image's go mod download, or packages/envoy/infra with its own go.work.
+# request failed the listener image's job 138687314598), module-mode downloads such as the listener
+# image's go mod download and the GOWORK=off builds that .github/scripts/build-envoy-command.sh
+# runs in packages/envoy for the architecture-check and spec-check actions, or packages/envoy/infra
+# with its own go.work.
 #
 # Each workspace is checked in a copy of its own. A workspace that fails does not stop the check
 # of the next one, so one run names every missing hash. The check exits 1 if either fails.

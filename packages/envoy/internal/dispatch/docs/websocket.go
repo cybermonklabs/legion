@@ -846,8 +846,12 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 // refuseClosedSocket is the refusal of an update that arrives on a socket whose request context
 // has ended, and nil while that context is live. Dispatch ends the context only to close the
 // socket: a re-check cancels it with errSchemaRevoked, and a schema switch with
-// schemaSwitchClose. Either close decides that the page writes nothing more, so an update that
-// arrives after it must not land.
+// schemaSwitchClose. The /ws/doc/{room} route runs inside the API's whileCallerResolves, which
+// cancels it with errCredentialExpired once the credential the socket was admitted with expires.
+// whileCallerResolves cancels it with no cause once that credential stops resolving for any other
+// reason, such as a logout, so context.Cause returns context.Canceled, which has no CloseCode.
+// Each of these closes decides that the page writes nothing more, so an update that arrives after
+// it must not land.
 // The refusal is a *websocket.PeerClose with the code and reason of the cause's CloseCode. Those
 // are the code and reason of the close frame ygo sends for that cause (causeClose in the pinned
 // fork's provider/websocket/server.go). ygo closes a peer it refuses with the PeerClose's code, so
