@@ -2,6 +2,7 @@ package run
 
 import (
 	"fmt"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -67,9 +68,10 @@ func (p CIPlan) Job(file, id string) *Job {
 type Workflow struct {
 	Path string
 	Name string
-	// On names the events that start it.
-	On []string
-	// Inputs and Secrets are a reusable workflow's workflow_call inputs and secrets.
+	// On names the events that start it, and Triggers each event's filters.
+	On       []string
+	Triggers map[string]Trigger
+	// Inputs are a reusable workflow's workflow_call inputs.
 	Inputs   map[string]Input
 	Env      map[string]string
 	Defaults Defaults
@@ -114,8 +116,15 @@ type Job struct {
 	Uses    string
 	With    map[string]string
 	Secrets map[string]string
-	Called  *Workflow
-	Steps   []*Step
+	// SecretsInherit is `secrets: inherit`.
+	SecretsInherit bool
+	Called         *Workflow
+	Steps          []*Step
+}
+
+// Trigger is one event's filters in a workflow's `on:`.
+type Trigger struct {
+	Types, Branches, BranchesIgnore, Paths, PathsIgnore []string
 }
 
 // Step is one step of a job or of a local action.
@@ -168,4 +177,75 @@ type Action struct {
 	Inputs  map[string]Input
 	Outputs map[string]string
 	Steps   []*Step
+}
+
+// CISelection is what the run checks and the context it reads: the branch head H, the fetched
+// target T, their merge base M, the checked merge C and its tree, and the pull request event
+// built over them. Contexts is the base every expression of the run reads.
+type CISelection struct {
+	Head, TargetRef, Target, MergeBase, Merge, TreeID string
+	// Event and Action are github.event_name and the payload's action; PullRequest is the pull
+	// request's number, 0 before one exists, and Labels its labels.
+	Event, Action string
+	PullRequest   int
+	Labels        []string
+	Contexts      Contexts `json:"-"`
+}
+
+// Filters is what the changes job's paths filter decided, and what the run read from it.
+type Filters struct {
+	// Verdicts is the paths filter's own output for each filter, before any lane term.
+	Verdicts map[string]string
+	// Changes is the changes job's outputs as CI's expressions compute them.
+	Changes map[string]string
+	// Rewritten names each changes output the lane rewrite read as its raw filter verdict.
+	Rewritten map[string]string
+	// Generation is "" when the filters were computed, else why they fell open (every filter
+	// selecting everything), which leaves the run's verdict incomplete.
+	Generation string
+}
+
+// The statuses of a step's result.
+const (
+	StepPassed        = "passed"
+	StepFailed        = "failed"
+	StepNotApplicable = "not applicable"
+	StepIncomplete    = "incomplete"
+)
+
+// StepResult is one step's result: what it is, where CI defines it, the command it ran and how
+// it ended.
+type StepResult struct {
+	Identity string `json:"identity"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Job      string `json:"job"`
+	Name     string `json:"name"`
+	Class    string `json:"class"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason,omitempty"`
+	Advisory bool   `json:"advisory,omitempty"`
+	// SelectedBy is "ci" when CI's own conditions select the step, "lane" when only the lane
+	// rewrite does.
+	SelectedBy string            `json:"selected_by,omitempty"`
+	Command    string            `json:"command,omitempty"`
+	Dir        string            `json:"dir,omitempty"`
+	ExitCode   *int              `json:"exit_code,omitempty"`
+	Started    time.Time         `json:"started,omitzero"`
+	Finished   time.Time         `json:"finished,omitzero"`
+	Seconds    float64           `json:"seconds,omitempty"`
+	Log        string            `json:"log,omitempty"`
+	Tools      map[string]string `json:"tools,omitempty"`
+}
+
+// CIResult is one run: its inputs, every step's result and the verdict.
+type CIResult struct {
+	Selection CISelection  `json:"selection"`
+	Filters   Filters      `json:"filters"`
+	Steps     []StepResult `json:"steps"`
+	Started   time.Time    `json:"started"`
+	Finished  time.Time    `json:"finished"`
+	// Verdict is passed, failed or incomplete; Reasons say why it is not passed.
+	Verdict string   `json:"verdict"`
+	Reasons []string `json:"reasons,omitempty"`
 }

@@ -1,0 +1,675 @@
+package run
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ExecOptions is how ExecuteCI runs a plan on this machine.
+type ExecOptions struct {
+	// Workspace is the execution tree at the checked merge: every step's GITHUB_WORKSPACE.
+	Workspace string
+	// Home is every step's HOME, owned by the command.
+	Home string
+	// Out is this invocation's own directory: logs, runner temp, the event payload, artifacts.
+	Out string
+	// Jobs bounds the step processes that run at once; 0 is one.
+	Jobs int
+	// Path are directories first on every step's PATH; BasePath the runner's own PATH after the
+	// directories each job's steps add.
+	Path, BasePath []string
+	// BaseEnv is the rest of every step's environment: locale, proxies, certificates.
+	BaseEnv []string
+	// Actions are the command's implementations of the remote actions a prepare step may name.
+	Actions map[string]LocalAction
+	// Secret wraps a command that must receive the named secret, so the secret reaches that
+	// child alone; nil when no secret can be handed.
+	Secret func(name string, argv []string) ([]string, error)
+	// Changed is the change's file list, base M to head H, which a workflow's `paths:` reads.
+	Changed []string
+	// Log receives one line as each step starts and ends.
+	Log io.Writer
+}
+
+// LocalAction is the command's own implementation of a remote action.
+type LocalAction func(ctx context.Context, call ActionCall) (ActionEffect, error)
+
+// ActionCall is one call of a remote action: its inputs, interpolated, and where it runs.
+type ActionCall struct {
+	Uses       string
+	With       map[string]string
+	Env        []string
+	Workspace  string
+	Home       string
+	RunnerTemp string
+	Job        string
+}
+
+// ActionEffect is what a local action left the job: its outputs, the directories it put on
+// PATH, the environment it set, the tools it installed with their versions, or why it could not.
+type ActionEffect struct {
+	Outputs    map[string]string
+	Path       []string
+	Env        map[string]string
+	Tools      map[string]string
+	Failed     string
+	Incomplete string
+}
+
+// ExecuteCI runs the selected work of plan under selection: every job a pull request's run
+// would start whose steps hold a check or a completion, the jobs those need, and in each such job
+// the preparation, checks and completions its conditions select. A step outside the scope is not
+// run. The router job (the one whose step runs the paths filter) is run in full, and its outputs
+// are read twice: as CI computes them, and with each path-routed output read as the filter's
+// own verdict (the lane rewrite), which is what selects the run's work; each step's result says
+// which view selected it.
+func ExecuteCI(ctx context.Context, plan CIPlan, selection CISelection, opts ExecOptions) (CIResult, error) {
+	if opts.Jobs <= 0 {
+		opts.Jobs = 1
+	}
+	e := &executor{
+		plan:  plan,
+		sel:   selection,
+		opts:  opts,
+		slots: make(chan struct{}, opts.Jobs),
+		once:  map[string]*sharedStep{},
+		res:   CIResult{Selection: selection, Started: time.Now()},
+	}
+	nodes, err := e.graph()
+	if err != nil {
+		return CIResult{}, err
+	}
+	var wg sync.WaitGroup
+	for _, n := range nodes {
+		if !n.needed {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.runNode(ctx, n)
+		}()
+	}
+	wg.Wait()
+	for _, n := range nodes {
+		if !n.needed {
+			e.notRun(n, "its workflow's jobs the run reaches hold no check")
+		}
+	}
+	e.res.Finished = time.Now()
+	e.verdict(ctx)
+	sort.SliceStable(e.res.Steps, func(i, j int) bool { return e.res.Steps[i].Identity < e.res.Steps[j].Identity })
+	return e.res, nil
+}
+
+type executor struct {
+	plan  CIPlan
+	sel   CISelection
+	opts  ExecOptions
+	slots chan struct{}
+	// tree is held shared by a check and alone by a preparation, so no check reads a tree a
+	// preparation is changing.
+	tree sync.RWMutex
+	mu   sync.Mutex
+	once map[string]*sharedStep
+	res  CIResult
+	// router is the node whose step runs the paths filter, and filterStep that step's id.
+	router     *node
+	filterStep string
+	reasons    []string
+}
+
+// node is one job of the run: a job with steps, or a call of a reusable workflow.
+type node struct {
+	key, display string
+	wf           *Workflow
+	job          *Job
+	caller       *node
+	needs        []*node
+	callees      []*node
+	needed       bool
+	done         chan struct{}
+
+	// Written by the node's own goroutine before done closes.
+	result     string
+	reason     string
+	outputs    map[string]string
+	ciOutputs  map[string]string
+	inputs     map[string]any
+	ciInputs   map[string]any
+	secrets    map[string]string
+	selectedCI bool
+}
+
+// graph is the run's job graph: every job of every workflow the event starts, each reusable
+// workflow's jobs under the job that calls it, and which of them the run needs.
+func (e *executor) graph() ([]*node, error) {
+	var nodes []*node
+	var add func(wf *Workflow, caller *node, prefix string) error
+	add = func(wf *Workflow, caller *node, prefix string) error {
+		byID := map[string]*node{}
+		var own []*node
+		for _, j := range wf.Jobs {
+			n := &node{key: prefix + wf.Path + "#" + j.ID, wf: wf, job: j, caller: caller, done: make(chan struct{})}
+			n.display = j.ID
+			if caller != nil {
+				n.display = caller.display + " / " + j.ID
+			}
+			byID[j.ID] = n
+			own = append(own, n)
+			nodes = append(nodes, n)
+			if caller != nil {
+				caller.callees = append(caller.callees, n)
+			}
+			if j.Called != nil {
+				if err := add(j.Called, n, n.key+">"); err != nil {
+					return err
+				}
+			}
+		}
+		for _, n := range own {
+			for _, need := range n.job.Needs {
+				m := byID[need]
+				if m == nil {
+					return fmt.Errorf("%s: job %s needs %s, which the workflow does not hold", wf.Path, n.job.ID, need)
+				}
+				n.needs = append(n.needs, m)
+			}
+		}
+		return nil
+	}
+	for _, wf := range e.plan.Roots {
+		on, err := e.triggered(wf)
+		if err != nil {
+			return nil, err
+		}
+		if !on {
+			continue
+		}
+		if err := add(wf, nil, ""); err != nil {
+			return nil, err
+		}
+	}
+	for _, n := range nodes {
+		for _, s := range n.job.Steps {
+			if s.Uses != "" {
+				if name, ok := remoteName(s.Uses); ok && name == "dorny/paths-filter" {
+					if e.router != nil {
+						return nil, fmt.Errorf("both %s and %s run the paths filter", e.router.key, n.key)
+					}
+					e.router, e.filterStep = n, s.ID
+				}
+			}
+		}
+	}
+	// A job is needed when it holds a check or a completion, and so is every job it needs and
+	// the call that starts it.
+	var need func(n *node)
+	need = func(n *node) {
+		if n.needed {
+			return
+		}
+		n.needed = true
+		for _, m := range n.needs {
+			need(m)
+		}
+		if n.caller != nil {
+			need(n.caller)
+		}
+	}
+	for _, n := range nodes {
+		if n.job.Called == nil && holdsVerdict(n.job.Steps) {
+			need(n)
+		}
+	}
+	return nodes, nil
+}
+
+func remoteName(uses string) (string, bool) {
+	if uses == "" || strings.HasPrefix(uses, "./") || strings.HasPrefix(uses, "docker://") {
+		return "", false
+	}
+	name, _, _ := strings.Cut(uses, "@")
+	return name, true
+}
+
+// holdsVerdict reports whether steps, or a local action they call, hold a check or a completion.
+func holdsVerdict(steps []*Step) bool {
+	for _, s := range steps {
+		switch s.Marker.Class {
+		case ClassCheck, ClassCompletion:
+			return true
+		}
+		if s.Action != nil && s.Marker.Class != ClassOutOfScope && holdsVerdict(s.Action.Steps) {
+			return true
+		}
+	}
+	return false
+}
+
+// triggered reports whether the selection's event starts wf: its event, the action's types, the
+// base branch and the changed paths, as the workflow's own `on:` reads them.
+func (e *executor) triggered(wf *Workflow) (bool, error) {
+	if !slices.Contains(wf.On, e.sel.Event) {
+		return false, nil
+	}
+	f := wf.Triggers[e.sel.Event]
+	if len(f.Types) > 0 && !slices.Contains(f.Types, e.sel.Action) {
+		return false, nil
+	}
+	if len(f.Types) == 0 && e.sel.Event == "pull_request" && !slices.Contains([]string{"opened", "synchronize", "reopened"}, e.sel.Action) {
+		return false, nil
+	}
+	if len(f.Branches) > 0 {
+		ok, err := matchFilter(f.Branches, []string{e.sel.TargetRef})
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	if len(f.BranchesIgnore) > 0 {
+		ok, err := matchFilter(f.BranchesIgnore, []string{e.sel.TargetRef})
+		if err != nil || ok {
+			return false, err
+		}
+	}
+	if len(f.Paths) > 0 {
+		return matchFilter(f.Paths, e.opts.Changed)
+	}
+	if len(f.PathsIgnore) > 0 {
+		for _, file := range e.opts.Changed {
+			ignored, err := matchFilter(f.PathsIgnore, []string{file})
+			if err != nil {
+				return false, err
+			}
+			if !ignored {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// matchFilter reports whether any of names matches GitHub's filter patterns, read in order with
+// a `!` pattern taking back what the patterns before it matched:
+// https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#filter-pattern-cheat-sheet.
+func matchFilter(patterns, names []string) (bool, error) {
+	res := make([]*regexp.Regexp, len(patterns))
+	for i, p := range patterns {
+		re, err := regexp.Compile("^" + globRegexp(strings.TrimPrefix(p, "!")) + "$")
+		if err != nil {
+			return false, fmt.Errorf("the filter pattern %q does not compile: %w", p, err)
+		}
+		res[i] = re
+	}
+	for _, name := range names {
+		in := false
+		for i, p := range patterns {
+			if res[i].MatchString(name) {
+				in = !strings.HasPrefix(p, "!")
+			}
+		}
+		if in {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// globRegexp is a filter pattern as a regular expression: `**` any characters, `*` any but `/`,
+// `?` one or none of the character before it, `+` one or more of it, `[...]` a class.
+func globRegexp(p string) string {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; {
+		case strings.HasPrefix(p[i:], "**/"):
+			b.WriteString("(?:.*/)?")
+			i += 2
+		case strings.HasPrefix(p[i:], "**"):
+			b.WriteString(".*")
+			i++
+		case c == '*':
+			b.WriteString("[^/]*")
+		case c == '?', c == '+':
+			b.WriteByte(c)
+		case c == '[':
+			end := strings.IndexByte(p[i:], ']')
+			if end < 0 {
+				b.WriteString(`\[`)
+				continue
+			}
+			b.WriteString(p[i : i+end+1])
+			i += end
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	return b.String()
+}
+
+// runNode waits for what n needs, decides whether it runs, and runs its steps.
+func (e *executor) runNode(ctx context.Context, n *node) {
+	defer close(n.done)
+	waitFor := slices.Clone(n.needs)
+	if n.caller != nil {
+		waitFor = append(waitFor, n.caller)
+	}
+	for _, m := range waitFor {
+		select {
+		case <-m.done:
+		case <-ctx.Done():
+			n.result, n.reason = ResultCancelled, "cancelled: "+context.Cause(ctx).Error()
+			e.notRun(n, n.reason)
+			return
+		}
+	}
+	if n.caller != nil && n.caller.result != ResultSuccess {
+		n.result, n.reason = ResultSkipped, "the job that calls its workflow did not run: "+n.caller.reason
+		e.notRun(n, n.reason)
+		return
+	}
+	c, ci, err := e.jobContexts(n)
+	if err != nil {
+		n.result, n.reason = ResultCancelled, err.Error()
+		e.incompleteJob(n, err.Error())
+		return
+	}
+	run, err := Condition(n.job.If, c)
+	if err != nil {
+		n.result, n.reason = ResultCancelled, "its condition cannot be judged: "+err.Error()
+		e.incompleteJob(n, n.reason)
+		return
+	}
+	n.selectedCI, _ = Condition(n.job.If, ci)
+	if n.caller != nil {
+		n.selectedCI = n.selectedCI && n.caller.selectedCI
+	}
+	if !run {
+		n.result, n.reason = ResultSkipped, fmt.Sprintf("its condition %q is false", n.job.If)
+		e.notRun(n, n.reason)
+		return
+	}
+	if n.job.Called != nil {
+		if err := e.callInputs(n, c, ci); err != nil {
+			n.result, n.reason = ResultCancelled, err.Error()
+			e.incompleteJob(n, err.Error())
+			return
+		}
+		n.result = ResultSuccess
+		return
+	}
+	if n.job.Strategy != nil {
+		n.result, n.reason = ResultCancelled, "UNKNOWN: a job with a strategy matrix is not expanded by this command"
+		e.incompleteJob(n, n.reason)
+		return
+	}
+	if n.job.Container != "" {
+		n.result, n.reason = ResultCancelled, "UNKNOWN: the job runs in the container "+n.job.Container+", which this command does not start"
+		e.incompleteJob(n, n.reason)
+		return
+	}
+	e.runJob(ctx, n, c, ci)
+}
+
+// jobContexts is the contexts a job's condition and steps read: the run's own, with the job's
+// needs and inputs, in the local view and in CI's.
+func (e *executor) jobContexts(n *node) (Contexts, Contexts, error) {
+	c := e.sel.Contexts.Clone()
+	c.Env = map[string]string{}
+	c.Needs = map[string]Need{}
+	c.Steps = map[string]StepState{}
+	c.Unread = map[string]string{}
+	ci := c.Clone()
+	ci.Needs = map[string]Need{}
+	status := ResultSuccess
+	for _, m := range n.needs {
+		c.Needs[m.job.ID] = Need{Outputs: m.outputs, Result: m.result}
+		ci.Needs[m.job.ID] = Need{Outputs: m.ciOutputs, Result: m.result}
+		if m.result != ResultSuccess {
+			status = ResultFailure
+		}
+	}
+	c.JobStatus, ci.JobStatus = status, status
+	if n.caller != nil {
+		c.Inputs, ci.Inputs = n.caller.inputs, n.caller.ciInputs
+		c.Secrets, ci.Secrets = n.caller.secrets, n.caller.secrets
+	}
+	return c, ci, nil
+}
+
+// callInputs evaluates a reusable workflow call's `with:` and `secrets:` into its workflow's
+// inputs, each input's default where the call names none.
+func (e *executor) callInputs(n *node, c, ci Contexts) error {
+	called := n.job.Called
+	n.inputs, n.ciInputs = map[string]any{}, map[string]any{}
+	for name, in := range called.Inputs {
+		for _, view := range []struct {
+			c   Contexts
+			out map[string]any
+		}{{c, n.inputs}, {ci, n.ciInputs}} {
+			raw, ok := lookupFold(n.job.With, name)
+			if !ok && in.Required {
+				return fmt.Errorf("the call passes no %s, which %s requires", name, called.Path)
+			}
+			if !ok {
+				raw = in.Default
+			}
+			v, err := Interpolate(raw, view.c)
+			if err != nil {
+				return fmt.Errorf("the call's input %s cannot be read: %w", name, err)
+			}
+			view.out[name] = typedInput(v, in.Type)
+		}
+	}
+	for name := range n.job.With {
+		if _, ok := lookupFoldInput(called.Inputs, name); !ok {
+			return fmt.Errorf("the call passes %s, which %s does not declare", name, called.Path)
+		}
+	}
+	n.secrets = map[string]string{}
+	if n.job.SecretsInherit {
+		maps.Copy(n.secrets, c.Secrets)
+	}
+	for name, expr := range n.job.Secrets {
+		ref, ok := secretRef(expr)
+		if !ok {
+			return fmt.Errorf("the call's secret %s is %q, which this command cannot hand on", name, expr)
+		}
+		if _, held := lookupFold(c.Secrets, ref); held {
+			n.secrets[name] = ref
+		}
+	}
+	return nil
+}
+
+func lookupFoldInput(m map[string]Input, key string) (Input, bool) {
+	for k, v := range m {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return Input{}, false
+}
+
+// typedInput is a reusable workflow's input value as its type reads it.
+func typedInput(v, typ string) any {
+	switch typ {
+	case "boolean":
+		return v == "true"
+	case "number":
+		var f float64
+		if _, err := fmt.Sscan(v, &f); err == nil {
+			return f
+		}
+	}
+	return v
+}
+
+// secretRef is the name of the secret expr reads whole, `${{ secrets.NAME }}`.
+func secretRef(expr string) (string, bool) {
+	m := secretExpr.FindStringSubmatch(strings.TrimSpace(expr))
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+var secretExpr = regexp.MustCompile(`^\$\{\{\s*secrets\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$`)
+
+// notRun records every verdict step of n as not applicable, with the reason.
+func (e *executor) notRun(n *node, reason string) {
+	if n.job.Called != nil {
+		return
+	}
+	e.record(n, n.job.Steps, StepNotApplicable, reason)
+}
+
+// incompleteJob records every verdict step of a job that should run but cannot as incomplete.
+func (e *executor) incompleteJob(n *node, reason string) {
+	e.mu.Lock()
+	e.reasons = append(e.reasons, n.display+": "+reason)
+	e.mu.Unlock()
+	var walk func(*node)
+	walk = func(m *node) {
+		if m.job.Called == nil {
+			e.record(m, m.job.Steps, StepIncomplete, reason)
+		}
+		for _, c := range m.callees {
+			walk(c)
+		}
+	}
+	walk(n)
+}
+
+func (e *executor) record(n *node, steps []*Step, status, reason string) {
+	for _, s := range steps {
+		switch {
+		case s.Marker.Class == ClassCheck || s.Marker.Class == ClassCompletion:
+			e.add(StepResult{Identity: n.key + "/" + stepKey(s), File: s.File, Line: s.Line, Job: n.display, Name: s.Display(), Class: string(s.Marker.Class), Status: status, Reason: reason})
+		case s.Action != nil && s.Marker.Class != ClassOutOfScope:
+			e.record(n, s.Action.Steps, status, reason)
+		}
+	}
+}
+
+func stepKey(s *Step) string {
+	if s.ID != "" {
+		return s.ID
+	}
+	return fmt.Sprintf("#%d", s.Index)
+}
+
+func (e *executor) add(r StepResult) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.res.Steps = append(e.res.Steps, r)
+}
+
+// verdict is the run's: incomplete where selected work did not complete or the selection is
+// unknown, failed where a selected check, completion or preparation failed, else passed.
+func (e *executor) verdict(ctx context.Context) {
+	reasons := slices.Clone(e.reasons)
+	if e.res.Filters.Generation != "" {
+		reasons = append(reasons, "the filters fell open, so every job was selected: "+e.res.Filters.Generation)
+	}
+	if e.router == nil {
+		reasons = append(reasons, "UNKNOWN: no job the event starts runs the paths filter, so nothing selected the run's work")
+	}
+	failed, incomplete := false, len(reasons) > 0
+	verdicts := 0
+	for _, r := range e.res.Steps {
+		switch r.Status {
+		case StepFailed:
+			if !r.Advisory {
+				failed = true
+				reasons = append(reasons, fmt.Sprintf("%s: %s failed", r.Job, r.Name))
+			}
+		case StepIncomplete:
+			if !r.Advisory {
+				incomplete = true
+				reasons = append(reasons, fmt.Sprintf("%s: %s is incomplete: %s", r.Job, r.Name, r.Reason))
+			}
+		case StepPassed:
+		}
+		if r.Class == string(ClassCheck) && r.Status != StepNotApplicable {
+			verdicts++
+		}
+	}
+	if verdicts == 0 {
+		incomplete = true
+		reasons = append(reasons, "UNKNOWN: the run judged no check")
+	}
+	if ctx.Err() != nil {
+		incomplete = true
+		reasons = append(reasons, "cancelled: "+context.Cause(ctx).Error())
+	}
+	e.res.Reasons = reasons
+	switch {
+	case incomplete:
+		e.res.Verdict = StepIncomplete
+	case failed:
+		e.res.Verdict = StepFailed
+	default:
+		e.res.Verdict = StepPassed
+	}
+}
+
+// stepRefs are the step ids a step's expressions and script read.
+func stepRefs(s *Step) []string {
+	text := s.If + "\n" + s.Run
+	for _, v := range s.Env {
+		text += "\n" + v
+	}
+	for _, v := range s.With {
+		text += "\n" + v
+	}
+	var ids []string
+	for _, m := range stepRef.FindAllStringSubmatch(text, -1) {
+		if !slices.Contains(ids, m[1]) {
+			ids = append(ids, m[1])
+		}
+	}
+	return ids
+}
+
+var stepRef = regexp.MustCompile(`steps\.([A-Za-z_][A-Za-z0-9_-]*)`)
+
+// writesJobState reports whether a step's script, or a step of the action it calls, writes the
+// job's environment or PATH, which every later step of the job reads.
+func writesJobState(s *Step) bool {
+	if strings.Contains(s.Run, "GITHUB_ENV") || strings.Contains(s.Run, "GITHUB_PATH") {
+		return true
+	}
+	if s.Action != nil {
+		for _, c := range s.Action.Steps {
+			if writesJobState(c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sanitize is s as one path element.
+func sanitize(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			return r
+		}
+		return '-'
+	}, s)
+	if len(s) > 80 {
+		s = s[:80]
+	}
+	return path.Clean(strings.Trim(s, "-."))
+}

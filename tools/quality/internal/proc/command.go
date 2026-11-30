@@ -36,6 +36,29 @@ type CommandResult struct {
 	Started, Finished time.Time
 	Stdout, Stderr    string
 	Incomplete        string
+	// PID is the command's process id, which is also its process group's, or 0 when it did not
+	// start.
+	PID int
+}
+
+// GroupAlive reports whether any process of the process group pgid still runs: a background
+// child a command left behind.
+func GroupAlive(pgid int) bool {
+	return pgid > 0 && syscall.Kill(-pgid, 0) == nil
+}
+
+// EndGroup ends the process group pgid, SIGTERM and then SIGKILL after stopGrace, as a runner
+// ends what a job left running.
+func EndGroup(pgid int) {
+	if pgid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	deadline := time.Now().Add(stopGrace)
+	for GroupAlive(pgid) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
 // stopGrace is how long a command ended by its timeout or its context has, after SIGTERM to its
@@ -91,6 +114,7 @@ func RunCommand(ctx context.Context, command Command) (CommandResult, error) {
 		r.Incomplete = "could not start: " + err.Error()
 		return r, nil
 	}
+	r.PID = cmd.Process.Pid
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var timeout <-chan time.Time

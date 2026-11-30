@@ -4,6 +4,7 @@ package prepush
 //ci:reads .github/actions/** TestInventoryClassifiesEveryWorkflowAndCompositeStep reads every local action under ../../../..
 //ci:reads .github/actions/** TestCompositeInputsOutputsAndConditionsExpand reads the architecture and spec actions under ../../../..
 //ci:reads .github/workflows/** TestCompositeInputsOutputsAndConditionsExpand reads their call sites under ../../../..
+//ci:reads .github/workflows/** TestTriggersAreRead reads every workflow's on: under ../../../..
 
 import (
 	"context"
@@ -352,4 +353,33 @@ runs:
 			t.Errorf("the child's identity is %q", c.Identity)
 		}
 	})
+}
+
+// Each workflow's `on:` filters and a call's `secrets: inherit` are read as written.
+func TestTriggersAreRead(t *testing.T) {
+	plan, err := Load(context.Background(), repoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := plan.Workflows[".github/workflows/workflow-files.yaml"]
+	if files == nil || !slices.Equal(files.Triggers["pull_request"].Paths, []string{".github/workflows/**"}) {
+		t.Fatalf("workflow-files.yaml's pull_request paths are %+v", files)
+	}
+	title := plan.Workflows[".github/workflows/pr-title.yaml"]
+	if title == nil || !slices.Equal(title.Triggers["pull_request"].Types, []string{"edited"}) {
+		t.Fatalf("pr-title.yaml's pull_request types are %+v", title)
+	}
+	ci := plan.Workflows[".github/workflows/ci.yaml"]
+	if got := ci.Triggers["pull_request"].Types; !slices.Equal(got, []string{"opened", "reopened", "synchronize", "ready_for_review"}) {
+		t.Fatalf("ci.yaml's pull_request types are %v", got)
+	}
+	root := tree(t, map[string]string{".github/workflows/ci.yaml": prWorkflow + "  called:\n    uses: ./.github/workflows/called.yaml\n    secrets: inherit\n",
+		".github/workflows/called.yaml": "on:\n  workflow_call:\njobs:\n  inner:\n    runs-on: x\n    steps:\n      # prepush: check\n      - run: echo inner\n"})
+	fixture, err := Load(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := fixture.Job(".github/workflows/ci.yaml", "called"); j == nil || !j.SecretsInherit {
+		t.Fatalf("the call's secrets: inherit is not read: %+v", j)
+	}
 }

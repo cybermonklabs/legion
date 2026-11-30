@@ -191,6 +191,7 @@ func (l *loader) workflow(rel string) *run.Workflow {
 		Path:     rel,
 		Name:     scalar(mapGet(doc, "name")),
 		On:       events(on),
+		Triggers: triggers(on),
 		Inputs:   inputs(mapGet(mapGet(on, "workflow_call"), "inputs")),
 		Env:      stringMap(mapGet(doc, "env")),
 		Defaults: defaults(mapGet(doc, "defaults")),
@@ -226,6 +227,7 @@ func (l *loader) job(w *run.Workflow, id string, n *yaml.Node) *run.Job {
 		Uses:            scalar(mapGet(n, "uses")),
 		With:            stringMap(mapGet(n, "with")),
 		Secrets:         stringMap(mapGet(n, "secrets")),
+		SecretsInherit:  scalar(mapGet(n, "secrets")) == "inherit",
 	}
 	if c := mapGet(n, "container"); c != nil {
 		if c.Kind == yaml.ScalarNode {
@@ -250,7 +252,25 @@ func (l *loader) job(w *run.Workflow, id string, n *yaml.Node) *run.Job {
 	for i, s := range steps.Content {
 		j.Steps = append(j.Steps, l.step(w.Path, id, i, s))
 	}
+	l.joined(j)
 	return j
+}
+
+// joined refuses a job whose run step starts a harness through the pool with no completion
+// after it that waits for the pool: a harness's verdict is read only by that wait, so without it
+// a failing harness would pass.
+func (l *loader) joined(j *run.Job) {
+	for i, s := range j.Steps {
+		if !strings.Contains(s.Run, "harness-pool.sh start") || s.Marker.Class == run.ClassOutOfScope {
+			continue
+		}
+		waits := slices.ContainsFunc(j.Steps[i+1:], func(w *run.Step) bool {
+			return w.Marker.Class == run.ClassCompletion && strings.Contains(w.Run, "harness-pool.sh wait")
+		})
+		if !waits {
+			l.refuse("%s:%d: step %s starts a harness, and no completion step after it in job %s joins the pool", s.File, s.Line, s.Display(), j.ID)
+		}
+	}
 }
 
 // step reads one step of the job job of file (job "" for an action's step), its marker and,
@@ -500,4 +520,23 @@ func inputs(n *yaml.Node) map[string]run.Input {
 func defaults(n *yaml.Node) run.Defaults {
 	r := mapGet(n, "run")
 	return run.Defaults{Shell: scalar(mapGet(r, "shell")), WorkingDirectory: scalar(mapGet(r, "working-directory"))}
+}
+
+// triggers is each event's filters in an `on:` mapping.
+func triggers(on *yaml.Node) map[string]run.Trigger {
+	if on == nil || on.Kind != yaml.MappingNode {
+		return nil
+	}
+	m := map[string]run.Trigger{}
+	for i := 0; i+1 < len(on.Content); i += 2 {
+		f := on.Content[i+1]
+		m[on.Content[i].Value] = run.Trigger{
+			Types:          list(mapGet(f, "types")),
+			Branches:       list(mapGet(f, "branches")),
+			BranchesIgnore: list(mapGet(f, "branches-ignore")),
+			Paths:          list(mapGet(f, "paths")),
+			PathsIgnore:    list(mapGet(f, "paths-ignore")),
+		}
+	}
+	return m
 }

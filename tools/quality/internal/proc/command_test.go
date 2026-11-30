@@ -168,3 +168,26 @@ func TestRunCommandWrapRunsTheProgramUnderAPrefix(t *testing.T) {
 		t.Fatalf("stdout %q, want [args]", r.Stdout)
 	}
 }
+
+// The result names the command's process group, which a background child it left still holds.
+func TestRunCommandNamesItsProcessGroup(t *testing.T) {
+	r := runOK(t, Command{ID: "group", Shell: "bash", Body: "sleep 2 &\n"})
+	if r.PID <= 0 {
+		t.Fatalf("PID %d", r.PID)
+	}
+	if !GroupAlive(r.PID) {
+		t.Fatal("the group of a command whose background child still runs reads as gone")
+	}
+	EndGroup(r.PID)
+	deadline := time.Now().Add(5 * time.Second)
+	for GroupAlive(r.PID) {
+		if time.Now().After(deadline) {
+			t.Fatal("EndGroup left the group running")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	done := runOK(t, Command{ID: "nothing-left", Args: []string{"true"}})
+	if GroupAlive(done.PID) {
+		t.Fatal("a command that left nothing running reads as alive")
+	}
+}
