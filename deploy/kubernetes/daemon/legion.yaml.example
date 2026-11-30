@@ -342,9 +342,10 @@ github_apps:
 #                                      # turn was serving goes back to waiting and the session comes
 #                                      # back and is sent it again, with nothing charged to the
 #                                      # claim. Keys: an issue role (architect, planner, implementer,
-#                                      # tester, reviewer, merger), or controller; values: a decimal
-#                                      # number of hours, and 0 the backstop off for that role, which
-#                                      # nothing else does. A role left out runs on twice the bound
+#                                      # tester, reviewer, merger, or a role of roles), or controller;
+#                                      # values: a decimal number of hours, and 0 the backstop off for
+#                                      # that role, which nothing else does. A role left out runs on
+#                                      # twice the bound
 #                                      # that worker's plugin holds a tool call no deadline judges
 #                                      # to — 8 hours for an implementer and a reviewer, 2 for every
 #                                      # other role and the controller — so the worker's own

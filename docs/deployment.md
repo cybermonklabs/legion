@@ -857,7 +857,8 @@ Dispatch identity the broker can issue").
 ## Roles the deployment defines
 
 `roles` defines roles of the deployment's own, and `role_types` the types such a role may have beside Legion's five.
-The loader and `legion config check` judge both keys, `worker_backends` takes such a role, and the state's `settings` show both keys, but nothing runs a role of the deployment yet.
+The loader and `legion config check` judge both keys, and the state's `settings` show both keys.
+`worker_backends` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of the deployment yet.
 Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, and none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`).
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
@@ -1127,9 +1128,11 @@ provider_keys:
   weights.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
-  `roles` lists the issue roles whose launches load the experiment's arms, each once, and every
-  issue role where the block names none; a pane of a role the list leaves out loads none of this
-  experiment's overlays or instructions while its unit keeps the arm it drew.
+  `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may
+  name only Legion's six.
+  Where the block names none, every issue role loads them.
+  A pane of a role the list leaves out loads none of this experiment's overlays or instructions
+  while its unit keeps the arm it drew.
   `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
   since a draw among one arm measures nothing.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole

@@ -262,8 +262,9 @@ A deployment can define roles of its own in `legion.yaml`: `roles` names each on
 (one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types`
 adds) and its `prompt_file`, and may name its `model` and its `github_app`, `implement` or
 `review` (`review` where it names none, and the only one a role of the type `review` may name).
-The loader and `legion config check` judge these keys, `worker_backends` takes such a role and
-the state's settings show them, but nothing runs a role of the deployment yet.
+The loader and `legion config check` judge these keys and the state's settings show them.
+`worker_backends` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of
+the deployment yet.
 
 A step a plan leaves out hands its duty on. With no tester step, the implementer's own results
 against the issue's checks are the evidence, and a reviewer step refuses to approve while any of
