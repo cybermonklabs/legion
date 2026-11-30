@@ -41,7 +41,13 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // which then writes the start row and the notice, since SilenceBound reads the configured bound
 // again. Such a worker's architect is told of the silence by the wait notice instead
 // (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
+//
+// A silence of an architect's claim is an owner's (ownerSilent): no worker is started for it, and
+// what it can owe is the acceptance of the owner's its issue stands in.
 func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
+	if fact.Role == claim.RoleArchitect {
+		return e.ownerSilent(ctx, tx, fact)
+	}
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role)
 	if err != nil || read == nil {
 		return intake.Result{}, err
@@ -252,10 +258,6 @@ func workerSilentRecord(issue record.Issue, role claim.Role, lastStep time.Time,
 		issue.Key, role, issue.Phase, lastStep.UTC().Format(time.RFC3339), silent.Round(time.Minute), bound, did)
 }
 
-// workerBackgroundNotice is the notice of a worker waiting on background work of its own that
-// has stood too long, which the daemon tells of and never prompts.
-const workerBackgroundNotice record.NoticeKind = "worker-background-stalled"
-
 // workerBackgroundStalled applies one intake.WorkerBackgroundStalled, deciding on the record read
 // inside the fact's own transaction as workerSilent does, and returning store errors as it does.
 // It writes one notice and no start row: nothing in the daemon tells a long job from a hung one,
@@ -277,7 +279,7 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 		return intake.Result{}, nil
 	}
 	found := workerBackgroundRecord(issue, fact.Role, fact.Kinds, fact.ReportedAt, now.Sub(fact.ReportedAt))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerBackgroundNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
 		return intake.Result{}, err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker is waiting on background work that has stood past the bound; its architect is told",

@@ -6,12 +6,13 @@
 # must say what ci.yaml and the workflows its jobs call say, a claimed go command the check does
 # not reduce (another form, a
 # step that is more than the go line, a shell, a container, a BASH_ENV) counts as reading every
-# Go file of the repository and every file under a Go module's directory, a step off its exact
+# Go file of the repository and every file under a Go module's directory, but for a module with
+# its own go.work that it neither runs in nor names and no other go.work uses, a step off its exact
 # entry's pinned script or directory is refused naming the first line that differs, or both
 # directories, and on a -run or -skip list each test one side names and the other lacks, a step
 # an exact entry pins under an env, shell, container or job that could move it is refused naming
 # what does, but for GOFLAGS set to the CPU record's -exec alone in the workflow's or a job's env
-# around the steps of a job whose job gate reads that wrapper, which moves nothing, and a change to
+# around the steps of a job whose gate reads that wrapper, which moves nothing, and a change to
 # only the record's wrapper, runner or actions selects the envoy-go jobs that run them, a why that
 # cites a step must name a workflow file that still holds it,
 # CI_OK_SELECTED_BY must map every job changes gates, it and CI_OK_PULL_REQUEST_ONLY must say what
@@ -51,8 +52,6 @@
 # writes (the PUSH_WORKFLOWS workflows, generate's output and its .inputs file), fails naming each,
 # as one does that cannot read the tree through git, and the header's run recipe runs the check,
 # or says why it stops.
-# The tie entry that go-test-reads.sh writes for each read (tie_entry) holds every path that the
-# read's glob selects.
 #
 # Each case builds a miniature repository under a temporary directory - a go.work binding one
 # module, a ci.yaml whose `changes` job gates one job, the gate of that job and two excluded
@@ -2857,29 +2856,6 @@ for pair in refs/heads/main=true refs/heads/Main=false refs/heads/MAIN=false ref
   check "$ref: writes is_main=$want" "$(is "$(cat "$work/ref-output")" "is_main=$want")"
 done
 
-echo "case: the tie entry of a read holds every path that the read's glob selects"
-# go-test-reads.sh writes each read of a test's closure as a tie entry (tie_entry): a glob with no
-# wildcard as it is, and otherwise the directory before its first wildcard part, with * for the
-# files directly in it when that part is the last one and holds no ** and no [ class, and ** for
-# its whole tree else. workflow_paths reads ** as any run of characters, / included, and copies a
-# [ class into its regex, where a class such as [^x] matches / too. So a last part that holds **
-# or a class beside other text (a/b**, a/**.go, a/b[^x]c) selects files below a's subdirectories
-# too, and its entry is a/**. A glob whose first part holds a wildcard has no directory before it,
-# and no entry.
-entries=$(cd "$script_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import sys
-
-import ci_filter_coverage as c
-
-for glob in sys.argv[1:]:
-    print(f"{glob} -> {c.tie_entry(glob)}")
-' a/b.go 'a/*' 'a/**' 'a/*.go' 'a/b?.go' 'a/b**' 'a/**.go' 'a/b[^x]c' 'a/*/c.go' 'a/b*/c' 'a/b/**/c' '*.go' '**/x.go' 2>&1) ||
-  entries="the engine gives no tie entries: $entries"
-for pair in 'a/b.go -> a/b.go' 'a/* -> a/*' 'a/** -> a/**' 'a/*.go -> a/*' 'a/b?.go -> a/*' 'a/b** -> a/**' \
-  'a/**.go -> a/**' 'a/b[^x]c -> a/**' 'a/*/c.go -> a/**' 'a/b*/c -> a/**' 'a/b/**/c -> a/b/**' '*.go -> None' '**/x.go -> None'; do
-  check "${pair% -> *}: its entry is ${pair#* -> }" "$(is "$(grep -cxF -- "$pair" <<<"$entries" || true)" 1)"
-done
-
 echo "case: a job named for a required check holding the re-run term"
 root=$(fixture pr-title-rerun-guard)
 replace "$root/.github/workflows/ci.yaml" \
@@ -4373,6 +4349,66 @@ replace "$root/.github/ci-gates/app.py" "$(script_run build.sh 'at("app", "Build
 run_check "$root"
 check "passes once the Run cites that step" "$(is "$status" 0)"
 
+# A uses: path loses each .. as text before a link in it is followed, as the runner reads it. So
+# ./.github/actions/hop/../x is the action in .github/actions/x, though hop links to
+# .github/actions/other/inner, whose parent holds another action named x. The first runs build.sh;
+# the other runs other.sh, which no Run cites for the step.
+echo "case: a step uses a composite action through a link and a .. after it"
+root=$(fixture script-step-action-link-dotdot)
+script_job "$root" build.sh "Build the app"
+script_job "$root" other.sh
+mkdir -p "$root/.github/actions/x" "$root/.github/actions/other/x" "$root/.github/actions/other/inner"
+ln -s other/inner "$root/.github/actions/hop"
+cat > "$root/.github/actions/x/action.yml" <<'YAML'
+name: Build
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sh build.sh -v
+YAML
+cat > "$root/.github/actions/other/x/action.yml" <<'YAML'
+name: Other build
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sh other.sh -v
+YAML
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build through the linked action\n        uses: ./.github/actions/hop/../x\n'"$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the script of the action in .github/actions/x" \
+  "$(contains "$out" "^$(uncited_refusal "$ci_path" app "Build through the linked action" build.sh app)")"
+check "and not the script of the action beside the link's target" \
+  "$(is "$(has "$out" "$(uncited_refusal "$ci_path" app "Build through the linked action" other.sh app)")" false)"
+replace "$root/.github/ci-gates/app.py" "$(script_run build.sh 'at("app", "Build the app")')" \
+  "$(script_run build.sh 'at("app", "Build the app")' 'at("app", "Build through the linked action")')"
+run_check "$root"
+check "passes once the Run cites that step" "$(is "$status" 0)"
+
+# A link that loops in a uses: path fails the check on every python3, reported as unreadable
+# repository input that names the path.
+echo "case: a step uses a composite action through a link that loops"
+root=$(fixture script-step-action-link-loop)
+script_job "$root" build.sh "Build the app"
+mkdir -p "$root/.github/actions"
+ln -s hop "$root/.github/actions/hop"
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build through the looping link\n        uses: ./.github/actions/hop\n'"$report_step"
+run_check "$root"
+check_input_parse_error .github/actions/hop
+
+# A uses: path that names no folder adds no text to its step, and fails nothing.
+echo "case: a step uses a composite action that is not there"
+root=$(fixture script-step-action-nowhere)
+script_job "$root" build.sh "Build the app"
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build through an action that is not there\n        uses: ./.github/actions/nowhere\n'"$report_step"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+
 # A step's walk reads each local action once: in a chain of 30 actions that each use the next
 # twice, a walk that read an action again on each path would read the last one 2^29 times.
 echo "case: a chain of 30 composite actions each uses the next twice"
@@ -4881,12 +4917,11 @@ done
 
 # One GOFLAGS value is taken as if its name were in ENV_ALLOWED (ci_filter_coverage.py's
 # GO_CPU_GOFLAGS): -exec of the wrapper that records the CPU of each test binary, as GOFLAGS' whole
-# value, in the workflow's or a job's env, around the steps of a ci.yaml job whose job gate reads
-# that wrapper. go compiles the same files with it, and the wrapper runs the same tests, so the app
-# job's simple go test stays reduced and its pinned step unrefused. Any other value, this one in a
-# step's env, and this one around the steps of a job whose job gate does not read the wrapper move
-# what the job runs as any other GOFLAGS does: each case below is one way a wider exception would
-# let them.
+# value, in the workflow's or a job's env, around the steps of a ci.yaml job whose gate reads that
+# wrapper. go compiles the same files with it, and the wrapper runs the same tests, so the app job's
+# simple go test stays reduced and its pinned step unrefused. Any other value, this one in a step's
+# env, and this one around the steps of a job whose gate does not read the wrapper move what the
+# job runs as any other GOFLAGS does: each case below is one way a wider exception would let them.
 go_cpu_goflags='-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py'
 
 # go_cpu_reader <root>: the fixture holds the wrapper, and the app gate reads it.
@@ -5002,29 +5037,6 @@ check "naming the app job's pinned step and the workflow's GOFLAGS" \
 check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
 check "while the suite job's go command under the same value in suite.yaml, whose gate reads the wrapper, stays reduced" \
   "$(contains "$out" '^report: suite: [0-9][0-9]* files (filter suite)$')"
-
-# Nor is it a step gate's. Through a step gate's read, a change to the wrapper selects that one
-# step, while the value in an env reaches every go step of the job; the test job's step gate
-# go_cpu_test reads the wrapper so. When only the app_wrapper gate, on another step of the app job,
-# reads the wrapper, the value in ci.yaml's env is refused around the job's go step, since the app
-# gate does not read it.
-echo "case: the wrapper's GOFLAGS in ci.yaml's env, where only a step gate of the job reads the wrapper, refuses a step pinned whole"
-root=$(fixture go-cpu-goflags-step-gate)
-exact_step_table "$root"
-printf '#!/usr/bin/env python3\n' > "$root/.github/scripts/go-cpu-exec.py"
-cat > "$root/.github/ci-gates/app.app_wrapper.py" <<'PY'
-GATE = gate("app_wrapper", "app", step="Test the wrapper",
-            reads=[Read(".github/scripts/go-cpu-exec.py", "the wrapper the step tests")])
-PY
-replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output app_wrapper)"
-replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
-  $'      - name: Test the wrapper\n        if: needs.changes.outputs.app_wrapper == \'true\'\n        run: echo wrapper\n      - name: Test the app'
-goflags_at "$root/.github/workflows/ci.yaml" workflow "$go_cpu_goflags"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "naming the app job's pinned step and the workflow's GOFLAGS" \
-  "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app step "Test the app" is pinned whole by gate app.s exact entry, but the workflow.s env sets GOFLAGS, and that can change ')"
-check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
 
 # A write of $GITHUB_ENV or $GITHUB_PATH reaches only the steps after the one that makes it, so a
 # write after the pinned step moves nothing it runs, while the same write before it does (the
@@ -6244,8 +6256,8 @@ check "no filter gates a job that compiles or reads files it does not select" \
 # The CPU record's wrapper runs every go test of envoy-go's jobs (their file's GOFLAGS), and its two
 # actions and the runner they run are steps of envoy-go's jobs and of envoy-go-checks, so a change to
 # one of them alone must select those jobs: read off the same computed filters as the case above.
-# The events check, which the record's files under cpu/ made a step of its own, is a step of
-# envoy-go's jobs alone, so a change to it selects envoy-go and not envoy-go-checks.
+# The events check is a step of envoy-go's jobs alone, so a change to it selects envoy-go and
+# not envoy-go-checks.
 echo "case: a change to only the CPU record's wrapper, runner or actions selects the envoy-go jobs that run them"
 selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
 import sys, yaml, workflow_paths as wp
@@ -7021,6 +7033,110 @@ first=$generated
 run_generate "$root"
 check "a second run writes the same text" "$(is "$generated" "$first")"
 
+# A module with its own go.work (tools/ here, beside the module mod/ that the root go.work uses)
+# is read only by a go command run in its workspace, so a command this check does not reduce
+# reads it only when the command runs in it or names it, or another go.work uses it.
+# own_workspace_tree <root> <the Run's directory>: tools/ with its go.mod, go.work and a package,
+# a notes.txt under each module that no go command lists (so only the fallback can select it), a
+# Go file at mod/'s root, and the app gate's one Run testing ./... in that directory.
+own_workspace_tree() {
+  local root=$1 dir=$2
+  mkdir -p "$root/tools"
+  printf 'module example.com/tools\n\ngo 1.21\n' > "$root/tools/go.mod"
+  printf 'go 1.21\n\nuse .\n' > "$root/tools/go.work"
+  printf 'package tools\n' > "$root/tools/a.go"
+  echo 'notes' > "$root/tools/notes.txt"
+  printf 'package m\n' > "$root/mod/a.go"
+  echo 'notes' > "$root/mod/notes.txt"
+  cat > "$root/.github/ci-gates/app.py" <<PY
+GATE = gate("app", "app", runs=[
+    run("$dir", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
+PY
+}
+# computed_app: true when the generation computed the app filter, rather than writing a file whose
+# every filter is '**' (fallen open, or forced) and so selects every path, tools/ included.
+computed_app() { [ -n "$(filter_of app)" ] && [ "$(filter_of app)" != '**' ] && echo true || echo false; }
+
+echo "case: an unreduced go command outside an own-workspace module leaves it out of the filter"
+root=$(fixture own-workspace-outside)
+own_workspace_tree "$root" mod
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./... | tee out"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "widens the filter, naming the module it leaves out" \
+  "$(contains "$out" "^report: app: [0-9]* files (filter app); every Go file and every file under a Go module's directory, since job app step \"Test the app\" runs \`go test ./... | tee out\`, which this check does not reduce (it has \`|\`), reading nothing under tools (a module with its own go.work that the command neither runs in nor names)$")"
+run_generate "$root"
+check "the generation exits 0" "$(is "$status" 0)"
+check "the filter does not select the module's Go file" "$(is "$(selects app tools/a.go)" false)"
+check "nor its go.mod" "$(is "$(selects app tools/go.mod)" false)"
+check "nor its go.work" "$(is "$(selects app tools/go.work)" false)"
+check "nor a file under it that only the fallback would hold" "$(is "$(selects app tools/notes.txt)" false)"
+check "and still selects a Go file of the module the command runs in" "$(selects app mod/a.go)"
+check "and a file under that module that only the fallback holds" "$(selects app mod/notes.txt)"
+printf 'go 1.21\n\nuse (\n\t./mod\n\t./tools\n)\n' > "$root/go.work"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "once the root go.work uses the module too, the filter selects what is under it" "$(selects app tools/notes.txt)"
+
+echo "case: an unreduced command that names the module keeps it"
+root=$(fixture own-workspace-named)
+own_workspace_tree "$root" mod
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: cd ../tools && go test ./..."
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "the filter selects the module's Go file" "$(selects app tools/a.go)"
+check "and a file under it that only the fallback holds" "$(selects app tools/notes.txt)"
+replace "$root/.github/workflows/ci.yaml" "run: cd ../tools && go test ./..." $'run: |\n          cd ../tools\n          go test ./...'
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and so it does where the cd is a line of its own before the go command" "$(selects app tools/notes.txt)"
+replace "$root/.github/workflows/ci.yaml" $'run: |\n          cd ../tools\n          go test ./...\n        working-directory: mod' \
+  $'run: cd "$TOOLS_DIR" && go test ./...\n        working-directory: mod\n        env:\n          TOOLS_DIR: ../tools'
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and where the step's env names it" "$(selects app tools/notes.txt)"
+
+echo "case: an unreduced command run inside the module keeps it"
+root=$(fixture own-workspace-inside)
+own_workspace_tree "$root" tools
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./... | tee out"
+replace "$root/.github/workflows/ci.yaml" "        working-directory: mod" "        working-directory: tools"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "the filter selects a file under the module that only the fallback holds" "$(selects app tools/notes.txt)"
+own_workspace_tree "$root" mod
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and so it does where the step runs in the module and its Run names another directory" "$(selects app tools/notes.txt)"
+
+echo "case: a hand glob whose but leaves out an own-workspace module stays as written"
+root=$(fixture own-workspace-hand-glob)
+own_workspace_tree "$root" mod
+printf 'package tools\n' > "$root/tools/b.go"
+cat > "$root/.github/ci-gates/app.py" <<'PY'
+GATE = gate("app", "app", runs=[
+    run("mod", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[
+    Read(".github/workflows/ci.yaml", "a job reads its own definition"),
+    Read("**/*.go", "every Go file but the tools module's", but=("**/*_test.go", "tools/**")),
+    Read("tools/a.go", "the one Go file of the tools module this job reads"),
+])
+PY
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./..."
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "carries the glob as written" "$(contains "$(filter_of app)" '^\*\*/\*\.go$')"
+check "  so it selects a Go file a change adds anywhere else" "$(selects app other/new.go)"
+check "keeps out the module's file no read names, by its path" "$(contains "$(filter_of app)" '^!tools/b\.go$')"
+check "  so the filter does not select it" "$(is "$(selects app tools/b.go)" false)"
+check "and still selects the module's file another read names" "$(selects app tools/a.go)"
+check "and a Go file of the module the command runs in" "$(selects app mod/a.go)"
+
 echo "case: a mode this check does not have"
 root=$(fixture generated-mode)
 run_check "$root" rewrite
@@ -7560,8 +7676,8 @@ check "is refused" "$(contains "$out" '^RAISED: ')"
 check "names the plain job it must be" "$(contains "$out" "its unlisted is 'daemon-go-race', and the job whose last leg runs a package no place names is daemon-go")"
 
 # The same hold on the entry for packages/envoy, which also holds the race legs to the race lane's
-# envoy-go-race packages, `twice` to the race packages whose skips the unit legs count, and
-# `elsewhere` to the packages other jobs' steps are built to run.
+# envoy-go-race packages, `twice` to the race packages whose skips the unit legs count and those
+# ENVOY_RACE_AND_PLAIN names, and `elsewhere` to the packages other jobs' steps are built to run.
 envoy_legs_held() { ask envoy_legs_held "$@"; } # envoy_legs_held <entry JSON> [<root the race trees are walked under>]
 real_envoy=$(cd "$script_dir/../.." && python3 -c 'import json, yaml; print(json.dumps(yaml.safe_load(open(".github/go-legs.yaml"))["packages/envoy"]))')
 echo "case: the repository's go-legs.yaml entry for envoy is held"
@@ -7588,12 +7704,20 @@ check "is refused" "$(contains "$out" '^RAISED: ')"
 check "names the lane package no race leg runs" "$(contains "$out" "ENVOY_RACE_LANE's envoy-go-race names natscred, which no envoy-go-race leg runs")"
 check "and the plain leg that runs it without the detector" "$(contains "$out" "its envoy-go legs run natscred, which the race lane runs under the detector")"
 
-echo "case: twice no longer names the NATS auth service"
+echo "case: twice no longer names the NATS auth service or the test NATS servers"
 untwice=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["twice"] = {}; print(json.dumps(e))' "$real_envoy")
 out=$(envoy_legs_held "$untwice")
 check "is refused" "$(contains "$out" '^RAISED: ')"
-check "names the counted race package twice must name" \
-  "$(contains "$out" "its twice names nothing, and the race legs' packages whose skips the unit legs count (packages/envoy/scripts/database-skips.sh's table) are internal/cipher/natscallout")"
+check "names the race packages twice must name" \
+  "$(contains "$out" "its twice names nothing, and the race legs' packages whose skips the unit legs count (packages/envoy/scripts/database-skips.sh's table) or that ENVOY_RACE_AND_PLAIN names are internal/cipher/natscallout, internal/testnats")"
+
+echo "case: twice names the NATS auth service alone"
+onlycounted=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["twice"]["internal/testnats"]; print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$onlycounted")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the plain leg that runs the test NATS servers without twice naming them" \
+  "$(contains "$out" "its envoy-go legs run internal/testnats, which the race lane runs under the detector")"
+check "and the set twice must be" "$(contains "$out" "its twice names internal/cipher/natscallout, and the race legs' packages")"
 
 echo "case: a package other jobs run dropped from elsewhere"
 dropped=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["elsewhere"]["internal/integration"]; print(json.dumps(e))' "$real_envoy")
@@ -7617,7 +7741,7 @@ race_trees="internal/dispatch/delivery internal/dispatch/store internal/kvwatch"
 trees_root() {
   local root="$work/race-trees-$1" package
   for package in $race_trees internal/bus cmd/listener internal/store internal/session natscred \
-    internal/cipher/natscallout internal/oidc; do
+    internal/cipher/natscallout internal/oidc internal/testnats; do
     mkdir -p "$root/$package"
   done
   echo "$root"

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import atexit
 import bisect
+import errno
 import functools
 import hashlib
 import itertools
@@ -962,64 +963,61 @@ def apply_rules(session: Session, rules: dict, source: str, seen: set) -> list:
     return reads
 
 
-TIE_WILD = re.compile(r"[*?\\[]")
-
-
-def tie_entry(glob: str) -> str | None:
-    """The narrowest Tie entry that contains every repository path glob can select: the glob
-    itself when it holds no wildcard; the directory before its first wildcard part with `*` when
-    that part is the last one and holds no `**` and no `[` class, which stays inside one directory;
-    and that directory with `**` otherwise, since a later part, a `**` or a class reaches below it:
-    glob_regex reads `**` as any run of characters, `/` included, so `a/b**` selects `a/bc/d`, and
-    copies a class into its regex, where `[^x]` matches `/`, so `a/b[^x]c` selects `a/b/c`. None
-    when the first part holds a wildcard, which leaves no directory before it."""
-    parts = glob.split("/")
-    wild = next((i for i, part in enumerate(parts) if TIE_WILD.search(part)), None)
-    if wild is None:
-        return glob
-    if wild == 0:
-        return None
-    if wild == len(parts) - 1 and "**" not in parts[wild] and "[" not in parts[wild]:
-        return "/".join(parts[:wild] + ["*"])
-    return "/".join(parts[:wild] + ["**"])
-
-
-def test_reads(workdir: str, pkgs: list, env: dict) -> tuple:
-    """Read the closure of `go test <pkgs>` in workdir for spec-check citations."""
-    # ci_job_reads imports this module, so import its rules only after this module loads.
-    import ci_job_reads as data
-
-    session = Session()
-    why = f"go test {' '.join(pkgs)} in {workdir}"
-    tested = run(workdir, pkgs, why, env=env)
-    reads = closure(session, data.RULES, tested, set())
-    for pkg in session.named(tested):
-        if not pkg.get("Dir") and not pkg.get("Standard"):
-            cause = " ".join((pkg.get("Error") or {}).get("Err", "").split())[:300]
-            session.problems.append(error(None, f"go list finds no directory of {pkg.get('ImportPath')} for {why}, so "
-                                                f"its closure is unknown: {cause}"))
-    entries = set()
-    for read in reads:
-        if not read.glob:
-            continue
-        entry = tie_entry(read.glob)
-        if entry is None:
-            session.problems.append(error(None, f"{read.glob} has no form of a tie, so the closure of {why} is unknown"))
-        else:
-            entries.add(entry)
-    return sorted(entries), [problem.message for problem in session.problems]
-
 
 GO_FILE_NAMES = ("go.mod", "go.sum", "go.work", "go.work.sum")
 
 
-def module_trees_and_go_files(files: list) -> list:
+def own_workspace_modules(files: list) -> list:
+    """Each module with a workspace of its own: a directory other than the root that holds both a
+    go.mod and a go.work and lies under no other module's directory (packages/envoy/infra holds
+    both but lies under packages/envoy, so it is none). go reads such a module only for a command
+    run in its workspace, which its own go.work makes the one inside it, or in a workspace whose
+    go.work uses it."""
+    held = defaultdict(set)
+    for f in files:
+        if os.path.basename(f) in ("go.mod", "go.work"):
+            held[os.path.dirname(f)].add(os.path.basename(f))
+    modules = {d for d, names in held.items() if "go.mod" in names}
+    return sorted(d for d, names in held.items()
+                  if d and names == {"go.mod", "go.work"}
+                  and not any(other == "" or d.startswith(other + "/") for other in modules - {d}))
+
+
+def modules_left_out(files: list, own_modules: list, workdir: str, text: str) -> frozenset:
+    """The modules of own_modules (own_workspace_modules: each module with a workspace of its own)
+    that a go command this check does not reduce cannot read: each that is not `workdir`, the
+    directory its Run declares, nor a directory above it, whose last path element (which its path
+    holds too) `text` does not hold, and whose last path element no go.work outside it holds, so
+    that no other workspace uses it. `text` is the command and all that can move it: its step's
+    directory, the env and defaults around it, the steps up to it and its script, or a script's
+    whole text and the steps of each job that may run it. A module named anywhere in it is kept, so
+    a move into one by name widens what the command reads. A move that reaches one without its name
+    (a glob such as `cd ../t*`, or a path the command builds as it runs) is the one move that reads
+    files this check counts as unread: the exception trades that for not counting every go command
+    of the repository as reading the module, which only its own Runs read."""
+    here = clean_dir(os.path.normpath(workdir))
+    works = [f for f in files if os.path.basename(f) == "go.work"]
+    out = set()
+    for module in own_modules:
+        name = os.path.basename(module)
+        if here == module or here.startswith(module + "/") or name in text:
+            continue
+        if any(name in read_repository_text(REPO / w) for w in works if not w.startswith(module + "/")):
+            continue
+        out.add(module)
+    return frozenset(out)
+
+
+def module_trees_and_go_files(files: list, left_out: frozenset) -> list:
     """What a claimed command this check does not reduce counts as reading: every file under the
     directory of every Go module (each directory holding a go.mod, nested ones included: testdata,
     embedded files and all), every .go file anywhere, and every go.mod, go.sum, go.work and
-    go.work.sum, the root's included. A cd, `go -C` or any other move of the command can then
-    only widen what it reads, never narrow it."""
+    go.work.sum, the root's included, less every file under each module of left_out, the modules
+    with a workspace of their own that modules_left_out gives for the command. A cd, `go -C` or
+    any other move of the command then widens what it reads, but for a move into a module of
+    left_out that does not name it (modules_left_out)."""
     modules = {os.path.dirname(f) for f in files if os.path.basename(f) == "go.mod"}
+    prefixes = tuple(module + "/" for module in left_out)
 
     def in_module(path: str) -> bool:
         parent = os.path.dirname(path)
@@ -1029,7 +1027,8 @@ def module_trees_and_go_files(files: list) -> list:
             parent = os.path.dirname(parent)
         return True
 
-    return [f for f in files if f.endswith(".go") or os.path.basename(f) in GO_FILE_NAMES or in_module(f)]
+    return [f for f in files if not f.startswith(prefixes)
+            and (f.endswith(".go") or os.path.basename(f) in GO_FILE_NAMES or in_module(f))]
 
 
 # ---------------------------------------------------------------- files and filters
@@ -1799,7 +1798,13 @@ def step_texts(step: dict):
         if "run" in inner:
             yield str(inner["run"])
         elif (uses := str(inner.get("uses", ""))).startswith("./"):
-            folder = (REPO / uses).resolve()
+            normal = os.path.normpath(REPO / uses)
+            try:
+                folder = Path(os.path.realpath(normal, strict=True))
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise RepositoryInputError(repository_path(Path(normal)), exc) from exc
+                folder = Path(os.path.realpath(normal))
             if not folder.is_relative_to(REPO) or folder in seen:
                 continue
             seen.add(folder)
@@ -2046,6 +2051,15 @@ ENV_ALLOWED = frozenset({
     # that script would count as unreduced and go_notices would have to match every Go file of the
     # repository again. go reads it nowhere.
     "CI_FILTERS_FILE",
+    # The env of the lint job's later steps: BASE, the commit the ShellCheck gate diffs the change
+    # with, and IMAGE and CHECK, the ShellCheck image it runs and the loop each container runs; and
+    # the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
+    # EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to post its check run. around_job
+    # reads the env of every step of the job that runs go-release-notices.sh, as for
+    # CI_FILTERS_FILE above, so without these names every go command of that script would count
+    # as unreduced, and go_notices would match every Go file again. go reads none of them.
+    "BASE", "CHECK", "CHECK_NAME", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
+    "SUMMARY_FILE",
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
@@ -2096,24 +2110,21 @@ ENV_ALLOWED = frozenset({
 # and the wrapper hands the test binary its arguments unchanged, so the same tests run - the rule
 # ENV_ALLOWED's comment states - and .github/scripts/go-cpu.test.sh holds the wrapper to that. It
 # is taken only as GOFLAGS' whole value, only in a workflow's or a job's env:, never a step's,
-# and only for the steps of a ci.yaml job whose job gate reads the wrapper (exec_wrapped_jobs), so
-# a change to the wrapper selects the job it runs in. A step gate's read of the wrapper grants
-# nothing: that read makes a change to the wrapper select only its one step, while the value in an
-# env: would reach every go step of the job. The grant is the job's, not the file's: ci.yaml holds
-# the envoy-go job beside every other job, and a file two jobs call runs its steps for each of
-# them, so in one file the value is taken for the steps of a job whose job gate reads the wrapper
-# and refused for the steps of any other job. Any other GOFLAGS value - another -exec, this one
-# beside another entry, this one in a step's env: - is a name outside ENV_ALLOWED, as before.
+# and only for the steps of a ci.yaml job whose gate reads the wrapper (exec_wrapped_jobs), so a
+# change to the wrapper selects the job it runs in. The grant is the job's, not the file's:
+# ci.yaml holds the envoy-go job beside every other job, and a file two jobs call runs its steps
+# for each of them, so in one file the value is taken for the steps of a job whose gate reads the
+# wrapper and refused for the steps of any other job. Any other GOFLAGS value - another -exec,
+# this one beside another entry, this one in a step's env: - is a name outside ENV_ALLOWED.
 GO_CPU_WRAPPER = ".github/scripts/go-cpu-exec.py"
 GO_CPU_GOFLAGS = "-exec=${{ github.workspace }}/" + GO_CPU_WRAPPER
 
 
 def exec_wrapped_jobs(gates) -> set:
     """The ci.yaml jobs whose steps may run under a workflow or job env: that sets GOFLAGS to
-    GO_CPU_GOFLAGS: each whose job gate reads GO_CPU_WRAPPER, through a read whose glob matches the
-    wrapper's path and none of whose `but` globs does. A step gate's read counts for nothing here
-    (GO_CPU_WRAPPER's comment says why)."""
-    return {g.job for g in gates if not g.step for r in g.reads
+    GO_CPU_GOFLAGS: each that some gate on it reads GO_CPU_WRAPPER through, a read whose glob
+    matches the wrapper's path and none of whose `but` globs does."""
+    return {g.job for g in gates for r in g.reads
             if glob_regex(r.glob).fullmatch(GO_CPU_WRAPPER)
             and not any(glob_regex(b).fullmatch(GO_CPU_WRAPPER) for b in r.but)}
 
@@ -2123,7 +2134,7 @@ def env_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = Fals
     command compiles (an expression, or a name outside ENV_ALLOWED), or ''. `exec_wrapped` says
     the steps are run by a ci.yaml job of exec_wrapped_jobs, so the workflow's and the job's env:
     may set GOFLAGS to GO_CPU_GOFLAGS; a caller that does not say refuses every GOFLAGS, as it is
-    refused for the steps of any job whose job gate does not read the wrapper."""
+    refused for the steps of any job whose gate does not read the wrapper."""
     blocks = [("the workflow's", document.get("env"), exec_wrapped), ("the job's", job.get("env"), exec_wrapped)]
     blocks += [(f'step "{step_label(s)}"\'s', s.get("env"), False) for s in steps]
     for where, env, takes_exec in blocks:
@@ -2519,7 +2530,9 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     claims = defaultdict(list)  # (the ci.yaml job, step label) -> pinned texts
     exacts = defaultdict(list)  # (the ci.yaml job, step label) -> (the gate's filter, Exact)
     owner = {}  # id(Run) -> the gate's filter
-    unreduced = defaultdict(list)  # filter -> (Run, the command as the job runs it, why it is not reduced)
+    # filter -> (Run, the command as the job runs it, why it is not reduced, the text of all that can
+    # move it, which modules_left_out reads for a module it names)
+    unreduced = defaultdict(list)
     # The ci.yaml jobs whose steps' workflow and job env: may set GOFLAGS to GO_CPU_GOFLAGS (its
     # comment says why).
     wrapped = exec_wrapped_jobs(data.GATES)
@@ -2561,12 +2574,16 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                                                           (None, None, None, None, None, reason))
                 # The directory the command itself runs in: the step's, moved by its `go -C`.
                 here = clean_dir(os.path.normpath(os.path.join(workdir, chdir))) if chdir else workdir
+                # What can move the command: the directory it runs in, the env and defaults of the
+                # file, and the job up to and including its step (the job's env, defaults and
+                # container, and each of those steps' script, env and directory).
+                moves = repr((here, holder.get("env"), holder.get("defaults"), job_up_to(job, step)))
                 for r in pinned:
                     if here != clean_dir(r.workdir):
-                        unreduced[owner[id(r)]].append((r, where, reason or f"its step runs in {here}, the Run in {r.workdir}"))
+                        unreduced[owner[id(r)]].append((r, where, reason or f"its step runs in {here}, the Run in {r.workdir}", moves))
                         continue
                     if reason:
-                        unreduced[owner[id(r)]].append((r, where, reason))
+                        unreduced[owner[id(r)]].append((r, where, reason, moves))
                         continue
                     parts = []
                     extra = sorted(named - set(r.pkgs))
@@ -2630,7 +2647,11 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                 elif not reason and continued(lines, i):
                     reason = "it is part of a backslash continuation"
             if reason:
-                unreduced[g.filter].append((r, f"{r.source}, which job {g.job} runs, runs `{r.text}`", reason))
+                # What can move the command: the whole script, and each job that may run it with
+                # the env and defaults of the file that holds it, read as around_job reads them.
+                moves = source_text + "\n" + repr([(holder.get("env"), holder.get("defaults"), job)
+                                                   for own, _, _, holder, job in units if own == g.job])
+                unreduced[g.filter].append((r, f"{r.source}, which job {g.job} runs, runs `{r.text}`", reason, moves))
     # A citation names the workflow file that holds the step: ci.yaml, or a workflow one of its
     # jobs calls. The step must still be there, so a rename or a move fails here. The set already
     # holds every workflow ci.yaml calls, so only a citation naming another file is read here.
@@ -3638,14 +3659,18 @@ class GateFiles:
     wheres: list = field(default_factory=list)
 
 
-def verbatim_globs(g: Gate) -> set:
+def verbatim_globs(g: Gate, own_modules=()) -> set:
     """The globs a gate declares that its filter carries as written, beside the files they match
-    now: each wildcard read the gate itself declares whose `but` leaves out Go test files alone.
-    Such a glob also selects a file a change deletes or adds under it, which the files of the
-    tree the changes job computes on cannot name, and the Go test files it matches that the job
-    does not compile are kept out by the filter's computed `!` patterns, as `but` says."""
+    now: each wildcard read the gate itself declares whose `but` leaves out Go test files, a module
+    with a workspace of its own (`<module>/**`, one of own_modules), or both. Such a glob also
+    selects a file a change deletes or adds under it, which the files of the tree the changes job
+    computes on cannot name; the Go test files it matches that the job does not compile are kept
+    out by the filter's computed `!` patterns, as `but` says, and so is each file of such a module
+    it matches that no read of the filter names, by a `!` pattern of that file's path
+    (compute_filters)."""
+    allowed = {f"**/*{TEST_SUFFIX}"} | {f"{m}/**" for m in own_modules}
     return {r.glob for r in g.reads
-            if any(c in r.glob for c in "*?[") and set(r.but) <= {f"**/*{TEST_SUFFIX}"}}
+            if any(c in r.glob for c in "*?[") and set(r.but) <= allowed}
 
 
 # ---------------------------------------- the filters, computed from what each job reads
@@ -3843,11 +3868,11 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     """(per filter, the GateFiles of the gates on it; the report lines). A gate reads the
     closure of each go command it runs, the RULES of the files those compile, and its declared
     reads; a go command this check does not reduce counts as reading every Go file of the
-    repository and every file under a Go module's directory (module_trees_and_go_files), which
-    the report names. A gate on a job's own `if:` reads what each gate on one of that job's steps
-    reads too: a step runs only in a run its job's filter selected, so a change only the step
-    reads must start the job, which is why the test job's filter holds every harness its steps
-    test."""
+    repository and every file under a Go module's directory, but for a module with a workspace of
+    its own that it neither runs in nor names (module_trees_and_go_files), which the report names.
+    A gate on a job's own `if:` reads what each gate on one of that job's steps reads too: a step
+    runs only in a run its job's filter selected, so a change only the step reads must start the
+    job, which is why the test job's filter holds every harness its steps test."""
     gate_files: dict = defaultdict(GateFiles)
     own: dict = defaultdict(set)  # id of a gate -> the files it reads
     report = []
@@ -3859,7 +3884,8 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     jobs = session.prefetch(runs)
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "
                   f"{jobs} at a time")
-    fallback = None
+    fallback: dict = {}  # the modules left out -> what a command that leaves them out counts as reading
+    own_modules = own_workspace_modules(files)
     for g in data.GATES:
         found: dict = {}  # (glob, but) -> one Read of it; whys are kept on the Reads themselves
         seen: set = set()
@@ -3870,15 +3896,21 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
             found.setdefault((read.glob, read.but), read)
         reads = set().union(*(read_files(read, expander) for read in found.values()))
         widened = []
-        for r, command, why_not in unreduced.get(g.filter, []):
-            if fallback is None:
-                fallback = module_trees_and_go_files(files)
-            reads.update(fallback)
-            widened.append(f"{command}, which this check does not reduce ({why_not})")
+        for r, command, why_not, moves in unreduced.get(g.filter, []):
+            text = f"{command}\n{moves}"
+            left_out = modules_left_out(files, own_modules, r.workdir, text)
+            if left_out not in fallback:
+                fallback[left_out] = module_trees_and_go_files(files, left_out)
+            reads.update(fallback[left_out])
+            less = ""
+            if left_out:
+                kind = "a module with its own go.work" if len(left_out) == 1 else "modules with their own go.work"
+                less = f", reading nothing under {' and '.join(sorted(left_out))} ({kind} that the command neither runs in nor names)"
+            widened.append(f"{command}, which this check does not reduce ({why_not}){less}")
         own[id(g)] = reads
         where = g.job + (f' step "{g.step}"' if g.step else "")
         gate_files[g.filter].reads.update(reads)
-        gate_files[g.filter].globs.update(verbatim_globs(g))
+        gate_files[g.filter].globs.update(verbatim_globs(g, own_modules))
         gate_files[g.filter].wheres.append(where)
         note = (f"; every Go file and every file under a Go module's directory, since {'; '.join(widened)}"
                 if widened else "")
@@ -3888,7 +3920,7 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         name = jobs.get((g.workflow, g.job))
         if g.step and name and name != g.filter:
             gate_files[name].reads.update(own[id(g)])
-            gate_files[name].globs.update(verbatim_globs(g))
+            gate_files[name].globs.update(verbatim_globs(g, own_modules))
     return gate_files, report
 
 
@@ -3904,6 +3936,7 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
     tree = Tree(files)
     tests = [f for f in files if f.endswith(TEST_SUFFIX)]
     known = set(files)
+    own_modules = own_workspace_modules(files)
     held = tag_held_files(data, gate_files, selection, listed)
     computed = {}
     for name in sorted(gate_files):
@@ -3918,6 +3951,10 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
         picked = selected([*positives, *block], expander)
         read_tests = {f for f in read if f.endswith(TEST_SUFFIX)}
         negations = negation_patterns({f for f in picked if f.endswith(TEST_SUFFIX)} - read_tests, read_tests, tests)
+        # A glob as written whose `but` leaves out a module with a workspace of its own selects that
+        # module's files too: each one no read names is kept out by its own path (verbatim_globs).
+        negations += [f"!{f}" for f in sorted(picked - read - set(block))
+                      if not f.endswith(TEST_SUFFIX) and any(f.startswith(m + "/") for m in own_modules)]
         result = Computed(tuple(positives), block, tuple(negations))
         got = selected(result.patterns, expander)
         if got != read | set(block):

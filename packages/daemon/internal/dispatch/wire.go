@@ -23,6 +23,29 @@ type issueSummaryResponse struct {
 	ResolvedRepo     *string         `json:"resolved_repo"`
 	BlockedBy        []string        `json:"blocked_by"`
 	Claim            *claimResponse  `json:"claim"`
+	// PrimaryArtifactID is the issue's spec, "" for an issue that holds none.
+	PrimaryArtifactID string `json:"primary_artifact_id"`
+}
+
+// summary is the row as IssueSummary: one issue of Dispatch's listing.
+func (r issueSummaryResponse) summary() IssueSummary {
+	return IssueSummary{
+		Key:               r.Key,
+		Title:             r.Title,
+		Status:            r.Status,
+		Parent:            r.Parent,
+		Rank:              r.Rank,
+		Priority:          r.Priority,
+		Resolved:          resolvedPriority(r.ResolvedPriority, r.PriorityFrom),
+		HandedOver:        CarriesLegionLabel(r.Labels),
+		Labels:            r.Labels,
+		PrimaryArtifactID: r.PrimaryArtifactID,
+		LastSeq:           r.LastSeq,
+		ResolvedRepo:      deref(r.ResolvedRepo),
+		BlockedBy:         r.BlockedBy,
+		ClaimedBy:         r.Claim.holder(),
+		ClaimUnread:       r.Claim.unread(),
+	}
 }
 
 type issueResponse struct {
@@ -186,6 +209,11 @@ type approvalResponse struct {
 	Seq *int64  `json:"seq"`
 	// By is who gave the review State shows, and is absent where Dispatch names nobody.
 	By *actor `json:"by"`
+	// CurrentSHA256 and DigestOwed are Dispatch's hash-gate verdict on the latest version, each nil
+	// where Dispatch sends none or null: DigestOwed is a pointer so that an absent digest_owed reads
+	// apart from false.
+	CurrentSHA256 *string `json:"current_sha256"`
+	DigestOwed    *bool   `json:"digest_owed"`
 }
 
 // askReadResponse is one ask as GET /api/v1/asks/{id} answers it, its thread left undecoded: the

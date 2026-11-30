@@ -40,9 +40,12 @@
 #       status, conclusion, started_at, completed_at}]} else {steps: []} end)]}'
 #     for n = 1 and 2 of the six runs: each run's 111 jobs, 100 on page 1 and 11 on page 2, where
 #     the aggregator `envoy-go / envoy-go` is; and for n = 1 of run 46131638614, whose 68 jobs fit
-#     one page. Only the envoy-go lane's jobs keep their steps, to keep the fixtures small; every
-#     other job has an empty list. Run 46084080784's jobs are not kept: `spread` refuses its set
-#     before it reads any run's jobs.
+#     one page. They were captured 100 to a page; the stand-in serves them 30 to a page, as the
+#     reader asks, a run's files taken in page order with their total_count: the six runs' 111
+#     jobs on pages 1 to 4, the aggregator on page 4, and run 46131638614's 68 on pages 1 to 3.
+#     Only the envoy-go lane's jobs keep their steps, to keep the fixtures small; every other job
+#     has an empty list. Run 46084080784's jobs are not kept: `spread` refuses its set before it
+#     reads any run's jobs.
 #   log-<job id>.excerpt.txt
 #       gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/<job id>/logs
 #       | tr -d '\033' | grep -E '^.{29}(go-cpu |Region: |Worker ID: |Version: |Image: |Cache hit
@@ -179,12 +182,21 @@ for word in "${@:2}"; do
 done
 base='^repos/cybermonklabs/legion/actions/'
 run_path="${base}runs/([0-9]+)\$"
-jobs_path="${base}runs/([0-9]+)/attempts/1/jobs[?]per_page=100&page=([0-9]+)\$"
+jobs_path="${base}runs/([0-9]+)/attempts/1/jobs[?]per_page=30&page=([0-9]+)\$"
 log_path="${base}jobs/([0-9]+)/logs\$"
 if [[ $endpoint =~ $run_path ]]; then
   file="$GH_FIXTURE/run-${BASH_REMATCH[1]}.json"
 elif [[ $endpoint =~ $jobs_path ]]; then
-  file="$GH_FIXTURE/jobs-${BASH_REMATCH[1]}-p${BASH_REMATCH[2]}.json"
+  run=${BASH_REMATCH[1]} page=${BASH_REMATCH[2]} captured=()
+  while [[ -f $GH_FIXTURE/jobs-$run-p$((${#captured[@]} + 1)).json ]]; do
+    captured+=("$GH_FIXTURE/jobs-$run-p$((${#captured[@]} + 1)).json")
+  done
+  if [[ ${#captured[@]} -eq 0 ]]; then
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1
+  fi
+  jq -c -s --argjson page "$page" '{total_count: .[0].total_count, jobs: ([.[].jobs[]] | .[($page - 1) * 30:$page * 30])}' "${captured[@]}"
+  exit 0
 elif [[ $endpoint =~ $log_path ]]; then
   if ! $escapes; then
     echo "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway" >&2
@@ -387,8 +399,8 @@ echo "case S5: the jobs that failed in all six runs have no spread, and spread e
 check "the skip counter: no successful job-run and no spread, six failures" "$(is "$(pick spread "job=$skips" n min_s median_s max_s spread min_job max_job not_counted)" $'0\t-\t-\t-\t-\t-\t-\tfailure 6')"
 check "the aggregator the same" "$(is "$(pick spread "job=$aggregator" n spread not_counted)" $'0\t-\tfailure 6')"
 check "each of their six job-runs is listed with its conclusion" "$(is "$(pick job-runs "job=$skips" conclusion | uniq -c | tr -s ' '):$(pick job-runs "job=$aggregator" conclusion | uniq -c | tr -s ' ')" ' 6 failure: 6 failure')"
-check "the aggregator of run 46040397906 is 140656851170, on page 2 of its jobs" "$(is "$(pick job-runs "id=140656851170" run job conclusion)" $'46040397906\tenvoy-go / envoy-go\tfailure')"
-check "it read pages 1 and 2 of each run's jobs and no third" "$(is "$(count_calls 'page=1$'):$(count_calls 'page=2$'):$(count_calls 'page=3$')" 6:6:0)"
+check "the aggregator of run 46040397906 is 140656851170, on page 4 of its jobs" "$(is "$(pick job-runs "id=140656851170" run job conclusion)" $'46040397906\tenvoy-go / envoy-go\tfailure')"
+check "it read pages 1 to 4 of each run's jobs, 30 to a page, once each, and no fifth" "$(is "$(sed -n '\|/jobs|p' <<< "$calls" | sort)" "$(for run in "${six[@]}"; do for page in 1 2 3 4; do echo "api repos/cybermonklabs/legion/actions/runs/$run/attempts/1/jobs?per_page=30&page=$page"; done; done | sort)")"
 check "it exits 1" "$(is "$status" 1)"
 check "naming the two jobs with fewer than five successful job-runs, and no other" "$(is "$(grep -c 'fewer than five' <<< "$err"):$(contains "$err" "$skips (0)"):$(contains "$err" "$aggregator (0)"):$(contains "$err" "$leg1")" 1:true:true:false)"
 
