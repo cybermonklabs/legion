@@ -875,7 +875,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | --- | --- | --- |
 | VPC, subnetwork, router and Cloud NAT | Private Autopilot nodes can pull images and reach the tailnet control plane without public node addresses. | Built |
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
-| Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. | Built |
+| Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. | Not built |
 | Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
@@ -1063,6 +1063,9 @@ anything:
   Each would configure nothing, so the component refuses it instead of ignoring it.
 - `regionalNetwork: false` without `existingCluster`, as `regionalNetwork false leaves the
   component's own cluster no subnetwork: set existingCluster, or unset regionalNetwork`.
+- `rbacSecurityGroup` beside `existingCluster`, as `rbacSecurityGroup configures the cluster the
+  component makes, which existingCluster replaces with a cluster the component does not make: set
+  the security group in the program that makes that cluster, or unset rbacSecurityGroup`.
 - `existingCluster` and `existingDatabaseInstance` under `clusterOnly`, which also refuses
   `regionalNetwork: false` ([Inputs](#inputs-1)).
 - An `existingCluster.name` that is not a GKE cluster name, as `existingCluster.name "<name>" must
@@ -1266,12 +1269,32 @@ name, since each configures the instance the component no longer makes. Without 
 it refuses `regionalNetwork: false`, since the component's own cluster takes its addresses from
 that subnetwork.
 
+`rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
+RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
+carries `authenticatorGroupsConfig.securityGroup` with that address, so a RoleBinding or a
+ClusterRoleBinding whose `Group` subject names a Google group nested in that security group grants
+that group's members ([Configure Google Groups for
+RBAC](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/google-groups-rbac)). Unset, the
+cluster names no security group and registers as it did before the input existed. The component
+refuses it beside `existingCluster` (above), since the program that makes that cluster sets its
+security group, and refuses a value that is not `gke-security-groups@` followed by a domain name of
+two labels or more, since GKE takes only the group named `gke-security-groups`: `rbacSecurityGroup
+"<value>" must be gke-security-groups@ followed by a domain name of two labels or more, such as
+gke-security-groups@example.com: GKE takes only the group named gke-security-groups`. A seed in it
+is refused, as in every plain string input. Set on a stack whose cluster exists, it updates that
+cluster in place: `pulumi-gcp` v10.1.0 bridges `terraform-provider-google-beta` v8.6.0, whose
+`authenticator_groups_config` is not `ForceNew` and is updated with one `UpdateCluster` call, the
+update that Google's page gives as `gcloud container clusters update --security-group`. Google's
+page also says that a change of group membership takes a few minutes to reach the cluster, and that
+the cluster caches a user's credentials for about one hour.
+
 `clusterOnly`, `false` by default, builds the cluster alone: the VPC, its subnetwork, the router,
 Cloud NAT and the Autopilot cluster, and nothing else. It registers no private services access
 range and no peering, no Cloud SQL instance, database or user, no generated password, no Secret
 Manager grant, no Kubernetes provider and no Kubernetes object, so it requires a `gcp` provider
-alone and no `random` one. Only `region`, `hostname`, `deletionProtection` and `regionalNetwork`
-come with it. `deletionProtection` guards the cluster. `regionalNetwork` shapes the network that
+alone and no `random` one. Only `region`, `hostname`, `deletionProtection`, `regionalNetwork` and
+`rbacSecurityGroup` come with it. `deletionProtection` guards the cluster, and `rbacSecurityGroup`
+names its security group, as in the default mode. `regionalNetwork` shapes the network that
 both modes build, but this mode always makes its own cluster on the subnetwork. So `true` changes
 nothing, and the component refuses `false` as `regionalNetwork false leaves the cluster clusterOnly
 builds no subnetwork: unset regionalNetwork`. It refuses every other input by name, as `<input>
