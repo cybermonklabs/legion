@@ -176,14 +176,14 @@ func TestVersionNodeReadsAVersionWhoseOnlyProblemIsOfTheSchema(t *testing.T) {
 		problems[0].Rule != "schema" || problems[0].Detail != "schema: node: missing property 'failing_example'" {
 		t.Fatalf("the document %q reads the problems %+v, want the one of the schema's missing failing example", document, problems)
 	}
-	node, err := VersionNode("c-sent", specgraph.ApprovedVersion{Version: 1, Document: document})
+	node, err := versionNode("c-sent", specgraph.ApprovedVersion{Version: 1, Document: document})
 	if err != nil {
-		t.Fatalf("VersionNode: %v", err)
+		t.Fatalf("versionNode: %v", err)
 	}
 	if node.Digest() != check.Digest() {
 		t.Errorf("version 1 reads as %+v, want the check %+v", node, check)
 	}
-	if _, err := VersionNode("c-sent", specgraph.ApprovedVersion{Version: 2, Document: document + "surprise: true\n"}); err == nil {
-		t.Errorf("VersionNode reads a version with a key the node takes no field for, want an error")
+	if _, err := versionNode("c-sent", specgraph.ApprovedVersion{Version: 2, Document: document + "surprise: true\n"}); err == nil {
+		t.Errorf("versionNode reads a version with a key the node takes no field for, want an error")
 	}
 }
