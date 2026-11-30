@@ -26,9 +26,9 @@ import (
 // repeat's claim, the one the row carries, so its next refresh writes the row again and the
 // attempt does not lapse into the delivery sweep's hands. The repeat's claim is the database's
 // now() when it writes it, and past the claim the refresh just wrote, so it is not that claim; it
-// is in the past at the next refresh, on a claim lease that outlasts the row (lapsedStore,
-// claimLapsePastTheRun), so that refresh finds it live however long the row takes, since a refresh
-// writes only a live claim, and a refresh that judged a claim lapsed as soon as it was written
+// is in the past at the next refresh, on a claim lease that outlasts the row (lapsedStore), so
+// that refresh finds it live however long the row takes, since a refresh writes only a live claim,
+// and a refresh that judged a claim lapsed as soon as it was written
 // leaves it as it is. That next refresh is read as a claim a statement wrote at or after a moment
 // of the database's clock read before it (databaseNow), so the verdict rides on no clock moving.
 // The server's clock and the sender's claim refresh are held (clocktest.Held,
@@ -38,8 +38,9 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
+	lapsed, _ := lapsedStore(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
+		store: lapsed, envoyURL: listener.URL, clock: clock,
 	})
 	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A refresh racing a repeat", "before")
@@ -118,10 +119,10 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 // all three). The send, the refresh and the rule are the server's own, on the database; only
 // their order is the test's. The control row runs the refresh while the send is parked. Each
 // refresh judges a claim a statement of the row wrote, in the past by then, on a claim lease that
-// outlasts the row (lapsedStore, claimLapsePastTheRun), so it finds that claim live however long
-// the row took since it was written, and a refresh that judged a claim lapsed as soon as it was
-// written writes nothing. The last refresh is read as a claim a statement wrote at or after a
-// moment of the database's clock read before it.
+// outlasts the row (lapsedStore), so it finds that claim live however long the row took since it
+// was written, and a refresh that judged a claim lapsed as soon as it was written writes nothing.
+// The last refresh is read as a claim a statement wrote at or after a moment of the database's
+// clock read before it.
 func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -134,10 +135,11 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			clock := clocktest.Held()
 			listener, _ := newMentionListenerOn(t, clock.Now)
+			lapsed, _ := lapsedStore(t)
 			// The server's clock is held (clocktest.Held): the listener answers every call of the
 			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
+				store: lapsed, envoyURL: listener.URL, clock: clock,
 				outboxPublishes: true,
 			})
 			joinRegisteredMentions(t, served)
@@ -308,11 +310,11 @@ func lockCaller() string {
 // database. The control row runs the refresh after the park alone. Before each of the lease's
 // refreshes the row moves the claim back on the database's clock, on its row and in the sender's
 // record alike (ageClaimAndRecord), by three of the four spans of the row's time left that its own
-// lease is (lapsedStore, claimLapsePastTheRun, claimAgeLiveThroughTheRun): the claim is then a span
-// short of the lease, so the refresh finds it live however long the row takes, and a refresh that
-// judged it on half the lease or a quarter of it writes nothing and fails the row. The sweep
-// judges the claim the last refresh wrote, in the past by then, on that same lease, so a sweep
-// that judged a claim lapsed as soon as it was written fails the row too.
+// lease is (lapsedStore, claimAgeLiveThroughTheRun): the claim is then a span short of the lease,
+// so the refresh finds it live however long the row takes, and a refresh that judged it on half
+// the lease or a quarter of it writes nothing and fails the row. The sweep judges the claim the
+// last refresh wrote, in the past by then, on that same lease, so a sweep that judged a claim
+// lapsed as soon as it was written fails the row too.
 //
 // The last row lands the refresh in the window's last step: the try has answered and serve has
 // gone on to park, which waits at the sender's lock (parkGate) while the refresh runs, a refresh
@@ -337,11 +339,11 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			ctx := context.Background()
 			clock := clocktest.Held()
 			listener, state := newMentionListenerOn(t, clock.Now)
-			lapse := claimLapsePastTheRun(t)
+			lapsed, lapse := lapsedStore(t)
 			// The server's clock is held (clocktest.Held): the listener answers every call of the
 			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: lapsedStore(t, lapse), envoyURL: listener.URL, clock: clock,
+				store: lapsed, envoyURL: listener.URL, clock: clock,
 				outboxPublishes: true,
 			})
 			joinRegisteredMentions(t, served)

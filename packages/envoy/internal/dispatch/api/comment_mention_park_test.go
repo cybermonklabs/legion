@@ -151,17 +151,18 @@ func (r *parkRig) state() (serving int, parked bool, onLane, queued int) {
 }
 
 // countParks has sender count each park whose timer it starts - which it does once no goroutine
-// serves the parked lane (serve) - and start that timer as the sender does, on its clock
-// (sendClock), unless hold, which leaves every parked lane parked for the rest of the test. It
-// answers the count. Call it before the first send is queued.
+// serves the parked lane (serve) - and start that timer with the after it had, the sender's own (an
+// AfterFunc on its clock, sendClock), unless hold, which leaves every parked lane parked for the
+// rest of the test. It answers the count. Call it before the first send is queued.
 func countParks(sender *mentionSender, hold bool) *atomic.Int32 {
 	parks := &atomic.Int32{}
 	sender.mu.Lock()
 	defer sender.mu.Unlock()
+	own := sender.after
 	sender.after = func(delay time.Duration, f func()) {
 		parks.Add(1)
 		if !hold {
-			sender.sendClock().AfterFunc(delay, f)
+			own(delay, f)
 		}
 	}
 	return parks

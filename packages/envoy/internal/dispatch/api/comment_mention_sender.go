@@ -256,13 +256,12 @@ type mentionSender struct {
 	// (serve): an AfterFunc on the sender's clock (sendClock), which only a test replaces.
 	after func(time.Duration, func())
 	// clock is what the parks' timers run on (after) and what every moment a held send is stamped
-	// or judged with is read from (park, queueLocked, reportLate, heldSamples, and the server's
-	// stamps of a send handed back held: sendCommentMention, mentionHeldForOrder.send), through
-	// sendClock: nil, which every sender newMentionSenderOn builds starts with, is clock.Real(). It
-	// is the sender's own and not the server's (Deps.Clock), so a server whose listener windows a
-	// test holds still (clocktest.Held) still parks and retries on the wall clock. A test that moves
-	// through the parks or past heldWarnAfter itself sets a clocktest fake here, under mu, before
-	// its first send is queued, as it sets after and heldWarnAfter.
+	// or judged with is read from, through sendClock: nil, which every sender newMentionSenderOn
+	// builds starts with, is clock.Real(). It is the sender's own and not the server's
+	// (Deps.Clock), so a server whose listener windows a test holds still (clocktest.Held) still
+	// parks and retries on the wall clock. A test that moves through the parks or past
+	// heldWarnAfter itself sets a clocktest fake here, under mu, before its first send is queued,
+	// as it sets after and heldWarnAfter.
 	clock clock.Clock
 
 	// mu guards everything below it. Every process's sender locks a plain *sync.Mutex

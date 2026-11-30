@@ -488,15 +488,15 @@ func TestAResumedMentionOfARoutedCommentReachesTheRouteHolderOnce(t *testing.T) 
 // the body and the mention, while the listener is starting - its registry read answers 503 once,
 // and it answers from then on - and returns how many times s1 received the comment: the mention
 // steers the listener published to s1, and the comment.created event's fan-outs to s1's own topic.
-// attempts describes the mention's delivery attempts, for a failure. pinned is the session the
-// comment.created event's mention of s1 names - the one the mention's resolution before the commit
-// reached, which the outbox's session routes leave s1's copy to - and "" when it names none. The
-// comment waits the take-over out on the server's fake clock, which tries moves through the
-// backoff between its two lookups.
+// attempts describes the mention's delivery attempts, for a failure. The comment.created event's
+// mention of s1 must name s1 - the session the mention's resolution before the commit reached,
+// which the outbox's session routes leave s1's copy to - or the test fails, naming route, the
+// session route the caller's comment reaches s1 from. The comment waits the take-over out on the
+// server's fake clock, which tries moves through the backoff between its two lookups.
 func receivedDuringTakeOver(
 	t *testing.T, listener *takeOverListener, tries *takeOverTries, handler http.Handler, database *store.Store,
-	issueKey string, input map[string]any,
-) (mentionSends, fanOuts int, pinned, attempts string) {
+	issueKey, route string, input map[string]any,
+) (mentionSends, fanOuts int, attempts string) {
 	t.Helper()
 	body := map[string]any{"body": "@s1, please look at this.", "mentions": []map[string]any{{"target": "session:s1"}}}
 	for field, value := range input {
@@ -533,6 +533,8 @@ func receivedDuringTakeOver(
 		}
 		described = append(described, fmt.Sprintf("%s attempt %d %s to %s", attempt.Target, attempt.Attempt, attempt.State, session))
 	}
+	attempts = strings.Join(described, "; ")
+	var pinned string
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce((
 			select mention ->> 'session_id' from jsonb_array_elements(payload -> 'mentions') as mention
@@ -542,7 +544,12 @@ func receivedDuringTakeOver(
 	`, created.ID).Scan(&pinned); err != nil {
 		t.Fatalf("read the session the comment.created event's mention of s1 names: %v", err)
 	}
-	return mentionSends, fanOuts, pinned, strings.Join(described, "; ")
+	if pinned != "s1" {
+		t.Fatalf("the comment.created event's mention of s1 names session %q while the mention's delivery is [%s], want s1: "+
+			"the mention did not resolve s1 through the listener take-over before the comment committed, so the %s "+
+			"route was decided as if the mention reached nobody", pinned, attempts, route)
+	}
+	return mentionSends, fanOuts, attempts
 }
 
 // A person's comment on an issue that session s1 claims and that has no route reaches s1 from the
@@ -560,17 +567,12 @@ func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 		t.Fatalf("claim the issue for s1: %v", err)
 	}
 
-	mentionSends, fanOuts, pinned, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key, nil)
+	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key, "claimant", nil)
 	if heard := mentionSends + fanOuts; heard != 1 {
 		t.Fatalf("session s1 received the comment %d times, want once: %d mention steer(s) and %d claimant fan-out(s) "+
 			"while the mention's delivery is [%s] - the mention committed unresolved and retried through the listener "+
 			"take-over after commit, so the claimant route found no mentioned session to leave s1's copy to",
 			heard, mentionSends, fanOuts, attempts)
-	}
-	if pinned != "s1" {
-		t.Fatalf("the comment.created event's mention of s1 names session %q while the mention's delivery is [%s], want s1: "+
-			"the mention did not resolve s1 through the listener take-over before the comment committed, so the claimant "+
-			"route was decided as if the mention reached nobody", pinned, attempts)
 	}
 }
 
@@ -591,18 +593,13 @@ func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 	}
 	ask := decodeBody[model.Ask](t, askResponse)
 
-	mentionSends, fanOuts, pinned, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key,
+	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key, "follower",
 		map[string]any{"ask_id": ask.ID})
 	if heard := mentionSends + fanOuts; heard != 1 {
 		t.Fatalf("session s1 received the reply %d times, want once: %d mention steer(s) and %d follower fan-out(s) "+
 			"while the mention's delivery is [%s] - the mention committed unresolved and retried through the listener "+
 			"take-over after commit, so the follower route found no mentioned session to leave s1's copy to",
 			heard, mentionSends, fanOuts, attempts)
-	}
-	if pinned != "s1" {
-		t.Fatalf("the comment.created event's mention of s1 names session %q while the mention's delivery is [%s], want s1: "+
-			"the mention did not resolve s1 through the listener take-over before the reply committed, so the follower "+
-			"route was decided as if the mention reached nobody", pinned, attempts)
 	}
 }
 
@@ -621,17 +618,13 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 		t.Fatalf("credit s1 with the issue's primary document: %v", err)
 	}
 
-	mentionSends, fanOuts, pinned, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key, nil)
+	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key,
+		"primary document author", nil)
 	if heard := mentionSends + fanOuts; heard != 1 {
 		t.Fatalf("session s1 received the comment %d times, want once: %d mention steer(s) and %d primary document "+
 			"author fan-out(s) while the mention's delivery is [%s] - the mention committed unresolved and retried "+
 			"through the listener take-over after commit, so the author route found no mentioned session to leave "+
 			"s1's copy to", heard, mentionSends, fanOuts, attempts)
-	}
-	if pinned != "s1" {
-		t.Fatalf("the comment.created event's mention of s1 names session %q while the mention's delivery is [%s], want s1: "+
-			"the mention did not resolve s1 through the listener take-over before the comment committed, so the primary "+
-			"document author route was decided as if the mention reached nobody", pinned, attempts)
 	}
 }
 
@@ -708,17 +701,20 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		t.Fatalf("the listener took sends %#v, want more than one, every one under the mention's key %q: a send "+
 			"the listener answers \"no live session\" is tried again inside the take-over window", tries, key)
 	}
-	// The sender stops once the next try would start past the window (takeoverRetry.again), so
-	// the settle lands inside it; what it may not do is try again before its first backoff. The
-	// listener took each try, so the span between the first two is the sender's own wait.
+	// The sender stops once its next try would start past the window (takeoverRetry.again), and no
+	// backoff is longer than takeoverMaxBackoff, so it settles inside the window's last
+	// takeoverMaxBackoff: a sender that gave up early - after its second try, say - settles before
+	// that span, and one that tried on past the window settles after the window. Nor may it try
+	// again before its first backoff. The listener took each try, so the span between the first
+	// two is the sender's own wait.
 	if waited := at[1].Sub(at[0]); waited < takeoverFirstBackoff {
 		t.Fatalf("the listener took the sender's second try %v after its first, want at least the first backoff of "+
 			"%v: its sender tried again at once instead of waiting", waited, takeoverFirstBackoff)
 	}
-	if settledAfter < takeoverFirstBackoff || settledAfter > listenerTakeoverWindow {
-		t.Fatalf("the attempt settled %v after the comment, want between the first backoff (%v) and the take-over "+
-			"window (%v): its sender settled on the first refusal instead of trying again, or tried on past the window",
-			settledAfter, takeoverFirstBackoff, listenerTakeoverWindow)
+	if settledAfter <= listenerTakeoverWindow-takeoverMaxBackoff || settledAfter > listenerTakeoverWindow {
+		t.Fatalf("the attempt settled %v after the comment, want after the take-over window less its longest backoff "+
+			"(%v) and inside the window (%v): its sender gave up before the window's last try, or tried on past the window",
+			settledAfter, listenerTakeoverWindow-takeoverMaxBackoff, listenerTakeoverWindow)
 	}
 }
 

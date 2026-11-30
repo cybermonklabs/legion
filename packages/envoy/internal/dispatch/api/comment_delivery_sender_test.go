@@ -59,12 +59,13 @@ type mentionListener struct {
 	// place it in one order with copies that reach the recipient some other way.
 	landed  func(mentionListenerSend)
 	arrived chan string
-	// lookups counts the lookups the listener is holding (holdLookups), and lookupsAnswered the
-	// lookups it has answered - every GET it wrote an answer to, a held one once released - for a
-	// test whose server runs on a fake clock: it moves that clock to the bound of the lookups the
-	// listener holds only once each of them has reached it and every other lookup the comment
-	// started has been answered (awaitLookupsHeldAtTheirBound).
-	lookups         listenerCalls
+	// lookupsHeld counts the lookups the listener is holding (holdLookups), and lookupsAnswered the
+	// lookups it has answered - every GET it wrote an answer to, a held one once released - both
+	// under mu and read together (lookupCounts), for a test whose server runs on a fake clock: it
+	// moves that clock to the bound of the lookups the listener holds only once each of them has
+	// reached it and every other lookup the comment started has been answered
+	// (awaitLookupsHeldAtTheirBound).
+	lookupsHeld     int
 	lookupsAnswered int
 }
 
@@ -107,9 +108,16 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 		if r.Method == http.MethodGet {
 			state.mu.Lock()
 			gate := state.heldLookups[r.URL.Path]
+			if gate != nil {
+				state.lookupsHeld++
+			}
 			state.mu.Unlock()
 			if gate != nil {
-				heldDone := state.lookups.holding()
+				heldDone := func() {
+					state.mu.Lock()
+					defer state.mu.Unlock()
+					state.lookupsHeld--
+				}
 				select {
 				case <-gate:
 				case <-r.Context().Done():
@@ -309,11 +317,12 @@ func listenerLookupPath(target string) string {
 	return "/v1/registry/" + strings.TrimPrefix(target, "session:")
 }
 
-// answeredLookups is how many lookups the listener has answered so far.
-func (l *mentionListener) answeredLookups() int {
+// lookupCounts is how many lookups the listener is holding and how many it has answered so far,
+// both as of one moment.
+func (l *mentionListener) lookupCounts() (held, answered int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.lookupsAnswered
+	return l.lookupsHeld, l.lookupsAnswered
 }
 
 // awaitLookupsHeldAtTheirBound waits until the listener holds held lookups and has answered
@@ -325,8 +334,8 @@ func (l *mentionListener) answeredLookups() int {
 // One it has neither held nor answered may not have started, its bound not armed yet, which the
 // deadlines alone cannot tell from one whose answer was taken: the count of answered lookups
 // does. answered is the listener's count once the comment's lookups it does not hold are answered:
-// its count before the comment was posted (answeredLookups) and one for each such lookup. The
-// count is read before the deadlines, so a lookup answered by that read has its bound pending
+// its count before the comment was posted (lookupCounts) and one for each such lookup. The counts
+// are read together, before the deadlines, so a lookup answered by that read has its bound pending
 // in the later one until its answer is taken. A move of fake to bound once this returns ends the
 // held lookups and no other. Its one bound is the test binary's deadline (testwait.Until), and
 // its failure prints what it last read.
@@ -335,8 +344,7 @@ func awaitLookupsHeldAtTheirBound(t *testing.T, fake *clocktest.Fake, state *men
 	what := fmt.Sprintf("the listener to hold %d lookups and to have answered %d, no other lookup's bound pending at %s",
 		held, answered, bound.Format(time.RFC3339Nano))
 	testwait.Until(t, what, func() (string, bool) {
-		took := state.answeredLookups()
-		_, holding := state.lookups.counts()
+		holding, took := state.lookupCounts()
 		armed := fake.Armed()
 		atBound := 0
 		for _, at := range armed {
@@ -734,7 +742,8 @@ func commentWithAnUnansweredLookup(t *testing.T, lookup unansweredLookup) unansw
 		t.Fatalf("none of the comment's lookups %v is of %s, the path the listener holds", targets, lookup.hungPath)
 	}
 	bound := clock.Now().Add(mentionLookupTimeout)
-	lookupsAnswered := state.answeredLookups() + len(targets) - held
+	_, lookupsAnswered := state.lookupCounts()
+	lookupsAnswered += len(targets) - held
 	answered := postMentionedCommentInBackground(t, handler, issue.Key, input)
 	awaitLookupsHeldAtTheirBound(t, clock, state, bound, held, lookupsAnswered)
 	clock.Set(bound)
@@ -934,7 +943,7 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 
 	bound := clock.Now().Add(mentionLookupTimeout)
 	// The listener holds both of the comment's lookups and answers neither.
-	lookupsAnswered := state.answeredLookups()
+	_, lookupsAnswered := state.lookupCounts()
 	answered := postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "Is anyone there?", "mentions": []map[string]any{{"target": "session:s1"}},
 	})
@@ -957,8 +966,8 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 }
 
 // lapsedStore is a store on a database of the row's own (storetest.Open) whose every connection
-// judges a delivery claim on lapse, in whole seconds, rather than on model.DeliveryClaimLapse: its
-// pool (storetest.Reopened, closed after the row ends) opens each connection with
+// judges a delivery claim on lapse, the lease it answers, rather than on model.DeliveryClaimLapse:
+// its pool (storetest.Reopened, closed after the row ends) opens each connection with
 // dispatch.delivery_claim_lapse as a startup parameter, which model.DeliveryClaimLapseInterval
 // reads. The separate pools store.Pool opens - the listener, lease and outbox pools among them -
 // copy that pool's configuration, so their connections carry it too. The row hands the store to its
@@ -966,14 +975,21 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 // row's own reads all judge claims on the window the row sets. The lease is read back on the pool,
 // as the setting and through the predicates' own interval, before anything runs on the store.
 //
+// lapse is claimLapseSpans claimRunSpans, whole seconds as the span is, so no claim written in the
+// row lapses before the row ends, not even one the row moved back by claimAgeLiveThroughTheRun. It
+// is the window the row's claims are judged in: a claim the product wrote in the past is live
+// through it, an attempt aged past it is owed (ageAttempts), and a defect that judged a claim
+// lapsed as soon as it was written shows in the row.
+//
 // The setting is a startup parameter of a pool of the row's own rather than `alter database ...
 // set` on the clone: the pod's test role may not write a placeholder setting on a database, even
 // one it owns (`ERROR:  permission denied to set parameter "dispatch.delivery_claim_lapse"`). Nor
 // is it a session SET on a pooled connection, which a connection the pool opens later would not
 // carry.
-func lapsedStore(t *testing.T, lapse time.Duration) *store.Store {
+func lapsedStore(t *testing.T) (*store.Store, time.Duration) {
 	t.Helper()
-	seconds := int64((lapse + time.Second - 1) / time.Second)
+	lapse := claimLapseSpans * claimRunSpan(t)
+	seconds := int64(lapse / time.Second)
 	want := fmt.Sprintf("%d seconds", seconds)
 	lapsed := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = want
@@ -990,22 +1006,11 @@ func lapsedStore(t *testing.T, lapse time.Duration) *store.Store {
 		t.Fatalf("the row's own pool reads %s = %q and judges claims on a lease of %v s, want %q and %d s",
 			model.DeliveryClaimLapseSetting, setting, judged, want, seconds)
 	}
-	return lapsed
-}
-
-// claimLapsePastTheRun is the claim lease a row sets on its own database (lapsedStore):
-// claimLapseSpans claimRunSpans, so no claim written in the row lapses before the row ends, not
-// even one the row moved back by claimAgeLiveThroughTheRun. It is the window the row's claims are
-// judged in: a claim the product wrote in the past is live through it, an attempt aged past it is
-// owed (ageAttempts), and a defect that judged a claim lapsed as soon as it was written shows in
-// the row.
-func claimLapsePastTheRun(t *testing.T) time.Duration {
-	t.Helper()
-	return claimLapseSpans * claimRunSpan(t)
+	return lapsed, lapse
 }
 
 // claimAgeLiveThroughTheRun is how far a row moves a claim back, on the database's clock, before a
-// refresh must judge it live on lapse, the lease claimLapsePastTheRun answered: claimAgeSpans of the
+// refresh must judge it live on lapse, the lease lapsedStore answered: claimAgeSpans of the
 // claimLapseSpans claimRunSpans lapse is. The claim is then one span short of the lease, and a span
 // is no less than the time left in the row, so the refresh finds it live however long the row
 // takes. It is also older than half the lease, so a refresh that judged claims on half the lease or
@@ -1016,9 +1021,9 @@ func claimAgeLiveThroughTheRun(lapse time.Duration) time.Duration {
 	return lapse / claimLapseSpans * claimAgeSpans
 }
 
-// claimLapseSpans and claimAgeSpans are how many claimRunSpans a row's claim lease
-// (claimLapsePastTheRun) and the age it moves a claim back by (claimAgeLiveThroughTheRun) are. The
-// lease less the age is one span, the row's whole run, and the age is more than half the lease.
+// claimLapseSpans and claimAgeSpans are how many claimRunSpans a row's claim lease (lapsedStore)
+// and the age it moves a claim back by (claimAgeLiveThroughTheRun) are. The lease less the age is
+// one span, the row's whole run, and the age is more than half the lease.
 const claimLapseSpans, claimAgeSpans = 4, 3
 
 // claimRunSpan is the span a row's claim lease and claim ages are multiples of: the time left
@@ -1058,15 +1063,15 @@ func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 // claim. The next process's delivery sweep sends such an attempt once it has waited a claim
 // lease, and leaves alone one whose claim is live, which another process's sender holds. That
 // claim is the database's now() when the row writes it, so it is in the past when the sweep judges
-// it, on a claim lease that outlasts the row (lapsedStore, claimLapsePastTheRun): the sweep reads it
-// live however long the row takes, and a sweep that read a claim lapsed as soon as it was written
-// would send it.
+// it, on a claim lease that outlasts the row (lapsedStore): the sweep reads it live however long
+// the row takes, and a sweep that read a claim lapsed as soon as it was written would send it.
 func TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	stopping, stop := context.WithCancel(t.Context())
+	lapsed, _ := lapsedStore(t)
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
-		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, lifetime: stopping,
+		store: lapsed, envoyURL: listener.URL, lifetime: stopping,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Recovered mentions", "before")
 
@@ -1161,18 +1166,18 @@ func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraini
 // them out, and its pass takes none. Those claims are the ones the product wrote - the send in
 // flight's try's, and the queued sends' as their comments committed - and its refresh loop runs on
 // a fake no one moves (withMentionClaimRefreshOn), so nothing writes them again: each is in the past
-// when the sweep judges it, on a claim lease that outlasts the row (lapsedStore,
-// claimLapsePastTheRun), so it is live however long the row takes, and a sweep that read a claim
-// lapsed as soon as it was written would take it. The server's clock is held (clocktest.Held), so
-// no window of the listener client's ends the held send before the row releases it; a sweep pass
-// that took one of the lane's sends would wait on the held listener, which the shared wait ends by
-// name.
+// when the sweep judges it, on a claim lease that outlasts the row (lapsedStore), so it is live
+// however long the row takes, and a sweep that read a claim lapsed as soon as it was written would
+// take it. The server's clock is held (clocktest.Held), so no window of the listener client's ends
+// the held send before the row releases it; a sweep pass that took one of the lane's sends would
+// wait on the held listener, which the shared wait ends by name.
 func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
+	lapsed, _ := lapsedStore(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
+		store: lapsed, envoyURL: listener.URL, clock: clock,
 	})
 	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A busy sender", "before")
@@ -1523,22 +1528,21 @@ func postMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) 
 // comments committed, the ones the refresh writes again, and the send in flight's, which its try
 // took. Before the refresh the row moves the queued sends' claims back on the database's clock
 // (ageQueuedClaims), by three of the four spans of the row's time left that its own lease is
-// (lapsedStore, claimLapsePastTheRun, claimAgeLiveThroughTheRun): each is then a span short of the
-// lease, so the refresh finds it live however long the row takes, and a refresh that judged claims
-// on half the lease or a quarter of it reads them lapsed, writes none, and fails the row. Every
-// claim the sweep judges is in the past when it judges it, on that same lease, so a sweep that
-// judged a claim lapsed as soon as it was written fails the row too. That a lapsed claim is not
-// written again is TestALostRefreshNeverRevivesALapsedClaim's, and that a sweep takes the queued
-// sends of a lane whose claims lapsed is the row below's. The server's clock is held
-// (clocktest.Held), so no window of the listener client's ends the stalled send before the row
-// releases it.
+// (lapsedStore, claimAgeLiveThroughTheRun): each is then a span short of the lease, so the refresh
+// finds it live however long the row takes, and a refresh that judged claims on half the lease or a
+// quarter of it reads them lapsed, writes none, and fails the row. Every claim the sweep judges is
+// in the past when it judges it, on that same lease, so a sweep that judged a claim lapsed as soon
+// as it was written fails the row too. That a lapsed claim is not written again is
+// TestALostRefreshNeverRevivesALapsedClaim's, and that a sweep takes the queued sends of a lane
+// whose claims lapsed is the row below's. The server's clock is held (clocktest.Held), so no window
+// of the listener client's ends the stalled send before the row releases it.
 func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
-	lapse := claimLapsePastTheRun(t)
+	lapsed, lapse := lapsedStore(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: lapsedStore(t, lapse), envoyURL: listener.URL, clock: clock,
+		store: lapsed, envoyURL: listener.URL, clock: clock,
 	})
 	refreshes := fakeMentionClock()
 	began := refreshes.Now()
