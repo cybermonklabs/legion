@@ -138,6 +138,12 @@ export interface PhaseReminder {
    * whose `backgroundWork` is set is a turn ending with the session's own background job still
    * running, which buys the same quiet wait a WAITING line does. */
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
+  /** Terminal `agent_end`: retry a `session_stop` continuation that started no turn. If the
+   * host took it but declined to start its hidden turn, `#maybeFinishDeferredAgentEnd` publishes
+   * the saved end (`packages/coding-agent/src/session/agent-session.ts:7310-7327, 7425-7427` at
+   * the pinned tag). Prompt setup can decline at the usage preflight or cost cap (`:11536-11539`).
+   * Returns true if the continuation was still current and this armed its replacement timer. */
+  readonly continuationDropped: () => boolean;
   /** `session_switch`, `session_branch`, `session_tree`. */
   readonly sessionChanged: () => void;
   /** The phase half of the session's activity report (`src/session-activity.ts`): when the
@@ -260,12 +266,20 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   /** Bumped by everything that makes an armed timer stale. */
   let generation = 0;
   let turnRunning = false;
-  /** Whether a continuation has already been delivered in the run that is now settling. The count
-   * cannot say so: the continuation's own turn is one the worker is being told to call a tool in,
-   * so a `tool-call` or an `inbound` puts the count back to 0 mid-run. At most one continuation
-   * per run: the run then settles, the daemon sees the turn end, and the next reminder comes from
-   * the timer with its delay. */
+  /** Whether this run already gave the host a continuation. The count cannot say so: the worker
+   * is being told to call a tool in the continuation's own turn, so a `tool-call` or an `inbound`
+   * puts the count back to 0 mid-run. At most one continuation per run: the run then settles,
+   * the daemon sees the turn end, and the next reminder comes from the timer with its delay. */
   let continued = false;
+  /** The state on each side of counting the continuation, in case the host starts no turn on it. */
+  let pendingContinuation:
+    | {
+        readonly generation: number;
+        readonly lastText: string;
+        readonly uncounted: PhaseStallState;
+        readonly counted: PhaseStallState;
+      }
+    | undefined;
   /** The head of what the worker said as its last turn settled: the architect notice quotes it,
    * and it rides the record, so a notice the resume reminder of a relaunched worker earns still
    * names what the worker said before the relaunch. */
@@ -488,6 +502,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     }
   };
 
+  /** A reminder that reached no one counts for nothing, unless the state already moved on. */
+  const uncountReminder = (counted: PhaseStallState, uncounted: PhaseStallState): void => {
+    if (stall !== counted) return;
+    stall = uncounted;
+    writeEntry();
+  };
+
   const deliver = async (lastText: string, work: string): Promise<void> => {
     // Counted before it is sent, so a reminder the worker was given is never uncounted: a host
     // whose turn starts inside `sendReminder` saves the count before the turn can move it.
@@ -502,13 +523,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       deps.log.warn("legion: a phase reminder did not reach this worker; it comes again later", {
         error: messageFor(error),
       });
-      // It reached no one, so it counts for nothing, unless the state has moved on since. No turn
-      // starts on it, so no settle arms the next one: this does, under the usual guard, unless
-      // something has happened since — a turn that started arms its own when it settles.
-      if (stall === counted) {
-        stall = uncounted;
-        writeEntry();
-      }
+      // No turn starts on it, so no settle arms the next one: this does, under the usual guard.
+      // A turn that started arms its own when it settles.
+      uncountReminder(counted, uncounted);
       if (generation === sentAt) armReminder(lastText, deps.limits.reminderMs);
       return;
     }
@@ -542,6 +559,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * before any answer was read stands until its timer fires and reads one.
    */
   const armReminder = (lastText: string, delayMs: number): void => {
+    pendingContinuation = undefined;
     const armedAt = generation;
     armed = { at: now() + delayMs, generation: armedAt };
     deps.armTimer(async () => {
@@ -585,6 +603,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     },
     settle: async (turn) => {
       turnRunning = false;
+      pendingContinuation = undefined;
       generation += 1;
       if (turn.kind === "refused") {
         // The provider refused this turn, so the worker read nothing and said nothing: the state
@@ -642,10 +661,21 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         continued = false;
         return undefined;
       }
+      const uncounted = stall;
       advance({ kind: "reminded" });
       generation += 1;
       continued = true;
+      pendingContinuation = { generation, lastText: text, uncounted, counted: stall };
       return reminderText(text, check.work);
+    },
+    continuationDropped: () => {
+      const pending = pendingContinuation;
+      pendingContinuation = undefined;
+      if (pending === undefined || pending.generation !== generation) return false;
+      uncountReminder(pending.counted, pending.uncounted);
+      continued = false;
+      armReminder(pending.lastText, deps.limits.reminderMs);
+      return true;
     },
     sessionChanged: () => {
       generation += 1;

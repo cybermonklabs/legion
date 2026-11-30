@@ -2423,6 +2423,64 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
+    test("a dropped phase reminder continuation reports one wake and one turn outcome", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I pushed the change.";
+      const messages = [settlingOn(text).last_assistant_message];
+      const settledAt = Date.UTC(2026, 10, 30, 12);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+        expect(activityReports(worker)).toHaveLength(1);
+        expect(activityReports(worker).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: null } },
+        });
+
+        await worker.ends({ messages, willContinue: true });
+        expect(activityReports(worker)).toHaveLength(1);
+
+        await worker.ends({ messages });
+      } finally {
+        setSystemTime();
+      }
+
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+          },
+        },
+      });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+    });
+
+    test("a phase reminder continuation that starts its turn reports no extra wake", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I pushed the change.";
+      const messages = [settlingOn(text).last_assistant_message];
+      expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+
+      await worker.ends({ messages, willContinue: true });
+      await worker.arrives({
+        message: {
+          role: "custom",
+          customType: "session-stop-continuation",
+          content: STALL_REMINDER,
+          display: false,
+          attribution: "agent",
+        },
+      });
+      await worker.ends({ messages });
+
+      expect(activityReports(worker)).toHaveLength(1);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+    });
+
     // dispatch://INFRA-264: every turn of that implementer was refused by its provider, and every
     // reminder it earned bought another refused turn. The worker read nothing and said nothing, so
     // the turn earns no continuation and the record stands as the last real turn left it. One

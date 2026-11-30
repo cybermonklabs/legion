@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Under Oh My Pi `18.18.6-sami.20261130-161159`, a phase worker's reminder can continue its turn.
+    If the cost cap or usage preflight prevents that continuation from running, the plugin now
+    reminds the worker again after the reminder delay. The worker's activity report gives the time
+    of the next reminder. Before this fix, the plugin sent no further reminder.
+time: 2026-11-30T20:16:46Z
+custom:
+    Issue: INFRA-6895

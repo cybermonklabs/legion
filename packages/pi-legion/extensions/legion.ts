@@ -1143,6 +1143,13 @@ export default function legionExtension(pi: PiApi): void {
     return settleTurn(event.last_assistant_message, context);
   });
 
+  // If the host ends the run without starting the reminder's continuation, no second stop
+  // pass will arm a wake. Arm it here and report it, without counting another turn outcome.
+  pi.on("agent_end", async (event, context) => {
+    if (event.willContinue || subagentEvent(context) || !remindedSession(context)) return;
+    if (phaseReminder.continuationDropped()) await reportActivity(context, { turnEnd: true });
+  });
+
   // A successful `ready_for_update`: the worker has pushed what it wants kept and waits for the
   // process its claim runs in to be replaced. The reminder must not continue the turn it answered
   // in — the work that continuation did would go with the pod, and the daemon would see no turn
