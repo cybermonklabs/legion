@@ -32,7 +32,6 @@ import {
   pressOnRowMark,
   registerBarSelection,
   repeatTookFocusFrom,
-  SELECTION_BAR,
   scrollToNearest,
   visibleMarkPoint,
   yieldMarkPressTo,
@@ -43,7 +42,8 @@ export interface SelectionBarProps {
   /** The bar's own element, for a page that reads it: where the page's keymap puts the reader on
    *  it, Escape from a control inside the bar focuses the bar itself when the press has left no
    *  row to return to; the project List arms the bar's hand-off at it for the press that answers
-   *  a dialog the bar opened (`IssuesTable`). */
+   *  a dialog the bar opened (`IssuesTable`); and each page names it to its hand-off as the one
+   *  bar that covers its list (`MarkedList`'s `bar`). */
   readonly barRef?: RefObject<HTMLElement | null>;
   /** What one press does to every selected row. */
   readonly children: ReactNode;
@@ -112,7 +112,8 @@ export interface SelectionBarProps {
   readonly state?: ReactNode;
 }
 
-/** A list the selection bar stands over, as the bar's hand-off reads it (`useLastMarkedPlace`). */
+/** A list the selection bar stands over, as the bar's hand-off reads it (`useLastMarkedPlace`).
+ *  Only the host's own bar covers its list (`bar`). */
 export interface MarkedList {
   /** The ids of the rows the list holds now, in its order. A table that draws only a window of
    *  its rows names the rows it has not drawn too. */
@@ -154,6 +155,12 @@ export interface MarkedList {
   /** The list's sticky head, which its rows scroll under, else null. A mark the hand-off lands is
    *  shown whole below it (`landNearest`). */
   readonly head?: () => Element | null;
+  /** The host's own selection bar while it is drawn, the element the host hands its bar as
+   *  `SelectionBarProps`'s `barRef`, else null. Only the host's own bar covers its list: a landing
+   *  reads this bar's edges alone as a cover (`barOverRows`, `barAtFoot`), and no other bar the
+   *  document draws, as it draws the project List's under the Inbox's drawer, whose list keeps no
+   *  room for that bar either (`SelectionBarProps`'s `roomProperty`). */
+  readonly bar: () => Element | null;
   /** The list's own element. It takes the focus at its own stop where no row in sight can. */
   readonly list: () => HTMLElement | null;
 }
@@ -207,7 +214,10 @@ export interface MarkedList {
  * drawn under the header, below `sm`, its band covers the rows as that head does, so the mark is
  * shown whole below the bar's bottom edge too (`barOverRows`); while it stays drawn at the foot,
  * from `sm` up or at every width (`foot`), the mark is shown whole above its top edge, in the
- * window and in a box the bar stands over (`barAtFoot`). The rows
+ * window and in a box the bar stands over (`barAtFoot`). That bar is the host's own
+ * (`MarkedList`'s `bar`): only the host's own bar covers its list, so a landing of the Inbox's
+ * drawer reads no edge of the project List's bar drawn under the drawer, and a landing made once
+ * the host's own bar has gone reads no bar at all. The rows
  * are read as they stand when the landing is made, so a landing after the reader's wheel is
  * chosen from what they can see after it and never scrolls back to where they scrolled away from.
  * Every landing is made once the foot's own pass has given the list the room the bar's foot had
@@ -490,15 +500,17 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     (live: MarkedList, last: string | null): void => {
       const order = live.order();
       const head = live.head?.() ?? null;
+      const bar = live.bar();
+      const foot = barAtFoot(bar);
       const listed = last !== null && order.includes(last);
       const id = listed
         ? last
         : last === null
-          ? firstMarkShown(order, live.control, head)
-          : markAtPlace(order, before.current, last, live.control, head);
+          ? firstMarkShown(order, live.control, head, foot)
+          : markAtPlace(order, before.current, last, live.control, head, foot);
       const mark = id === null ? null : live.control(id);
       if (mark !== null) {
-        if (landNearest(mark, head, undefined, barOverRows(), barAtFoot())) {
+        if (landNearest(mark, head, undefined, barOverRows(bar), foot)) {
           refitAfterLand(live, mark);
         }
         return;
@@ -838,7 +850,7 @@ function afterAnswer(
  *  the commit that takes the press's rows away makes it, wherever the park left the focus. */
 function park(list: MarkedList, last: string | null): void {
   const mark = last === null ? null : list.control(last);
-  if (mark === null || !markShown(mark, new Map(), list.head?.() ?? null)) {
+  if (mark === null || !markShown(mark, new Map(), list.head?.() ?? null, barAtFoot(list.bar()))) {
     focusListStop(list.list());
     return;
   }
@@ -850,45 +862,48 @@ function park(list: MarkedList, last: string | null): void {
  *  that ran as the bar went keeps a scroller's end room while a box it holds stands at its end,
  *  and a landing that scrolls that box off its end lets this pass take the room away before the
  *  first painted frame, so the box never resizes a frame after the focus lands. Moves nothing
- *  where the mark already stands whole below the head, below the bar over the rows
- *  (`barOverRows`) and above the bar at the foot (`barAtFoot`). */
+ *  where the mark already stands whole below the head, below the host's own bar over the rows
+ *  (`barOverRows`) and above its bar at the foot (`barAtFoot`). */
 function refitAfterLand(live: MarkedList, mark: HTMLElement): void {
   const roomChanged = footPassNow();
   if (!roomChanged && live.fit === undefined) return;
   live.fit?.();
   if (document.activeElement === mark) {
-    scrollToNearest(mark, live.head?.() ?? null, undefined, barOverRows(), barAtFoot());
+    const bar = live.bar();
+    scrollToNearest(mark, live.head?.() ?? null, undefined, barOverRows(bar), barAtFoot(bar));
   }
 }
 
-/** The selection bar while it is drawn under the header, below `sm` (`SM_VIEWPORT_QUERY`), else
- *  null. It is fixed over the top of the rows there and the list keeps no room for it, so a
- *  landing of the hand-off reads its bottom edge as it reads the sticky head's: a mark under the
- *  bar is not whole in sight, and the window scrolls the least that shows it whole below the bar
- *  (`scrollToNearest`'s `over`). From `sm` up, and at every width for a bar at the foot at every
- *  width (`foot`, `BAR_FOOT`), the bar stands at the foot instead, which is `barAtFoot`'s, and a
- *  bar that has gone covers nothing. */
-function barOverRows(): Element | null {
-  const bar = document.querySelector(SELECTION_BAR);
-  return window.matchMedia(SM_VIEWPORT_QUERY).matches || bar?.hasAttribute(BAR_FOOT) === true
+/** `bar`, the host's own selection bar (`MarkedList`'s `bar`), while it is drawn under the header,
+ *  below `sm` (`SM_VIEWPORT_QUERY`), else null. Only the host's own bar covers its list: another
+ *  page's bar the document draws beside it covers nothing of it. It is fixed over the top of the
+ *  rows there and the list keeps no room for it, so a landing of the hand-off reads its bottom
+ *  edge as it reads the sticky head's: a mark under the bar is not whole in sight, and the window
+ *  scrolls the least that shows it whole below the bar (`scrollToNearest`'s `over`). From `sm`
+ *  up, and at every width for a bar at the foot at every width (`foot`, `BAR_FOOT`), the bar
+ *  stands at the foot instead, which is `barAtFoot`'s, and a bar that has gone covers nothing. */
+function barOverRows(bar: Element | null): Element | null {
+  return bar === null || window.matchMedia(SM_VIEWPORT_QUERY).matches || bar.hasAttribute(BAR_FOOT)
     ? null
     : bar;
 }
 
-/** The selection bar while it is drawn at the foot - from `sm` up, and at every width for a bar
- *  at the foot at every width (`foot`, `BAR_FOOT`) - else null. It is fixed over the bottom edge
- *  of the screen, so a landing of the hand-off reads its top edge as a cover there: in the window,
- *  and in each box whose scrollport it stands over, such as the Inbox's list column from 1280 px,
- *  a mark under the bar is not whole in sight, and that scroller moves the least that shows it
- *  whole above the bar (`scrollToNearest`'s `foot`); a mark wholly under it is no mark the reader
- *  sees (`visibleMarkPoint`'s `foot`). The list the bar stands over keeps room at its end for the
- *  bar's band, by the property the bar publishes it under (`roomProperty`), which lets its last row
- *  scroll clear of it: the project List at the end of its box, which then ends above the bar and
- *  leaves the cover nothing to take, and the Inbox after its list, in the window or in its column.
- *  A bar that has gone covers nothing, and one with no box, or beside the mark rather than under
- *  it, covers nothing either. */
-function barAtFoot(): Element | null {
-  const bar = document.querySelector(SELECTION_BAR);
+/** `bar`, the host's own selection bar (`MarkedList`'s `bar`), while it is drawn at the foot -
+ *  from `sm` up, and at every width for a bar at the foot at every width (`foot`, `BAR_FOOT`) -
+ *  else null. Only the host's own bar covers its list: the project List's bar, which the document
+ *  draws under the Inbox's drawer while List rows are marked, is no cover of the drawer's list,
+ *  and a landing of the drawer's bar reads no edge of it. The bar is fixed over the bottom edge
+ *  of the screen, so a landing of the hand-off reads its top edge as a cover there: in the
+ *  window, and in each box whose scrollport it stands over, such as the Inbox's list column from
+ *  1280 px, a mark under the bar is not whole in sight, and that scroller moves the least that
+ *  shows it whole above the bar (`scrollToNearest`'s `foot`); a mark wholly under it is no mark
+ *  the reader sees (`visibleMarkPoint`'s `foot`). The list the bar stands over keeps room at its
+ *  end for the bar's band, by the property the bar publishes it under (`roomProperty`), which
+ *  lets its last row scroll clear of it: the project List at the end of its box, which then ends
+ *  above the bar and leaves the cover nothing to take, and the Inbox after its list, in the
+ *  window or in its column. A bar that has gone covers nothing, and one with no box, or beside
+ *  the mark rather than under it, covers nothing either. */
+function barAtFoot(bar: Element | null): Element | null {
   if (bar === null) return null;
   return window.matchMedia(SM_VIEWPORT_QUERY).matches || bar.hasAttribute(BAR_FOOT) ? bar : null;
 }
@@ -908,19 +923,21 @@ export function focusListStop(stop: HTMLElement | null): null {
 
 /** The row whose mark the focus takes after the row `last` left the list: the row now at its
  *  place in `kept`, the rows the list still holds, when the reader can see any part of its mark
- *  there (`markShown`), else the nearest row before it whose mark they can see, else the nearest
- *  row after it whose mark they can see, else null. The place is the place of the first row after
- *  `last` in `before`, the order last read with it, that `kept` holds; past the last row where
- *  none is; none where `before` does not hold `last`. Each row is read as it stands: the landing
- *  is made once the rows the press took away have gone. A row after the place takes the focus
- *  where nothing at it or before it is in sight: the rows that went stood above the view, or the
- *  reader scrolled past the place before the press. */
+ *  there below `head` and above `foot`, the host's own bar at the foot (`markShown`), else the
+ *  nearest row before it whose mark they can see, else the nearest row after it whose mark they
+ *  can see, else null. The place is the place of the first row after `last` in `before`, the
+ *  order last read with it, that `kept` holds; past the last row where none is; none where
+ *  `before` does not hold `last`. Each row is read as it stands: the landing is made once the
+ *  rows the press took away have gone. A row after the place takes the focus where nothing at it
+ *  or before it is in sight: the rows that went stood above the view, or the reader scrolled past
+ *  the place before the press. */
 function markAtPlace(
   kept: readonly string[],
   before: readonly string[],
   last: string,
   control: (id: string) => HTMLElement | null,
-  head: Element | null
+  head: Element | null,
+  foot: Element | null
 ): string | null {
   const from = before.indexOf(last);
   if (from === -1) return null;
@@ -936,40 +953,47 @@ function markAtPlace(
   const clips = new Map<Element, boolean>();
   for (let index = Math.min(place, kept.length - 1); index >= 0; index -= 1) {
     const mark = control(kept[index]);
-    if (mark !== null && markShown(mark, clips, head)) return kept[index];
+    if (mark !== null && markShown(mark, clips, head, foot)) return kept[index];
   }
   // Nothing at the place or before it is in sight: the rows the going took away stood above the
   // reader's view, or the reader scrolled past the place long before, so the nearest row after it
   // that they can see is their place now. Only where none is does the list's own stop take it.
   for (let index = place + 1; index < kept.length; index += 1) {
     const mark = control(kept[index]);
-    if (mark !== null && markShown(mark, clips, head)) return kept[index];
+    if (mark !== null && markShown(mark, clips, head, foot)) return kept[index];
   }
   return null;
 }
 
 /** The row whose mark the focus takes when no row is marked: the first row in `kept`, the rows
- *  the list holds, whose mark the reader can see below whatever the page draws over the list
- *  (`markShown`), else null. */
+ *  the list holds, whose mark the reader can see below `head` and above `foot`, the host's own
+ *  bar at the foot (`markShown`), else null. */
 function firstMarkShown(
   kept: readonly string[],
   control: (id: string) => HTMLElement | null,
-  head: Element | null
+  head: Element | null,
+  foot: Element | null
 ): string | null {
   const clips = new Map<Element, boolean>();
   for (const id of kept) {
     const mark = control(id);
-    if (mark !== null && markShown(mark, clips, head)) return id;
+    if (mark !== null && markShown(mark, clips, head, foot)) return id;
   }
   return null;
 }
 
 /** Whether the reader can see the mark now. Hit-test the middle of its visible part, clipped to
- *  the window and scroll boxes, below the sticky head and above the bar at the foot (`barAtFoot`):
- *  the mark's own centre can be hidden even when part of it is visible. The hit must be in the
- *  mark's row. When happy-dom reports no hit, use the geometry alone. */
-function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Element | null): boolean {
-  const point = visibleMarkPoint(mark, clips, head, barAtFoot());
+ *  the window and scroll boxes, below the sticky head and above `foot`, the host's own bar at the
+ *  foot (`barAtFoot`), the one bar that covers its list: the mark's own centre can be hidden even
+ *  when part of it is visible. The hit must be in the mark's row. When happy-dom reports no hit,
+ *  use the geometry alone. */
+function markShown(
+  mark: HTMLElement,
+  clips: Map<Element, boolean>,
+  head: Element | null,
+  foot: Element | null
+): boolean {
+  const point = visibleMarkPoint(mark, clips, head, foot);
   if (point === null) return false;
   const drawn = document.elementFromPoint(point.x, point.y);
   return drawn === null || (mark.closest(ROW_SELECTOR) ?? mark).contains(drawn);

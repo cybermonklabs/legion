@@ -1201,7 +1201,8 @@ const PLACED_KEYS = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`
  *  of its own after its mark, as an Inbox row does (`DismissControl`). With `selectAll`, the bar
  *  offers **Select all** after its count, as the project List's offers **Select all N matching**
  *  while fewer rows are marked than match (`countAction`). `head` is the list's sticky head, as
- *  the List names its table's. Its `returnFocus` ends at the list's own stop where the hand-off
+ *  the List names its table's, and the bar is named to the hand-off as the one over the list
+ *  (`MarkedList`'s `bar`). Its `returnFocus` ends at the list's own stop where the hand-off
  *  moves nothing, as the Inbox's does. */
 function PlacedList({
   cards = false,
@@ -1235,9 +1236,11 @@ function PlacedList({
   undrawn?: readonly string[];
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
+  const barRef = useRef<HTMLElement>(null);
   const markOf = (key: string) =>
     list.current?.querySelector<HTMLElement>(`[data-row="${key}"] input`) ?? null;
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: markOf,
     drawRow,
     fit,
@@ -1269,6 +1272,7 @@ function PlacedList({
         )}
       </ul>
       <SelectionBar
+        barRef={barRef}
         count={count}
         countAction={selectAll ? <button type="button">Select all</button> : undefined}
         foot={foot}
@@ -2136,6 +2140,7 @@ function handOffApart(): RenderHookResult<MarkedPlace, unknown> {
   const stop = screen.getByRole("list", { name: "Rows" });
   return renderHook(() =>
     useLastMarkedPlace({
+      bar: () => null,
       control: (key) => stop.querySelector<HTMLElement>(`[data-row="${key}"] input`),
       lastMarked: () => "CORE-13",
       leaving: (key) => key === "CORE-13",
@@ -3115,6 +3120,87 @@ test("a landing while a bar at the foot stays shows a checkbox the bar cuts whol
   }).toEqual({ "at 390 with foot": wholeAbove, "at 640 without": wholeAbove });
 });
 
+// Only the bar that stands over a list covers it for a landing (the architect's rule,
+// dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a, and O1 of
+// dispatch://INFRA-3135/comment/7a4bcdf4-2b2a-4f94-930f-b074948b4693). With rows of the project
+// List marked, the document draws the List's bar first and the Inbox drawer's after it, both at
+// the foot. A landing read the first bar in the document as its cover, so the drawer bar's Clear
+// selection, landing on a mark 30 px above the drawer's bottom edge, scrolled the drawer's list
+// 36 px onto the List bar's top edge, against 0 px with no List row marked (the last row of
+// `e2e/table-controls.e2e.ts`, c244bf8f, Chromium at 1440x900 and 1280x800). So a landing reads
+// its host's own bar alone (`MarkedList`'s `bar`): its top edge where it stays under the mark, and
+// nothing where it stands beside the mark or has gone, whatever the List's bar covers there.
+test("a landing of one host's bar reads that bar's top edge alone as the cover at the foot, and none of another host's bar drawn first in the document over the same place", async () => {
+  /** Where the landing on the checkbox of CORE-11, the row marked last and laid out from 600 to
+   *  700 px (`layRowsOut`), leaves it on a window 640 px wide, and every scroll of the window. The
+   *  List's bar is drawn first in the document, three lines of 132 px at the foot over the
+   *  checkbox's last 80 px. The host's own bar stays with the box `own` gives it, after its
+   *  Select all, or goes, after its Dismiss, where `own` is null. happy-dom lays nothing out. */
+  const landAt = async (own: DOMRect | null) => {
+    const restoreWidth = windowWidth(640);
+    let first = 4;
+    let laidOut = layRowsOut("[data-row]", first);
+    const scroll = spyOn(window, "scrollBy").mockImplementation((options?: ScrollToOptions) => {
+      first += (options?.top ?? 0) / 100;
+      laidOut();
+      laidOut = layRowsOut("[data-row]", first);
+    });
+    const page = (count: number, selectAll: boolean) => (
+      <>
+        <SelectionBar count={2} label="List rows" marked={tickedRows} size="compact">
+          <button type="button">Clear selection</button>
+        </SelectionBar>
+        <PlacedList count={count} last="CORE-11" listed={PLACED_KEYS} selectAll={selectAll} />
+      </>
+    );
+    const view = render(page(1, own !== null));
+    const moves = watchMoves();
+    try {
+      // 16 px above the window's 768 px bottom edge: from 620 to 752 px.
+      screen.getByRole("toolbar", { name: "List rows" }).getBoundingClientRect = () =>
+        new DOMRect(8, window.innerHeight - 16 - 132, 374, 132);
+      if (own === null) {
+        pressInBar("Dismiss");
+        view.rerender(page(0, false));
+        expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
+      } else {
+        screen.getByRole("toolbar", { name: "Selected rows" }).getBoundingClientRect = () => own;
+        pressInBar("Select all");
+        view.rerender(page(20, false));
+      }
+      // The landing looks again in a microtask, once the commit it landed in is done.
+      await Promise.resolve();
+      const mark = rowBox("CORE-11");
+      expect(mark).toHaveFocus();
+      expect(moves.scrolled).toEqual([]);
+      const landed = mark.getBoundingClientRect();
+      return {
+        mark: [landed.top, landed.bottom],
+        scrolls: scroll.mock.calls.map((call): unknown[] => [...call]),
+      };
+    } finally {
+      moves.restore();
+      view.unmount();
+      scroll.mockRestore();
+      laidOut();
+      restoreWidth();
+    }
+  };
+  const unmoved = { mark: [600, 700], scrolls: [] };
+  expect({
+    // One line of 60 px from 692 to 752 px, under the checkbox's last 8 px.
+    "its own bar staying under the checkbox": await landAt(new DOMRect(8, 692, 374, 60)),
+    // The same line from 400 px across, beside the checkbox, which ends at 200 px.
+    "its own bar staying beside the checkbox": await landAt(new DOMRect(400, 692, 374, 60)),
+    "its own bar gone": await landAt(null),
+  }).toEqual({
+    // Wholly above its own bar's top edge, by the least scroll: 8 px, not the List bar's 80.
+    "its own bar staying under the checkbox": { mark: [592, 692], scrolls: [[{ top: 8 }]] },
+    "its own bar staying beside the checkbox": unmoved,
+    "its own bar gone": unmoved,
+  });
+});
+
 // A select-all marks no row of the reader's own. Deep in a long list, the reader's press on the
 // bar empties the selection while the bar holds the focus. The focus goes to the mark of the
 // first row the reader can see, the window's top row, with no scroll. The row above it, whose box
@@ -3499,8 +3585,10 @@ function OpenRowView({
   open: string;
 }): ReactNode {
   const view = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLElement>(null);
   const viewOf = (key: string) => (key === open ? view.current : null);
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: (key) => viewOf(key)?.querySelector<HTMLElement>("input") ?? null,
     lastMarked: () => "CORE-1",
     leaving: (key) => leaving.includes(key),
@@ -3518,6 +3606,7 @@ function OpenRowView({
         )}
       </div>
       <SelectionBar
+        barRef={barRef}
         count={count}
         label="Selected rows"
         marked={tickedRows}
@@ -3815,7 +3904,9 @@ function HandOffRows({
   marked: readonly string[];
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
+  const barRef = useRef<HTMLElement>(null);
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: (key) => list.current?.querySelector<HTMLElement>(`[data-row="${key}"] input`) ?? null,
     lastMarked: () => "CORE-13",
     leaving: (key) => leaving.includes(key),
@@ -3827,6 +3918,7 @@ function HandOffRows({
     <main>
       <RowsWithHandOff listRef={list} listed={listed} marked={marked} />
       <SelectionBar
+        barRef={barRef}
         count={count}
         label="Selected rows"
         marked={tickedRows}

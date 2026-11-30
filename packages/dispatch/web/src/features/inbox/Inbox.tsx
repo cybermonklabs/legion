@@ -2394,6 +2394,9 @@ function InboxBody({
   const barStop = (): HTMLElement | null =>
     barOpenRow === undefined ? listScroller.current : paneScroller();
   const landAtPlace = useLastMarkedPlace({
+    // The Inbox's own bar, the one that covers its list for a landing: never the project List's,
+    // which the document draws under the drawer while List rows are marked.
+    bar: () => bulkBarRef.current,
     // A listed row's mark is its own checkbox. The reading view draws none, so the open row there
     // has no mark, and the landing is the view's scroller (`barStop`): the first checkbox in the
     // view would be one of the question's own options.
