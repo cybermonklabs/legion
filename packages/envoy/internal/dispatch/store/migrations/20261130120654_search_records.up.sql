@@ -48,7 +48,11 @@ create table search_records (
     caller_kind text not null,
     caller_id text not null,
     client text not null,
+    -- The first 1,000 UTF-16 units of the words (contracts.SearchQueryMax), and words_cut says
+    -- where the search's words were longer, as an answerer search's can be (api's
+    -- searchRecordWords).
     words text not null,
+    words_cut boolean not null,
     -- The project, or the first 10 projects of a search naming several and the number it names,
     -- the number_project, status, author, window, kinds and the cut of a search at a past time,
     -- each left out where the search named none.

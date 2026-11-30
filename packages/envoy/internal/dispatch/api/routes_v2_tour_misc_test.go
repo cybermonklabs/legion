@@ -124,7 +124,8 @@ func miscTourSteps() []tourStep {
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.searchRecord(t)
 				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
-				return tourRequest{Query: url.Values{"before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
+				from, to := window()
+				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
 			},
 		},
 		{

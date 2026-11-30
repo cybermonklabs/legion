@@ -326,6 +326,7 @@ ROLE_HOLDER_NOT_PROVEN 403 # #4725, a project's proven-sessions setting takes a 
 SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_NOT_FILLED 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_TIMEOUT 503 # #4378, the search coverage route reads two indexes under a 10 s bound
+SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400 # INFRA-5536, a read of the search records spans at most one day
 SEARCH_RECORD_NOT_FOUND 404 # INFRA-5536, the command bar records the hit a person opens from a search
 SEARCH_RECORD_NOT_YOURS 403 # INFRA-5536, the command bar records the hit a person opens from a search
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s

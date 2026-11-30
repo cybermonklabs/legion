@@ -3,7 +3,8 @@ body: |-
   The Dispatch API documents and their generated types describe the search record:
   `search_id`, optional, on `SearchResponse` (`/api/v1`) and `SearchResultsV2` (`/api/v2`), the
   id of the search's record; `GET /api/v1/search-records` and `GET /api/v2/search-records`, a page
-  of `SearchRecordRead` (`PageOfSearchRecordRead`) with its window (`from`, `to`), its position
+  of `SearchRecordRead` (`PageOfSearchRecordRead`, with `words_cut`) with its required window
+  (`from`, `to`, at most 24 hours apart, else `SEARCH_RECORDS_WINDOW_OVER_24_HOURS`), its position
   `searched_at,id` (`after`, `before`) and its filters (`caller_kind`, `client_prefix`, `source`,
   `keywords_only`, `fallback_reason`, `status` and `real_callers`); and
   `POST /api/v1/search-records/{id}/opened-hits` and its `/api/v2` path, whose body is

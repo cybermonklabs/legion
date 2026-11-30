@@ -4,7 +4,8 @@ body: |-
   `GET /api/v1/search/results` and `GET /api/v2/search-results`, and each search the answerer
   makes for an answer run (source `answerer`). A record holds its source, its caller as the
   access log names it, its client (the `User-Agent`; for the answerer, the asking request's), the
-  words, the filters, the page, the ranked results by kind and id with no text, why its meaning
+  words (their first 1,000 UTF-16 units, with `words_cut` where they were longer, as an answerer
+  search's can be), the filters, the page, the ranked results by kind and id with no text, why its meaning
   half fell back to keywords (`no_embedder`, `embed_timeout`, `embed_cancelled`, `embed_failed`,
   or `meaning_timeout` where the meaning statement reached its bound and the one keyword read
   after it ran, whether it answered that read's hits or `503 SEARCH_TIMEOUT`), the vector set
@@ -14,7 +15,9 @@ body: |-
   may ignore. `POST /api/v1/search-records/{id}/opened-hits`, and its `/api/v2` path, stores a hit
   the caller opened from its own search at its rank, and refuses `404 SEARCH_RECORD_NOT_FOUND`,
   `403 SEARCH_RECORD_NOT_YOURS` and `409 OPENED_HIT_NOT_AT_RANK`. `GET /api/v1/search-records`,
-  and `GET /api/v2/search-records`, gives every signed-in caller the records of a window of time,
+  and `GET /api/v2/search-records`, gives every signed-in caller the records of a window of at
+  most 24 hours, which `from` and `to` name and without which it refuses
+  `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`,
   page by page from a position on `searched_at,id`, each with the hits opened from it, kept by
   caller kind, client prefix, source, keywords-only, fallback reason and status, and
   `real_callers=true` keeps the searches of people, agent sessions and the answerer alone; a result

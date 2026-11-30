@@ -20,11 +20,11 @@ import (
 // and each record's real_caller reads the same predicate.
 
 // The filter keeps the answerer, people and agent sessions, and leaves out every other caller,
-// over one UTC day of searches, each a full search and a keyword-only one: the answerer's; a
-// person's at the browser; a personal token's and the shared token's with Bun/1.3.0, the client
-// Bun's own fetch sends, which agents on an earlier release of the dispatch command send; a
-// personal token's with the dispatch command's client (dispatchCommandUserAgent in
-// packages/envoy-client/src/dispatch-cli.ts) and the shared token's with the client the command
+// over one window of 24 hours of searches, each a full search and a keyword-only one: the
+// answerer's; a person's at the browser; a personal token's and the shared token's with
+// Bun/1.3.0, the client Bun's own fetch sends, which agents on an earlier release of the dispatch
+// command send; a personal token's with the dispatch command's client (dispatchCommandUserAgent
+// in packages/envoy-client/src/dispatch-cli.ts) and the shared token's with the client the command
 // sends from its source; the shared token's with each plugin's own client (pi-envoy, claude-envoy
 // and codex-envoy); and the shared token's with dispatch-client/1.4.0 (DISPATCH_CLIENT_USER_AGENT
 // in packages/envoy-client/src/dispatch-http.ts), the search quality probe's
@@ -45,7 +45,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	createInteractionIssue(t, handler, "CALLERS", "Lighthouse keeper roster", "The keeper lights the lamp at dusk.")
 	awaitBackgroundWrites(t, served)
 	personal := personalTokenHolding(t, database)
-	day := time.Now().UTC().Truncate(24 * time.Hour)
+	from := time.Now().UTC().Truncate(time.Second)
 
 	person := func(target string) *http.Request { return searchAs(target, "alice", "") }
 	bearer := func(token string) func(string) *http.Request {
@@ -105,15 +105,12 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
-	// One UTC day, the day the searches began; a run that crossed midnight reads the day after it
-	// too, so no search of the test falls outside the window.
-	to := day.Add(24 * time.Hour)
-	if !time.Now().UTC().Before(to) {
-		to = to.Add(24 * time.Hour)
-	}
+	// The 24 hours from the moment the test began, the widest window the route reads, so no search
+	// of the test falls outside it, whatever UTC day it runs across.
+	to := from.Add(searchRecordsWindowMax)
 	read := func(t *testing.T, realCallers bool) map[string]searchRecordAnswer {
 		t.Helper()
-		query := url.Values{"from": {day.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}, "limit": {"500"}}
+		query := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}, "limit": {"500"}}
 		if realCallers {
 			query.Set("real_callers", "true")
 		}

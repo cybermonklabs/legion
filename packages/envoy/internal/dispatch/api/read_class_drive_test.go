@@ -191,7 +191,8 @@ var readRowDrives = map[string]rowDrive{
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
-	"GET /api/v1/search-records": {target: "/api/v1/search-records?real_callers=true", statement: statementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
+	"GET /api/v1/search-records": {target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
+		statement: statementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
 	"GET /api/v1/search/coverage": {target: "/api/v1/search/coverage", statement: statementOf(`\bwith\s+deltas\s+as\b`),
 		volatile: []volatileMember{
 			{"kinds.*.oldest_lacking_seconds", "how long the oldest item lacking a vector has waited, counted to the moment of the read"},

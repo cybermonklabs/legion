@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -68,6 +70,8 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/search-records": {
 		{Name: "an after that is no time and id", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
+		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
 	},
 	"POST /api/v2/search-records/{id}/opened-hits": {
 		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
@@ -325,6 +329,29 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 // the search it was opened from).
 func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.As = tourPerson("bob")
+	return request
+}
+
+// refusalWithoutWindow is a tourRefusal's change that leaves the from and to of its step's query
+// out, the rest of the query as it was.
+func refusalWithoutWindow(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	query := url.Values{}
+	for name, values := range request.Query {
+		if name != "from" && name != "to" {
+			query[name] = slices.Clone(values)
+		}
+	}
+	request.Query = query
+	return request
+}
+
+// refusalWindowOverADay is a tourRefusal's change that sets its step's window to one second more
+// than the widest the read of the search records takes (searchRecordsWindowMax), ending now.
+func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	request = refusalWithoutWindow(t, tour, request)
+	to := time.Now().UTC()
+	request.Query.Set("from", to.Add(-searchRecordsWindowMax-time.Second).Format(time.RFC3339))
+	request.Query.Set("to", to.Format(time.RFC3339))
 	return request
 }
 

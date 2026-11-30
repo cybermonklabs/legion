@@ -73,10 +73,10 @@ func TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 	seedExec(t, database, "1,001 aged search records", `
 		insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 			keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us,
-			status, http_status, pipeline_version)
+			status, http_status, pipeline_version, words_cut)
 		select gen_random_uuid(), now() - interval '91 days' - make_interval(secs => n), '/api/v1/search', 'user', 'alice',
 			'Mozilla/5.0 (X11; Linux x86_64)', 'aged words', '{}', false, 20, 0, false, 'keyword', '{}', '{}', '[]', 1000,
-			'ok', 200, 'seeded'
+			'ok', 200, 'seeded', false
 		from generate_series(0, 1000) as n`)
 	var youngest string
 	if err := database.Pool.QueryRow(ctx,

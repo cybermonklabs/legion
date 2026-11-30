@@ -117,9 +117,9 @@ func seedSearchRecords(t *testing.T, database *store.Store, records ...seededSea
 		if err := database.Pool.QueryRow(context.Background(), `
 			insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 				keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
-				fallback_reason, steps, total_us, status, http_status, pipeline_version)
+				fallback_reason, steps, total_us, status, http_status, pipeline_version, words_cut)
 			values (gen_random_uuid(), $1, $2, $3, $4, $5, 'seeded words', '{}', $6, 20, 0, cardinality($7::text[]), false,
-				'keyword', $7::text[], $8::text[], nullif($9, ''), '[]', 1000, $10, 200, 'seeded')
+				'keyword', $7::text[], $8::text[], nullif($9, ''), '[]', 1000, $10, 200, 'seeded', false)
 			returning id::text`,
 			at, cmpOr(record.source, "/api/v1/search"), cmpOr(record.callerKind, "user"), record.callerID,
 			cmpOr(record.client, "Mozilla/5.0 (X11; Linux x86_64)"), record.keywordsOnly, kinds, results,
@@ -139,7 +139,9 @@ func seedSearchRecords(t *testing.T, database *store.Store, records ...seededSea
 // she opened them. A before alone answers the page that ends at it, newest first; an after and a
 // before together the records between them, oldest first; a read naming no limit takes 100. A
 // position that is no time and id, and an after above the newest record, are refused naming the
-// parameter and the position's field, as is a limit past 500.
+// parameter and the position's field, as is a limit past 500. No window, from alone, and a window
+// of 24 hours and one second are each 400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS naming from and to,
+// at both paths.
 func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -265,8 +267,16 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		{"an after that is no time and id", window(url.Values{"after": {"yesterday"}}), apicode.PositionInvalid, []string{"after", "searched_at,id"}},
 		{"a before whose id is no uuid", window(url.Values{"before": {from.Format(time.RFC3339Nano) + ",PAGE-1"}}), apicode.PositionInvalid, []string{"before", "searched_at,id"}},
 		{"an after above the newest record", window(url.Values{"after": {above}}), apicode.PositionInvalid, []string{"after", "searched_at,id"}},
-		{"an after that is no time and id, at /api/v1", "/api/v1/search-records?after=yesterday", apicode.InvalidQuery, []string{"after", "searched_at,id"}},
+		{"an after that is no time and id, at /api/v1", strings.Replace(window(url.Values{"after": {"yesterday"}}), "/api/v2/", "/api/v1/", 1),
+			apicode.InvalidQuery, []string{"after", "searched_at,id"}},
 		{"a limit past 500", window(url.Values{"limit": {"501"}}), apicode.InvalidLimit, nil},
+		{"no window", "/api/v2/search-records?limit=10", apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+		{"from alone", "/api/v2/search-records?" + url.Values{"from": {from.Format(time.RFC3339Nano)}}.Encode(),
+			apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+		{"a window of 24 hours and one second", "/api/v2/search-records?" + url.Values{
+			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(searchRecordsWindowMax + time.Second).Format(time.RFC3339Nano)}}.Encode(),
+			apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, row.target, nil, "bob")
@@ -355,7 +365,11 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 					want = append(want, ids[index])
 				}
 			}
-			answer := readSearchRecords(t, handler, "/api/v2/search-records?"+row.query.Encode(), "bob")
+			query := url.Values{"from": {started.Add(-time.Minute).UTC().Format(time.RFC3339Nano)}, "to": {started.Add(2 * time.Hour).UTC().Format(time.RFC3339Nano)}}
+			for key, values := range row.query {
+				query[key] = values
+			}
+			answer := readSearchRecords(t, handler, "/api/v2/search-records?"+query.Encode(), "bob")
 			if got := searchRecordIDs(answer); !slices.Equal(got, want) || answer.Total == nil || *answer.Total != len(want) {
 				t.Errorf("%v answered %v and total %v, want %v and %d", row.query, got, answer.Total, want, len(want))
 			}
@@ -456,7 +470,9 @@ func TestAReaderSeesEveryRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	} {
 		t.Run(reader.login, func(t *testing.T) {
 			var record *searchRecordAnswer
-			answer := readSearchRecords(t, handler, "/api/v2/search-records", reader.login)
+			now := time.Now().UTC()
+			answer := readSearchRecords(t, handler, "/api/v2/search-records?"+url.Values{
+				"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode(), reader.login)
 			for index := range answer.Items {
 				if answer.Items[index].ID == search {
 					record = &answer.Items[index]

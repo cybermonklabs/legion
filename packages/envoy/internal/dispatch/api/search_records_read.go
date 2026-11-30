@@ -77,11 +77,21 @@ var searchRecordsList = listBounds{Default: 100, Max: 500}
 // them.
 var searchedAtPosition = positionField{Field: "searched_at,id", Type: positionTimeAndID}
 
+// searchRecordsWindowMax is the widest window one read of the records takes. Every reader reads
+// one UTC day at a time, and the bound holds the page's exact total, which counts every record the
+// window and the filters keep, to one day of records.
+const searchRecordsWindowMax = 24 * time.Hour
+
+// searchRecordsWindowRefusal is the read's refusal of a window wider than searchRecordsWindowMax,
+// or of no window (searchRecordsWindowFits).
+var searchRecordsWindowRefusal = apicode.Refusal{Condition: apicode.SearchRecordsWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours}
+
 // searchRecordsQuery is the query of GET /api/v1/search-records and its /api/v2 path: the window
 // on searched_at, the positions, the page and the filters. A filter left out keeps every record.
 type searchRecordsQuery struct {
 	pageQuery
-	// From and To bound the window: from inclusive, to exclusive.
+	// From and To bound the window: from inclusive, to exclusive, both required and at most
+	// searchRecordsWindowMax apart (searchRecordsWindowFits).
 	From *time.Time `query:"from"`
 	To   *time.Time `query:"to"`
 	// After keeps the records searched after this position, oldest first, and Before those
@@ -119,6 +129,7 @@ type searchRecordRead struct {
 	CallerID        string                `json:"caller_id"`
 	Client          string                `json:"client"`
 	Words           string                `json:"words"`
+	WordsCut        bool                  `json:"words_cut"`
 	Filters         searchRecordFilters   `json:"filters"`
 	KeywordsOnly    bool                  `json:"keywords_only"`
 	PageLimit       int                   `json:"page_limit"`
@@ -173,6 +184,17 @@ type searchRecordOpening struct {
 	Rank     int       `json:"rank"`
 	OpenedAt time.Time `json:"opened_at"`
 	searchRecordShown
+}
+
+// searchRecordsWindowFits refuses a window that is no window of at most searchRecordsWindowMax:
+// from or to left out, or to more than that after from. A to at or before from is an empty window,
+// which fits and lists nothing.
+func searchRecordsWindowFits(query searchRecordsQuery) error {
+	if query.From == nil || query.To == nil || query.To.Sub(*query.From) > searchRecordsWindowMax {
+		return errorf(apicode.SearchRecordsWindowOver24Hours,
+			"a read of the search records needs from and to, at most %d hours apart", int(searchRecordsWindowMax.Hours()))
+	}
+	return nil
 }
 
 // searchedPosition is one position of the read: a record's searched_at and id, the id in its
@@ -231,6 +253,10 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[searchRecordsQuery](r)
+	if err := searchRecordsWindowFits(query); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	after, err := readSearchedPosition(r, "after", query.After)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -304,7 +330,7 @@ func searchRecordsPage(direction string) string {
 		select r.id::text as id, r.searched_at, r.source, r.caller_kind, r.caller_id, r.client, r.words, r.filters,
 		       r.keywords_only, r.page_limit, r.page_offset, r.total, r.broadened, r.shape, r.result_kinds,
 		       r.result_ids, r.fallback_reason, r.embedder, r.text_version, r.steps, r.total_us, r.embed_us,
-		       r.status, r.http_status, r.pipeline_version, ` + realCallerSQL("r") + ` as real_caller
+		       r.status, r.http_status, r.pipeline_version, r.words_cut, ` + realCallerSQL("r") + ` as real_caller
 		from search_records r
 		where ` + searchRecordsKept + `
 		  and ($10::timestamptz is null or (r.searched_at, r.id) > ($10, $11::uuid))
@@ -376,7 +402,7 @@ type searchRecordRow struct {
 	fallback, embedder                                                       *string
 	searchedAt                                                               *time.Time
 	filters, steps                                                           []byte
-	keywordsOnly, broadened, realCaller                                      *bool
+	keywordsOnly, broadened, realCaller, wordsCut                            *bool
 	pageLimit, pageOffset, total, textVersion, httpStatus                    *int
 	totalUS, embedUS                                                         *int64
 	kinds, ids                                                               []string
@@ -387,7 +413,7 @@ func (row *searchRecordRow) targets() []any {
 	return []any{&row.id, &row.searchedAt, &row.source, &row.callerKind, &row.callerID, &row.client, &row.words,
 		&row.filters, &row.keywordsOnly, &row.pageLimit, &row.pageOffset, &row.total, &row.broadened, &row.shape,
 		&row.kinds, &row.ids, &row.fallback, &row.embedder, &row.textVersion, &row.steps, &row.totalUS, &row.embedUS,
-		&row.status, &row.httpStatus, &row.pipeline, &row.realCaller}
+		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.realCaller}
 }
 
 // read is the record a row of a record holds, its results by rank and no opened hit yet; each
@@ -395,7 +421,7 @@ func (row *searchRecordRow) targets() []any {
 func (row *searchRecordRow) read() (searchRecordRead, error) {
 	record := searchRecordRead{
 		ID: *row.id, SearchedAt: *row.searchedAt, Source: *row.source, CallerKind: *row.callerKind,
-		CallerID: *row.callerID, Client: *row.client, Words: *row.words, KeywordsOnly: *row.keywordsOnly,
+		CallerID: *row.callerID, Client: *row.client, Words: *row.words, WordsCut: *row.wordsCut, KeywordsOnly: *row.keywordsOnly,
 		PageLimit: *row.pageLimit, PageOffset: *row.pageOffset, Total: row.total, Broadened: *row.broadened,
 		Shape: *row.shape, FallbackReason: row.fallback, Embedder: row.embedder, TextVersion: row.textVersion,
 		TotalUS: *row.totalUS, EmbedUS: row.embedUS, LessEmbedUS: *row.totalUS, Status: *row.status,

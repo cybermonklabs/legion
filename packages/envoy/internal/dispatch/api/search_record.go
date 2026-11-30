@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+	"unicode/utf16"
 
 	"github.com/google/uuid"
 
@@ -196,8 +197,11 @@ type searchTrace struct {
 	// zero Origin, before its first statement, so a valid one says runSearch took the search. A
 	// trace runSearch did not take - a request refused before it, a zero origin - keeps the zero
 	// Origin and stores nothing (storeSearchRecord).
-	origin       searchorigin.Origin
-	words        string
+	origin searchorigin.Origin
+	words  string
+	// wordsCut says the record keeps only the first contracts.SearchQueryMax units of the words
+	// (searchRecordWords).
+	wordsCut     bool
 	filters      searchRecordFilters
 	keywordsOnly bool
 	limit        int
@@ -262,14 +266,7 @@ func (t *searchTrace) recordID() string {
 }
 
 // take records that runSearch took the search, from origin, with parameters' words, filters and
-// page. The words are text a caller wrote, which may hold bytes that are not UTF-8 (Latin-1's é,
-// 0xE9) or U+0000, and the record's text column refuses both, failing its whole insert. A route's
-// words never do, since the API's input layer refuses such a query parameter, 400 INVALID_UTF8 or
-// its U+0000 refusal, before the handler runs (storable_text.go), but the answerer's words reach
-// runSearch through no such layer (goingSearch). So the trace keeps the words as text a column
-// stores (text.StorableReplacement: each run of bytes that are not UTF-8, and each U+0000,
-// replaced by U+FFFD), as the origin keeps its caller id and client (searchorigin), and such a
-// search, whatever it answers, stores its record.
+// page, the words as a record keeps them (searchRecordWords).
 // The filters need nothing of the kind: the record stores them as JSON, json.Marshal makes bytes
 // that are not UTF-8 U+FFFD itself, and each filter's text is a value the search's own parsing has
 // held to a pattern or a set of values (a project key, an issue status, an actor id).
@@ -278,8 +275,43 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 		return
 	}
 	t.origin = origin
-	t.words, t.filters = text.StorableReplacement(parameters.text), searchRecordFiltersOf(parameters)
+	t.words, t.wordsCut = searchRecordWords(parameters.text)
+	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
+}
+
+// searchRecordWords is a search's words as its record keeps them, and whether it cut them.
+//
+// The words are text a caller wrote, which may hold bytes that are not UTF-8 (Latin-1's é, 0xE9)
+// or U+0000, and the record's text column refuses both, failing its whole insert. A route's words
+// never do, since the API's input layer refuses such a query parameter, 400 INVALID_UTF8 or its
+// U+0000 refusal, before the handler runs (storable_text.go), but the answerer's words reach
+// runSearch through no such layer (goingSearch). So the record keeps the words as text a column
+// stores (text.StorableReplacement: each run of bytes that are not UTF-8, and each U+0000,
+// replaced by U+FFFD), as the origin keeps its caller id and client (searchorigin), and such a
+// search, whatever it answers, stores its record.
+//
+// It keeps the first contracts.SearchQueryMax UTF-16 units of them, whole characters alone, so a
+// character whose UTF-16 form is a surrogate pair is kept whole or not at all, and answers true
+// where that left some out. A route's words are never longer, since the route refuses longer ones,
+// but an answerer search's can be: a question holds up to contracts.GoingWordsMax units, and the
+// model's later queries have no bound. The cut keeps every record within its 9,000 bytes
+// (TestTheWorstSearchRecordRowFitsNineThousandBytes) and changes nothing the search ran or
+// answered.
+func searchRecordWords(written string) (words string, cut bool) {
+	words = text.StorableReplacement(written)
+	// A character never takes more UTF-16 units than UTF-8 bytes, so words within the bound in
+	// bytes are within it in units.
+	if len(words) <= contracts.SearchQueryMax {
+		return words, false
+	}
+	units := 0
+	for index, r := range words {
+		if units += utf16.RuneLen(r); units > contracts.SearchQueryMax {
+			return words[:index], true
+		}
+	}
+	return words, false
 }
 
 // searchStepClock times one step of a search from its start (searchTrace.start) to its end.
@@ -481,9 +513,10 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
-		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version)
+		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
+		words_cut)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
 
 // storeSearchRecord stores trace's record, once the search is over and nothing adds to the trace,
 // with the server's pipeline version (searchPipelineVersion). A trace runSearch did not take, whose
@@ -549,7 +582,7 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
-		trace.embedUS, trace.status, trace.httpStatus, pipeline)
+		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
 	return err
 }
 

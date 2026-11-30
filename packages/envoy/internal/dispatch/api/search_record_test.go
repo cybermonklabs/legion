@@ -60,6 +60,7 @@ type storedSearchRecord struct {
 	CallerID        string
 	Client          string
 	Words           string
+	WordsCut        bool
 	Filters         searchRecordFilters
 	KeywordsOnly    bool
 	Limit           int
@@ -86,7 +87,7 @@ func searchRecordsWhere(t *testing.T, database *store.Store, where string, args 
 	rows, err := database.Pool.Query(context.Background(), `
 		select id::text, searched_at, source, caller_kind, caller_id, client, words, filters, keywords_only,
 		       page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, fallback_reason,
-		       embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version
+		       embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version, words_cut
 		  from search_records where `+where+` order by searched_at, id`, args...)
 	if err != nil {
 		t.Fatalf("read the search records where %s: %v", where, err)
@@ -100,7 +101,7 @@ func searchRecordsWhere(t *testing.T, database *store.Store, where string, args 
 			&record.Client, &record.Words, &filters, &record.KeywordsOnly, &record.Limit, &record.Offset, &record.Total,
 			&record.Broadened, &record.Shape, &record.ResultKinds, &record.ResultIDs, &record.FallbackReason,
 			&record.Embedder, &record.TextVersion, &steps, &record.TotalUS, &record.EmbedUS, &record.Status,
-			&record.HTTPStatus, &record.PipelineVersion); err != nil {
+			&record.HTTPStatus, &record.PipelineVersion, &record.WordsCut); err != nil {
 			t.Fatalf("scan a search record: %v", err)
 		}
 		if err := json.Unmarshal(filters, &record.Filters); err != nil {
@@ -512,8 +513,10 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 // project keys of 10 characters, of which the record keeps 10 and the count; a number_project of
 // 10 characters; a status; four kinds, the most a record names, since all five are every kind,
 // which a record leaves out; a window; and 50 hits, comments under long titles with long snippets.
-// The client and the caller id are stored cut to 256 bytes, and the row holds no title and no
-// snippet.
+// The client and the caller id are stored cut to 256 bytes, the words are stored whole and marked
+// whole, and the row holds no title and no snippet. An answerer search, whose words no route
+// bounds, of 2,000 such characters, its question's client 300 bytes: its record keeps the first
+// 1,000 UTF-16 units of the words, marks them cut, and its row too fits 9,000 bytes.
 func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -579,8 +582,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Errorf("the caller id is stored as %d bytes %q, want the 300 bytes sent cut as the access log cuts them", len(record.CallerID), record.CallerID)
 	}
 	if len(record.ResultIDs) != searchMaxLimit || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
-		record.Filters.Author != author || len(record.Filters.Kinds) != 4 || record.Words != words {
-		t.Errorf("the worst record holds %d results and the filters %+v, want every field of the worst search", len(record.ResultIDs), record.Filters)
+		record.Filters.Author != author || len(record.Filters.Kinds) != 4 || record.Words != words || record.WordsCut {
+		t.Errorf("the worst record holds %d results, the filters %+v and words cut %v, want every field of the worst search, its words whole",
+			len(record.ResultIDs), record.Filters, record.WordsCut)
 	}
 	var size int
 	var row string
@@ -601,6 +605,27 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	t.Logf("the worst search record takes %d bytes (pg_column_size(t.*)), its index entries left out", size)
 	if size > 9000 {
 		t.Fatalf("the worst search record takes %d bytes, past the 9,000 a record may take", size)
+	}
+
+	long := threeByte(2 * contracts.SearchQueryMax)
+	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	asking.Header.Set("User-Agent", agent)
+	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"})(context.Background(), long); err != nil {
+		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
+	}
+	served.detached.wait()
+	cut := oneSearchRecord(t, database, "source = $1", searchorigin.AnswererSource)
+	if want := string([]rune(long)[:contracts.SearchQueryMax]); cut.Words != want || !cut.WordsCut {
+		t.Errorf("the answerer's record keeps %d units of the words, cut %v, want the first %d units, cut",
+			itemblocks.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
+	}
+	if err := database.Pool.QueryRow(context.Background(),
+		`select pg_column_size(t.*) from search_records t where t.id = $1::uuid`, cut.ID).Scan(&size); err != nil {
+		t.Fatalf("measure the answerer's row: %v", err)
+	}
+	t.Logf("the answerer's record of 2,000 three-byte characters takes %d bytes (pg_column_size(t.*))", size)
+	if size > 9000 {
+		t.Fatalf("the answerer's record takes %d bytes, past the 9,000 a record may take", size)
 	}
 }
 

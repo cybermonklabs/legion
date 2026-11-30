@@ -2,7 +2,11 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -13,10 +17,14 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
-			"or answerer); a record is kept 90 days after its search. Each item names the search's id (the " +
+			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
+			strconv.Itoa(int(searchRecordsWindowMax.Hours())) + " hours apart: a request without both, or with a wider window, is 400 " +
+			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
 			"search_id its answer carried), searched_at, source, the caller as the request's access-log line names " +
 			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
-			"request's), the words, the filters it narrowed by, keywords_only, page_limit and page_offset, total " +
+			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
+			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
+			"page_limit and page_offset, total " +
 			"(null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
@@ -52,6 +60,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:      searchRecordsQuery{},
 		Shape:      routeShape{Status: http.StatusOK, Response: page[searchRecordRead]{}},
 		List:       searchRecordsList,
-		Refusals:   listRefusals(positionRefusal),
+		Refusals:   listRefusals(positionRefusal, searchRecordsWindowRefusal),
 	}
 })
