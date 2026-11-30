@@ -152,7 +152,13 @@ func TestDrainDoesNotReconnect(t *testing.T) {
 // drain first, while the connection still accepts them. Each handler waits until Drain is draining
 // its subscription before it forwards, so both forwards are published after the drain has begun;
 // both are stored on the holder's agent subject, which the stream captures and acknowledges as a
-// forward needs.
+// forward needs. The row needs both forwards acknowledged, so each forward's window is the time
+// left to the test's give-up (testwait.UntilGiveUp): a fixed window a loaded machine can outlast
+// would fail a drain that did nothing wrong. For the same reason Drain's deadline and its
+// deliveries' share of it run on the client's clock (WithClock), a held one nothing moves, so
+// neither ends the drain before the forwards do: on the real clock the deliveries' 3.5 s share of
+// the 5 s (drainHookReserve) would cut off a forward slower than that. Only the forwards' end lets
+// Drain return, and the shared wait bounds Drain itself (testwait.Returns).
 func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
@@ -160,7 +166,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	t.Cleanup(publisher.Close)
 	holderSubject := contracts.LegacyAgentSubject("drain-holder")
 
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -182,7 +188,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			Topic:         "notifications.role.drain-test",
 			DedupeKey:     "drain-" + string(message.Data),
 			IssuedAt:      contracts.NowMillis(),
-		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), 2*time.Second)
+		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), testwait.UntilGiveUp(t))
 		if err != nil {
 			forwards <- err
 			return
@@ -205,7 +211,8 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	}
 	testwait.Receive(t, "the first role message to reach its handler", started)
 
-	if err := client.Drain(5 * time.Second); err != nil {
+	testwait.Returns(t, "Drain to return once both forwards ended", func() { err = client.Drain(5 * time.Second) })
+	if err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	for index := range 2 {
