@@ -49,12 +49,14 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # No measurement of this job's present shape exists yet, so the two budgets below are
-    # estimates, held generous until a measured run replaces them. The last measured build, job
-    # 128574128282 of run 42429205771, took 47 s to build and push, cold (the full apt and the
-    # Playwright base fetched), inside a 77 s job. This build loads the image into the runner's
-    # Docker as well, and on export writes it into an archive and uploads it, both about 1.2 GB.
-    timeout-minutes: 15
+    # The budget is the rule's arithmetic over the one measurement there is of this shape: job
+    # 141778602066 of run 46397040490, a pull request's run (no export), 136 s whole, cold. Its
+    # steps: 1 s set-up, 18 s checkout, 1 s row, 8 s buildx, 90 s build, 1 s probe, 8 s the second
+    # checkout, 0 s the ci-ok report, 9 s the post steps. The build step, the probe and the two
+    # export steps carry budgets of their own (beside each); the job's is their sum plus the
+    # measured time of every step without one, 136 - 90 - 1 = 45 s -> 1 min: 4 + 2 + 2 + 5 + 1
+    # = 14 min. The export path is not measured until the publisher's first run on main.
+    timeout-minutes: 14
     # Job-level (not workflow-level): this file is a called workflow, so its caller's run is the
     # run this group holds.
     # A pull request's runs share one group per PR number. A new head's run cancels the build of
@@ -146,7 +148,9 @@ jobs:
       # browser-image-publish.yaml's push paths to every file this build receives.
       - name: Build
         id: build
-        timeout-minutes: 10
+        # 90 s measured on that job (49 s of it loading the image into Docker): 90 s x 1.15 = 104 s
+        # -> 2 min, and 2 min more for the archive the export path writes, which no run measured yet.
+        timeout-minutes: 4
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # provenance: false below only stops the attestation attaching to the image: the
@@ -191,6 +195,7 @@ jobs:
       # uid 1001 and loads pgvector, the file store's binary, and the three browsers Playwright
       # baked in. The Dockerfile's own assertions run at build time; this runs the built image.
       - name: Probe the image
+        # 1 s measured on that job -> the two-minute floor.
         timeout-minutes: 2
         run: |
           docker run --rm --user 1001 --ipc=host --init "$BROWSER_CANDIDATE" bash -euo pipefail -c '
@@ -215,6 +220,9 @@ jobs:
       - name: Record the exported image
         id: export
         if: inputs.export
+        # Not measured yet (the export path runs on main alone): one tar read of a 1.2 GB archive
+        # -> the two-minute floor.
+        timeout-minutes: 2
         env:
           ARCHIVE: ${{ runner.temp }}/browser-image.oci.tar
           SOURCE: ${{ steps.row.outputs.source }}
@@ -239,6 +247,8 @@ jobs:
           echo "archive: $(stat -c %s "$ARCHIVE") bytes"
 
       - if: inputs.export
+        # Not measured yet: one upload of about 1.2 GB, uncompressed.
+        timeout-minutes: 5
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: browser-image-oci
