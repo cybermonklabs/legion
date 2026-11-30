@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The migration `20261130141605_deployment_roles` widens the role and phase checks, and an
+    earlier release cannot read a row at `step` or of a role the deployment defines. Before a
+    rollback past this release, finish or stop each issue whose plan names such a role.
+    `docs/kubernetes.md`, "Rolling back the release whose deployment defines roles", gives the way
+    back. The migration `20261130141611_observed_step_role` adds `issues.observed_step_role`, the
+    step role an issue's last write served, and its header gives its way back.
+time: 2026-11-30T14:32:40Z
+custom:
+    Issue: INFRA-4333

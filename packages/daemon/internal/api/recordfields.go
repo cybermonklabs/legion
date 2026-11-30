@@ -248,6 +248,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "when the parent last waited on its children, which the late-completion guard compares a phase entry against after the return: the daemon's own mark, reaching no surface"},
 	{Field: "MembersOwed", Column: ColumnWithheld,
 		Reason: "the mark that a re-admission still owes its tree's members their return, which the root's promotion or the pass that finds its tree running clears in the same transaction that brings them back: it is the daemon's own record of a return still to make, and a reader acts on what it causes, the members' starts and their places in `admission.waiting`"},
+	{Field: "StepRole", Column: ColumnWithheld,
+		Reason: "the role that works an issue at step, or held from it, read from its run's plan rows: no contract entry of the state names a key for it yet, so no surface carries it, and the phase entry of an issue at step is read through it (record.Issue.RoleAt)"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 }

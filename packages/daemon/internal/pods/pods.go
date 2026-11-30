@@ -208,7 +208,9 @@ type IdleRoot struct {
 // in the workflow and its tree root's. Found is false for an issue the record does not hold under
 // the daemon's own project, which is no pod of the workflow's to release: a record another
 // project's daemon keeps of the issue on a shared database is not this daemon's
-// (store.readIdleView).
+// (store.readIdleView). StepRole is the role of the step the issue's task stands at, read from
+// its plan rows as the issue's own record reads it (record.Issue.StepRole), and "" where they
+// hold none: at step, the worker of the issue's open phase, which no phase names.
 //
 // It is a record type rather than a store type because the rule that reads it is the workflow's
 // (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
@@ -218,6 +220,7 @@ type IdleView struct {
 	Tree        string
 	Found       bool
 	Phase       phase.Phase
+	StepRole    claim.Role
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time
