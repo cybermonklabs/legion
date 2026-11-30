@@ -222,8 +222,11 @@ const isTestCyberPolicyRefusal = (message: unknown): boolean =>
 mock.module("@oh-my-pi/pi-ai/error", () => ({
   isCyberPolicyRefusal: isTestCyberPolicyRefusal,
 }));
+/** What `isRecordableCyberPolicyRefusal` answers while a test holds the ladder's first rung. */
+let recordableRefusalHeld: Promise<boolean> | undefined;
 mock.module("@oh-my-pi/pi-coding-agent/session/cyber-policy-closure", () => ({
-  isRecordableCyberPolicyRefusal: isTestCyberPolicyRefusal,
+  isRecordableCyberPolicyRefusal: (message: unknown) =>
+    recordableRefusalHeld ?? isTestCyberPolicyRefusal(message),
 }));
 
 // Every name a test in this file sets or deletes. They are captured here, above the lines that
@@ -353,9 +356,7 @@ let setLegionStallProcessesForTests: typeof SetLegionStallProcessesForTests;
 /** The bound of the two hooks that load the suite once: the first import of the extension entries,
  * which transpiles them and every module they reach, and the template's `jj git init`. A plain
  * `bun test` of this file keeps Bun's 5 s hook timeout (package.json's "//" note), and a fresh
- * clone's first run in a build Job comes near it: one run of the cases of INFRA-4115's check
- * `v-turn-end-report` at 635f4da447b2 ended there before any test ran, as `(fail) (unnamed)
- * [5001.21ms]`, and three others at its neighbouring heads ran the file in 3.1 s to 5.5 s. */
+ * clone's first run in a build Job comes near it. */
 const COLD_LOAD_GUARD_MS = 60_000;
 
 beforeAll(async () => {
@@ -543,6 +544,8 @@ afterEach(async () => {
   // And the stall watch's process half: back to the real `/proc` reader and `process.kill`, which
   // no test may be left pointing at.
   setLegionStallProcessesForTests(undefined);
+  // The hold a case put on the cyber_policy ladder's first rung, which no later test may inherit.
+  recordableRefusalHeld = undefined;
   delete (globalThis as Record<symbol, unknown>)[LEGACY_LEGION_LOADED_KEY];
   testAgentRoster().splice(0);
   await Promise.all(
@@ -2414,11 +2417,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
     });
 
-    // INFRA-4115: Oh My Pi closes some turns without calling any `session_stop` handler (3 of 48
-    // in one measurement: an abort in progress, a disposed session or a prompt generation that
-    // moved returns before the handlers run), and such a turn sent no activity report, so the
-    // daemon never saw it end and kept its pod. Red without the report this turn's `agent_end`
-    // sends.
+    // Oh My Pi closes some turns without calling any `session_stop` handler (an abort in progress,
+    // a disposed session or a prompt generation that moved returns before the handlers run). Such
+    // a turn's one activity report is the one its `agent_end` sends: without it, the daemon never
+    // sees the turn end and keeps its pod. Red without that report.
     test("a turn the host closes with no session_stop pass is reported once, at its agent_end", async () => {
       const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
       await architect.starts();
@@ -2454,10 +2456,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // After the deferred `session_stop` pass of a run that waited on a background job, a wake that
     // came during the pass makes the pinned host publish no end for that run, and the wake starts
     // the next run (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7296-7325` at the
-    // pinned tag; dispatch://INFRA-4115/comment/9e03e5ae-e966-4066-9a32-95ebb268c7b0). The mark
-    // that pass left is its own run's, so the next run's end does not take it for a pass's report,
-    // and the next turn the host closes with no pass is reported at its end, once. Red when a mark
-    // is the session's rather than its run's: that turn then sends no report.
+    // pinned tag). The mark that pass left is its own run's, so the next run's end does not take
+    // it for a pass's report, and the next turn the host closes with no pass is reported at its
+    // end, once. Red when a mark is the session's rather than its run's: that turn then sends no
+    // report.
     test("the mark of a pass whose run gets no agent_end is that run's, so a turn closed with no pass after it is reported", async () => {
       const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
       await architect.starts();
@@ -2485,11 +2487,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // The pinned runner stops waiting for a `session_stop` handler on an abort of the pass and at
     // its timeout (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336` at the pinned
     // tag), and the host then publishes the run's end while the pass still awaits the cyber_policy
-    // ladder (dispatch://INFRA-4115/comment/781139cc-ee55-4b94-9894-7e8ae25d9139). The end reports
-    // the turn, once; the pass, its await returned, reports nothing and leaves no mark; and the
-    // next turn the host closes with no pass is reported, once. Red when the pass marks and settles
-    // after its await whatever happened meanwhile: the refused turn is reported twice, and the
-    // mark takes the next turn for one a pass reported, which then sends no report.
+    // ladder. The end reports the turn, once; the pass, its await returned, reports nothing and
+    // leaves no mark; and the next turn the host closes with no pass is reported, once. Red when
+    // the pass marks and settles after its await whatever happened meanwhile: the refused turn is
+    // reported twice.
     test("a session_stop pass the runner stopped waiting for reports nothing, and the next turn closed with no pass is reported once", async () => {
       process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "600000";
       const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
@@ -2512,6 +2513,44 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await pass).toBeUndefined();
       expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
 
+      await architect.ends(endedOn("Read the review."));
+      expect(activityReports(architect)).toEqual([
+        reportOf(architect, null),
+        reportOf(architect, null),
+      ]);
+    });
+
+    // The runner also stops waiting for a `session_stop` handler at its timeout, and that aborts
+    // nothing: the pass's signal stays live. The host then ends the run with no `willContinue`,
+    // and that end reports the turn, once. Here the pass's await returns after that end and before
+    // the next run starts, so the run's end is the one sign that the pass is too late. The pass
+    // then reports nothing and leaves no mark, and the next turn the host closes with no pass is
+    // reported, once. Red when a pass whose await returns after its run's end marks and settles:
+    // the turn is reported twice.
+    test("a session_stop pass the runner stopped waiting for at its timeout reports nothing once its await returns, and the next turn closed with no pass is reported once", async () => {
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
+      await architect.starts();
+      await architect.arrives(assignment);
+
+      // The pass of a refused turn waits at the ladder's first rung for the host's answer to
+      // whether the refusal starts a pass. Its signal never aborts.
+      const held = Promise.withResolvers<boolean>();
+      recordableRefusalHeld = held.promise;
+      const stop = refusedBy(CYBER_POLICY_REFUSAL);
+      const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+
+      // The runner stopped waiting for it at its timeout: the host ends the run with the refused
+      // reply and no `willContinue`.
+      await architect.ends({ messages: [stop.last_assistant_message] });
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      // The next run has not started. The host answers that the refusal starts no pass, so the
+      // ladder climbs no rung, and the pass returns having reported nothing.
+      held.resolve(false);
+      expect(await pass).toBeUndefined();
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      await architect.starts();
       await architect.ends(endedOn("Read the review."));
       expect(activityReports(architect)).toEqual([
         reportOf(architect, null),

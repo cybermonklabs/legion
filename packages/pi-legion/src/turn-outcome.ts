@@ -109,11 +109,11 @@ export interface TurnOutcomeReporter {
   readonly report: (sessionID: string, event: AgentEndEvent) => Promise<void>;
   /**
    * The reply of the run whose end `report` read last, as that report read it, and set before its
-   * first await, so it can be read as soon as `report` has returned its promise: undefined for a
-   * run that appended no reply of its own, whose end carries an earlier run's (`"no-reply"`,
-   * `createRunEnds`). A republished end the report skips leaves the reply of the end it repeats.
-   * The phase reminder's settle at an end with no `session_stop` pass reads it (`endClosedTurn` in
-   * `extensions/legion.ts`).
+   * first await, so it can be read as soon as `report` has returned its promise: undefined for an
+   * end that `createRunEnds` tells as `"no-reply"`, the end of a run that appended no reply of its
+   * own, which carries an earlier run's. A republished end the report skips leaves the reply of
+   * the end it repeats. The phase reminder's settle at an end that no `session_stop` pass
+   * reported reads it (`endClosedTurn` in `extensions/legion.ts`).
    */
   readonly runReply: () => AgentEndMessage | undefined;
 }
