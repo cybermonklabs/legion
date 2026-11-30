@@ -201,9 +201,10 @@ test("a reason longer than the server takes shows the server's own refusal in th
   }
 });
 
-// The primary document's approval chip sits in the header's State group, with its two actions
-// beside it at a phone's width; a press of Approve there writes the review the server holds.
-test("Approve in today's issue header approves the primary document at a phone's width", async ({
+// The primary document's approval chip sits in the sidebar's Review group, which a phone draws
+// after the body (dispatch://INFRA-6758; the design's Part 2, 11.2), with its two actions beside
+// it; a press of Approve there writes the review the server holds.
+test("Approve in today's issue sidebar approves the primary document at a phone's width", async ({
   browser,
 }) => {
   await createProject({ key: "HEADAPPR", name: "Header approve" });
@@ -220,7 +221,7 @@ test("Approve in today's issue header approves the primary document at a phone's
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
-    const state = page.getByTestId("issue-state");
+    const state = page.getByTestId("issue-review");
     await expect(state.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
     await state.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect

@@ -62,9 +62,9 @@ async function at(page: Page, width: number): Promise<void> {
  *  stands once the item is open. */
 async function openInboxAt(page: Page, askId: string, opened: Locator): Promise<void> {
   await page.goto(`/?item=${askId}&assignee=everyone`);
-  const row = page.locator(`[data-inbox-row="${askId}"]`).first();
-  // Below the reading column's width the address may open the item in place of the list, so
-  // either stands first.
+  const row = page.locator(`[data-inbox-row="${askId}"]`).filter({ visible: true }).first();
+  // Below the reading column's width the address opens the item in place of the list, which
+  // stays in the page hidden, so whichever of the two is drawn stands first.
   await expect(row.or(opened).first()).toBeVisible();
   await page.waitForLoadState("networkidle");
   if (!(await opened.isVisible())) await row.locator("time").first().click();
