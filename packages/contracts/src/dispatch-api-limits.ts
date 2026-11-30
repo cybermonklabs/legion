@@ -435,9 +435,7 @@ export const SPEC_CHECK_OBSERVED_END =
 /**
  * The one bound of a CI job's `dispatch result --project`, from the call's start: the command
  * ends every call it makes within it, answered or not (`ResultBound` in packages/envoy-client's
- * dispatch-commands/job-result.ts). ci-report, which runs the command once for each check, ends a
- * call still running 15 s after it (its `callBound`). Generated into Go as
- * `contracts.SpecCheckResultBound`.
+ * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
  */
 export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 

@@ -261,7 +261,7 @@ const RESERVE_MARGIN_MS = 2_000;
  *  packages/envoy/internal/ciphertoken/introspect.go, which a test holds this copy to. */
 export const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
 /**
- * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all, which ci-report's bound on each call it runs is over.
+ * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all.
  * The reserve must be greater than the slowest answer Dispatch gives before any handler runs, its
  * check of the token waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`): a last ask sent at
  * the edge of a reserve no longer than that wait can be answered "not checked" only after the

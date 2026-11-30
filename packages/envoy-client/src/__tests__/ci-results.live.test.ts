@@ -962,7 +962,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       status: said.includes("407 Proxy Authentication Required"),
       nothingSent: said.includes("nothing was sent to Dispatch"),
       // The command prints the status and the airlock's own code of the refusal at the CONNECT,
-      // which a program such as ci-report reads in place of the words.
+      // which a program reads in place of the words.
       printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
       stored: (await live.results(at)).length,
       refusals: refusals.map((record) => ({
