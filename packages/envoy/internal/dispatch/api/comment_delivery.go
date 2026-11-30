@@ -230,11 +230,14 @@ type resolvedDelivery struct {
 // and that includes a role's stopped session the registry named: a recheck of the session pinned
 // on the attempt (mentionResolutionFor, messageDeliveryRoute, renewMessageDeliveryClaim) that finds
 // the listener's own record of it, a known-session record among them, names no redirect. While no
-// session holds the role live, the listener then offers the marked send to the role's daemon on
-// the role token before it keeps anything (handOffOrKeepRoleSend in cmd/listener), so such a role's
-// message reaches the daemon either way, whether its issue has left the workflow or not; a session
-// that holds the role live, one that took the role over among them, has the message kept for it
-// instead.
+// session holds the role live, the listener hands the marked send to the role's daemon on the role
+// token when that role's project answers, whether its issue has left the workflow or not
+// (handOffOrKeepRoleSend in cmd/listener). When no daemon takes it, the listener keeps nothing,
+// since the send names no source session: it raises the role's wake and refuses the send
+// role_not_kept (dispatchenvoy.ErrRoleNotKept), and the attempt waits for the role's holder, for
+// the delivery sweep to send it again (sendOutcome.roleNotKept; awaitMentionRoleHolder,
+// awaitRoleHolder). A session that holds the role live, one that took the role over among them,
+// has the message kept for it instead.
 //
 // A role kept for its next holder (target.redirect.keepForRole) is published on the role's topic
 // rather than sent (publishForRole).

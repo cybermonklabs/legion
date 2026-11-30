@@ -355,8 +355,6 @@ export interface Pair {
   /** Why it was owed the comment, in OWED_REASONS order; empty when only addressed. */
   readonly reasons: readonly OwedReason[];
   readonly addressed: boolean;
-  /** The session the mention resolved to when the comment was created; empty for none. */
-  readonly mentionSessionId: string;
   /** The session the newest attempt names; empty for none, as an attempt Dispatch published for
    *  a role's first holder names none. */
   readonly mentionAttemptSessionId: string;
@@ -486,7 +484,6 @@ export function commentsFrom(rows: readonly CommentRow[], problems: string[]): C
             target: row.target,
             reasons: OWED_REASONS.filter((reason) => owed.includes(reason)),
             addressed: row.addressed === "true",
-            mentionSessionId: row.mention_session_id,
             mentionAttemptSessionId: row.mention_attempt_session_id,
             mentionEnvelopeIds: envelopes,
             mentionBtwReplyId: row.mention_btw_reply_id,

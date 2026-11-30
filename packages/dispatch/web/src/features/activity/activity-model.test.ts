@@ -169,7 +169,7 @@ function commented(document?: { name: string; quote?: string }): DispatchEvent {
   };
 }
 
-// A comment on the issue names no document and quotes nothing, rather than "commented on : “”".
+// A comment on the issue names no document and quotes nothing.
 test("a comment on the issue says it commented, naming no document", () => {
   expect(activityDescription(commented())).toEqual(["commented"]);
 });

@@ -221,7 +221,6 @@ describe("the pairs and the comments", () => {
   test("a role mention that resolved to a session, received there, is delivered", () => {
     const role = judged(report, id(14));
     expect(role.verdict).toEqual({ class: "delivered", cause: "" });
-    expect(role.pairs[0]?.pair.mentionSessionId).toBe(SESSION_A);
     expect(role.pairs[0]?.pair.receipt.checkedSession).toBe(SESSION_A);
   });
 
@@ -282,7 +281,6 @@ describe("the pairs and the comments", () => {
     const reply = judged(kept, REPLY);
     expect(reply.pairs[0]?.pair).toMatchObject({
       target: ROLE,
-      mentionSessionId: "",
       mentionAttemptSessionId: "",
       mentionState: "queued",
     });
@@ -308,7 +306,6 @@ describe("the pairs and the comments", () => {
   test("a queued role mention that resolved to no session at creation and whose newest attempt names one is stored for that session", () => {
     const laterHolder = judged(judge(queuedRoleMention("", SESSION_A)), REPLY);
     expect(laterHolder.pairs[0]?.pair).toMatchObject({
-      mentionSessionId: "",
       mentionAttemptSessionId: SESSION_A,
     });
     expect(laterHolder.verdict).toEqual({ class: "not-delivered", cause: "mention-queued" });
@@ -317,7 +314,6 @@ describe("the pairs and the comments", () => {
   test("a queued role mention that resolved to a session at creation and whose newest attempt names none is kept for the role", () => {
     const holderLeft = judged(judge(queuedRoleMention(SESSION_A, "")), REPLY);
     expect(holderLeft.pairs[0]?.pair).toMatchObject({
-      mentionSessionId: SESSION_A,
       mentionAttemptSessionId: "",
     });
     expect(holderLeft.verdict).toEqual({ class: "not-delivered", cause: "mention-kept" });
