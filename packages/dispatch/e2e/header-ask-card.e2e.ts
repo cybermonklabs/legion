@@ -4,7 +4,8 @@
  * come once he has chosen), the four audits of the design's Part 5, and the two rows that the
  * header's refusals are the page's word list's. Each row seeds its own (`header-ask-card-seed.ts`)
  * and reads with a mouse at 1440, 1024 and 390 px unless it names fewer; a row that reads with a
- * finger opens a context with touch.
+ * finger opens a context with touch. Each row and audit that reads 390 px carries `@phone`, and
+ * the `iphone` project reads it at 390 px alone, with touch (`widths`).
  */
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { statusLabel } from "../web/src/features/project/board-model";
@@ -42,6 +43,13 @@ function controlHeight(width: number): number {
 
 const WIDTHS = [1440, 1024, 390] as const;
 
+/** The widths a row reads in the running project: the three with a mouse, and on the `iphone`
+ *  project, which takes the rows tagged `@phone`, the phone's 390 px alone, with touch
+ *  (dispatch://INFRA-6758 c-fixes: "each row at 390 px @pr @phone"). */
+function widths(): readonly (typeof WIDTHS)[number][] {
+  return test.info().project.name === "iphone" ? [390] : WIDTHS;
+}
+
 async function at(page: Page, width: number): Promise<void> {
   await page.setViewportSize({ height: 900, width });
 }
@@ -76,9 +84,11 @@ async function heightOf(page: Page, selector: string): Promise<number | null> {
   return (await element.boundingBox())?.height ?? null;
 }
 
-test("row 1: the card head and the Inbox controls are lower than on main @pr", async ({ page }) => {
+test("row 1: the card head and the Inbox controls are lower than on main @pr @phone", async ({
+  page,
+}) => {
   const seed = await seedOpenAsk({ replies: 2 });
-  for (const width of WIDTHS) {
+  for (const width of widths()) {
     await at(page, width);
     await page.goto(
       width >= 1280 ? `/?item=${seed.askId}&assignee=everyone` : "/?assignee=everyone"
@@ -104,7 +114,9 @@ test("row 1: the card head and the Inbox controls are lower than on main @pr", a
   }
   // The thread view, which the owner named the worst: a question's record, at its address
   // `/threads/<ask id>`, draws the ask body itself (`ThreadRecord`), not the ask card, so its head
-  // is the space from the record's top to the body's.
+  // is the space from the record's top to the body's. Main's constant is a desktop's, at 1440 px,
+  // which the phone project does not read.
+  if (!widths().includes(1440)) return;
   await at(page, 1440);
   await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
   await expect(page.locator("[data-thread-record] [data-ask-body]").first()).toBeVisible();
@@ -117,10 +129,10 @@ test("row 1: the card head and the Inbox controls are lower than on main @pr", a
   expect(threadsHead, "the Threads head at 1440 px").toBeLessThan(MAIN.threadsHead1440);
 });
 
-test("row 2: the header title is drawn at the page title size @pr", async ({ page }) => {
+test("row 2: the header title is drawn at the page title size @pr @phone", async ({ page }) => {
   const key = await seedRootIssue();
   for (const address of [`/issues/${key}`, `/issues/${key}?issue_page=new`]) {
-    for (const width of WIDTHS) {
+    for (const width of widths()) {
       await at(page, width);
       await page.goto(address);
       const title = page.getByRole("heading", { level: 1 }).first();
@@ -192,9 +204,11 @@ test("row 4: each issue status draws one compact icon with no word @pr", async (
   }
 });
 
-test("row 5: an approval in the Inbox shows its thread under the request @pr", async ({ page }) => {
+test("row 5: an approval in the Inbox shows its thread under the request @pr @phone", async ({
+  page,
+}) => {
   const seed = await seedApprovalWithReplies(3);
-  for (const width of WIDTHS) {
+  for (const width of widths()) {
     await at(page, width);
     // An approval request draws no ask card: the pane draws its request and its document, so the
     // row is opened and the pane waited for.
@@ -314,21 +328,29 @@ const AUDITED =
   "[data-ask-card-head], [data-thread-head], [data-inbox-bar], [data-header-status], .ds-control";
 
 for (const width of WIDTHS) {
-  test(`audit: every control's height is the design language's control height for its width at ${width} @pr`, async ({
+  // The audits at 390 px run on the phone project too, with touch (c-quality: "with touch at
+  // 390 px").
+  const tags = width === 390 ? "@pr @phone" : "@pr";
+  test(`audit: every control's height is the design language's control height for its width at ${width} ${tags}`, async ({
     page,
   }) => {
     const seeds = await seedR1Shapes();
     await at(page, width);
+    const touch = test.info().project.use.hasTouch === true;
     for (const open of await surfaces(page, seeds, width)) {
       await open();
       await page.waitForLoadState("networkidle");
       for (const control of await designControls(page)) {
         expect(control.height, `${page.url()} ${control.name}`).toBe(controlHeight(width));
       }
+      // With touch, each control's hit target is read apart: at least 44 by 44 px.
+      if (touch) expect(await hitTargetsOf(page), page.url()).toEqual([]);
     }
   });
 
-  test(`audit: every gap and padding is on the spacing scale at ${width} @pr`, async ({ page }) => {
+  test(`audit: every gap and padding is on the spacing scale at ${width} ${tags}`, async ({
+    page,
+  }) => {
     const seeds = await seedR1Shapes();
     await at(page, width);
     for (const open of await surfaces(page, seeds, width)) {
@@ -373,7 +395,7 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`audit: every text size is one of the design language's at ${width} @pr`, async ({
+  test(`audit: every text size is one of the design language's at ${width} ${tags}`, async ({
     page,
   }) => {
     const seeds = await seedR1Shapes();
@@ -401,7 +423,7 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`audit: no surface scrolls sideways at ${width} @pr`, async ({ page }) => {
+  test(`audit: no surface scrolls sideways at ${width} ${tags}`, async ({ page }) => {
     const seeds = await seedR1Shapes();
     await at(page, width);
     for (const open of await surfaces(page, seeds, width)) {
