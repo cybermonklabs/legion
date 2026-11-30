@@ -102,7 +102,11 @@ export function RowText({
   focused?: boolean;
   /** The text as stored: parsed on the page where `tree` is absent. */
   markdown: string;
-  /** Called when the words drawn for a reference change. It does not run on the first draw. */
+  /** Called once the words the text draws change after they were first drawn - a reference
+   *  takes the name that came to it - so the row measures its cut again, as it does for words of
+   *  another value (`NodeRow.tsx`'s `useClamp`). */
+  // Graph's rows pass the moved row's hold (`graph-edit/moved-row-anchor.ts`' `rowNamesRedrawn`),
+  // which keeps that row in place as the rows drawn for it take their names.
   onRedrawn?: () => void;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;

@@ -515,7 +515,7 @@ export function ProofDocument({
       ),
     [asksQuery.data, artifact.id]
   );
-  const readOnly = isClosed || schemaReadOnly;
+  const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
   const servedAsk = (blockId: string): ServedAsk | undefined =>
@@ -1261,7 +1261,7 @@ export function ProofDocument({
   }, [highlightTerm, page]);
 
   return (
-    <section aria-label="Document editor" className="space-y-4" data-doc-read-only={readOnly}>
+    <section aria-label="Document editor" className="space-y-4" data-doc-read-only={blocksReadOnly}>
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
@@ -1425,7 +1425,7 @@ export function ProofDocument({
       <article
         aria-label="Document"
         className="dispatch-doc relative"
-        data-read-only={readOnly}
+        data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}
       >
@@ -1453,7 +1453,7 @@ export function ProofDocument({
               key={host.key}
               onAnswered={blockAnswered}
               owner={owner.kind === "document" ? owner : undefined}
-              readOnly={readOnly}
+              readOnly={blocksReadOnly}
               rowResolution={isClosed}
               served={servedAsks.get(blockId)}
             />
