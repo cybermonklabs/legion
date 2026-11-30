@@ -2801,6 +2801,8 @@ The `tooling-checks` job runs the Python validator tests and validates the check
 The check does not install model tools or run the models.
 It is a step of this job because no job of its own runs the models yet, and this job already runs on every pull request whose paths select it.
 The tooling gate includes `tests/models/**` and derives the paths the validator checks outside that directory from `tests/models/manifest.json` and its fault patches.
+If a fault patch creates a file, the gate reads the nearest existing parent directory instead.
+If the manifest cannot be read or its structure prevents deriving reads, `tests/models/**` still selects the check, which reports the error.
 
 ## The harness pool
 

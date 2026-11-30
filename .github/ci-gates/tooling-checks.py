@@ -4,17 +4,18 @@
 # models' manifest. No go command runs here. The
 # typechecks' programs are check-ts-filters.sh's to list (ci_ts_programs.py); what is declared
 # here is what a step reads outside any program.
+from ci_filter_coverage import Expander
 from runpy import run_path
 
 
-def model_manifest_reads(manifest):
-    validation_paths = run_path("tests/models/models.py")["validation_paths"]
+def model_manifest_reads():
+    derive_reads = run_path("tests/models/models.py")["model_manifest_reads"]
+    files = Expander(repository_files())
     check = at(TOOLING_JOB, "Check the model manifest")
     return reads(*(
-        ((path / "**" if path.is_dir() else path).as_posix(), f"{check} checks {model['id']}'s {role}")
-        for model in targets(manifest, "models")
-        for path, role in validation_paths(model, Path("."))
-        if not path.is_relative_to("tests/models")
+        (glob, f"{check} checks {model_id}'s {role}")
+        for glob, model_id, role in derive_reads(Path("."))
+        if not glob.startswith("tests/models/") and files.expand(glob)
     ))
 
 
@@ -48,7 +49,7 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/*/.changie.yaml", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: fold-check renders each listed package's fragments with that package's own changie configuration"),
     ("packages/*/.changes/unreleased/**", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: fold-check renders every fragment a listed package holds"),
     ("tests/models/**", f"{at(TOOLING_JOB, 'Check the model manifest')}: validator, tests, manifest and fixture"),
-) + model_manifest_reads("tests/models/manifest.json")
+) + model_manifest_reads()
   + envoy_client_dep("`scripts/dispatch/ask-census.ts#DispatchClient` (tsc -p scripts/dispatch)")
   + dispatch_api_types(at(TOOLING_JOB, "Typecheck the Dispatch census script"))
   + biome(at(TOOLING_JOB, "Lint the Dispatch census script")) + bun_job(TOOLING_JOB)

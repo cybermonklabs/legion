@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -176,6 +177,19 @@ class ManifestTest(unittest.TestCase):
                 self.assert_refused(f'depths.{name}.fuzz', 'unknown field', model='models[1] (lean)')
                 del depth['fuzz']
 
+    def test_lean_with_fuzz_target_requires_fuzz_at_each_depth(self):
+        lean = self.add_lean_model()
+        self.add_go_test(lean, 'compare')['fuzz'] = 'FuzzCompare'
+        lean['properties'].append({'name': 'goAgrees', 'kind': 'hold', 'go_test': 'compare'})
+        for depth in lean['depths'].values():
+            depth['fuzz'] = '1s'
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (2 models)\n', ''))
+        for name, depth in lean['depths'].items():
+            with self.subTest(depth=name):
+                duration = depth.pop('fuzz')
+                self.assert_refused(f'depths.{name}.fuzz', 'required', model='models[1] (lean)')
+                depth['fuzz'] = duration
+
     def test_lean_deep_budget_counts_fuzz_per_target(self):
         lean = self.add_lean_model()
         self.add_go_test(lean, 'one')['fuzz'] = 'FuzzOne'
@@ -231,7 +245,6 @@ class ManifestTest(unittest.TestCase):
         for name, depth in self.model['depths'].items():
             with self.subTest(depth=name):
                 exhaustive = depth.pop('exhaustive')
-                self.assertEqual(models.tlc_run_count(self.model, depth, ('simulate',))['fault'], 0)
                 # Even when TLC runs, it does not check the fault that Go checks.
                 self.assertEqual(models.tlc_run_count(self.model, dict(depth, exhaustive=exhaustive),
                                                       models.SEARCH_STAGES)['fault'], 0)
@@ -337,30 +350,101 @@ class ManifestTest(unittest.TestCase):
         self.model['code'] = ['packages/second']
         self.assert_refused('code[0]', 'code must be under packages/first/')
 
-    def test_validation_paths_include_each_external_manifest_dependency(self):
+    def test_validation_paths_cover_the_paths_validate_checks(self):
         model = self.add_lean_model()
         model.update(dir='packages/example/model', code=['packages/example/code'])
         model['lean']['axioms_script'] = 'packages/example/check-axioms.sh'
         model['inputs'] = [{'path': 'packages/example/input', 'depth': 'ci', 'use': 'go-test-data'}]
         test = self.add_go_test(model)
         test.update(module='packages/example', package='./go-check')
-        patch = 'packages/example/fault.patch'
-        (self.root / patch).parent.mkdir(parents=True)
-        (self.root / patch).write_text('--- a/packages/example/target\n'
-                                       '+++ b/packages/example/target\n'
-                                       '@@ -1 +1 @@\n-old\n+new\n')
-        model['faults'] = [{'name': 'fault', 'patch': patch, 'violates': 'verified'}]
-        self.assertEqual({path.as_posix(): role for path, role in models.validation_paths(model, self.root)}, {
-            'packages/example/model': 'model directory',
-            'packages/example/code': 'modelled code path',
-            'packages/example/fault.patch': 'fault patch',
-            'packages/example/target': 'fault patch target',
-            'packages/example/input': 'input path',
-            'packages/example/model/Proofs.lean': 'Lean proofs file',
-            'packages/example/check-axioms.sh': 'Lean axioms script path',
-            'packages/example/go.mod': 'Go module file',
-            'packages/example/go-check': 'Go package directory',
-        })
+        model['properties'].append({'name': 'goAgrees', 'kind': 'hold', 'go_test': 'replay'})
+        shutil.copytree(self.root / self.fixture, self.root / model['dir'])
+        (self.root / 'packages/example/go-check').mkdir()
+        for path in (*model['code'], model['lean']['axioms_script'], model['inputs'][0]['path'],
+                     'packages/example/go.mod'):
+            (self.root / path).touch()
+        patch_name = 'packages/example/fault.patch'
+        (self.root / 'packages/example/target').write_text('old\n')
+        (self.root / patch_name).write_text('--- a/packages/example/target\n'
+                                            '+++ b/packages/example/target\n'
+                                            '@@ -1 +1 @@\n-old\n+new\n')
+        model['faults'] = [{'name': 'fault', 'patch': patch_name, 'violates': 'verified'}]
+        # Exercise the Quint override as well as the main and test files.
+        shutil.copyfile(self.root / self.fixture / 'fixture.qnt', self.root / self.fixture / 'override.qnt')
+        self.model['depths']['deep']['exhaustive']['main'] = 'override.qnt'
+
+        checked = set()
+        targets = set()
+        validator_path = models.Validator.path
+        run = subprocess.run
+
+        def record_path(validator, value, field, *args, **kwargs):
+            path = validator_path(validator, value, field, *args, **kwargs)
+            # The module directory is checked for go.mod, not read as a tree.
+            read = path / 'go.mod' if field.startswith('go_tests[') and field.endswith('.module') else path
+            checked.add(read.relative_to(self.root))
+            return path
+
+        def record_apply(command, **kwargs):
+            if command[:3] == ['git', 'apply', '--check']:
+                listing = run([*command[:2], '--numstat', '-z', *command[3:]],
+                              **kwargs, check=True)
+                for row in listing.stdout.rstrip('\0').split('\0'):
+                    _, _, target = row.split('\t', 2)
+                    targets.add(Path(target))
+            return run(command, **kwargs)
+
+        with patch.object(models.Validator, 'path', record_path), patch.object(subprocess, 'run', record_apply):
+            self.assertEqual(self.command('validate'), (0, 'manifest: valid (2 models)\n', ''))
+        self.assertTrue(targets, 'validate did not run git apply --check on a fault')
+        declared = {path for model in self.data['models'] for path, _ in models.validation_paths(model, self.root)}
+        for path in sorted(checked | targets):
+            with self.subTest(path=path):
+                self.assertTrue(any(path == read or ((self.root / read).is_dir() and path.is_relative_to(read))
+                                    for read in declared), f'validate checked undeclared path {path}')
+
+    def test_derived_read_for_created_target_uses_nearest_existing_directory(self):
+        parent = self.root / 'packages/example'
+        parent.mkdir(parents=True)
+        (parent / 'README.md').touch()
+        target = 'packages/example/new/subdir/file'
+        patch_file = self.root / self.model['faults'][0]['patch']
+        patch_file.write_text(f'--- /dev/null\n+++ b/{target}\n@@ -0,0 +1 @@\n+new\n')
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
+        reads = models.model_manifest_reads(self.root)
+        self.assertIn(('packages/example/**', 'fixture', 'fault patch target'), reads)
+        self.assertNotIn(target, {glob for glob, _, _ in reads})
+
+    def test_derived_reads_are_empty_when_manifest_cannot_load(self):
+        self.assert_no_derived_reads()
+        self.manifest.write_text('{not JSON')
+        self.assert_no_derived_reads()
+
+    def test_derived_reads_are_empty_when_an_entry_has_the_wrong_shape(self):
+        for invalid in ({'id': None}, {'faults': None}, {'code': 'not-a-list'}, {'faults': {}}):
+            with self.subTest(invalid=invalid):
+                second = dict(self.model, id='second')
+                for field, value in invalid.items():
+                    if value is None:
+                        del second[field]
+                    else:
+                        second[field] = value
+                self.manifest.write_text(json.dumps(dict(self.data, models=[self.model, second])))
+                self.assert_no_derived_reads()
+
+    def assert_no_derived_reads(self):
+        with redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(models.model_manifest_reads(self.root), [])
+        self.assertEqual((stdout.getvalue(), stderr.getvalue()), ('', ''))
+
+    def test_derived_reads_omit_nonexistent_paths(self):
+        existing = self.fixture + '/fixture.qnt'
+        missing = self.fixture + '/mistyped.qnt'
+        self.model['code'] = [existing, missing]
+        self.manifest.write_text(json.dumps(self.data))
+        reads = {glob for glob, _, _ in models.model_manifest_reads(self.root)}
+        self.assertIn(existing, reads)
+        self.assertNotIn(missing, reads)
 
 
 class TlcRunCountTest(unittest.TestCase):

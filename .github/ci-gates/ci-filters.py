@@ -3,6 +3,20 @@
 # the runs above expand, reads every workflow of .github/workflows, and is its own script,
 # engine, data, rules and path model. The job runs the workflow-file size check beside it,
 # which reads that same directory and is a script of its own.
+from ci_filter_coverage import Expander
+from runpy import run_path
+
+
+def model_fault_patch_reads():
+    derive_reads = run_path("tests/models/models.py")["model_manifest_reads"]
+    files = Expander(repository_files())
+    return reads(*(
+        (glob, "tooling-checks.py's derived reads use the targets parsed from this fault patch")
+        for glob in dict.fromkeys(path for path, _, _ in derive_reads(Path("."), patches_only=True))
+        if not glob.startswith("tests/models/") and files.expand(glob)
+    ))
+
+
 GATE = gate("ci_filters", "ci-filters", runs=[
     run(DAEMON, ["./..."], f"{at('ci-filters', CHECK_STEP)}: go list over the daemon module", mode="vet", step=CHECK_STEP,
         text=".github/scripts/check-ci-filters.sh"),
@@ -44,6 +58,9 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                  "stream decoder"),
     ("package.json", "ci_job_reads.py reads the workspace list from the root manifest"),
     (GO_TARGETS, "ci_job_reads.py expands the notices and pack runs over it"),
+    ("tests/models/models.py", "tooling-checks.py runs its model_manifest_reads to derive the manifest check's reads"),
+    ("tests/models/manifest.json", "models.py reads this manifest to derive the manifest check's reads"),
+    ("tests/models/**/*.patch", "models.py parses the fixture's fault patches to derive their target reads"),
     (CLIENT_TARGETS, "ci_job_reads.py expands the notices runs over it"),
     (INFRA_TARGETS, "ci_job_reads.py expands the notices runs over it"),
     (DOCS_SITE, "ci_filter_coverage.py looks the docs gate's step citations up in it"),
@@ -63,7 +80,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     ("**/*_test.go", "check-ci-filters.sh reads the //ci: lines of the tests and computes each filter's `!` "
                      "patterns out of the repository's Go test files, so one added, deleted or edited changes "
                      "this check's own answer"),
-) + reads(*((path, f"check-ci-filters.sh holds its on.push.paths equal to the {name} filter (PUSH_WORKFLOWS)")
+) + model_fault_patch_reads()
+  + reads(*((path, f"check-ci-filters.sh holds its on.push.paths equal to the {name} filter (PUSH_WORKFLOWS)")
             for name, path in PUSH_WORKFLOWS.items()))
   + setup_go("ci-filters", f"{DAEMON}/go.mod"))
 GATE = with_reads(GATE, [

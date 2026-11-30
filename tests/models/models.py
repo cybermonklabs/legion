@@ -148,45 +148,87 @@ def quint_definitions(path, module):
 
 
 def patch_paths(path):
-    """Read the repository paths from a -p1 unified diff (including new/deleted files)."""
+    """Map the repository paths of a -p1 unified diff to whether the patch creates them."""
     lines = path.read_text().splitlines()
-    paths = set()
+    paths = {}
     for old, new, hunk in zip(lines, lines[1:], lines[2:]):
         if not (old.startswith('--- ') and new.startswith('+++ ') and hunk.startswith('@@ ')):
             continue
+        creates_file = old[4:].split('\t', 1)[0] == '/dev/null'
         for line, prefix in ((old, 'a/'), (new, 'b/')):
             name = line[4:].split('\t', 1)[0]
             if name == '/dev/null':
                 continue
             if not name.startswith(prefix) or not relative_path(name[2:]):
                 raise ValueError('diff paths must use a/<path> and b/<path>')
-            paths.add(name[2:])
+            paths[name[2:]] = creates_file
     if not paths:
         raise ValueError('expected a unified diff with a/<path> and b/<path> headers')
     return paths
 
 
+def manifest_path(value):
+    if not relative_path(value):
+        raise UsageError('expected a relative path without ..')
+    return Path(value)
+
+
+def fault_patch_paths(model, root):
+    for _, fault in Validator(root).array(model['faults'], 'faults'):
+        yield manifest_path(fault['patch'])
+
+
 def validation_paths(model, root):
     """List the paths Validator.model checks, for the CI gate that runs validate."""
-    directory = Path(model['dir'])
+    directory = manifest_path(model['dir'])
+    array = Validator(root).array
     yield directory, 'model directory'
-    for path in model['code']:
-        yield Path(path), 'modelled code path'
-    for fault in model['faults']:
-        patch = Path(fault['patch'])
+    for _, path in array(model['code'], 'code'):
+        yield manifest_path(path), 'modelled code path'
+    for patch in fault_patch_paths(model, root):
         yield patch, 'fault patch'
-        for path in sorted(patch_paths(root / patch)):
-            yield Path(path), 'fault patch target'
-    for item in model['inputs']:
-        yield Path(item['path']), 'input path'
+        if not (root / patch).is_file():
+            continue
+        if not (root / patch).resolve().is_relative_to(root.resolve()):
+            raise UsageError('fault patch leaves the repository')
+        for name, creates_file in sorted(patch_paths(root / patch).items()):
+            path = Path(name)
+            if creates_file and not (root / path).exists():
+                # The target does not exist until the patch is applied.
+                path = next(parent for parent in path.parents if (root / parent).is_dir())
+            yield path, 'fault patch target'
+    for _, item in array(model['inputs'], 'inputs'):
+        yield manifest_path(item['path']), 'input path'
     if model['kind'] == 'lean':
-        yield directory / model['lean']['proofs'], 'Lean proofs file'
-        yield Path(model['lean']['axioms_script']), 'Lean axioms script path'
+        yield directory / manifest_path(model['lean']['proofs']), 'Lean proofs file'
+        yield manifest_path(model['lean']['axioms_script']), 'Lean axioms script path'
     # The model directory already covers the Quint main, tests and depth overrides.
-    for test in model.get('go_tests', []):
-        module = Path(test['module'])
+    for _, test in array(model.get('go_tests', []), 'go_tests'):
+        module = manifest_path(test['module'])
         yield module / 'go.mod', 'Go module file'
-        yield module / test['package'], 'Go package directory'
+        yield module / manifest_path(test['package']), 'Go package directory'
+
+
+def model_manifest_reads(root, *, patches_only=False):
+    """Return (glob, model id, role) reads without running the validator or printing errors."""
+    found = []
+    try:
+        for model in read_manifest(root)['models']:
+            model_id = model['id']
+            if not isinstance(model_id, str):
+                return []
+            paths = ((patch, 'fault patch') for patch in fault_patch_paths(model, root)) if patches_only else (
+                validation_paths(model, root))
+            for path, role in paths:
+                full = root / path
+                if full.is_file():
+                    found.append((path.as_posix(), model_id, role))
+                elif not patches_only and full.is_dir():
+                    found.append(((path / '**').as_posix(), model_id, role))
+    except (OSError, ValueError, KeyError, TypeError):
+        # The manifest check reports malformed input. Do not stop CI filter generation.
+        return []
+    return found
 
 
 def relative_path(value):
@@ -446,9 +488,7 @@ class Validator:
                      f'check bounds total {deep_seconds:f}s, exceeding the {DEEP_JOB_TIMEOUT_MINUTES}-minute job limit ({limit}s)')
 
 
-def load_manifest(root):
-    if shutil.which('git') is None:
-        raise RuntimeError('missing prerequisite: git is not on PATH')
+def read_manifest(root):
     try:
         data = json.loads((root / MANIFEST).read_text())
     except (OSError, ValueError) as err:
@@ -456,8 +496,16 @@ def load_manifest(root):
     top = Validator(root)
     top.fields(data, '', 'schema models')
     top.require(type(data['schema']) is int and data['schema'] == 1, 'schema', 'expected 1')
+    top.array(data['models'], 'models')
+    return data
+
+
+def load_manifest(root):
+    if shutil.which('git') is None:
+        raise RuntimeError('missing prerequisite: git is not on PATH')
+    data = read_manifest(root)
     ids = set()
-    for i, model in top.array(data['models'], 'models'):
+    for i, model in enumerate(data['models']):
         name = model.get('id', '?') if isinstance(model, dict) else '?'
         if not matches(r'[^\s()]+', name):
             name = '?'
