@@ -580,7 +580,10 @@ func TestTheRuntimesClientsShareOneLimiterAtTheDaemonsRate(t *testing.T) {
 
 // The informers list and watch on the informers' clients, and every other request goes through the
 // requests' clients: here a launch's read and create of its Sandbox (ensureSandbox). Swapped, every
-// watch would end at the requests' timeout and no other request would have one.
+// watch would end at the requests' timeout and no other request would have one. start waits for
+// each informer's first list alone (synced), and each reflector sends its watch after that list,
+// so the test waits until the three watches are sent, to whichever client, before it reads what
+// each client was sent: a watch sent to the wrong client then fails the comparison, naming both.
 func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -612,6 +615,14 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 		slices.Sort(got)
 		return slices.Compact(got)
 	}
+	clients := []*k8stesting.Fake{&informerDyn.Fake, &informerKube.Fake, &requestDyn.Fake, &requestKube.Fake}
+	testwait.Eventually(t, "the informers' watches of sandboxes, pods and services", func() bool {
+		var sent []string
+		for _, client := range clients {
+			sent = append(sent, verbs(client)...)
+		}
+		return slices.Contains(sent, "watch sandboxes") && slices.Contains(sent, "watch pods") && slices.Contains(sent, "watch services")
+	})
 	for _, c := range []struct {
 		name   string
 		client *k8stesting.Fake
