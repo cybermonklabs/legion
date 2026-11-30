@@ -305,7 +305,7 @@ test("a row whose item another person changes after the plan showed shows the ne
     // when Enter lands is the live update's race. So the page's reads of the plan are held from
     // before the write until the approval's answer has reached the page, and then go on; the
     // routes stay, and let every later read and approval through.
-    const { promise: approvalAnswered, resolve: answered } = Promise.withResolvers<void>();
+    const { promise: approvalAnswered, resolve: answered } = Promise.withResolvers<boolean>();
     await page.route("**/api/v1/going/runs/*/plan", async (route) => {
       if (route.request().method() === "GET") {
         heldReads.add(route.request());
@@ -314,8 +314,9 @@ test("a row whose item another person changes after the plan showed shows the ne
       await route.continue();
     });
     await page.route("**/api/v1/going/runs/*/plan/approve", async (route) => {
-      await route.fulfill({ response: await route.fetch() });
-      answered();
+      const response = await route.fetch();
+      await route.fulfill({ response });
+      answered(response.ok());
     });
     // A read already out when the hold came is not held, and answered after bob's write it would
     // draw his title.
@@ -326,6 +327,7 @@ test("a row whose item another person changes after the plan showed shows the ne
     await conversationBox(page).focus();
     await expect(boxHint(page)).toHaveText("↵ Approve");
     await conversationBox(page).press("Enter");
+    expect(await approvalAnswered).toBe(true);
     const changed = planRows(planCard(page)).filter({
       has: page.getByTestId("going-plan-changed"),
     });
