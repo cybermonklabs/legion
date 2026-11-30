@@ -38,20 +38,20 @@ func APIRoot(endpoint string) string {
 }
 
 // clients are the HTTP clients every Client call goes through (SetTransport): follow, which
-// follows redirects Go's own way, for every call but GetPage's, and paged, which follows none, for
-// GetPage's. Nil is http.DefaultClient and unfollowed.
+// follows redirects Go's own way, for every call but a page read's, and paged, which follows none,
+// for page reads (GetPage, GetPages and GetListPages). Nil is http.DefaultClient and unfollowed.
 type clients struct{ follow, paged *http.Client }
 
 // client is the clients every Client call goes through (SetTransport), nil for http.DefaultClient
 // and unfollowed.
 var client atomic.Pointer[clients]
 
-// unfollowed is the client GetPage sends through while no SetTransport set one: http.DefaultClient's
-// transport, following no redirect.
+// unfollowed is the client page reads (GetPage, GetPages and GetListPages) send through while no
+// SetTransport set one: http.DefaultClient's transport, following no redirect.
 var unfollowed = &http.Client{CheckRedirect: stopAtRedirect}
 
-// stopAtRedirect is the redirect policy of GetPage's client: it follows none, and answers the
-// redirect itself (http.ErrUseLastResponse), so each GET a redirect asks for is a request the
+// stopAtRedirect is the redirect policy of the page-reading client: it follows none, and answers
+// the redirect itself (http.ErrUseLastResponse), so each GET a redirect asks for is a request the
 // caller sends, and counts, on its own.
 func stopAtRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
@@ -71,11 +71,11 @@ func SetTransport(rt http.RoundTripper) {
 	client.Store(&clients{follow: &http.Client{Transport: rt}, paged: &http.Client{Transport: rt, CheckRedirect: stopAtRedirect}})
 }
 
-// HTTPClient is the client a Client call goes through now: one on the transport SetTransport set,
-// else http.DefaultClient. It is for a daemon reader of GitHub that builds its own requests, such
-// as the leak check's read of a tarball (leakguard.Source), so its calls count as every Client
-// call does. Both clients follow redirects Go's own way, dropping Authorization on the way to
-// another host.
+// HTTPClient is the client every Client call but a page read's goes through now: one on the
+// transport SetTransport set, else http.DefaultClient. It is for a daemon reader of GitHub that
+// builds its own requests, such as the leak check's read of a tarball (leakguard.Source), so its
+// calls count as every Client call does. It follows redirects Go's own way, as http.DefaultClient
+// does, dropping Authorization on the way to another host.
 func HTTPClient() *http.Client {
 	if held := client.Load(); held != nil {
 		return held.follow
@@ -83,8 +83,8 @@ func HTTPClient() *http.Client {
 	return http.DefaultClient
 }
 
-// pagedClient is the client GetPage goes through now: HTTPClient's transport, following no
-// redirect.
+// pagedClient is the client page reads (GetPage, GetPages and GetListPages) go through now:
+// HTTPClient's transport, following no redirect.
 func pagedClient() *http.Client {
 	if held := client.Load(); held != nil {
 		return held.paged
@@ -122,7 +122,7 @@ func (c Client) WithETags(etags *ETags) Client {
 
 // Get reads path under the client's REST base into into. An answer other than 2xx is an *Answer.
 func (c Client) Get(ctx context.Context, path string, into any) error {
-	_, _, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
+	_, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
 	return err
 }
 
@@ -132,8 +132,7 @@ func (c Client) Get(ctx context.Context, path string, into any) error {
 // into into, and from its workflows read, which an answer other than 2xx names as well. A call
 // that got no answer returns no headers.
 func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Header, error) {
-	_, headers, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
-	return headers, err
+	return c.call(ctx, http.MethodGet, c.API+path, nil, into)
 }
 
 // Post sends body, as JSON, to path under the client's API, and reads GitHub's answer into into
@@ -149,7 +148,7 @@ func (c Client) send(ctx context.Context, method, path string, body, into any) e
 	if err != nil {
 		return fmt.Errorf("encode %s %s: %w", method, path, err)
 	}
-	_, _, err = c.call(ctx, method, c.API+path, encoded, into)
+	_, err = c.call(ctx, method, c.API+path, encoded, into)
 	return err
 }
 
@@ -205,10 +204,14 @@ type Page[T any] struct {
 // earlier page named. A redirect is not followed: it is the page's Redirect, for the caller to send
 // as a request of its own. A path, a next page or a redirect on another scheme or host than the
 // REST base's is refused before any request goes there, so the token goes nowhere but the API it
-// was configured for. A reader that keeps a budget of GETs, such as the daemon's merge read, so
-// counts a redirect's GET as one, and saves Next between its turns.
+// was configured for. A reader that keeps a budget of GETs so counts a redirect's GET as one, and
+// saves Next between its turns.
 func GetPage[T any](ctx context.Context, c Client, path string) (Page[T], error) {
-	return getPage[T](ctx, c, path, "")
+	base, err := parseBase(c.API)
+	if err != nil {
+		return Page[T]{}, err
+	}
+	return getPage[T](ctx, c, base, path, "")
 }
 
 // GetPages reads every page of the JSON array GitHub answers at path, a hundred items to a page,
@@ -233,10 +236,14 @@ const maxRedirects = 10
 // itself, as Go's own client follows one, and stops after maxRedirects of them in a row, where
 // Go's client stops. getPage refuses a next page or a redirect on another origin.
 func getPages[T any](ctx context.Context, c Client, path, field string) ([]T, error) {
+	base, err := parseBase(c.API)
+	if err != nil {
+		return nil, err
+	}
 	var all []T
 	redirects := 0
 	for target := path; target != ""; {
-		page, err := getPage[T](ctx, c, target, field)
+		page, err := getPage[T](ctx, c, base, target, field)
 		if err != nil {
 			return nil, err
 		}
@@ -254,20 +261,25 @@ func getPages[T any](ctx context.Context, c Client, path, field string) ([]T, er
 	return all, nil
 }
 
+// parseBase parses api, a Client's REST base.
+func parseBase(api string) (*url.URL, error) {
+	base, err := url.Parse(api)
+	if err != nil {
+		return nil, fmt.Errorf("parse the REST base %q: %w", api, err)
+	}
+	return base, nil
+}
+
 // getPage is GetPage, reading the page's items from the field of the object it answers when field
 // is not empty. It sends one GET, through pagedClient, which follows no redirect. A path that is
 // an absolute URL is a Next or Redirect an earlier page named, sent as it is; any other path is
 // under the REST base, asking a hundred items to a page. A path, a next page or a redirect on
 // another scheme or host than the REST base's is refused (onOrigin), the path before any request.
-func getPage[T any](ctx context.Context, c Client, path, field string) (Page[T], error) {
-	base, err := url.Parse(c.API)
-	if err != nil {
-		return Page[T]{}, fmt.Errorf("parse the REST base %q: %w", c.API, err)
-	}
+func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field string) (Page[T], error) {
 	target := path
 	if continuation, err := url.Parse(path); err == nil && continuation.IsAbs() {
-		if !onOrigin(path, base) {
-			return Page[T]{}, fmt.Errorf("GET %s: it is not on %s://%s, the only origin sent the token", path, base.Scheme, base.Host)
+		if !sameOrigin(continuation, base) {
+			return Page[T]{}, offOrigin(path, "it", base)
 		}
 	} else {
 		separator := "?"
@@ -288,7 +300,7 @@ func getPage[T any](ctx context.Context, c Client, path, field string) (Page[T],
 	}
 	if redirect != "" {
 		if !onOrigin(redirect, base) {
-			return Page[T]{}, fmt.Errorf("GET %s: GitHub's redirect to %q is not on %s://%s, the only origin sent the token", path, redirect, base.Scheme, base.Host)
+			return Page[T]{}, offOrigin(path, fmt.Sprintf("GitHub's redirect to %q", redirect), base)
 		}
 		return Page[T]{Redirect: redirect}, nil
 	}
@@ -302,36 +314,50 @@ func getPage[T any](ctx context.Context, c Client, path, field string) (Page[T],
 		}
 	}
 	if next != "" && !onOrigin(next, base) {
-		return Page[T]{}, fmt.Errorf("GET %s: GitHub's next page %q is not on %s://%s, the only origin sent the token", path, next, base.Scheme, base.Host)
+		return Page[T]{}, offOrigin(path, fmt.Sprintf("GitHub's next page %q", next), base)
 	}
 	return Page[T]{Items: page, Next: next}, nil
+}
+
+// offOrigin is the refusal of what, a continuation, redirect or next page, that is not on base's
+// origin.
+func offOrigin(path, what string, base *url.URL) error {
+	return fmt.Errorf("GET %s: %s is not on %s://%s, the only origin sent the token", path, what, base.Scheme, base.Host)
 }
 
 // onOrigin says whether raw, a URL GitHub named or a caller passed on, is on base's scheme and
 // host, the only origin a Client sends its token to.
 func onOrigin(raw string, base *url.URL) bool {
 	target, err := url.Parse(raw)
-	return err == nil && target.Scheme == base.Scheme && strings.EqualFold(target.Host, base.Host)
+	return err == nil && sameOrigin(target, base)
+}
+
+// sameOrigin says whether target is on base's scheme and host, the only origin a Client sends its
+// token to.
+func sameOrigin(target, base *url.URL) bool {
+	return target.Scheme == base.Scheme && strings.EqualFold(target.Host, base.Host)
 }
 
 // restAccept is the media type every REST call asks for.
 const restAccept = "application/vnd.github+json"
 
 // call sends method to target, with body as JSON when it is not nil, reads a 2xx answer into into
-// when into is not nil, and returns the next page's URL its Link header names ("" for none) and
-// GitHub's response headers. An answer other than 2xx is an *Answer; when it is a rate limit, it
-// names the budget spent, the REST API's core budget when GitHub names no other. A GET of a client
-// with ETags is conditional (Client.ETags): GitHub's 304 is read as the answer kept for target, its
-// body and its next page.
-func (c Client) call(ctx context.Context, method, target string, body []byte, into any) (string, http.Header, error) {
-	next, _, headers, err := c.exchange(ctx, HTTPClient(), method, target, body, into, restAccept)
-	return next, headers, err
+// when into is not nil, and returns GitHub's response headers. An answer other than 2xx is an
+// *Answer; when it is a rate limit, it names the budget spent, the REST API's core budget when
+// GitHub names no other. A GET of a client with ETags is conditional (Client.ETags): GitHub's 304
+// is read as the answer kept for target.
+func (c Client) call(ctx context.Context, method, target string, body []byte, into any) (http.Header, error) {
+	_, _, headers, err := c.exchange(ctx, HTTPClient(), method, target, body, into, restAccept)
+	return headers, err
 }
 
 // exchange is call with accept as the request's Accept header, sent through through: HTTPClient,
 // which follows redirects Go's own way, or pagedClient, which follows none. A redirect through
 // pagedClient is returned as redirect, the URL its Location names resolved against target, with
-// no body read into into: the caller sends that GET itself, or refuses it.
+// no body read into into: the caller sends that GET itself, or refuses it. Its body is never read
+// whole: as Go's own client does with a redirect's, it is drained (redirectDrain) only where its
+// declared length is unknown or no longer than that bound, and closed unread otherwise, so a
+// connection cut in it fails nothing.
 func (c Client) exchange(ctx context.Context, through *http.Client, method, target string, body []byte, into any, accept string) (next, redirect string, headers http.Header, err error) {
 	var payload io.Reader
 	if body != nil {
@@ -360,6 +386,17 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return "", "", nil, err
 	}
 	defer response.Body.Close()
+	if location := response.Header.Get("Location"); location != "" && redirected(response.StatusCode) {
+		// Only a client that follows no redirect gets here: HTTPClient follows each of these.
+		if response.ContentLength == -1 || response.ContentLength <= redirectDrain {
+			_, _ = io.CopyN(io.Discard, response.Body, redirectDrain)
+		}
+		resolved, err := request.URL.Parse(location)
+		if err != nil {
+			return "", "", response.Header, fmt.Errorf("%s %s: GitHub's redirect to %q: %w", method, c.answerPath(request.URL), location, err)
+		}
+		return "", resolved.String(), response.Header, nil
+	}
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return "", "", response.Header, err
@@ -370,14 +407,6 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 			return kept.next, "", response.Header, nil
 		}
 		return kept.next, "", response.Header, json.Unmarshal(kept.body, into)
-	}
-	if location := response.Header.Get("Location"); redirected(response.StatusCode) && location != "" {
-		// Only a client that follows no redirect gets here: HTTPClient follows each of these.
-		resolved, err := request.URL.Parse(location)
-		if err != nil {
-			return "", "", response.Header, fmt.Errorf("%s %s: GitHub's redirect to %q: %w", method, c.answerPath(request.URL), location, err)
-		}
-		return "", resolved.String(), response.Header, nil
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return "", "", response.Header, c.refusal(method, request.URL, response, answer)
@@ -391,6 +420,12 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 	}
 	return next, "", response.Header, json.Unmarshal(answer, into)
 }
+
+// redirectDrain is the most of a redirect's body exchange reads, and discards, before it closes
+// the body, and the longest declared length it drains at all: what Go's own client reads of a
+// redirect it follows (net/http's maxBodySlurpSize), ignoring a failed read, so that a small body
+// leaves the connection to be used again.
+const redirectDrain = 2 << 10
 
 // redirected says whether status is a redirect Go's own client follows: 301, 302, 303, 307 or 308.
 func redirected(status int) bool {
