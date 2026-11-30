@@ -3874,9 +3874,9 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
     //ci: lines closure applies. A gate holds a read when it reads every file of held_files(read)
     through go list alone: closure without the RULES of any file, so the package directories of
     each `go list -deps`, the files they embed and the testdata of each package a test run tests,
-    with every Go file and every file under a Go module's directory for a gate with a go command
-    this check does not reduce, less the modules that command leaves out (modules_left_out), as
-    gate_read_sets counts it. A line of another test's file is no answer for this one: taking it
+    with, for each go command of the gate that this check does not reduce, every Go file and every
+    file under a Go module's directory less the modules that command leaves out (modules_left_out),
+    as gate_read_sets counts it. A line of another test's file is no answer for this one: taking it
     out would leave this read in no filter. Only a gate that compiles such a file walks its closure
     again, and the problems that walk raises were reported when gate_read_sets walked it first."""
     if not inside:

@@ -209,7 +209,7 @@ variables:
     why: A person sets it to write testdata's display fixtures again, and TestReadForDisplayMatchesItsFixtures then writes them and returns before it compares; no job sets it, and envoy-go and envoy-go-build run the comparison.
   QUALITY_FAKE_GH:
     class: opt-out
-    why: The runs package's tests set it on the child process they start from their own test binary, whose TestMain then serves as the fake gh and exits; no job sets it, and text-checks runs those tests in its tools module step.
+    why: The tests of tools/quality/internal/runs set it, with t.Setenv, on the test binary they run as a fake gh, whose TestMain then answers from the file it names and exits; no job sets it, and text-checks' step "Test the tools module" runs those tests.
   QUALITY_REQUIRE_TOOLS:
     class: set
     jobs: [lint]
