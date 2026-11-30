@@ -457,7 +457,7 @@ func requireObservations(t *testing.T, observed []e2eObservation) {
 // one it refuses is the check's 403, and a proof the broker-token check refuses names its code.
 const (
 	e2eWritten        = "201"
-	e2eOriginRefused  = "403 invalid request origin"
+	e2eOriginRefused  = "403 ORIGIN_REFUSED"
 	e2eProofRefused   = "401 BROKER_TOKEN_PROOF_INVALID"
 	e2eWhoamiAnswered = "200"
 )
