@@ -74,13 +74,7 @@ func (r *ownerHoldRig) ready(t *testing.T, id string, launch uint64, paced bool)
 // queuedOwnerSteps is every owner-step of LEGION-1 the outbox holds, in row order.
 func (r *ownerHoldRig) queuedOwnerSteps(t *testing.T) []record.Notice {
 	t.Helper()
-	var steps []record.Notice
-	for _, notice := range queuedNoticesOf(t, r.pool, "LEGION-1") {
-		if notice.Kind == record.OwnerStepNotice {
-			steps = append(steps, notice)
-		}
-	}
-	return steps
+	return noticesOfKind(t, r.pool, "LEGION-1", record.OwnerStepNotice)
 }
 
 // ownerStepsPublished is how many owner-steps the outbox has published.
@@ -202,11 +196,7 @@ func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 		r := newToldRig(t)
 		r.tell(t, stepOneTold(), 1)
 		engine := wakeEngine(r.records, nil, func() time.Time { return r.now })
-		result, err := intake.ApplyFact(context.Background(), r.pool, "api", "retry:1",
-			intake.RestartPhase{Issue: "LEGION-1", Role: claim.RoleArchitect, Claim: r.owner}, engine)
-		if err != nil || result.Refusal != nil {
-			t.Fatalf("the operator's retry of the owner = %+v, %v; want it taken", result.Refusal, err)
-		}
+		applyFact(t, r.pool, "api", "retry:1", intake.RestartPhase{Issue: "LEGION-1", Role: claim.RoleArchitect, Claim: r.owner}, engine)
 		if queued := r.queuedOwnerSteps(t); len(queued) != 1 {
 			t.Fatalf("the operator's retry queued %+v, want one owner-step", queued)
 		}

@@ -94,8 +94,8 @@ func ownerSilences(minted []sweptFact) []sweptFact {
 // worker_silence_minutes after its end tells nothing while the mark stands, and once the mark
 // clears the configured bound holds again: the same pass tells the step once.
 //
-// The control: the owner's sweep and its handler judging against the configured bound alone, as at
-// ed23d08a, mint the silence and tell the owner past worker_silence_minutes.
+// The control: the owner's sweep and its handler judging against the configured bound alone mint
+// the silence and tell the owner past worker_silence_minutes.
 func TestTheSweepReadsTheWaitBoundOfAnOwnerWhoseIssueWaitsOnAnother(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -134,12 +134,12 @@ func TestTheSweepReadsTheWaitBoundOfAnOwnerWhoseIssueWaitsOnAnother(t *testing.T
 	}
 }
 
-// P1's two-pass test at the owner's own `implementer:owner` step: the owner is idle there, silent
-// past the bound, and the first owner-step of the step's run, as its start queued it, is still
-// queued. The real sweep's pass queues no second notice. That notice then leaves the queue at T,
-// published and reaching no turn, and the owner stays idle. A pass before T plus the bound queues
-// nothing, and the first pass after it queues exactly one owner-step, with no relaunch and no act of
-// the operator.
+// TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves at the owner's own
+// `implementer:owner` step: the owner is idle there, silent past the bound, and the first
+// owner-step of the step's run, as its start queued it, is still queued. The real sweep's pass
+// queues no second notice. That notice then leaves the queue at T, published and reaching no turn,
+// and the owner stays idle. A pass before T plus the bound queues nothing, and the first pass after
+// it queues exactly one owner-step, with no relaunch and no act of the operator.
 //
 // A further row holds a delayed fact: the sweep mints the fact of the owner's silence before T, the
 // notice ends at T, and the intake applies the fact after T. The silence handler reads the end of
@@ -207,12 +207,12 @@ func TestASilenceSweptWhileItsNoticeWaitsIsToldOnceTheNoticeLeaves(t *testing.T)
 	})
 }
 
-// P1's unheard-telling test at the owner's own `implementer:owner` step: the owner is idle there
-// and silent past the bound. The real sweep's pass queues one owner-step, which is published at T
-// and reaches no turn, and the owner stays idle. A pass before T plus the bound queues nothing; the
-// first pass after it queues exactly one owner-step, with no relaunch and no act of the operator;
-// and a pass while that one is queued queues nothing. The finish of the told row wrote
-// owner_notice_ended_at, from which the owner's silence runs.
+// TestAnUnheardTellingIsToldOnceMoreAfterTheBound at the owner's own `implementer:owner` step: the
+// owner is idle there and silent past the bound. The real sweep's pass queues one owner-step,
+// which is published at T and reaches no turn, and the owner stays idle. A pass before T plus the
+// bound queues nothing; the first pass after it queues exactly one owner-step, with no relaunch and
+// no act of the operator; and a pass while that one is queued queues nothing. The finish of the
+// told row wrote owner_notice_ended_at, from which the owner's silence runs.
 //
 // Two rows move the end from the publish. A delayed finish: the owner-step is published at T0 and
 // its row finished at T1, half the bound later, so the end is T1, a pass at T0 plus the bound
@@ -222,7 +222,7 @@ func TestASilenceSweptWhileItsNoticeWaitsIsToldOnceTheNoticeLeaves(t *testing.T)
 // deletes nothing: the end stays T1, and the first pass after T1 plus the bound queues exactly one.
 //
 // The control: an owner's silence whose event id and start do not name the end of the run's last
-// notice, as at ed23d08a, queues none after the first telling.
+// notice queues none after the first telling.
 func TestAnUnheardTellingOfAnOwnersStepIsToldOnceMoreAfterTheBound(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -298,13 +298,13 @@ func TestAnUnheardTellingOfAnOwnersStepIsToldOnceMoreAfterTheBound(t *testing.T)
 	})
 }
 
-// P1's refused-notice test at the owner's own `implementer:owner` step: a notice refused at its
-// publish is no telling, and its end opens a silence of its own. The real sweep's owner-step is
-// answered, in one row each, 403 publish_denied, 403 capability, and 504 receipt_timeout until its
-// copies are spent (noticeReholdDelays), so its last row finishes undelivered at T and writes
-// owner_notice_ended_at. The cause then clears, with no turn of the owner and no relaunch. A pass
-// before T plus the bound queues nothing, and the first pass after it queues exactly one
-// owner-step, which is published.
+// TestARefusedNoticeIsToldOnceMoreAfterTheBound at the owner's own `implementer:owner` step: a
+// notice refused at its publish is no telling, and its end opens a silence of its own. The real
+// sweep's owner-step is answered, in one row each, 403 publish_denied, 403 capability, and 504
+// receipt_timeout until its copies are spent (noticeReholdDelays), so its last row finishes
+// undelivered at T and writes owner_notice_ended_at. The cause then clears, with no turn of the
+// owner and no relaunch. A pass before T plus the bound queues nothing, and the first pass after it
+// queues exactly one owner-step, which is published.
 //
 // The control: a finish of an owner-step row undelivered that writes no owner_notice_ended_at: no
 // later pass queues a notice, since the owner's silence keeps the event id of the first telling.

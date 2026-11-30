@@ -315,12 +315,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: rolesKey, Default: "the deployment defines no role: a plan's steps name Legion's own roles and the roles the plan defines", RequiredBy: "no",
-			Description: "The roles the deployment defines of its own, which a step of a plan names as it names Legion's: each key a role's name, a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit, none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`) and none of the names Legion gives a second or later agent of another role, Legion's or the deployment's (`planner-2`, or `checker-3` beside a role `checker`), each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
+			Description: "The roles the deployment defines of its own, which a step of a plan names as it names Legion's: each key a role's name, a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`) and none of the names Legion gives a second or later agent of another role, Legion's or the deployment's (`planner-2`, or `checker-3` beside a role `checker`), each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
 			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
 		},
 		{
 			Name: roleTypesKey, Default: "a role's type is one of Legion's five: `design`, `planning`, `implementation`, `testing`, `review`", RequiredBy: "no",
-			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit, none of the five and named once.",
+			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of the five and named once.",
 			Read:        reads(readRoleTypes, func(f *fileConfig, v []plan.Type) { f.RoleTypes = v }),
 		},
 		{

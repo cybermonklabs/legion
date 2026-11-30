@@ -1035,7 +1035,8 @@ close_unpassed_run_pull_requests() {
 # `legion/<issue>@origin`, for the implementer's implementing round and which a planner's, a
 # tester's or a reviewer's record naming none leaves out; for retro and the merger the commit the
 # workspace stands on — emptied when that row's step runs again, and, on the implementer's one row
-# of an issue with no plan rows, the review round (its returns to implementing). The issue moves
+# of an issue with no plan rows, the review rounds that requested changes (an issue with plan rows
+# counts them on its task). The issue moves
 # out of every phase but merging on that phase's completion, and out of merging on the daemon's
 # read of the merged pull request, so a checker reads the row right after the transition it
 # follows, before the step's next run can empty it. A production check's look is no phase: its
@@ -1053,11 +1054,12 @@ role_handoff() {
   db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
     where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}"
 }
-# review_round ISSUE prints the issue's review round (its returns to implementing): 0 before its
-# first return. The daemon keeps it where it keeps every count of returns (record.ReturnCounts): on
-# the task the plan runs, for an issue with plan rows at its generation, and on the implementer's
-# one phases row for one with none; the implementer has a row for each step it runs and one for the
-# retro, so no read of all its rows names one round.
+# review_round ISSUE prints the issue's review rounds (each review that requested changes, and on a
+# task each failed step of the type review whose agent is not the owner): 0 before the first. The
+# daemon keeps it where it keeps every count of returns (record.ReturnCounts): on the task the plan
+# runs, for an issue with plan rows at its generation, and on the implementer's one phases row for
+# one with none; the implementer has a row for each step it runs and one for the retro, so no read
+# of all its rows names one round.
 review_round() {
   local planned
   planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
@@ -1416,7 +1418,7 @@ worker_notices() {
   while IFS=$'\t' read -r f role; do
     jq -R -r --arg file "${f##*/}" --arg role "$role" '
       fromjson? | select(.customType == "envoy-message") | (.content | tostring)
-      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|merge-holds-changed|provider-errors|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step) on [^\\n]*)")
+      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|merge-holds-changed|provider-errors|claim-write-refused|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step|merge-forward-lost) on [^\\n]*)")
       | "\($file) \($role) \(.summary)"' "$f"
   done < <(worker_sessions "$1")
 }

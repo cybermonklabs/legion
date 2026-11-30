@@ -19,7 +19,7 @@ in your cluster, from one published worker image, and every agent of that issue 
 | Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every pod reaches directly (`runtime.kubernetes.session_store`, required, with its key: `postgres` with `session_dsn_secret`, or `cloudsql-iam` with `session_database`; an issue pod's disk is deleted with the pod, so a conversation kept on it would die with it). The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
 | [Dispatch](/legion/dispatch/) | Its URL and a bearer token for Legion's agents, and, for the issues that name no repository, the project's default repository, set in Dispatch ([below](#the-projects-repositories)). |
 | The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch's issue events and each repository's GitHub events from Envoy's notification stream on NATS, and reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
-| Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of the type implementation that an issue's plan defines), a **review** App (every other role's, but a role of the deployment acts as the App its `github_app` names) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
+| Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of the type implementation that an issue's plan defines, and the architect's while it acts as one of those roles), a **review** App (every other role's, but a role of the deployment acts as the App its `github_app` names) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
 | The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest. |
 | A model route | An Oh My Pi provider file and settings overlay, and the credential they read ([below](#the-model-route)). |
 
@@ -138,7 +138,7 @@ whose webhook carries GitHub's events ([The GitHub Apps](#the-github-apps)), is 
 repository, and a read of the live records asks it of each repository the read adds that no
 preparation checked. A repository it is not installed on is worked all the same, but GitHub sends
 Legion none of its events and Dispatch has no delivery of it to redeliver, so nothing brings its
-pull requests' changes in and its issues stand still. `legion state` names each such repository
+pull requests' changes in and its issues that wait on a pull request stand still. `legion state` names each such repository
 on a `webhook App missing on <repo>: <reason>` line, and `--json` lists it with its `reason` under
 `repositories.withoutWebhookApp`: the App is not installed, `the webhook App check failed:
 <error>` (Dispatch holds no App key, `GITHUB_APP_UNCONFIGURED`, or its read of GitHub failed,
@@ -152,16 +152,30 @@ that the App is installed.
 ## The GitHub Apps
 
 Legion uses three GitHub Apps, each installed on the owner of every repository Legion works: an
-implement App, a review App and an Envoy App. The daemon mints each agent's token from its role's
-App, on one owner's installation and with the permissions its work needs. A token reaches every
+implement App, a review App and an Envoy App. The daemon mints each agent's token from the App its
+slot works as, its role's App unless the architect acts as another role (below), on one owner's installation and with the permissions its work needs. A token reaches every
 repository that installation holds, which the account chooses when it installs the App, so the
 installation decides what Legion's agents reach and the implement and review Apps' permissions
 decide what they may do there:
 
 | App | Write | Read |
 | --- | --- | --- |
-| **review** (planner, tester, reviewer, architect, and each role of `roles` whose `github_app` is `review` or unset) | contents, pull requests, checks, actions, issues, code scanning alerts | metadata, packages, statuses, attestations |
+| **review** (planner, tester, reviewer, acceptance, architect, and each role of `roles` whose `github_app` is `review` or unset) | contents, pull requests, checks, actions, issues, code scanning alerts | metadata, packages, statuses, attestations |
 | **implement** (implementer, merger, and each role of `roles` whose `github_app` is `implement`) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
+
+A role a plan defines works as the implement App where its type is `implementation` and as the review App otherwise, and a role the deployment defines in `roles` works as the App its `github_app` names (`review` unless it names one).
+While the architect does a step of its own plan (a step whose key is `owner`), its slot works as the App of that step's role, the implement App at an implementer step.
+The retro of a task whose last implementation step is the architect's own acts as that step's role, so as the App that step did: the implement App after `implementer:owner`, and the App its `github_app` names after a role of the deployment.
+Before `merging`, if the task's implementation step is the architect's (a step of the type implementation whose key is `owner`, such as `implementer:owner`), the daemon asks it to merge the base forward and its slot works as the implement App until that ask ends; in `merging`, the merger is asked instead.
+The architect's ask ends when its merge lands, when a move into the implementation step, a new generation of the issue (a child set back to `todo`, or an adoption into a tree) or the issue's leave of the workflow clears it, when the pull request closes or merges, when the issue is held or its task stopped, and when a newer ask reaches another agent.
+Everywhere else, and always while the issue is held, the architect's slot works as its own App, the review App.
+Where the App of the architect's act is not its own (the implement App, say), the daemon writes the slot, judging its App as it writes, so an act that has ended by then leaves the architect's own App there; a step of the review App, the architect's own (its acceptance, a tester or reviewer step, the retro of a task with no implementation step), needs no write.
+Either way the daemon tells the architect a step, or a merge-forward message that asks it an act, only once the slot's gh files hold that act's App: the pane's files under tmux, and under Kubernetes the pod's, so it waits for the pod to carry a write back as well.
+Where the pod's launcher cannot say what its gh files hold (an image from before that check), a step of another App waits for the pod's update round, and a step of the architect's own App is told at once.
+While the slot works as the implement App for a merge forward, the daemon tells the architect no step or retro of another App: its review step and its acceptance wait until the ask ends.
+So does the review a landed merge forward asks of a `reviewer:owner`, until the slot holds the review App again, since GitHub refuses an approval from the pull request's author.
+The end of each of these acts writes the architect's own App back into the slot, unless its next act of another App already runs, and the next notice to the architect waits for that write.
+The linger of the issue's tree writes nothing: the architect's next launch writes its own App.
 
 The implement App cannot create a check run, and a review never comes from the App that wrote the
 change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and
@@ -208,8 +222,8 @@ the next of them:
   request has its own branch, `legion/<KEY>`, looked up. A pull request on that branch that the
   daemon does not record open is applied as its opened webhook would be. This holds only for the
   repository itself, not a fork, and is a reopen when the record holds the same pull request. The
-  workflow records it in whatever phase the issue is. An implementing issue whose implementer
-  completed moves on to its task's next step, or toward its retro where that step is the task's
+  workflow records it in whatever phase the issue is. An implementing issue whose implementer step
+  completed moves on to its task's next step (testing, in the default steps), or toward its retro where that step is the task's
   last.
 
 - **A close or a merge.** A pull request recorded open that GitHub shows closed has its close
@@ -222,9 +236,11 @@ the next of them:
   moves nothing. Every push that took the branch there is left to its own webhook, since any push
   may change code.
 - **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
-  a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
+  a head conflicting with its base is read from, and what an approval waits on in `reviewing`
+  where a review on GitHub decides the round.
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
-  is in.
+  is in, as its webhook would be; it decides a round only where a review on GitHub decides one,
+  never at a review step the architect does itself.
 - **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
   or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
   `pull-request-missing`, once per handoff commit
@@ -340,7 +356,7 @@ keeps no list of owners.
 An account that installs the implement App gets a directory with that App's write token in the
 gh bundle of every role that acts as that App, from the next bundle the daemon builds: the
 implementer, the merger, a role of the deployment whose `github_app` names it, and a role of an
-issue's plan of the type implementation.
+issue's plan of the type implementation, and in the architect's slot while it acts as a role of that App (above).
 An install of the review App gives every role that acts as the review App that App's token the
 same way, and the controller its read-only one.
 The account's name joins the owners that each later launch of that App's roles is told in the
@@ -390,7 +406,8 @@ Dispatch read them, delete the files, then install every App from
 - **Agent Sandbox.** The daemon refuses to boot unless the CRD `sandboxes.agents.x-k8s.io` serves
   the version it speaks and the Deployment `agent-sandbox-system/agent-sandbox-controller` has an
   available replica. The refusal names every missing piece.
-- **gVisor.** Every pod runs with `runtimeClassName: gvisor`.
+- **gVisor.** Every pod runs with `runtimeClassName: gvisor`, except a microVM pod
+  (`runtime.kubernetes.sandbox.microvm`), which runs under the `microvm` RuntimeClass.
 - **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
   selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
   with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
@@ -665,7 +682,7 @@ What each part is for:
   of this experiment's overlays or instructions, while its unit keeps the arm it drew; the
   deployment's and the role's own settings, and the arms of any other experiment that reaches the
   role, still apply. So an experiment that changes how the work is done can leave the roles that
-  judge the work, such as the reviewer, the tester and the architect who signs a merge off, out of
+  judge the work, such as the reviewer, the tester and whoever does an acceptance step, out of
   its arms, and read their verdicts as its outcome; with every role in the arm, a merge rate or a
   count of review rounds is partly the treated roles' own verdict.
   `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
@@ -808,13 +825,11 @@ What each part is for:
   its session, and the relaunched controller hears the new list.
   Under the tmux runtime, and under `legion controller start`, the next start of the controller
   takes it: its prompt, its subscriptions and the read of each entry's newest run at its start.
-  The loader refuses, naming the key and the entry's place in the list, and the entry only where
-  it has an entry's shape (each part written as above, and no run of 8 hex digits and no run of
-  10 letters and digits that holds a digit, either read in any case, so a token pasted as an entry
-  is named by its place alone): an entry of another shape; an `@` with no event, or an empty event;
-  a name that is not one of GitHub's trigger events, compared with case; an event an entry names
-  twice; and one workflow in two entries, the owner and the repository compared without case and
-  the file with it.
+  The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
+  It compares event and workflow file names with case, and owner and repository names without case.
+  The refusal gives the key and the entry's place in the list.
+  It includes the entry itself only if its parts have the shapes above and it contains no token-shaped run.
+  A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case.
   `legion config check` prints the project's entries, each with its events, and prints no such
   line for a project that names none.
   A daemon that predates the key refuses it at boot, as it does any key it does not know.
@@ -999,7 +1014,8 @@ What each part is for:
 - **`runtime.kubernetes.setup`** (optional) is a command, as an argv, that every role, in its own
   namespaces, runs before each start of its Oh My Pi. It runs in the role's working directory with
   the role's environment, and its `git` answers `https://github.com` from the role's gh bundle:
-  the role's own App token on every owner that App is installed on, with the role's own
+  the token of the App its slot works as (the role's own, or, for the architect while it acts as
+  another role, that role's App) on every owner that App is installed on, with that role's
   permissions, each reaching every repository that owner's installation holds, and the
   controller's read-only. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
   its output is on the lines of its agent's slot in the `roles` container's log. It may install an
@@ -1454,7 +1470,9 @@ same model access as the workers and a volume of its own, which its Sandbox owns
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
 default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
-daemon stops no live controller for its age. You start nothing, and
+daemon's retry of a failed or retired controller also starts a fresh session when a name of the
+recorded session is held for another claim, or for none. The daemon stops no live controller for
+its age. You start nothing, and
 `legion controller start` against this daemon is refused: one controller runs per project. Nobody
 types into the pod: reach the controller through Dispatch (a message to its session on the Agents
 page, a reply to an ask it opened, a mention) and read its session with
@@ -1469,8 +1487,10 @@ and restart the daemon: at boot it stops its own controller's claim and releases
 the volume its Sandbox owned, and retires the claim with the session it recorded; you then start
 the controller on your machine as below.
 Switching to `controller: daemon` again relaunches the retired claim after the keeper's first
-one-minute wait, on fresh budgets and on the session it recorded, which the session database
-keeps: the controller comes back on its old conversation, in a pod with a new, empty volume.
+one-minute wait, on fresh budgets, in a pod with a new, empty volume: it resumes the session it
+recorded, which the session database keeps, unless that session is older than
+`controller_session_max_age_hours` or a name of it is held for another claim or for none, when it
+starts a fresh one (above).
 
 A daemon built before LEGION-592 cannot run against a database a `controller: daemon` daemon used:
 it lists the controller's claim as an issue keyed `""`, which every agent's plugin refuses. So to
@@ -1548,10 +1568,11 @@ Closing the terminal leaves the project without one, and the daemon logs
    daemon's boot alike, so the daemon does not come up on it: delete the key before or with the
    image pin (an empty list is refused too).
    A review bot's red is now CI like any other, and it moves no phase.
-   The daemon names it to the implementer, to the worker of the issue's phase and to the architect
-   that owns the issue.
+   The daemon names it to the agent of the implementer's step, to the worker of the issue's phase
+   and to the architect that owns the issue.
    Each decides whether to re-run it, wait for it or fix the code.
-   The implementer answers and resolves the bot's threads and pushes, and the bot runs again.
+   The agent of the implementer's step answers and resolves the bot's threads and pushes, and the
+   bot runs again.
    Where the task has a review step, the reviewer also answers each bot thread, and a finding it
    cannot accept becomes its own.
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a
@@ -1591,10 +1612,13 @@ Closing the terminal leaves the project without one, and the daemon logs
    conflicting head, which raises `pass` and no pair, or where the issue was already in flight at
    the upgrade. A hook of `hooks:` counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
-   pod keeps the image it started with until it is replaced. An issue pod on another image has
-   drifted, so an update round asks each of its agents to push its work and answer, and the daemon
-   replaces the pod once each has answered, or at the round's bound (`pod_update_grace_minutes`);
-   each agent then comes back on the new pod in its own session. The controller's pod, which no
+   pod keeps the image it started with until it is replaced. A new image opens no update round and
+   replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps
+   it. The issue's next pod, made after the pod's idle release or after an update round opened for
+   another reason replaced it, runs the new image, and each agent comes back on it in its own
+   session. A release whose daemon can no longer serve an older pod raises the floor, and the round
+   that the floor opens replaces each pod below it (`docs/kubernetes.md` in the repository,
+   "Pinning a release that drops what a running pod still uses"). The controller's pod, which no
    round covers, takes the new image at its next launch. At a release that moves the daemon API
    contract, the daemon moves its own controller (`controller: daemon`) for you where it knows a
    plugin pair to install: it relaunches the controller at once onto the release's plugins, and
@@ -1621,9 +1645,9 @@ Closing the terminal leaves the project without one, and the daemon logs
    again in the pod that is still there, with the workspace as the issue's roles left it: no idle
    rule releases an issue pod while an operator's suspension holds one of its claims and no other
    claim is live, and an update round replaces it only after the operator's resume. Where another
-   claim of the issue stayed live and the pod went idle, the idle release replaced the pod before
-   the resume, and the next pod gets back only what the release saved, the unpushed commits, the
-   working-copy change and the bookmarks on them (all of the workspace on a kept volume). Let the
+   claim of the issue stayed live and the pod went idle with no unpushed work, the idle release
+   deleted the pod before the resume, and the next pod provisions the workspace afresh from the
+   issue's branch (or finds its kept volume as it was under `keep_volume: true`). Let the
    agent push before you suspend it.
 
    **An operator's suspension holds until the operator resumes the agent.** The daemon keeps every
@@ -1631,7 +1655,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    that left the workflow and is set back to `todo` gets its own architect and the agent of its
    first step back, on their kept sessions, at its next first phase start, and each other agent at
    the start of its step. A claim whose session supervise's `forgetSession` has dropped comes back
-   in a new session instead. Besides an operator's suspension, a project pause
+   in a new session instead. Besides an operator's or controller's suspension, boot's session-name
+   conflict check, `fresh_session`, a project pause
    (`legion project pause`), the stop of a task (an owner's `stop_task`, or the daemon's for a
    failed step no step takes back), which suspends the claim of the task's running step and keeps
    its session, a root agent's report of its own exit and the release of an idle
@@ -1648,6 +1673,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    earlier role is no longer its to use and that its `gh` and `git` now act as the new role's App;
    a claim that comes back holding no task is sent that sentence alone. A phase start gives its
    task to that live claim. The next wake for a claim that an idle release suspended resumes it.
+   A step the architect does itself (a step whose key is `owner`) starts no worker and gives no claim another role: the architect keeps its role and its session, and is told the step in an `owner-step` notice.
    At boot the daemon resumes by rule a suspended worker that still owns its issue's phase and
    that the daemon itself suspended, but never an agent the operator or the project's controller
    suspended: a start for an agent either of them holds waits instead, until a resume lifts the
@@ -1655,7 +1681,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    root's architect that the operator or the controller suspended waits until a resume lifts that
    suspension. A notice for a child whose own architect is suspended, whoever suspended it, goes
    to the architect above that child, unless the daemon only released that architect's idle pod,
-   which the notice wakes. A drain therefore ends with the operator resuming every agent they
+   which the notice wakes, and except an `owner-step`, which waits for that child's own architect.
+   A drain therefore ends with the operator resuming every agent they
    suspended, one `legion claims resume` each; `legion claims list --json` names each one's
    `suspendedBy` (`operator`, `controller`, `daemon`, `exit`, `released` for one whose idle pod
    the daemon released, or `unknown` for one suspended before this release). A daemon suspension
@@ -1673,7 +1700,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    the state names as nothing will wake (`legion state`'s `claims nothing will wake` line, or
    `strandedClaims` in `--json`), and skip those you drained on purpose: resume a suspended
    architect, retry a failed one (`legion claims retry --claim <token>`, which relaunches its
-   session with fresh budgets, or a new one once supervise's `forgetSession` has dropped it;
+   session with fresh budgets, or a new one once supervise's `forgetSession` has dropped it, and
+   tells an architect whose own issue stands at a step of its own that step again;
    `legion claims retry --failed` retries every failed claim, and a
    failed phase worker whose issue is held for its own role retries that phase), and bring a
    suspended phase worker back as [A tree does not move after a
@@ -1742,7 +1770,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```
 
   The `admission` line counts every issue that holds a slot, a root or a child, beside the cap.
-  An issue takes a slot when the daemon starts it and gives it back as the admission rule says
+  An issue takes a slot when the daemon starts it in a phase that keeps one (an issue whose first step is an acceptance starts that step on none, and the slot goes to the next issue in the line), and gives it back as the admission rule says
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   A tree of four issues holding a slot holds four of them, and `live trees` counts the trees that
   run whether or not any issue of theirs holds a slot.

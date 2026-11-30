@@ -2492,6 +2492,31 @@ test("a backward move may name its issue", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, issue: "" }).success).toBeFalse();
 });
 
+// The daemon API entry 20261129201812 (review-commit): sign_off and request_backward_move take an
+// optional `commit`, the head the caller read, 40 lower-case hexadecimal characters, and a commit
+// of any other shape is refused, as the daemon refuses it (`INVALID_COMMIT`).
+test("sign_off and request_backward_move take an optional commit spelled as a head", () => {
+  const head = "c0ffee".padEnd(40, "0");
+  const malformed = ["", head.slice(1), head.toUpperCase(), `${head}0`, "g".repeat(40), 40];
+  const move = {
+    grantId: "grant-208",
+    to: "implementing",
+    reason: "the proof is thin",
+    issue: "LEGION-208",
+  };
+  expect(LegionPhaseBackwardRequest.safeParse(move).success).toBeTrue();
+  expect(LegionPhaseBackwardRequest.safeParse({ ...move, commit: head }).success).toBeTrue();
+  for (const commit of malformed) {
+    expect(LegionPhaseBackwardRequest.safeParse({ ...move, commit }).success).toBeFalse();
+  }
+  const signOff = { grantId: "grant-208", issue: "LEGION-208" };
+  expect(LegionSignOffRequest.safeParse(signOff).success).toBeTrue();
+  expect(LegionSignOffRequest.safeParse({ ...signOff, commit: head }).success).toBeTrue();
+  for (const commit of malformed) {
+    expect(LegionSignOffRequest.safeParse({ ...signOff, commit }).success).toBeFalse();
+  }
+});
+
 // Check c4: every schema the module exports whose name does not end in `Response` is a body the
 // plugin sends or a part of one, and each refuses a body carrying a key it does not name — at its
 // own level and at every object below it. The roster is derived from the module's exports, so a

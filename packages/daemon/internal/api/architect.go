@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -111,13 +112,16 @@ type HeldChild = record.BlockedIssue
 // own, so it names the issue; a phase worker's grant names its own, so issue may be left out and,
 // when given, must be the grant's. ReturnTo names the step of the task the move returns to by its
 // place, 1 for its first: the workflow judges it as it judges a failed step's, and to must be the
-// phase that step runs as.
+// phase that step runs as. Commit is the commit the caller read, 40 lower-case hexadecimal
+// characters (reviewCommitContract): the owner names it where its review step waited for a merge
+// forward that landed, and the workflow records it as that step's reviewed commit.
 type PhaseBackwardRequest struct {
 	GrantID  string      `json:"grantId"`
 	To       phase.Phase `json:"to"`
 	Reason   string      `json:"reason"`
 	Issue    string      `json:"issue,omitempty"`
 	ReturnTo *int        `json:"returnTo,omitempty"`
+	Commit   *string     `json:"commit,omitempty"`
 }
 
 // PhaseBackwardResponse confirms the phase-backward fact committed.
@@ -139,10 +143,12 @@ type PhaseRetryRequest struct {
 // PhaseRetryResponse confirms the retry-or-escalate fact committed.
 type PhaseRetryResponse struct{}
 
-// SignOffRequest records the owning architect's acceptance of an issue in accepting.
+// SignOffRequest records the owning architect's acceptance of an issue in accepting. Commit is the
+// commit the caller read, as PhaseBackwardRequest's (reviewCommitContract).
 type SignOffRequest struct {
-	GrantID string `json:"grantId"`
-	Issue   string `json:"issue"`
+	GrantID string  `json:"grantId"`
+	Issue   string  `json:"issue"`
+	Commit  *string `json:"commit,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -1463,7 +1469,13 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 // the entry its claim serves (intake.BackwardMove.PhaseEntry), which the workflow holds to the
 // worker's phases row under the fact's lock, since the phase can be handed to the role again
 // between the turn's decision and the fact; an architect's carries the run of accepting its read
-// found (intake.BackwardMove.Entry), which the workflow holds to the run that stands.
+// found (intake.BackwardMove.Entry), which the workflow holds to the run that stands. A `commit`
+// of another shape than a head's is refused 400 INVALID_COMMIT for any caller (namedCommit). Each
+// move carries the commit it names and whether its claim's contract obliges it to name one
+// (intake.BackwardMove.CommitRequired, commitRequired): the architect's (Direct), and a phase
+// worker's, which the workflow reads at a review step the worker ends by its verdict, the fresh
+// agent of acceptance's and a reviewer's with no pull request record (workflow's
+// recordOwnersReview).
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	var req PhaseBackwardRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -1491,6 +1503,10 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
+	commit, ok := s.namedCommit(w, r, req.Commit)
+	if !ok {
+		return
+	}
 	grant, ok := s.redeem(w, r, req.GrantID)
 	if !ok {
 		return
@@ -1509,7 +1525,8 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
 			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason, ReturnTo: returnTo,
-				By: architect.Claim, Generation: recorded.Generation, Entry: entry}, PhaseBackwardResponse{})
+				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Commit: commit, Direct: true,
+				CommitRequired: s.commitRequired(architect.Claim)}, PhaseBackwardResponse{})
 		return
 	}
 	grant, ok = s.phaseWorkerGrant(w, r, req.GrantID)
@@ -1525,7 +1542,8 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry,
+			Commit: commit, CommitRequired: s.commitRequired(grant.Claim)}, PhaseBackwardResponse{})
 }
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
@@ -1553,6 +1571,10 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation}, PhaseRetryResponse{})
 }
 
+// signOff applies the owning architect's acceptance of an issue in accepting, with the `commit` it
+// names, which a head's shape alone passes (namedCommit), and whether its claim's contract obliges
+// it to name one (commitRequired): the workflow reads both at an owner's acceptance that waited
+// for a merge forward that landed (intake.SignOff.Direct).
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	var req SignOffRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
@@ -1560,6 +1582,10 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	}
 	if !claim.IsIssueKey(req.Issue) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
+		return
+	}
+	commit, ok := s.namedCommit(w, r, req.Commit)
+	if !ok {
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
@@ -1570,7 +1596,36 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.applyFact(w, r, requestFactID("signoff"), intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry}, SignOffResponse{})
+	s.applyFact(w, r, requestFactID("signoff"), intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry,
+		Commit: commit, Direct: true, CommitRequired: s.commitRequired(grant.Claim)}, SignOffResponse{})
+}
+
+// namedCommit is the `commit` a sign_off or a request_backward_move names (reviewCommitContract),
+// "" where it names none. A commit of any other shape than GitHub's spelling of a head, 40
+// lower-case hexadecimal characters (reviewround.IsHead), the empty string among them, is refused
+// 400 INVALID_COMMIT, recording nothing, and namedCommit answers false: the workflow holds the
+// commit to the heads the record's merge forwards name, and a commit spelled otherwise names none.
+func (s *server) namedCommit(w http.ResponseWriter, r *http.Request, commit *string) (string, bool) {
+	if commit == nil {
+		return "", true
+	}
+	if !reviewround.IsHead(*commit) {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_COMMIT", fmt.Sprintf(
+			"commit is %q, and it names the commit you read as GitHub spells a head, 40 lower-case hexadecimal characters; nothing was recorded", *commit))
+		return "", false
+	}
+	return *commit, true
+}
+
+// commitRequired says whether the plugin contract token's claim recorded at its registration is at
+// or above reviewCommitContract's entry, whose plugin sends `commit`: an owner's sign_off or
+// request_backward_move that names none where its step waited for a merge forward that landed is
+// refused for such a caller alone (workflow's ownersCommitAt), since a plugin below the entry cannot
+// send the field. A claim the daemon supervises no machine of records no contract, and is read as
+// below it.
+func (s *server) commitRequired(token claim.Token) bool {
+	machine, running := s.supervisor.Machine(token)
+	return running && machine.Claim().PluginContract >= entryNumber(reviewCommitContract)
 }
 
 // closeRoot ends the architect's tree while its root has started no phase — admitted, or waiting

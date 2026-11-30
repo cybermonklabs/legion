@@ -341,7 +341,7 @@ func actsAsOwnApp(role claim.Role) bool {
 // owner-step goes to the owner, and only the owner's claim acts as another role. Any other agent's
 // slot never held another App, and an issue whose key makes no claim token has no owner's slot.
 func (e *Engine) ownerSlotCredential(ctx context.Context, tx pgx.Tx, issue record.Issue, agent claim.Token) error {
-	if _, of, ok := agent.Cut(); !ok || of != claim.Agent(claim.RoleArchitect) {
+	if !agent.IsArchitect() {
 		return nil
 	}
 	row, ok := record.OwnerSlotWriteBack(issue)

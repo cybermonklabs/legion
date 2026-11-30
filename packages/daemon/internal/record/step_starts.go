@@ -21,6 +21,12 @@ type StepPlace struct {
 	Place int
 }
 
+// TaskPlace is the place of its task p names, by its kind and its place, with no task: the
+// inverse of TaskPlace.StepPlace.
+func (p StepPlace) TaskPlace() TaskPlace {
+	return TaskPlace{Kind: p.Kind, Position: p.Place}
+}
+
 // StepRun is where the latest run of one place of an issue stands in the store.
 type StepRun string
 
@@ -129,14 +135,15 @@ func (s *Postgres) StepStarts(ctx context.Context, tx pgx.Tx, issue string, plac
 	return start, nil
 }
 
-// OwnerTold is whom the owner-step of a step's run reached (MarkOwnerStepTold): the session the
-// listener forwarded it to, and the launch generation of the owner's claim where that claim ran in
-// that session when the outbox read it, 0 where it did not (the daemon's ownerToldMark). The zero
-// OwnerTold reached nobody. Whether the owner's claim as it is ready now holds what the mark
-// reached is the workflow's toldThisSession.
+// OwnerTold is whom a message to the owner reached, by the one rule of told the owner-step of a
+// step's run (MarkOwnerStepTold) and a merge forward's ask (MergeForward.Told,
+// Store.MarkMergeForwardTold) both hold: the session the listener forwarded it to, and the launch
+// generation of the owner's claim where that claim ran in that session when the outbox read it, 0
+// where it did not (the daemon's ownerToldMark). The zero OwnerTold reached nobody. Whether the
+// owner's claim as it is ready now holds what the mark reached is the workflow's toldNow.
 type OwnerTold struct {
-	Launch  uint64
-	Session string
+	Launch  uint64 `json:"launch,omitempty"`
+	Session string `json:"session,omitempty"`
 }
 
 // MarkOwnerStepTold records that the owner-step of the run step names reached told, for the

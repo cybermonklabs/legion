@@ -35,7 +35,10 @@ var testLines = [][]phase.Phase{
 
 // todaysTable is the table the workflow walked before an issue's plan picked its line, written
 // out row by row as it stood: the control that TableOf(phase.Order) changes nothing for an issue
-// with no plan rows.
+// with no plan rows. The retro's one move to merging is two, by the merge's decision
+// (Snapshot.HasPullRequest): to merging where the issue had a pull request record when its last
+// step passed, and to done where it had none, which on today's line only a lost record reaches,
+// since the implementer's move needs a pull request.
 func todaysTable() []Row {
 	rows := []Row{
 		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
@@ -46,7 +49,8 @@ func todaysTable() []Row {
 		{From: phase.Reviewing, Trigger: TriggerReviewApproved, Guard: allow, To: phase.Accepting, Effects: []EffectKind{EffectNotice}},
 		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
+		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: func(s Snapshot) bool { return s.HasPullRequest }, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
+		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: func(s Snapshot) bool { return !s.HasPullRequest }, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
 		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
 	}
 	for _, text := range phase.BackwardPairs() {
@@ -58,15 +62,17 @@ func todaysTable() []Row {
 
 // An issue with no plan rows moves by the table its walk reads (todaysWalk, Walk.table), and that
 // table is today's, row for row and in today's order: the same phases, trigger, target and
-// effects, and a guard that answers every snapshot as today's does (the one guard that reads
-// anything reads the pull request).
+// effects, and a guard that answers every snapshot as today's does. The guards that read anything
+// read the pull request, the implementer's move HasOpenOrMergedPR and the retro's end
+// HasPullRequest, so one snapshot sets each of the two alone: a guard reading the other one fails.
 func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	t.Parallel()
 	want, got := todaysTable(), todaysWalk().table()
 	if len(got) != len(want) {
 		t.Fatalf("the table of a walk with no plan rows has %d rows, want today's %d", len(got), len(want))
 	}
-	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}}
+	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true, HasPullRequest: true}, {HasOpenOrMergedPR: true}, {HasPullRequest: true}, {GateOpen: true},
+		{HasOpenOrMergedPR: true, HasPullRequest: true, GateOpen: true}}
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {
@@ -252,11 +258,14 @@ func TestTwoPlacesThatRunAsStepAreTwoRows(t *testing.T) {
 
 // validateTable says why rows is not the whole table of line, nil when it is: every phase and
 // trigger the line declares has a complete row into the phase that line sends it to, every
-// backward edge of the line has its row, and no row stands where the line declares none.
+// backward edge of the line has its row, and no row stands where the line declares none. The
+// retro's end has two rows, one into each phase it may lead to (retroTargets): its merge where the
+// issue had a pull request when its last step passed, done where it had none.
 func validateTable(line []phase.Phase, rows []Row) error {
 	for _, current := range phase.All {
 		for _, trigger := range allWorkflowTriggers {
-			hasRow := false
+			hasRow, retroEnd := false, current == phase.Retro && trigger == TriggerRetroCompleted
+			var retroEnds []phase.Phase
 			for _, row := range rows {
 				if row.From != current || row.Trigger != trigger {
 					continue
@@ -265,9 +274,16 @@ func validateTable(line []phase.Phase, rows []Row) error {
 				if row.To == "" || row.Guard == nil || len(row.Effects) == 0 {
 					return fmt.Errorf("%s/%s is not a complete transition row", current, trigger)
 				}
+				if retroEnd {
+					retroEnds = append(retroEnds, row.To)
+					continue
+				}
 				if want, ok := wantTarget(line, current, trigger); ok && row.To != want {
 					return fmt.Errorf("%s/%s moves to %s, want %s", current, trigger, row.To, want)
 				}
+			}
+			if hasRow && retroEnd && !slices.Equal(retroEnds, retroTargets) {
+				return fmt.Errorf("%s/%s moves to %v, want %v", current, trigger, retroEnds, retroTargets)
 			}
 			if workflowTransitionRequired(line, current, trigger) {
 				if !hasRow {
@@ -300,6 +316,10 @@ func validateTable(line []phase.Phase, rows []Row) error {
 	}
 	return nil
 }
+
+// retroTargets are the phases the retro's end leads to, in the table's order: the merge, for an
+// issue with a pull request when its last step passed, and done, for one with none.
+var retroTargets = []phase.Phase{phase.Merging, phase.Done}
 
 func hasBackwardRow(rows []Row, from, to phase.Phase) bool {
 	for _, row := range rows {

@@ -26,7 +26,7 @@ import (
 func slotCalls(rt *fake.Runtime, token claim.Token) []string {
 	var calls []string
 	for _, call := range rt.Calls() {
-		if (call.Method == "WriteSlotCredential" || call.Method == "SlotHoldsCredential") && call.Claim == token {
+		if (call.Method == "WriteSlotCredential" || call.Method == "SlotHoldsCredential") && call.Token == token {
 			calls = append(calls, strings.TrimSpace(call.Method+" "+string(call.Role)))
 		}
 	}

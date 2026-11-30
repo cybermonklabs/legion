@@ -293,8 +293,10 @@ test("handoff_complete finds the record and commit for the issue's phase and the
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
-        lookups.push(`${phase} ${role}`)
+      handoffReport: async (phase: LegionPhase, role: LegionStepRole, standing?: string) => {
+        lookups.push(
+          standing === undefined ? `${phase} ${role}` : `${phase} ${role} at ${standing}`,
+        )
         return {
           commit: "a".repeat(40),
           handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
@@ -305,7 +307,10 @@ test("handoff_complete finds the record and commit for the issue's phase and the
     },
     { op: "handoff_complete", summary: "Implemented it.", verdict: "pass" },
   )
-  expect(lookups).toEqual(["implementing implementer"])
+  // The implementer's report takes the commit its workspace stands on, read at the call as its
+  // retro's report, before the issue's record; the report of the phase the record names is built
+  // on it.
+  expect(lookups).toEqual(["retro implementer", `implementing implementer at ${"a".repeat(40)}`])
   expect(answer).toEqual(await daemonFixture("handoff-complete.json"))
   expect(requests).toEqual([
     { method: "GET", path: "/legion/v1/issues/LEGION-208/record", body: undefined },
@@ -336,15 +341,15 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
-        lookups.push(`${phase} ${role}`)
+      handoffReport: async (phase: LegionPhase, role: LegionStepRole, at?: string) => {
+        lookups.push(at === undefined ? `${phase} ${role}` : `${phase} ${role} at ${at}`)
         return { commit: standing }
       },
       branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Retro done.", plan_rating: 3, plan_reason: reason },
   )
-  expect(lookups).toEqual(["retro implementer"])
+  expect(lookups).toEqual(["retro implementer", `retro implementer at ${standing}`])
   expect(requests.at(-1)).toEqual({
     method: "POST",
     path: "/legion/v1/handoff/complete",
@@ -360,15 +365,20 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
 })
 
 // A tester's fail names the step its task returns to through this tool as through every host's
-// (contract 219): `return_to` reaches the daemon as its own `returnTo`.
+// (contract 219): `return_to` reaches the daemon as its own `returnTo`. The tester's report while
+// the issue stands in testing is its newest test record and the head it names.
 test("a tester's fail sends return_to as returnTo", async () => {
   const { client, requests } = await daemon({ state: stateAtPhase("testing") })
-  const tested = "d".repeat(40)
+  const tested = {
+    commit: "d".repeat(40),
+    handoffId: "7c2e9a1f-3b4d-4e5f-8a6b-1c2d3e4f5a6b",
+    handoffVersion: 1,
+  }
   await executeLegionTool(
     {
       daemon: client,
       claim: () => ({ ...implementer, role: "tester" }),
-      handoffReport: async () => ({ commit: tested }),
+      handoffReport: async () => tested,
       branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Red.", verdict: "fail", return_to: 1 },
@@ -380,7 +390,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
       grantId: "grant-for-one-command",
       summary: "Red.",
       verdict: "fail",
-      commit: tested,
+      ...tested,
       returnTo: 1,
     },
   })
@@ -411,7 +421,9 @@ test("a role of the deployment's handoff_complete sends its verdict and commit",
     },
     { op: "handoff_complete", summary: "Checked.", verdict: "pass" },
   )
-  expect(lookups).toEqual(["step checker"])
+  // Read at the call as a completion of a phase the role left reads it: a role of the deployment
+  // reports the commit its workspace stands on at every phase.
+  expect(lookups).toEqual(["held checker"])
   expect(requests.at(-1)).toEqual({
     method: "POST",
     path: "/legion/v1/handoff/complete",

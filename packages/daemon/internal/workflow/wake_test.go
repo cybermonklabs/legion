@@ -737,7 +737,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 
 // R5: an architect gets no backstop. OpenRoleAt is OpenRoleOf of an issue at a phase whose running
 // step's role is given. It is the role whose live worker claim has a phase reminder and whose
-// claim a release or pause's stop may arm a backstop for (OpenWorker), which each then asks
+// claim a release or pause's stop may arm a backstop for (BackstopTargetAt), which each then asks
 // getsBackstop about (internal/daemon). It answers none for a phase the architect works and none
 // for a phase no role works, and at step the running step's role. Admitted and accepting are the
 // two the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the

@@ -266,8 +266,12 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	}
 
 	// The earlier release: the implementer works that task and completes, which ends its turn,
-	// moves the issue to testing, clears the tester's last handoff and raises the tester's entry,
-	// whose run it starts and counts nowhere.
+	// writes the commit its completion names on its row, moves the issue to testing, clears the
+	// tester's last handoff and raises the tester's entry, whose run it starts and counts nowhere.
+	// The commit is what the owner's acceptance reads later in the walk: no step after the
+	// implementer's reports one here (the tester's completion names none, and the reviewer's
+	// approval ends its round with no completion), and the architect's sign-off records the commit
+	// of the nearest step before it that holds one (workflow's recordOwnersReview).
 	testerRow := r.phaseOf(claim.RoleTester)
 	if testerRow.CompletedAt.IsZero() || testerRow.HandoffRecord == "" {
 		t.Fatalf("at the rollback the tester's row is %+v, want its first round completed: a clear of nothing proves nothing", testerRow)
@@ -275,6 +279,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	implementer.endTurnUnseen()
 	earlierStart := time.Now().UTC().Truncate(time.Millisecond)
 	r.exec(`update issues set phase = 'testing' where key = $1`, r.key)
+	r.exec(`update phases set handoff_commit = $2 where issue = $1 and role = 'implementer'`, r.key, stepRecordsHead)
 	r.exec(`update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, verdict = '', summary = '', decision = null,
 		completed_at = $3, entry = entry + 1, entry_raised_at = $2 where issue = $1 and role = 'tester'`, r.key, earlierStart, time.Time{})
 	// A transition into testing clears the handoff the tester reported for its last round

@@ -64,11 +64,14 @@ type roleForReader struct {
 // architect's completion there, as its reader took the issue's phase while RoleFor named no role
 // (phase.Of, and the completion route's answerCompletion, which reads the phase LeftBy answers
 // where the role does not work the issue's), or reads only the places of a plan's steps, which
-// admitted never is (reportsBefore, Walk.RoleAt, and Engine.restartTask, which reads its task's
-// first step: a planner's, an implementer's, or a role's of the deployment or of the plan, as
-// plan.Supported holds every task to an implementer step with each tester, reviewer and acceptance
-// step after it, and record.StoredPlan.Running, which reads the step, the retro or the merge a
-// running task stands at, and answers an error for a task that stands at no act), or reads the
+// admitted never is (Walk.RoleAt, endsByWorkersVerdict, which reads the role of the step the
+// issue stands at and so answers false at admitted, where standingStep finds none, and
+// Engine.restartTask, which reads the role of its task's first step, a step of any role, as
+// plan.Supported takes steps in any order: a worker's step starts that role, and a step whose
+// agent is the owner tells the owner its step (owner-step, Engine.start's startOwnersStep) and
+// starts no claim, so no architect starts there as a phase worker, and record.StoredPlan.Running,
+// which reads the step, the retro or the merge a running task stands at, and answers an error for
+// a task that stands at no act), or reads the
 // retro's role (Engine.tellRetroHeld and Engine.StartHeldRetro, which run only for a parent held
 // before its retro for the issues beneath it, and Engine.retroAgentRole, which names the role of
 // the agent of the retro after a close by the retro's place on the walk of the run that owes it,
@@ -123,16 +126,6 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/phase/phase.go", fn: "Of"}: {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
 	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, tests: []string{
 		"TestProjectShowsARootsArchitectHandshake", "TestTheServedStateNamesTheRunningDeploymentRole"}},
-	// The worker of the place an issue stands at that a merge forward's hold and landed reach:
-	// Engine.mergeForward, heldWorker, which the start's hold and the completion fence read, and
-	// Engine.mergeForwardLanded read it, the engine's two through Engine.mergeForwardWorker, which
-	// tells no role the deployment lost. At admitted it answers the architect, whom
-	// MergeForwardReaches reaches with neither message, so the architect is told nothing there, as at
-	// accepting. A merge forward is never asked at admitted in any case (classify.MergeForwardStands:
-	// admitted stands on no task's line).
-	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
-		"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames", "TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole",
-		"TestAMergeForwardTellsNoRoleTheDeploymentLost"}},
 	// The worker a merge forward's review tells beside the architect: the role of the phase the row
 	// names, and at step the role of the running step, which the landing writes into the row
 	// (MergeForwardMessage.Worker), since the review is delivered with no issue to read it from.
@@ -204,6 +197,14 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/engine.go", fn: "completionOf"}: {calls: 1, tests: []string{
 		"TestArchitectUnchangedByAWorkersCompletionAtAdmitted", "TestTheRetroRunsAsTheRoleOfItsAgent",
 		"TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop"}},
+	// Whether the step the issue stands at is a review step its worker ends by its own verdict, read
+	// for a worker's request_backward_move (Engine.backward): the role of that step, the fresh agent
+	// of acceptance's at an accepting it works. Where no step stands, as at admitted
+	// (standingStep), and where the owner works the step, it answers false before the read; the
+	// architect's own move takes the case before it, and the backward table serves no move out of
+	// admitted, so its one caller never asks it there.
+	{file: "internal/workflow/engine.go", fn: "endsByWorkersVerdict"}: {calls: 1, tests: []string{
+		"TestArchitectUnchangedByABackwardMoveFromAdmitted", "TestAReviewersMoveWithNoPullRequestRecordsTheCommitItRead"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1, tests: []string{
 		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	// The merge's role and the role a step's role runs as; the retro's is its agent's
@@ -220,7 +221,8 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/owner_step.go", fn: "stoppedAtOwnersStep"}: {calls: 1, tests: []string{
 		"TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}: {calls: 1, tests: []string{
-		"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole"}},
+		"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole",
+		"TestAnOwnerStepIsToldToTheOwnerFromEachStartPath"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}: {calls: 1, tests: []string{
@@ -236,7 +238,6 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestARetroHeldNoticeNamesTheRoleOfTheRetrosAgent"}},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
-	{file: "internal/workflow/standing.go", fn: "reportsBefore"}: {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
 	// The owner of an acceptance the architect works (record.OwnerClaim), read only at accepting,
 	// and the role whose claim the start of every other place names.
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}: {calls: 2, tests: []string{

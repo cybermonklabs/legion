@@ -17,10 +17,15 @@ import (
 // The helpers of R7 of dispatch://INFRA-4382 (rule 17 of its plan): the retro after a close names
 // the agent record.PlaceWorker names, and where that agent is the owner, the owner is told the
 // retro as an owner-step and reports it on the done issue. Each case of
-// TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro that reads them, but the case of the group
-// owner-alone, whose run walks the plan Legion writes for that group (drawnOwnerAlone), seeds the
-// plan rows of its run (planned), since no plan this release takes reaches the owner's retro or two
-// agents of one role.
+// TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro that reads them runs a plan this release
+// takes: `tester`, whose retro is the owner's (api's TestEachPlanOfOneTaskTheOwnerWritesIsTaken),
+// or `implementer:x reviewer implementer:y`, two agents of one role (plan's
+// TestARoleCanStandAtTwoSteps), but the case of the group owner-alone, whose run walks the plan
+// Legion writes for that group (drawnOwnerAlone). It gives that plan before the run's first step as
+// register_plan's fact records it, through the store's plan writer (seedStepsPlan:
+// record.Store.PutPlan, each step's agent named by record.NameAgents, as workflow's planGiven names
+// them). The route itself is api's, and its read of the plan document needs a Dispatch that this
+// package's tests do not serve.
 
 // retroOfTask is the retro's place, which no plan names.
 var retroOfTask = record.TaskPlace{Kind: record.PlaceRetro}

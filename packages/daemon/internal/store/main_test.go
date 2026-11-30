@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testparallel"
 )
 
@@ -23,13 +24,15 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 4
 
-// TestMain sets this package's default -parallel (storeTestParallelism).
+// TestMain sets this package's default -parallel (storeTestParallelism), and removes the NATS
+// servers testnats started for the test that needs one
+// (TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone, the intake of its drain read).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	os.Exit(testnats.Main(m))
 }
 
 // Every test of this package calls t.Parallel() as its first statement or says why not

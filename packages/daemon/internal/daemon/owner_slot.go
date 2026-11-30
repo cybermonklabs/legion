@@ -18,12 +18,22 @@ import (
 // whose run still runs (ownerStepRuns, which deliverNotice reads first): it answers nil once
 // owner's slot holds the gh credential of the App of the role the notice's step or retro is done
 // as, so the owner's gh acts as that App when the notice reaches it, and keeps it until the act
-// ends. A step is done as its own role, the notice's Role. The retro, whose Role is "", is done as
+// ends. That App is not held for the whole step: while a merge forward asked of the owner is open,
+// which can be asked later in the step or the retro, the slot holds the implement App, and the
+// owner's gh acts as the implementer during the step until that ask ends (ownerSlotRole). A step is
+// done as its own role, the notice's Role. The retro, whose Role is "", is done as
 // the role of the task's last step of the type implementation, the owner's own where it has none
 // (record.OwnersPlaceActsAs, over the plan rows of the run that owes the retro, which retroSteps
 // reads): so the owner's retro of its own implementation step, before its issue's close or after
 // it, acts as the App that opened the pull request, the one App GitHub lets resolve its review
 // threads.
+//
+// A merge forward asked of the owner that has not ended is an act as the implementer, which the
+// slot holds the implement App for whatever step runs (ownerSlotRole). A step or a retro of another
+// App waits through it as a notice held for its architect (errNoticeWaits), with no write and no
+// ask of the runtime: the owner's review step and its acceptance are not told while its gh acts as
+// the pull request's author, whose approval GitHub refuses, and each is told once the merge forward
+// ended and the slot holds its App again.
 //
 // A step whose App is the App of the owner's own role (ownApp: the review App, which the owner's
 // acceptance and the retro it does as itself act as, and a step of each role whose App it is, the
@@ -39,15 +49,16 @@ func (r *outbox) ownerSlotHolds(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 	}
-	step, acts := record.OwnersPlaceActsAs(payload.Phase, payload.Role, steps)
+	role, acts := record.OwnersPlaceActsAs(payload.Phase, payload.Role, steps)
 	if !acts {
-		step = claim.RoleArchitect
+		role = claim.RoleArchitect
 	}
-	return r.ownerSlotFor(ctx, row, owner, step, errNoticeWaits, "notice row")
+	return r.ownerSlotFor(ctx, row, owner, role, errNoticeWaits, "notice row")
 }
 
 // ownerSlotFor is the one gate of an act told to owner, an issue's own architect, as role: an
-// owner-step (ownerSlotHolds). It answers nil once the role the owner's slot acts as now
+// owner-step (ownerSlotHolds) and a merge-forward message that asks an act (ownerSlotActs). It
+// answers nil once the role the owner's slot acts as now
 // (runtime.SlotRole over the daemon's ActsAs, ownerActsAs: the role of the act ownerSlotRole reads,
 // the owner's own where it does no act of another role) shares role's App (sameApp) and the slot's
 // gh files hold that App (slotHoldsApp). While the slot acts as an App of another role, the act
@@ -70,8 +81,8 @@ func (r *outbox) ownerSlotFor(ctx context.Context, row record.OutboxRow, owner c
 // judges for the slot itself, in the serialization of the slot's writes, which is role's unless the
 // act ended since the record was read here (runtime.SlotCredentials.WriteSlotCredential), and for
 // every role it is asked whether the slot's gh files hold role's App (SlotHoldsCredential), so the
-// kubelet's sync of a write-back is waited for too. A write a launch into the slot is in flight
-// in waits in the runtime for that launch's own end, the runtime making no write of a slot whose
+// kubelet's sync of a write-back is waited for too. A write while a launch into the slot is in
+// flight waits in the runtime for that launch's own end, the runtime making no write of a slot whose
 // start waits for the token its launch wrote, and where the row's context ends first it is a wait
 // (runtime.ErrSlotCredentialPending). A wait holds the row on its backoff, wrapped in waits, the
 // wait of the row's kind (errNoticeWaits for a notice), and what names the row in it. A pod whose
@@ -81,11 +92,11 @@ func (r *outbox) ownerSlotFor(ctx context.Context, row record.OutboxRow, owner c
 // (runtime.ErrSlotCredentialPending) holds the row until they do. Any other failure is the row's
 // error. A runtime that holds no slots writes none and holds nothing.
 func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner claim.Token, role claim.Role, waits error, what string) error {
-	own := r.ownApp(ctx, row.Issue, role)
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
 	if !ok {
 		return nil
 	}
+	own := r.ownApp(ctx, row.Issue, role)
 	if !own {
 		if err := slots.WriteSlotCredential(ctx, owner); errors.Is(err, wait.ErrWaiting) {
 			return fmt.Errorf("%w: %s's %s %d waits to write its slot for the App of %s: %w", waits, owner, what, row.ID, role, err)
@@ -148,17 +159,18 @@ func (r *outbox) sameApp(ctx context.Context, issue string, a, b claim.Role) boo
 
 // slotCredential runs a supervise row slot_credential of issue, which the end of each act its
 // owner did as a role of another App than its own queues: a step or a retro (workflow's
-// ownerSlotCredential). It is the write of the owner's slot back to the App of its own role. The
-// role the slot holds now is runtime.SlotRole over the daemon's ActsAs (ownerActsAs), as the record
-// stands when the row runs. Where its App is the owner's own (ownApp: the owner does no other act
-// now, or one of its own App) the slot is written, once, for the App the runtime judges in the
-// serialization of the slot's writes (runtime.SlotCredentials), the owner's own unless an act began
-// since. Where another act of the owner's that needs another App runs already - a step, or the
-// owner's retro of its own implementation step - the row writes nothing: that act's owner-step has
-// the runtime write the slot, which judges its App while it runs (ownerSlotHolds), so the slot is
-// written once at that end too, and a write-back queued before that act never undoes the App the
-// owner is told it holds. Notices to the owner queued after the row wait for it (deliverNotice). A
-// runtime that holds no slots has nothing to write.
+// ownerSlotCredential), and a merge forward asked of it (workflow's mergeForwardWriteBack). It is
+// the write of the owner's slot back to the App of its own role. The role the slot holds now is
+// runtime.SlotRole over the daemon's ActsAs (ownerActsAs), as the record stands when the row runs.
+// Where its App is the owner's own (ownApp: the owner does no other act now, or one of its own
+// App) the slot is written, once, for the App the runtime judges in the serialization of the slot's
+// writes (runtime.SlotCredentials), the owner's own unless an act began since. Where another act
+// of the owner's that needs another App runs already - a step, the owner's retro of its own
+// implementation step, a merge forward asked of it - the row writes nothing: that act's row has the
+// runtime write the slot, which judges its App while it runs (ownerSlotHolds, ownerSlotActs), so the
+// slot is written once at that end too, and a write-back queued before that act never undoes the
+// App the owner is told it holds. Notices to the owner queued after the row wait for it
+// (deliverNotice). A runtime that holds no slots has nothing to write.
 func (r *outbox) slotCredential(ctx context.Context, issue string, payload record.SuperviseRequest) error {
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
 	if !ok {
@@ -180,11 +192,8 @@ func (r *outbox) slotCredential(ctx context.Context, issue string, payload recor
 // slotWritePending is whether the outbox still holds a write of owner's slot back to its own App
 // queued before row (record.Store.SlotWritePending), read in a read-only transaction of its own.
 func (r *outbox) slotWritePending(ctx context.Context, owner claim.Token, row int64) (bool, error) {
-	var pending bool
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pending, err = r.records.SlotWritePending(ctx, tx, owner, row)
-		return err
-	})
-	return pending, err
+	return store.ReadOnly(ctx, r.pool, "read whether an owner's slot has a write pending",
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.records.SlotWritePending(ctx, tx, owner, row)
+		})
 }

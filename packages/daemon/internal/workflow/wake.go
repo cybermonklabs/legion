@@ -1114,22 +1114,19 @@ func BackstopTargetAt(ctx context.Context, phases record.PhaseReader, tx pgx.Tx,
 // RetroBackstopTarget is the claim a backstop of issue's pod is armed for where issue is out of
 // the workflow and BackstopTarget names none, read in tx: the owner's claim (record.OwnerClaim)
 // where the retro after the issue's close is open and its agent, the claim the close kept, is the
-// owner, and none otherwise. The release of that owner's pod arms the owner's backstop for it (the
-// daemon's armBackstops), and its fire tells the owner the retro and wakes it where the owner is
-// silent (ownerBackstopFired, owedOwnersStep), as at a step of its own in the workflow.
+// owner (record.OwnersOpenRetro), and none otherwise. The release of that owner's pod arms the
+// owner's backstop for it (the daemon's armBackstops), and its fire tells the owner the retro and
+// wakes it where the owner is silent (ownerBackstopFired, owedOwnersStep), as at a step of its own
+// in the workflow.
 func RetroBackstopTarget(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue) (claim.Token, error) {
 	if record.InWorkflow(issue) {
 		return "", nil
 	}
-	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
+	open, err := record.OwnersOpenRetro(ctx, records, tx, issue)
 	if err != nil || open == nil {
 		return "", err
 	}
-	owner, err := record.OwnerClaim(issue)
-	if err != nil || open.Agent != owner {
-		return "", nil
-	}
-	return owner, nil
+	return open.Agent, nil
 }
 
 // RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is

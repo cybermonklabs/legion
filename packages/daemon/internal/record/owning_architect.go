@@ -33,18 +33,47 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 	return token, nil
 }
 
+// IsOwnerClaim says whether token is the claim of the owner of issue's task (OwnerClaim): the one
+// test of the owner's claim. It is false for an issue whose key or project makes no claim token,
+// which has no owner's claim; OwnerClaim never answers "" without an error, so an empty token is
+// never the owner's.
+func IsOwnerClaim(issue Issue, token claim.Token) bool {
+	owner, err := OwnerClaim(issue)
+	return err == nil && owner == token
+}
+
+// OwnersOpenRetro is the open retro after issue's close (Store.OpenRetroOfIssue) where its agent,
+// the claim the close kept for it, is the owner of issue's task (OwnerClaim), read in tx: nil where
+// issue has no open retro after its close or another claim does it. err is the read's, or
+// OwnerClaim's for an issue whose key or project makes no claim token. It is the one rule of the
+// owner's open retro after the close, which the daemon's ActsAs reads the plan rows of that
+// retro's run by (internal/daemon's ownersRetroSteps).
+func OwnersOpenRetro(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*RunRetro, error) {
+	open, err := store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || open == nil {
+		return nil, err
+	}
+	owner, err := OwnerClaim(issue)
+	if err != nil || open.Agent != owner {
+		return nil, err
+	}
+	return open, nil
+}
+
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
 // at its issue's parent (OwningIssue's fromParent) rather than at the issue itself. Two notices do.
 // A child's close or status change: it tells of the child's own run starting, leaving, coming back
 // or closing, which is not the child's own architect to judge (a leave suspends that architect and
 // a close as done retires it, in workflow's leave), and the architect above it decides what the
-// rest of the tree does. And a worker-died, a worker-stalled or a provider-errors about an
-// issue's own architect (role is claim.RoleArchitect): the notice is about that architect, so the
-// architect above it must hear it, and the tree root's own architect, which has none above it,
-// hears its own worker-died and worker-stalled (the walk from the root ends at the root,
-// OwningIssue); the daemon writes no architect row for the root architect's own provider-errors
-// (daemon's providerErrorRunReached), since that wake would reach the session the provider keeps
-// refusing.
+// rest of the tree does. And a worker-died, a worker-stalled, a provider-errors or a
+// claim-write-refused about an issue's own architect (role is claim.RoleArchitect): the notice is
+// about that architect, so the architect above it must hear it, and the tree root's own
+// architect, which has none above it, hears its own worker-died and worker-stalled (the walk from
+// the root ends at the root, OwningIssue); the daemon writes no architect row for the root
+// architect's own provider-errors (daemon's providerErrorRunReached), since that wake would reach
+// the session the provider keeps refusing, nor for its own claim-write-refused (workflow's
+// claimWriteRefused), since that notice would reach the claim it is about, and the controller's
+// copy reaches the role that files the defect.
 //
 // Any of these notices on a child with no parent goes to the tree root, never to the child's own
 // architect: a failed claim is passed over by the walk anyway, but a stalled one still holds its
@@ -53,7 +82,7 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 // lands. On a root each walk ends at the root, as every walk from the root does.
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
-		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice)
+		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
 }
 

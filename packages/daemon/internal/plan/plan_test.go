@@ -183,7 +183,7 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 		if len(p.Tasks) != 1 || p.Tasks[0].NamesSteps() || p.Tasks[0].Steps != nil {
 			t.Fatalf("FromBlocks(%v) = %+v, want one task with no steps", attributes, p.Tasks)
 		}
-		if r := Supported(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
+		if r := Supported(p); len(r) != 0 {
 			t.Fatalf("Supported(%v) = %+v, want none", attributes, r)
 		}
 		if r := Validate(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
@@ -203,6 +203,7 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 // plan defines, read whole: its name (the block's id), its type, its model and its prompt (the
 // block's text). Every other block is the document's prose and no part of the plan.
 func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
+	t.Parallel()
 	p, err := FromBlocks("plan-md", planDocument, 3, []Block{
 		{ID: "intro", Type: "paragraph", Text: "Why the issue is split so."},
 		{ID: "d", Type: "plan_task", Attributes: map[string]string{
@@ -231,15 +232,6 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(p, want) {
 		t.Fatalf("FromBlocks =\n%+v\nwant\n%+v", p, want)
-	}
-
-	// `merges` is read by its presence: only the word false says the task does not merge, so a
-	// bare attribute is never read as a task that keeps its work back.
-	for value, want := range map[string]bool{"false": false, "": true, "true": true} {
-		p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"merges": value, "steps": "implementer"}}})
-		if err != nil || p.Tasks[0].Merges != want {
-			t.Fatalf("FromBlocks(merges=%q) = %+v, %v, want Merges %v", value, p.Tasks, err, want)
-		}
 	}
 
 	// The blocks FromBlocks cannot read at all: steps outside the grammar, a task or a role with
@@ -325,17 +317,40 @@ func TestAPlansRoleOverridesTheDeploymentForANameOfItsOwnAlone(t *testing.T) {
 	}
 }
 
+// A task block's `merges` is true unless the block leaves the attribute out or writes `false`.
+func TestTheBlockReadsMergesByItsValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		attrs map[string]string
+		want  bool
+	}{
+		{name: "true", attrs: map[string]string{"merges": "true"}, want: true},
+		{name: "false", attrs: map[string]string{"merges": "false"}, want: false},
+		{name: "absent", want: false},
+		{name: "bare", attrs: map[string]string{"merges": ""}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: tc.attrs})
+			if len(p.Tasks) != 1 || p.Tasks[0].Merges != tc.want {
+				t.Fatalf("FromBlocks with attributes %v returned %+v; want one task with Merges=%v", tc.attrs, p.Tasks, tc.want)
+			}
+		})
+	}
+}
+
 // CanMoveBack holds every pair MovePairs holds but the 13 no line of a task Supported takes makes
 // as a move back, written out here rather than read from the checks: each step phase, step among
 // them, to retro or to merging, and retro to merging, since the retro and the merge end every
 // line, in that order. Among the 49: a move back of another order than today's
-// (testing-reviewing, on implementer reviewer tester), a planner's move back to the implementer
-// (planning-implementing, on implementer planner), a move back from the implementer's second step
-// (implementing-reviewing, on implementer reviewer implementer and on implementer:a reviewer
-// implementer:a) and from that step to its first (implementing-implementing, on the same steps),
-// the merge's move back to the retro, and the moves of a step of a role the deployment defines,
-// which may stand before the implementer or after it: step-implementing (implementer checker),
-// implementing-step (checker implementer) and step-step (implementer checker linter).
+// (testing-reviewing, on implementer reviewer tester), a move back to a tester that stands before
+// the implementer (implementing-testing, on tester implementer), a planner's move back to the
+// implementer (planning-implementing, on implementer planner), a move back from the implementer's
+// second step (implementing-reviewing, on implementer reviewer implementer and on implementer:a
+// reviewer implementer:a) and from that step to its first (implementing-implementing, on the same
+// steps), the merge's move back to the retro, and the moves of a step of a role the deployment
+// defines, which may stand before the implementer or after it: step-implementing (implementer
+// checker), implementing-step (checker implementer) and step-step (implementer checker linter).
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -351,7 +366,7 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 		}
 	}
 	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
-		{phase.Implementing, phase.Reviewing}, {phase.Implementing, phase.Implementing},
+		{phase.Implementing, phase.Testing}, {phase.Implementing, phase.Reviewing}, {phase.Implementing, phase.Implementing},
 		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step}} {
 		if !CanMoveBack(move[0], move[1]) {
 			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
@@ -425,9 +440,8 @@ func TestEachTakenTaskReadsAKeyAcrossALegionRoleAndARoleOfTheDeployment(t *testi
 // CanMoveBack loses no pair to its bound: the pairs are finite, and the tasks of one step more
 // than MostEnumeratedSteps make none that the tasks of at most MostEnumeratedSteps do not
 // (MostEnumeratedSteps says why), and CanMoveBack's set is the pairs of those. The fault is a
-// bound one step too low: the tasks of at most two steps make 21 of the 49 pairs,
-// implementing-reviewing and testing-reviewing not among them, and the test then fails naming the
-// 28 they lose.
+// bound too low: a pair that only a longer task makes is lost, and the test then fails naming each
+// pair the bound loses.
 func TestMovesBackPairsLoseNoPairPastMostEnumeratedSteps(t *testing.T) {
 	at, past := movesBackOf(MostEnumeratedSteps), movesBackOf(MostEnumeratedSteps+1)
 	if !reflect.DeepEqual(at, past) {

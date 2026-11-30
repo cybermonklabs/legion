@@ -195,6 +195,10 @@ type Store interface {
 	// Claims is every stored claim, including retired claims whose session files can
 	// remain on a Sandbox-owned volume until its cleanup reaps it.
 	Claims(ctx context.Context) ([]supervise.Claim, error)
+	// ReadClaim is token's stored claim, a retired one included, as Claims reads each claim, and
+	// false with no error where the store holds none: a write of one slot judges that slot by its
+	// own claim alone (WriteSlotCredential).
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.

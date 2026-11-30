@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -683,7 +685,7 @@ func releaseMarked(t *testing.T, st *Store) bool {
 // resumeRow is the row a cancel queues to bring one claim back, as the daemon's own builder
 // writes it (outbox.releaseResume) for a claim whose wake the cancel did not drop: the `start` of
 // that claim at the generation the cancel read, with no task.
-func resumeRow(token claim.Token, role claim.Role, generation uint64, _ DroppedWake) (IdleReleaseRow, error) {
+func resumeRow(_ context.Context, _ pgx.Tx, token claim.Token, role claim.Role, generation uint64, _ DroppedWake) (IdleReleaseRow, error) {
 	return IdleReleaseRow{Kind: "supervise", Payload: []byte(fmt.Sprintf(
 		`{"op":"start","tree":%q,"role":%q,"claim":%q,"generation":%d}`, rootIssue, role, token, generation))}, nil
 }
@@ -757,7 +759,7 @@ func TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel(t *testing.T) {
 	}
 
 	refused := errors.New("the resume could not be encoded")
-	if _, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, decline, func(claim.Token, claim.Role, uint64, DroppedWake) (IdleReleaseRow, error) {
+	if _, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, decline, func(context.Context, pgx.Tx, claim.Token, claim.Role, uint64, DroppedWake) (IdleReleaseRow, error) {
 		return IdleReleaseRow{}, refused
 	}, record.OutOfWorkflow, ReleaseCancelPause{At: at}); !errors.Is(err, refused) {
 		t.Fatalf("a decline whose resume could not be built = %v, want %v", err, refused)

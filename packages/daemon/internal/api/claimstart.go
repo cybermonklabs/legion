@@ -215,8 +215,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 // anywhere else — a root at admitted, a sub-architect of another issue, an issue held from its
 // step — has no step a restart tells it.
 func ownersOwnPlace(issue record.Issue, token claim.Token) bool {
-	owner, err := record.OwnerClaim(issue)
-	return err == nil && owner == token && issue.OwnersPlace()
+	return record.IsOwnerClaim(issue, token) && issue.OwnersPlace()
 }
 
 // restartedIssue reads issue's record after the restart of its phase working, and, in the same

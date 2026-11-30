@@ -67,9 +67,10 @@ func present[T any](member *T) string {
 // ownerPlace is where the owner's report of one place finds its issue, read in one read-only
 // transaction: the issue, its plan's running task and steps (no plan rows where stored is false,
 // whose task is the default steps' task, plan.DefaultTask), the role of the place reported
-// (record.PlaceWorker: the step's own role at a step, the implementer at the retro, and none for a
+// (record.PlaceWorker: the step's own role at a step, at the retro the role of the task's last step
+// of the type implementation, or the implementer where the owner does that retro, and none for a
 // step the task does not hold; the role acceptance for the default steps' acceptance of a run with
-// no plan rows) and that role's phases row, the issue's pull request record (nil while none is
+// no plan rows) and that role's phases row, the issue's pull request row (nil while none is
 // recorded), and run, the count of starts of the place the report names under the task it names
 // (record.Store.StepStarts), where that run stands. Of an issue out of the workflow it also reads
 // the newest retro after its close, open or ended (record.Store.NewestRetroAfterClose, nil for
@@ -118,7 +119,7 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 			return err
 		}
 		place.row = record.PhaseRowOf(rows, place.role)
-		if place.pr, err = s.records.PullRequest(ctx, tx, key); err != nil {
+		if place.pr, err = s.records.PullRequestRow(ctx, tx, key); err != nil {
 			return err
 		}
 		if place.run, err = s.records.StepStarts(ctx, tx, key, named.StepPlace(task)); err != nil {
@@ -129,9 +130,11 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 				return err
 			}
 			if place.retro != nil {
-				owed, err := s.records.Plan(ctx, tx, key, place.retro.Generation)
-				if err != nil {
-					return err
+				owed := stored
+				if place.retro.Generation != issue.Generation {
+					if owed, err = s.records.Plan(ctx, tx, key, place.retro.Generation); err != nil {
+						return err
+					}
 				}
 				if owed != nil {
 					owedTask, err := owed.Task()
@@ -156,7 +159,7 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 // report from the owner's own claim alone, the issue's own architect (record.OwnerClaim): every
 // other architect, one above the issue in its tree that sign_off takes for it among them, is
 // refused NOT_THE_OWNER. It takes a report of the step that runs now, whose agent is the owner, and
-// refuses any other OWNER_STEP_NOT_RUNNING (record.OwnerStepNotRunning), as the workflow does again
+// refuses any other OWNER_STEP_NOT_RUNNING (record.OwnerStepRuns), as the workflow does again
 // under the fact's lock (workflow's ownerStepRefusal); and of the run of that step that is open now,
 // the one its task and run name, refusing a report of another run OWNER_STEP_NOT_RUNNING too
 // (record.OwnersRunNotRunning): a report read at a run that ended, delayed past it, or naming a task
@@ -225,12 +228,11 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 	// The retro after the close of an issue out of the workflow, where the close kept the owner's
 	// claim for it, is reported here too, judged on the run that owes it (ownersRetroReport).
 	if at.retro != nil && at.retro.Agent == owner {
-		s.ownersRetroReport(w, r, req, owner, at, step, run)
+		s.ownersRetroReport(w, r, req, at)
 		return
 	}
-	if !record.OwnerStepRuns(issue, at.task.Task, at.stored, at.task.State, step, at.task.Place, at.steps) {
-		s.writeFailure(w, r, http.StatusConflict, "OWNER_STEP_NOT_RUNNING",
-			record.OwnerStepNotRunning(issue, at.task.Task, at.stored, at.task.State, step, at.task.Place, at.steps))
+	if refusal, runs := record.OwnerStepRuns(issue, at.task.Task, at.stored, at.task.State, step, at.task.Place, at.steps); !runs {
+		s.writeFailure(w, r, http.StatusConflict, "OWNER_STEP_NOT_RUNNING", refusal)
 		return
 	}
 	if req.Task != at.task.Task || at.run.Run != record.RunOpen || at.run.Starts != run {
@@ -238,7 +240,8 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	completion := req.completion()
-	if refusal := stepReportRefusal(at.role, step == 0, true, req.Verdict, req.Commit, issue.Key); refusal != nil {
+	noImplementation := at.stored && taskOfNoImplementation(at.task.Task, at.steps)
+	if refusal := stepReportRefusal(at.role, step == 0, true, noImplementation, req.Verdict, req.Commit, issue.Key); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -280,7 +283,7 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 	eventID := requestFactID("steps/complete")
 	var opened *intake.PullRequestOpened
 	if at.role == claim.RoleImplementer && issue.Phase == phase.Implementing {
-		if opened, _, ok = s.openPullRequestRead(w, r, &issue, at.pr, eventID); !ok {
+		if opened, _, ok = s.openPullRequestRead(w, r, &issue, at.pr); !ok {
 			return
 		}
 	}
@@ -288,27 +291,29 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 	}
-	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: issue.Generation, Issue: issue.Key, Role: at.role, Claim: owner,
+	s.applyCompletion(w, r, eventID, intake.HandoffComplete{Generation: issue.Generation, Issue: issue.Key, Role: at.role, Claim: owner,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion,
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract, ReturnTo: returnTo, Entry: at.row.Entry, Step: step, Opened: opened})
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
-		return
-	}
-	if result.Refusal != nil {
-		s.writeRefusal(w, r, result.Refusal)
+}
+
+// applyCompletion applies the owner's report of a step of its own as the completion of that
+// place's role (intake.HandoffComplete), and once the workflow took it queues the read of the
+// issue's pull request, as a worker's completion does (Options.HandoffCompleted), then answers the
+// empty object; a failed apply and a refusal are written as factTaken writes them.
+func (s *server) applyCompletion(w http.ResponseWriter, r *http.Request, eventID string, completion intake.HandoffComplete) {
+	if !s.factTaken(w, r, eventID, completion) {
 		return
 	}
 	if s.handoffCompleted != nil {
-		s.handoffCompleted(issue.Key)
+		s.handoffCompleted(completion.Issue)
 	}
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, CompleteStepResponse{})
 }
 
 // ownersRetroReport takes the owner's report of the retro after the close of at's issue, an issue
 // out of the workflow whose newest retro after its close the close kept the owner's claim for
-// (at.retro, whose agent is owner): R7's report of that retro, with its rating, on a done issue. It
-// is the owner's step 0, of the retro's task and its run's count of starts, as the retro's
+// (at.retro, whose agent is the owner): R7's report of that retro, with its rating, on a done
+// issue. It is the owner's step 0, of the retro's task and its run's count of starts, as the retro's
 // owner-step names them (workflow's tellOwner), held to the run that owes the retro, not to the
 // issue's current generation: a report of another step, another task or another run is refused
 // OWNER_STEP_NOT_RUNNING, and a report of a retro that ended at its bound or at a todo
@@ -320,8 +325,9 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 // of a step that writes no handoff is read nowhere: the retro after a close pushes nothing. Each
 // refusal is written before the fact is applied, so nothing is recorded, and the engine judges the
 // retro's agent and its openness again under the fact's lock (workflow's retroReported).
-func (s *server) ownersRetroReport(w http.ResponseWriter, r *http.Request, req CompleteStepRequest, owner claim.Token, at *ownerPlace, step int, run int64) {
+func (s *server) ownersRetroReport(w http.ResponseWriter, r *http.Request, req CompleteStepRequest, at *ownerPlace) {
 	issue, retro := at.issue, at.retro
+	step, run := *req.Step, *req.Run
 	what := fmt.Sprintf("this report of the retro after the close of %s run %d", issue.Key, retro.Generation)
 	reported := retro.EndedAt != nil
 	if reported && retro.EndedBy != record.RetroEndReport {
@@ -334,21 +340,11 @@ func (s *server) ownersRetroReport(w http.ResponseWriter, r *http.Request, req C
 			issue.Key, at.retroTask, step, req.Task, run))
 		return
 	}
-	if req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "RETRO_VERDICT_UNEXPECTED", fmt.Sprintf(
-			"%s names verdict %q, and a retro gives none: it rates the plan in planRating and planReason; send it again without the verdict, and nothing was recorded",
-			what, req.Verdict))
-		return
-	}
-	completion := req.completion()
-	if refusal := returnToRefusal(completion, false, what); refusal != nil {
+	if refusal := retroVerdictRefusal(what, req.Verdict); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	rating, refusal := planRatingOf(completion)
-	if refusal == nil && rating == nil {
-		refusal = intake.PlanRatingRequired(what)
-	}
+	rating, refusal := retroRatingOf(req.completion(), what)
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -358,8 +354,8 @@ func (s *server) ownersRetroReport(w http.ResponseWriter, r *http.Request, req C
 			"%s names a handoff record, and a retro ends with none: send it again without handoffId and handoffVersion; this report changed nothing", what))
 		return
 	}
-	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d", issue.Key, retro.Generation), intake.RetroReport{Issue: issue.Key,
-		Claim: owner, Generation: retro.Generation, PlanRating: *rating})
+	result, err := s.apply(r.Context(), "api", retroAfterCloseEvent(issue.Key, retro.Generation), intake.RetroReport{Issue: issue.Key,
+		Claim: retro.Agent, Generation: retro.Generation, PlanRating: *rating})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
 		return
@@ -408,7 +404,7 @@ func (s *server) ownersAcceptance(w http.ResponseWriter, r *http.Request, req Co
 	step := *req.Step
 	if req.Verdict == "pass" {
 		s.applyFact(w, r, requestFactID("steps/complete"), intake.SignOff{Issue: req.Issue, By: by, Generation: at.issue.Generation, Entry: entry,
-			Commit: req.Commit}, CompleteStepResponse{})
+			Commit: req.Commit, Summary: req.Summary}, CompleteStepResponse{})
 		return
 	}
 	back := 0
@@ -429,8 +425,8 @@ func (s *server) ownersAcceptance(w http.ResponseWriter, r *http.Request, req Co
 	case at.stored && back > 0:
 		to = plan.RunsAs(at.steps[back-1].Role)
 	case at.stored:
-		s.applyFact(w, r, requestFactID("steps/complete"), intake.HandoffComplete{Generation: at.issue.Generation, Issue: req.Issue, Role: at.role,
-			Claim: by, Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, Entry: at.row.Entry, Step: step}, CompleteStepResponse{})
+		s.applyCompletion(w, r, requestFactID("steps/complete"), intake.HandoffComplete{Generation: at.issue.Generation, Issue: req.Issue, Role: at.role,
+			Claim: by, Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, Entry: at.row.Entry, Step: step})
 		return
 	}
 	s.applyFact(w, r, requestFactID("steps/complete"), intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect,

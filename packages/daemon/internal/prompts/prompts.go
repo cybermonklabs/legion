@@ -109,8 +109,8 @@ func syncPrompt(path string, body []byte, kind string) error {
 }
 
 // ControllerPromptPaths are the controller's prompt files, in order: its shared role part, then the
-// daemon's part for how it was launched — headless in a pod the daemon supervises (`controller:
-// daemon`), or in the operator's terminal by `legion controller start`.
+// daemon's part for how it was launched — headless in a pod or tmux pane the daemon supervises
+// (`controller: daemon`), or in the operator's terminal by `legion controller start`.
 func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
@@ -151,6 +151,12 @@ var compositions = map[claim.Role]composition{
 		shared: func(bool) []string { return []string{"mechanics/headless.md", "merger.md"} },
 		daemon: func(bool) []string { return []string{"merger.md", "worker-common.md"} },
 	},
+	// The role acceptance, the fresh agent a plan step `acceptance` with no key asks for, has no
+	// core of its own: its own part takes that core's place, before the headless mechanics.
+	claim.RoleAcceptance: {
+		shared: func(bool) []string { return []string{"core/common.md", "acceptance.md", "mechanics/headless.md"} },
+		daemon: func(bool) []string { return []string{"acceptance.md", "worker-common.md"} },
+	},
 }
 
 // architectPart is the architect's own part, of the shared parts and of this daemon's alike: the
@@ -182,8 +188,8 @@ func ComposedRoles() []claim.Role {
 
 // Compose returns the shared role parts followed by this daemon's parts: the role's own, then the
 // text every owner (architect-common.md, which ComposeSubOwner joins for a sub-owner too) or every
-// phase worker (worker-common.md) shares. The runtime appends addressing and deployment
-// instructions after these paths.
+// phase worker (worker-common.md) shares, the fresh agent of acceptance among the phase workers.
+// The runtime appends addressing and deployment instructions after these paths.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")

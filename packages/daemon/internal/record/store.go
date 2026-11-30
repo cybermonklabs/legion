@@ -171,6 +171,28 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 	return issue, nil
 }
 
+// IssueStanding is Store.IssueStanding: one read of the issue's key, project, phase, status and
+// hold, by its key, as the record with no other field set. The hold is held_from alone, the column
+// whose null is no hold (scanIssue), so the hold it answers carries no reason.
+func (s *Postgres) IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
+	var issue Issue
+	var phaseValue string
+	var heldFrom *string
+	err := tx.QueryRow(ctx, "select key, project, phase, status, held_from from issues where key = $1", key).
+		Scan(&issue.Key, &issue.Project, &phaseValue, &issue.Status, &heldFrom)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the standing of issue %s: %w", key, err)
+	}
+	issue.Phase = phase.Phase(phaseValue)
+	if heldFrom != nil {
+		issue.Hold = &Hold{From: phase.Phase(*heldFrom)}
+	}
+	return &issue, nil
+}
+
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 	issues, err := queryIssues(ctx, tx, "select "+issueColumns+" from issues order by key")
 	if err != nil {
@@ -816,7 +838,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ReleasedForWaitAt = &utc
 	}
 	if generation < 0 {
-		return nil, fmt.Errorf("issue %s has negative generation %d", issue.Key, generation)
+		return nil, fmt.Errorf("issue %s has negative generation %d: %w", issue.Key, generation, ErrIssueUnreadable)
 	}
 	issue.Phase = phase.Phase(phaseValue)
 	if heldFrom != nil {
@@ -855,6 +877,12 @@ func scanIssue(row scanner) (*Issue, error) {
 	issue.Generation = uint64(generation)
 	return &issue, nil
 }
+
+// ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
+// a generation below zero, which issues' own CHECK keeps any write from storing. A write that
+// reads the record on its way, a project pause's stop among them (internal/daemon's stopTx), meets
+// it again for as long as the row holds it, so that write reads it as refused.
+var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
@@ -3476,16 +3504,26 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 	return pending, nil
 }
 
+// ownerStepOfRun is the predicate of an owner-step notice row of an issue for the run a NoticeStep
+// names, over ownerStepOfRunArgs, which OwnerStepPending reads and DropOwnerSteps deletes.
+const ownerStepOfRun = `kind = $1 and issue = $2 and payload->>'kind' = $3
+	and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
+	and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7`
+
+// ownerStepOfRunArgs is the arguments of ownerStepOfRun for issue's owner-step of the run step
+// names.
+func ownerStepOfRunArgs(issue string, step NoticeStep) []any {
+	return []any{string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts}
+}
+
 // OwnerStepPending reads whether issue's outbox still holds an unpublished owner-step of the run
 // step names. A published row is finished and deleted, so any such row is one still to publish. An
 // owner-step of another run of the place, or of another place, is not that telling: the executor
 // finishes it undelivered when it runs (the daemon's ownerStepRuns).
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
-		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
-		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
-		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+ownerStepOfRun+`)`,
+		ownerStepOfRunArgs(issue, step)...).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
 	return pending, nil
@@ -3493,25 +3531,51 @@ func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string
 
 // SlotWritePending reads whether the outbox still holds a supervise slot_credential row of token
 // with an id below before: a finished row is deleted, so any such row is a write still to run.
+// Every such row is queued under the issue token names (OwnerSlotWriteBack, whose claim is that
+// issue's OwnerClaim), so the read is narrowed to that issue's rows, which the outbox's issue index
+// serves; a token that names no issue has no row.
 func (s *Postgres) SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.Token, before int64) (bool, error) {
+	issue, ok := token.IssueKey()
+	if !ok {
+		return false, nil
+	}
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and id < $2
-		and payload->>'op' = 'slot_credential' and payload->>'claim' = $3)`,
-		string(OutboxKindSupervise), before, string(token)).Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and id < $3
+		and payload->>'op' = 'slot_credential' and payload->>'claim' = $4)`,
+		string(OutboxKindSupervise), issue, before, string(token)).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s's slot has a write pending before row %d: %w", token, before, err)
 	}
 	return pending, nil
 }
 
+// MarkMergeForwardTold writes told as whom the record's merge-forward ask of issue reached
+// (MergeForward.Told, OwnerTold), where that ask is of head, reached agent and has not landed: an
+// ask a newer one replaced, or one that landed, is left as it is. It writes the jsonb in place,
+// which changes nothing of whether the ask is open or whose it is, so no write of the pull
+// request's record through the workflow is made for it.
+func (s *Postgres) MarkMergeForwardTold(ctx context.Context, tx pgx.Tx, issue, head string, agent claim.Token, told OwnerTold) error {
+	mark, err := json.Marshal(told)
+	if err != nil {
+		return fmt.Errorf("encode whom the merge-forward ask of %s at %s reached: %w", issue, head, err)
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests set merge_forward = jsonb_set(merge_forward, '{told}', $4::jsonb)
+		where issue = $1 and merge_forward->>'head' = $2 and merge_forward->>'agent' = $3 and coalesce(merge_forward->>'landed', '') = ''`,
+		issue, head, string(agent), string(mark))
+	if err != nil {
+		return fmt.Errorf("record whom the merge-forward ask of %s at %s reached: %w", issue, head, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 // DropOwnerSteps deletes every owner-step of the run step names that issue's outbox still holds and
 // no runner has leased (a row whose lease_token is set may be publishing, and its finish settles
 // it): the close of an issue whose retro's owner-step reached no session tells the retro after the
-// close in its place (workflow's tellOwnersRetroAgain), so the owner is told once.
+// close in its place (workflow's tellOwnersRetroAgain), and the end of a merge forward a step of
+// the owner's waited for tells that step again with the head it goes on at (workflow's
+// tellWaitingStepAgain), so the owner is told once.
 func (s *Postgres) DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error {
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
-		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
-		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7 and lease_token = ''`,
-		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts); err != nil {
+	if _, err := tx.Exec(ctx, `delete from outbox where `+ownerStepOfRun+` and lease_token = ''`, ownerStepOfRunArgs(issue, step)...); err != nil {
 		return fmt.Errorf("drop the queued owner-steps of %s's %s/%s/%d run %d: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
 	return nil
@@ -3780,12 +3844,15 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 }
 
 // QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the
-// outbox, so any merge-forward row of the ask's step, role and head still there is queued.
-func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
+// outbox, so any merge-forward row of the ask's step and head still there to the claim, or with no
+// claim named to the role, is queued. The claim and the role are one term, as in
+// ControllerNoticePending: an empty claim leaves the claim out, and an empty role then the role.
+func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, head string) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
-		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
+		and payload->>'step' = $3 and payload->>'head' = $4
+		and (($6 = '' and ($5 = '' or payload->>'role' = $5)) or ($6 <> '' and payload->>'claim' = $6)))`,
+		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), head, string(role), string(token)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
 	}
 	return queued, nil
@@ -4423,34 +4490,63 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 	return held, nil
 }
 
-// StartsWaitingForPod is, for each issue of project, the start rows that wait for the issue's pod: a
-// supervise start whose last error begins with pods.StartWaitsForPodPrefix (the idle view's
-// startWaitsForPodRow reads the same rows). The outbox writes that text where the pod lacks the slot
-// of the start's claim or the role of its step (its roleWaitsForItsPod), where the start gives its
-// claim another role in a slot whose launcher was built before the credential wait (its
-// reroleWaitsForCredential), and where the pod refused the launch of the start's claim. Each is its
-// role and the claim the row names, "" for a row that names none (pods.WaitingStart), one for each
-// row, in the order of the rows: StartClaims gives each the claim it starts and makes them distinct.
-func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string,
-) (map[string][]pods.WaitingStart, error) {
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', '')
-		from outbox where split_part(issue, '-', 1) = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and starts_with(coalesce(last_error, ''), $2) order by id`,
-		project, pods.StartWaitsForPodPrefix)
+// StartsWaitingForPod is, for issue, or for each issue of project where issue is "", the start rows
+// that wait for the issue's pod: a supervise start whose last error begins with
+// pods.StartWaitsForPodPrefix (the idle view's startWaitsForPodRow reads the same rows). The outbox
+// writes that text where the pod lacks the slot of the start's claim or the role of its step (its
+// roleWaitsForItsPod), where the start gives its claim another role in a slot whose launcher was
+// built before the credential wait (its reroleWaitsForCredential), and where the pod refused the
+// launch of the start's claim. Each is the claim the start reaches when it runs, with the role of
+// its step (WaitingClaim): the claim its row names, else the claim of the worker on its role's step
+// over its issue's phases rows as tx reads them, as the outbox's start reaches it (QueuedClaimOf,
+// with the project token of project) — a second agent of one role (`implementer-2`) or a keyed
+// agent names its claim there, whose slot can be another than the role's. The rows are read one
+// for each row (pods.WaitingStart) and made distinct by the one rule of it (StartClaimsOf): each
+// claim once, in the order of its rows, with the moment its oldest row was queued (created_at). The
+// phases rows of every issue with a row that names no claim are read in one statement after the
+// rows (PhaseEntries), and none where no row needs them; for one issue, that issue's rows and
+// phases rows alone. A role or an issue no token spells fails the read, a fault of the record, as
+// the served state reads it.
+func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingClaim, error) {
+	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 	}
-	defer rows.Close()
-	waiting := map[string][]pods.WaitingStart{}
-	for rows.Next() {
-		var issue, role, token string
-		if err := rows.Scan(&issue, &role, &token); err != nil {
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), created_at from outbox
+		where split_part(issue, '-', 1) = $1 and ($3::text = '' or issue = $3::text) and kind = 'supervise' and payload->>'op' = 'start'
+		and starts_with(coalesce(last_error, ''), $2) order by id`, project, pods.StartWaitsForPodPrefix, issue)
+	if err != nil {
+		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
+	}
+	type waitingRow struct {
+		issue string
+		start pods.WaitingStart
+	}
+	listed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitingRow, error) {
+		var waiting waitingRow
+		err := row.Scan(&waiting.issue, &waiting.start.Role, &waiting.start.Claim, &waiting.start.QueuedAt)
+		return waiting, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
+	}
+	read := map[string][]pods.WaitingStart{}
+	var unnamed []string
+	for _, row := range listed {
+		read[row.issue] = append(read[row.issue], row.start)
+		if row.start.Claim == "" {
+			unnamed = append(unnamed, row.issue)
+		}
+	}
+	entries, err := s.PhaseEntries(ctx, tx, unnamed)
+	if err != nil {
+		return nil, fmt.Errorf("read the phases rows of the issues whose starts wait for their pod: %w", err)
+	}
+	waiting := make(map[string][]WaitingClaim, len(read))
+	for issue, starts := range read {
+		if waiting[issue], err = StartClaimsOf(token, issue, starts, entries); err != nil {
 			return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 		}
-		waiting[issue] = append(waiting[issue], pods.WaitingStart{Role: claim.Role(role), Claim: claim.Token(token)})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 	}
 	return waiting, nil
 }

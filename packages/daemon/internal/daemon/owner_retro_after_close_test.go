@@ -23,8 +23,10 @@ import (
 // retro after a close is told only as an owner-step, with the retro's task id, its place and its
 // run's count of starts, through every path that tells an owner's step, past each one's reading of
 // an issue out of the workflow, and a start of the kept owner only launches its claim. Each rig
-// seeds the plan rows of the plan `tester`, whose retro is the owner's (record.PlaceWorker): no plan
-// this release takes reaches it.
+// runs the plan `tester`, whose retro is the owner's (record.PlaceWorker), a plan this release
+// takes (api's TestEachPlanOfOneTaskTheOwnerWritesIsTaken). The rig seeds the run standing at its
+// retro rather than walking it there from register_plan's give, so it writes, through the store's
+// plan writer (record.Store.PutPlan), the plan rows of a run of that plan standing at its retro.
 
 // retroOwnerRetro is the run of the retro of every rig below: the retro of task a, place 0, run 1.
 var retroOwnerRetro = record.NoticeStep{Task: "a", Kind: record.PlaceRetro, Place: 0, Starts: 1}
@@ -119,23 +121,7 @@ func (r *acceptanceRig) closeInRetro(at time.Time) {
 // of the retro's run (retroOwnerRetro), and answers them.
 func (r *acceptanceRig) toldRetro(told int) []record.Notice {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step' order by id`, r.issue.Key)
-	if err != nil {
-		r.t.Fatalf("read the owner-steps of %s: %v", r.issue.Key, err)
-	}
-	defer rows.Close()
-	var notices []record.Notice
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			r.t.Fatalf("read an owner-step of %s: %v", r.issue.Key, err)
-		}
-		var notice record.Notice
-		if err := json.Unmarshal(payload, &notice); err != nil {
-			r.t.Fatalf("decode an owner-step of %s: %v", r.issue.Key, err)
-		}
-		notices = append(notices, notice)
-	}
+	notices := noticesOfKind(r.t, r.pool, r.issue.Key, record.OwnerStepNotice)
 	if len(notices) != told {
 		r.t.Fatalf("the outbox holds %d owner-steps of %s, want %d: %+v", len(notices), r.issue.Key, told, notices)
 	}
@@ -231,10 +217,10 @@ func (r *acceptanceRig) retroWakes(wakes int) {
 //     issue_close is processed, and the backstop stays: its first fire past the bound wakes the
 //     kept claim and queues exactly one.
 //
-// The controls: owedOwnersStep as at ed23d08a, which answers nothing for an issue out of the
-// workflow (every row fails); claimReady that returns for an issue out of the workflow before it
-// (row 1); armBackstops as at bdc1d864, which arms nothing for an issue whose phase no role works
-// (row 3); and forgetIdleRelease as at bdc1d864, which drops every backstop of the issue (row 4).
+// The controls: owedOwnersStep answering nothing for an issue out of the workflow (every row
+// fails); claimReady that returns for an issue out of the workflow before it (row 1); armBackstops
+// arming nothing for an issue whose phase no role works (row 3); and forgetIdleRelease dropping
+// every backstop of the issue (row 4).
 func TestAnOwnersRetroToldBeforeTheCloseIsToldAgainAfterIt(t *testing.T) {
 	t.Parallel()
 	quiet := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Hour)

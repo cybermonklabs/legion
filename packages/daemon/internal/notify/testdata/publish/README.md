@@ -6,14 +6,14 @@ the daemon's owner-step publishes, saved beside the request that drew it. The re
 `notifications.role.<the owner's token>` (`record.OwnerClaim` of the issue), `message`, `payload`,
 `dedupe_key`, `keep: false` and `"handoff": false`, and no `source_session`.
 
-The answers are P2's list (dispatch://INFRA-4382/artifact/plan-md, "The answers of the publish
-route"): every answer the listener at `1917c68c619e8ead89046ff83011df4e392d5810` gives that request,
-and the `receipt_timeout` 504 of the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`,
-which waited for its holder's receipt. The list's 21 are 20 here: the capture settled
-`400-forward-refused` out of it, as the plan provides (below).
+The answers are every answer the listener at `1917c68c619e8ead89046ff83011df4e392d5810` gives that
+request, and the `receipt_timeout` 504 of the older listener at
+`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt: 20 answers, the
+list of INFRA-4382's plan (dispatch://INFRA-4382/artifact/plan-md, "The answers of the publish
+route") but `400-forward-refused`, which the capture found no holder can carry (below).
 `TestEveryAnswerOfThePublishRouteHasACapturedFixture` (`../../publish_answers_test.go`) holds the
-fixtures to that list: every answer has its fixture, captured from the listener the list names, and
-no fixture names another answer.
+fixtures to that list, its `capturedAnswerRules`: every answer has its fixture, captured from the
+listener the list names, and no fixture names another answer.
 
 ## Layout
 
@@ -22,9 +22,10 @@ no fixture names another answer.
 - `<id>.request.json.gz`: the request body of a fixture whose body passes 256 KiB, gzipped:
   `413-body` (a 4.5 MiB payload) and `413-forward-too-large` (1.5 MiB). Every other body is inline.
 - `capture.sh`: makes the fixtures (below).
-- `capture/main.go`: the capture program. It builds the notice, calls `Publish` of the daemon it is
-  built in, and saves what went out and what came back through an `http.RoundTripper` of its own,
-  which `Publish` reaches as `http.DefaultTransport`.
+- `../../publishcapture/main.go`: the capture program, outside `testdata/` so that `go build ./...`
+  and `go vet ./...` compile it. It builds the notice, calls `Publish` of the daemon it is built in,
+  and saves what went out and what came back through an `http.RoundTripper` of its own, which
+  `Publish` reaches as `http.DefaultTransport`.
 
 A fixture holds:
 
@@ -105,8 +106,9 @@ but `504-receipt-timeout`. It runs from a checkout of this repository: it builds
 that commit's `packages/envoy/go.mod` requires (v2.15.1 for both listeners), natscli v0.5.2, and the
 capture program at the checkout's own commit. `CAPTURE_OUT` is where the fixtures go (this
 directory by default), `CAPTURE_WORK` its scratch, where every process's log stays, and
-`CAPTURE_RUN` the run each fixture names. A run exits 1 when an answer is not the one its id names,
-after writing that fixture, so the test refuses it.
+`CAPTURE_RUN` the run each fixture names. A run exits 1 when an answer is not the one its id names
+(the test's rule of it), or when the listener answers `400-forward-refused`, which the list does not
+hold, after writing that fixture, so the test refuses it.
 
 It runs listeners and up to five NATS servers, and compiles the listener, so it is heavy work: run
 it in a build Job, never in an issue pod. The Job that made these fixtures:
@@ -117,8 +119,9 @@ it in a build Job, never in an issue pod. The Job that made these fixtures:
   `golang-1.27.3-alpine-d200d2dd` of `.github/ci-images.yaml`, whose copy in this repository's CI
   package holds the same bytes.
   It cloned this repository over https with no token, checked out
-  `0744e763f40678ea1fa443833bc749711daae77b`, put `capture.sh` and `capture/main.go` beside it
-  from `gs://theorem-build-io/in/infra/infra-4382-p2-capture/r5/inputs.tgz`, and ran
+  `0744e763f40678ea1fa443833bc749711daae77b`, put in it the `capture.sh` and the capture program
+  (then `capture/main.go` beside it) of
+  `gs://theorem-build-io/in/infra/infra-4382-p2-capture/r5/inputs.tgz`, and ran
   `capture.sh 1917c68c619e8ead89046ff83011df4e392d5810` and then
   `capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout`, with
   `CAPTURE_RUN` naming the Job.
@@ -126,6 +129,9 @@ it in a build Job, never in an issue pod. The Job that made these fixtures:
   `resource.type="k8s_container" resource.labels.namespace_name="builds" labels."k8s-pod/job-name"="infra-4382-p2-capture-fkm66"`,
   kept 30 days.
 - Its fixtures, every process's log and the setup publishes:
-  `gs://theorem-build-io/out/infra/infra-4382-p2-capture/r5/result.tgz`, kept 60 days. The four
-  Jobs before it (`-8bcth`, `-mffst`, `-vz84n`, `-qxgpw`) stopped part way, on faults of
-  `capture.sh` since mended; their results stay under `r1/` to `r4/` beside it.
+  `gs://theorem-build-io/out/infra/infra-4382-p2-capture/r5/result.tgz`, kept 60 days.
+
+Since that run, `capture.sh` sends each body of the full stream's fill on `nats pub`'s standard
+input (a 256 KiB body passed as one argument is refused by Linux, `E2BIG`, and its size was passed
+over), and checks each answer by the test's rules (`capturedAnswerRules`), which every fixture here
+passes. Neither changes what a fixture holds.

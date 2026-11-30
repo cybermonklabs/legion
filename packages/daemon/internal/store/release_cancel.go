@@ -53,10 +53,13 @@ type DroppedWake struct {
 // ReleaseWokenRow builds the outbox row that brings one claim a cancelled release suspended back,
 // by its token and with its stored role, at the generation the cancel read of the issue, told
 // what the cancel dropped of the claim's wake and the marks of a retro after a close the resume
-// carries (DroppedWake). It is the caller's because the payload is record's to encode, as every
-// row of a release is (IdleReleaseRow), and because what of the dropped wake the resume's own task
-// carries is the workflow's rule (workflow.CancelledWakeTask).
-type ReleaseWokenRow func(token claim.Token, role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error)
+// carries (DroppedWake). A resume that carries a retro's run names the retro's role in place of
+// the stored role, which is the workflow's to choose from that run's plan rows (the daemon's
+// releaseResume), so the builder gets the cancel's transaction, ctx and tx, to read them in. It is
+// the caller's because the payload is record's to encode, as every row of a release is
+// (IdleReleaseRow), and because what of the dropped wake the resume's own task carries is the
+// workflow's rule (workflow.CancelledWakeTask).
+type ReleaseWokenRow func(ctx context.Context, tx pgx.Tx, token claim.Token, role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error)
 
 // CancelIssueRelease ends a release that did not finish, in one transaction: the resume of each
 // claim this release suspended and still holds is queued, and the mark goes with it. The two are
@@ -368,7 +371,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 			claims = nil
 		}
 		for _, r := range claims {
-			row, err := woken(r.token, r.role, standing.generation, standing.retroMarks(r, dropped[r.token]))
+			row, err := woken(ctx, tx, r.token, r.role, standing.generation, standing.retroMarks(r, dropped[r.token]))
 			if err != nil {
 				return err
 			}

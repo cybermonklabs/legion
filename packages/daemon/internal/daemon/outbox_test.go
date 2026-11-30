@@ -2712,9 +2712,10 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 	}{
 		{name: "the issue's own phase and run", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, want: true},
 		{name: "a phase the issue has not reached", issue: "LEGION-208", queuedFor: phase.Testing, generation: 2, want: false},
-		// One role works several phases — the implementer implementing and retro, and the role the
-		// check records each of its looks — and a task written for one of them is not the work of
-		// another, which the role alone cannot tell.
+		// One role can work several phases — the implementer implementing and, where its step is
+		// the task's last of the type implementation, the retro, and the role the check records each
+		// of its looks — and a task written for one of them is not the work of another, which the
+		// role alone cannot tell.
 		{name: "another phase of the same role", issue: "LEGION-208", queuedFor: phase.Retro, generation: 2, want: false},
 		// A re-admission restarts the issue in the phase it stood in: the run that is over's task
 		// of that phase is not the new run's work.
@@ -3230,6 +3231,21 @@ func (s *outboxClaimStore) PutClaimStep(_ context.Context, token claim.Token, st
 	c.Step = step
 	s.claims[token] = c
 	return true, nil
+}
+
+// ReadClaim is the row and its delivery, as the store's own read answers them, and false for a
+// token no row holds.
+func (s *outboxClaimStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, known := s.claims[token]
+	if !known {
+		return supervise.Claim{}, false, nil
+	}
+	if d, ok := s.deliveries[token]; ok {
+		c.Pending = &d
+	}
+	return c, true, nil
 }
 
 func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *fake.Runtime) {

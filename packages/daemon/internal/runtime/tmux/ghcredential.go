@@ -144,9 +144,13 @@ type paneWrite struct {
 // issue is refused by the render (appauth.ErrRoleNotDefined), before anything is minted, and
 // the refresh passes over that pane without a word.
 func (r *Runtime) writePaneCredential(ctx context.Context, bundles *appauth.Bundles, entry trackedProcess) (paneWrite, error) {
-	role, known, err := r.paneRole(ctx, entry)
+	launched, known, err := r.launchedRole(ctx, entry)
 	if err != nil || !known {
-		return paneWrite{role: role}, err
+		return paneWrite{}, err
+	}
+	role, err := r.paneRole(ctx, entry, launched)
+	if err != nil {
+		return paneWrite{}, err
 	}
 	bundle, err := r.renderPane(ctx, bundles, entry, role)
 	if err != nil {
@@ -157,8 +161,8 @@ func (r *Runtime) writePaneCredential(ctx context.Context, bundles *appauth.Bund
 	if !r.watching(entry) {
 		return paneWrite{role: role}, nil
 	}
-	now, known, err := r.paneRole(ctx, entry)
-	if err != nil || !known {
+	now, err := r.paneRole(ctx, entry, launched)
+	if err != nil {
 		return paneWrite{role: now}, err
 	}
 	if now != role {
@@ -216,29 +220,39 @@ func (r *Runtime) watching(entry trackedProcess) bool {
 	return ok && watched.locator.Claim == entry.locator.Claim
 }
 
-// paneRole is the role whose App entry's pane holds (runtime.SlotRole): the controller's for the
-// controller's pane; the role the runtime's ActsAs gives the claim, the step's while the architect
-// does a step of its own or the retro of one; else the role the pane was launched as, which the
-// claim held then and the process keeps for its whole life, and for a pane this runtime adopted
-// without seeing its launch, the daemon's record of the claim's role (Options.ClaimRole). It
-// answers false for a pane whose role it cannot know: an adopted pane with no record to ask, or a
-// token that names no claim.
-func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Role, bool, error) {
+// launchedRole is the role entry's pane was launched as: the controller's for the controller's
+// pane; else the role the pane was launched as, which the claim held then and the process keeps
+// for its whole life, and for a pane this runtime adopted without seeing its launch, the daemon's
+// record of the claim's role (Options.ClaimRole). It answers false for a pane whose role it cannot
+// know: an adopted pane with no record to ask, or a token that names no claim. The process keeps
+// that role while its pane is watched, so a write reads it once, before the launch lock
+// (writePaneCredential).
+func (r *Runtime) launchedRole(ctx context.Context, entry trackedProcess) (claim.Role, bool, error) {
 	token := entry.locator.Claim
 	if token.IsController() {
 		return claim.RoleController, true, nil
 	}
-	stored := entry.role
-	if stored == "" {
-		if _, _, named := token.Cut(); !named || r.claimRole == nil {
-			return "", false, nil
-		}
-		recorded, err := r.claimRole(ctx, token)
-		if err != nil {
-			return "", false, fmt.Errorf("the claim's role: %w", err)
-		}
-		stored = recorded
+	if entry.role != "" {
+		return entry.role, true, nil
 	}
-	role, err := runtime.SlotRole(ctx, r.actsAs, token, stored)
-	return role, err == nil, err
+	if _, _, named := token.Cut(); !named || r.claimRole == nil {
+		return "", false, nil
+	}
+	recorded, err := r.claimRole(ctx, token)
+	if err != nil {
+		return "", false, fmt.Errorf("the claim's role: %w", err)
+	}
+	return recorded, true, nil
+}
+
+// paneRole is the role whose App entry's pane holds (runtime.SlotRole), launched being the role
+// its process was launched as (launchedRole): the controller's for the controller's pane; else the
+// role the runtime's ActsAs gives the claim, the step's while the architect does a step of its own
+// or the retro of one, and launched where it gives none. A write judges it before its mint and
+// again under the launch lock (writePaneCredential).
+func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess, launched claim.Role) (claim.Role, error) {
+	if entry.locator.Claim.IsController() {
+		return launched, nil
+	}
+	return runtime.SlotRole(ctx, r.actsAs, entry.locator.Claim, launched)
 }

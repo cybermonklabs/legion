@@ -111,7 +111,6 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 				path: runningLegion,
 				want: []string{
 					"A review bot's red is now CI like any other, and it moves no phase.",
-					"The daemon names it to the implementer, to the worker of the issue's phase and to the architect that owns the issue.",
 					"Where the task has a review step, the reviewer also answers each bot thread, and a finding it cannot accept becomes its own.",
 				},
 				gone: []string{

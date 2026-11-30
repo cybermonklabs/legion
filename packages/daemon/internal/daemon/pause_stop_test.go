@@ -544,7 +544,7 @@ func TestACancelWhilePausedArmsTheBackstopOfTheRoleThatWorksThePlace(t *testing.
 				t.Fatalf("mark the release of %s: %v", pauseIssue, err)
 			}
 			held := r.pauseLegion()
-			resume := func(claim.Token, claim.Role, uint64, store.DroppedWake) (store.IdleReleaseRow, error) {
+			resume := func(context.Context, pgx.Tx, claim.Token, claim.Role, uint64, store.DroppedWake) (store.IdleReleaseRow, error) {
 				return store.IdleReleaseRow{}, errors.New("a cancel while paused queues no resume")
 			}
 

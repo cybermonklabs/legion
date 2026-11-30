@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -373,11 +374,14 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 }
 
 // noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
-// the project's controller: the two publishes retry apart, so a controller's role topic that keeps failing never sends
-// the architect the same notice again. Two notices are told this way, each one the controller acts
-// on: the architect's escalation of a hold, which hands the held issue to the controller, and the
-// tree architect's own failed claim while its root is not done, since every notice of the tree
-// that no child's own architect takes reaches that architect (retryOrEscalate, claimFailed).
+// the project's controller: the two publishes retry apart, so a controller's role topic that keeps
+// failing never sends the architect the same notice again. Three notices are told this way, each
+// one the controller acts on: the architect's escalation of a hold, which hands the held issue to
+// the controller; the tree architect's own failed claim, while its root is not done and on a done
+// root whose retro after its close is its owner's, whose claim the close kept for it, since every
+// notice of the tree that no child's own architect takes reaches that architect; and a claim write
+// the store refused, which the controller files as a defect of the daemon (retryOrEscalate,
+// claimFailed, claimWriteRefused).
 func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if err := e.notice(ctx, tx, issue, notice); err != nil {
 		return err
@@ -1588,13 +1592,16 @@ const (
 // later version names. A commit is named, as `Handoff commit:`, whenever the completion reported
 // one: the head the planner's, the implementer's, the tester's or the reviewer's record names, and
 // the commit retro and the merger stand on.
-// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
-// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
-// check report is no phase completion and starts nobody), so the line names the tester: the
-// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
-// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
-// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
-// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
+// The tester's verdict is named as the tester's, so the reviewer it starts on a pass reads it as
+// the tester's report, never as a field of its own completion. Every other role's verdict is named
+// by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its summary after it: a
+// role the deployment or the plan defines, which writes no handoff record, and the steps of the
+// type review whose verdict ends them because no review on GitHub decides them (the fresh agent of
+// acceptance, the reviewer of an issue with no pull request, a review step the owner does;
+// api/handoff.go takes a verdict from those, the tester and a role of the deployment or the plan,
+// and refuses one from Legion's other roles, VERDICT_ROLE_FORBIDDEN). <i> is the place of the step
+// the row's entry was raised for (StepPlace). A verdict the standing's lines already name, by the
+// reports before the step (reportsBefore, Standing.verdicts), is not named twice.
 //
 // A merger started in merging at the head a merge forward landed on where a reviewer step of the
 // task already ran (mergeForwardLanded), while the
@@ -1629,12 +1636,9 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 		}
 	}
 	switch {
-	case handoff.Verdict == "":
-	case claim.IsDeploymentRole(handoff.Role):
-		text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
-		if summary := strings.TrimSpace(handoff.Summary); summary != "" {
-			text += " " + sentence(summary)
-		}
+	case handoff.Verdict == "" || slices.Contains(at.verdicts, handoff.StepPlace):
+	case handoff.Role != "" && handoff.Role != claim.RoleTester:
+		text += verdictReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
 	}

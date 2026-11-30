@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -307,10 +308,14 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	// The drain runs a minute after whatever the release queued, so every row of it is due. The
 	// Dispatch takes the role-holder publications the claims' writes queue, as a deployment's does,
 	// and none of the release's rows calls Dispatch.
+	// The runner holds the workflow engine the daemon's attach gives it, which a cancelled release's
+	// resume of a retro's agent reads that retro's walk through (releaseResume, retroClaimRole).
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
 		now: func() time.Time { return time.Now().Add(time.Minute) },
+		engine: workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger()),
 	}
 	// The rig's issue records carry the Dispatch project key and its claims the claim token's
 	// spelling, as a deployment's do, and the two passes read the two: the candidate answer of

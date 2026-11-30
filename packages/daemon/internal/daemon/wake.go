@@ -953,7 +953,8 @@ func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, st
 // backstop alone: another claim of the pod, of another role or of the same one, may be waiting on
 // a deploy with nothing but its own backstop to bring it back. An issue's close and a tree's
 // close name no claim (forgetIdleRelease), and drop every backstop of the issue, since the issue's
-// work is over. The claim's own suspension source is re-stamped by the machine (supervise's
+// work is over, but the owner's where its retro after the close is open (keptRetroOwner). The
+// claim's own suspension source is re-stamped by the machine (supervise's
 // suspendedAgain), which is what takes it out of every released-claim read; this drops what is
 // left behind in the record.
 //
@@ -1009,15 +1010,15 @@ func (r *outbox) keptRetroOwner(ctx context.Context, issue string) claim.Token {
 	if r.pool == nil || r.records == nil {
 		return ""
 	}
-	var kept claim.Token
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := r.records.Issue(ctx, tx, issue)
-		if err != nil || stored == nil {
-			return err
-		}
-		kept, err = workflow.RetroBackstopTarget(ctx, r.records, tx, *stored)
-		return err
-	}); err != nil {
+	kept, err := store.ReadOnly(ctx, r.pool, "read the owner of the open retro after an issue's close",
+		func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
+			stored, err := r.records.Issue(ctx, tx, issue)
+			if err != nil || stored == nil {
+				return "", err
+			}
+			return workflow.RetroBackstopTarget(ctx, r.records, tx, *stored)
+		})
+	if err != nil {
 		r.log.Warn("wake: could not read the owner of an open retro after a close; every backstop of the issue goes", "issue", issue, "error", err)
 		return ""
 	}

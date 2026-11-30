@@ -32,8 +32,8 @@ type projectionStore struct {
 	pullRequests map[string]*record.PullRequest
 	checks       []record.ProductionCheck
 	held         []record.HeldRow
-	// waitingForPod is each issue's starts that wait for its pod, each with its role and the
-	// claim its row names (record.Store.StartsWaitingForPod).
+	// waitingForPod is each issue's start rows that wait for its pod, each with its role and the
+	// claim its row names, which StartsWaitingForPod answers as the record does.
 	waitingForPod map[string][]pods.WaitingStart
 	// mirror is what Dispatch says each issue of the project waits on, as the store lists it: by
 	// key, which is the order the state's `blocked` is judged from. DispatchIssuesOf serves the rows
@@ -97,9 +97,26 @@ func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]r
 func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.Time) ([]record.HeldRow, error) {
 	return s.held, nil
 }
-func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string,
-) (map[string][]pods.WaitingStart, error) {
-	return s.waitingForPod, nil
+
+// StartsWaitingForPod is each issue's starts that wait for its pod as the real store answers them
+// (record.Postgres.StartsWaitingForPod): the rows of waitingForPod, of issue alone where issue is
+// not "", each as the claim it starts over the issue's phases rows of this store, each claim once
+// (record.StartClaims, the rule the store's batched read applies through record.StartClaimsOf).
+func (s projectionStore) StartsWaitingForPod(_ context.Context, _ pgx.Tx, project, issue string) (map[string][]record.WaitingClaim, error) {
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		return nil, err
+	}
+	waiting := make(map[string][]record.WaitingClaim, len(s.waitingForPod))
+	for key, starts := range s.waitingForPod {
+		if issue != "" && key != issue {
+			continue
+		}
+		if waiting[key], err = record.StartClaims(token, key, starts, s.phases[key]); err != nil {
+			return nil, err
+		}
+	}
+	return waiting, nil
 }
 
 // AllPhases is every issue's phases rows, by issue, as the real store answers them in one
@@ -1527,10 +1544,10 @@ func TestTheServedIssueNamesEachStartThatWaitsForItsPodByTheClaimItStarts(t *tes
 			{Issue: "LEGION-208", Role: checker, Entry: 1, Claim: checkerAgent, StepTask: "t1"},
 		}},
 		waitingForPod: map[string][]pods.WaitingStart{"LEGION-208": {
-			{Role: claim.RoleImplementer, Claim: second},
-			{Role: checker},
-			{Role: claim.RoleTester},
-			{Role: checker, Claim: checkerAgent},
+			{Role: claim.RoleImplementer, Claim: second, QueuedAt: projectedAt},
+			{Role: checker, QueuedAt: projectedAt},
+			{Role: claim.RoleTester, QueuedAt: projectedAt},
+			{Role: checker, Claim: checkerAgent, QueuedAt: projectedAt},
 		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})

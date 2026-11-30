@@ -1,10 +1,10 @@
 # Legion
 
-Legion runs teams of coding agents on the issues you hand it, and brings each one back as a pull
-request that is ready to merge. Root processes own issue trees: each root issue gets an architect
+Legion runs teams of coding agents on the issues you hand it, and brings each one back done: as a pull
+request that is ready to merge, where the work changes code. Root processes own issue trees: each root issue gets an architect
 that writes its spec and splits the work, and the daemon runs over each change the steps its plan
 names (in the default steps a planner, an implementer, a tester, a reviewer and the architect's own
-acceptance), then a merger. The Legion daemon keeps the durable state, gives each agent
+acceptance), then a merger where there is a pull request; the architect can do any step itself. The Legion daemon keeps the durable state, gives each agent
 its credentials and routes the events between them. Issues, specs and every decision a person makes
 live in Dispatch. Legion is for people who want agents to work tracked issues end to end while they
 keep the decisions: what to build, whether the spec is right, the answers to the agents' questions,
@@ -22,17 +22,18 @@ it for you, and an agent that finds a problem outside its issue asks you before 
 Each admitted issue gets an architect, which writes the spec, splits the work and asks you what
 only you can answer. Once you approve the spec, the daemon runs the phase workers of the steps the
 architect's plan names, in the order it names them (planner, implementer, tester and reviewer in
-the default steps), and then the merger. Each agent is an [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) session, or a
+the default steps), and then the merger where there is a pull request; the architect can do any step itself. Each agent is an [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) session, or a
 Claude Code one for a phase worker the deployment puts there, in a tmux pane on one host or, on
 Kubernetes, in the one [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) pod of
-its issue, and the planner, the implementer, the tester and the reviewer each record a handoff on
-the issue in Dispatch for the next role,
+its issue, and each step of the planner, the implementer, the tester or the reviewer, one the architect does itself among them, records a handoff on
+the issue in Dispatch for the next step,
 and a restarted agent, to read. The daemon writes the issue's status back to Dispatch as it moves
 from Todo through the statuses of the steps it runs (In Progress, Testing, Needs Review and Retro
 in the default steps) to Done. The architect accepts the change where its plan has that step, the
 merger merges the pull request itself under the repository's own rules, the merge closes the
 issue, and the role your project's `production_check` names (the tester by default) then checks
 the change in production once it is deployed, recording that on the pull request.
+An issue with no pull request is Done when its retro ends, with no merge and no production check.
 
 [Legion's documentation](https://cybermonklabs.github.io/legion/legion/) ·
 [a walkthrough video of one issue](https://cybermonklabs.github.io/legion/legion/walkthrough/)

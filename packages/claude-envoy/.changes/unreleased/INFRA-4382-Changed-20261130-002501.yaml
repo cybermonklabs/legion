@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The Legion tool's `handoff_complete` takes an optional `commit`, the commit a review step that
+    ends by its verdict read (the fresh agent of a plan's `acceptance`, a reviewer of an issue with
+    no pull request), and builds its report once, at the call, before any read of the daemon, as
+    the Oh My Pi plugin does.
+time: 2026-11-30T00:25:01Z
+custom:
+    Issue: INFRA-4382

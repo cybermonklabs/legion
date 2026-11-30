@@ -125,7 +125,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		}
 		var worker claim.Token
 		var err error
-		if _, step := plan.BuiltinRole(string(role)); step && claim.IsBuiltin(role) {
+		if _, step := record.BuiltinDeployment.Roles[string(role)]; step && claim.IsBuiltin(role) {
 			// A role of Legion's that does a step's work is the agent of the task's step that does
 			// that work where the move left it (workAgent), as a merge forward's ask and a
 			// settlement's message name the implementer. A task with no step of that work has no
@@ -171,7 +171,7 @@ func (e *Engine) roleRowWorker(ctx context.Context, tx pgx.Tx, issue record.Issu
 	row := record.PhaseRowOf(rows, role)
 	owner := row.StepTask != "" && row.StepTask == w.Task && row.StepPlace > 0 &&
 		w.OwnerAt(record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace})
-	_, token, err := record.StepRecipient(issue, role, owner)
+	token, err := record.StepRecipient(issue, owner)
 	if err != nil || token != "" {
 		return token, err
 	}

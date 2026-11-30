@@ -226,9 +226,10 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
 // version 12, and taskParentTypeMigration the one that moved every block type to 7. Between the two
-// sorts 20261128205540_graph_supertags_plan_task_owner, which moved them to 8. A store of the
-// release before, which holds both, meets planRoleTypeMigration as its one pending type migration,
-// and it moves the types from 8 to 12.
+// sort, in this order, 20261128205540_graph_supertags_plan_task_owner, which moved them to 8, and
+// 20261129030553_graph_supertags_plan_task_merges, which moved them to 11. A store of the release
+// before, which holds all three, meets planRoleTypeMigration as its one pending type migration,
+// and it moves the types from 11 to 12.
 const (
 	planRoleTypeMigration   = 20261129160000
 	taskParentTypeMigration = 20261127114415

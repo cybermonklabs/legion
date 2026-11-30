@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -93,14 +92,16 @@ func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, ro
 
 // watchedHostsToken is the token the hosts.yml of owner's directory in the gh directory of entry's
 // claim holds, read under the launch lock while entry's pane is still watched, and false where it
-// is not. A hosts.yml that is not there, or names no token, holds "".
+// is not. A hosts.yml that is not there, or names no token, holds "". The pane's own user can write
+// that path, so it is read as a regular file alone (ghconfig.ReadRegular): a named pipe planted
+// there is refused rather than waited on with the lock held.
 func (r *Runtime) watchedHostsToken(entry trackedProcess, owner string) (string, bool, error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	if !r.watching(entry) {
 		return "", false, nil
 	}
-	data, err := os.ReadFile(filepath.Join(ghconfig.Dir(runtime.GHConfigDir(r.stateDir, entry.locator.Claim), owner), ghconfig.HostsFile))
+	data, err := ghconfig.ReadRegular(filepath.Join(ghconfig.Dir(runtime.GHConfigDir(r.stateDir, entry.locator.Claim), owner), ghconfig.HostsFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", true, nil
 	}

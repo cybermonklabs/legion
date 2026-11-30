@@ -323,12 +323,17 @@ export interface LegionDaemonClient {
   readonly waveRelease: (
     input: z.input<typeof LegionWaveReleaseRequest>
   ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
+  /** A move back to an earlier phase, `POST /legion/v1/phase/backward`. Its `commit`, sent only
+   * where the caller gives one, is the head the caller read (the daemon API entry
+   * 20261129201812 (review-commit)). */
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly phaseRetry: (
     input: z.input<typeof LegionPhaseRetryRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** The owning architect's sign-off, `POST /legion/v1/signoff`, with the `commit` it read where
+   * the caller gives one, as `phaseBackward`'s. */
   readonly signOff: (
     input: z.input<typeof LegionSignOffRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;

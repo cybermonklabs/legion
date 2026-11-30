@@ -13,7 +13,8 @@ import (
 )
 
 // A launch the runtime refuses because the claim's issue pod cannot run it until that pod's update
-// round or its release replaces it (runtime.AwaitsPodUpdate) is charged nothing and leaves the
+// round or its release replaces it, naming the pod alone (runtime.PodRefusal: the launcher of the
+// claim's slot was built before the credential wait), is charged nothing and leaves the
 // claim suspended by the daemon, running nothing, so no live claim keeps either release rule off
 // the pod. The claim is the only claim of its pod here. The issue and the controller are told at
 // the refusal, naming the pod; whether a start of the claim is queued is the daemon's to read from
@@ -31,7 +32,7 @@ func TestALaunchItsPodRefusesLeavesTheClaimSuspendedUntilAnotherPodStands(t *tes
 	h.restart()
 	issue := h.claim().Issue
 	h.rt.ScriptIssuePod(issue, "pod-1")
-	refusal := runtime.AwaitsPodUpdate{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built without checker, the role of its step"}
+	refusal := runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built before its launchers waited for a start's credential"}
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
 
 	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
@@ -90,7 +91,7 @@ func TestAResumeWhileTheRuntimeCannotReadTheIssuesPodIsRefusedAsWhileThePodStand
 	h.restart()
 	issue := h.claim().Issue
 	h.rt.ScriptIssuePod(issue, "pod-1")
-	refusal := runtime.AwaitsPodUpdate{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built without checker, the role of its step"}
+	refusal := runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built before its launchers waited for a start's credential"}
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
 	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 		t.Fatalf("the spawn answered %v, want the runtime's refusal", err)
@@ -136,7 +137,7 @@ func TestEachUnrecordedRefusalFactKeepsItsOwnMarkUntilItsRefusalGoes(t *testing.
 	h := newHarness(t)
 	issue := h.claim().Issue
 	h.rt.ScriptIssuePod(issue, "pod-1")
-	h.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.AwaitsPodUpdate{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built without checker"}})
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built before its launchers waited for a start's credential"}})
 	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 		t.Fatalf("the spawn answered %v, want the runtime's refusal", err)
 	}

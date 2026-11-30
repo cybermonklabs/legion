@@ -1,7 +1,5 @@
-import type { LegionStepRole } from "@legion/contracts"
-import type { LegionPhase } from "@legion/contracts/legion-api"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import type { HandoffReport } from "@legion/pi-shared/handoff-record"
+import type { HandoffReporter } from "@legion/pi-shared/handoff-record"
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -52,8 +50,10 @@ export interface LegionToolRuntime {
    * phase of a role of the deployment, which writes no record. Throws naming the remedy when the
    * phase the role works writes records and has none, Dispatch does not answer, or, while the issue stands in implementing, the
    * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>
+   * record's head is not that pushed commit. Given `standing`, the commit the workspace stood on
+   * when the call began, it takes that commit for `@-` (the phase ops read it first for the
+   * implementer). */
+  readonly handoffReport: HandoffReporter
   /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
   readonly branchHead: () => Promise<string>
