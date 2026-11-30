@@ -10,11 +10,11 @@ import (
 // A session's sight: whether Dispatch may send a session an event of a project. It is the
 // package's one rule read from the session's side: what the people the session acts for see,
 // narrowed by the list of its credential, which is the most its agent may be shown: the list its
-// listener names for it, else the list of the broker-issued token that last proved it. The outbox
-// asks it of every session an event reaches on its own subject, of a role's holder before a
-// forward, of the holder a kept copy is handed to and of the session a held fallback copy is bound
-// for (outbox: destinations.withheld, withholdUnseenHolders, withholdFromUnseenHolder,
-// fallbackSight).
+// listener names for it, else the list of the latest-expiring broker-issued token that proved it,
+// expired since or not. The outbox asks it of every session an event reaches on its own subject,
+// of a role's holder before a forward, of the holder a kept copy is handed to and of the session a
+// held fallback copy is bound for (outbox: destinations.withheld, withholdUnseenHolders,
+// withholdFromUnseenHolder, fallbackSight).
 
 // listedProjectsSQL is the listener record's projection (route_roster_session_projects: each
 // session whose listener lists its credential's projects, by id, to that list) while the stored
@@ -40,8 +40,9 @@ const listedProjectsSQL = `(select listener.projects from public.route_roster_se
 //     (listedProjectsSQL) lists the session's projects, that list covers the project as
 //     CredentialCovers says, every public project and the private ones it names. Where it lists
 //     none - a session stopped or gone, which the listener's answer no longer holds, among them -
-//     the list of the broker-issued token that last proved the session (session_token_projects,
-//     RecordTokenProjects) covers it the same way, whether a person is tied to the session or not.
+//     the list of the latest-expiring broker-issued token that proved the session
+//     (session_token_projects, RecordTokenProjects) covers it the same way, whether a person is
+//     tied to the session or not and whether or not that token has expired since.
 //     A session with neither list is a credential that lists none, which is covered for the public
 //     projects alone.
 //

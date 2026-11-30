@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -78,13 +79,27 @@ func seedWithholdProject(t *testing.T, route *string, visible bool) *store.Store
 	return database
 }
 
-// recordTokenList records projects as the list of the broker-issued token that last proved
-// session (access.RecordTokenProjects), replacing the one recorded before, as the API records it
-// on the token's request.
+// recordTokenList records projects as the list of a broker-issued token that proved session
+// (access.RecordTokenProjects), as the API records it on the token's request, for a token that
+// expires an hour after the later of now and the expiry recorded with the session's list: a
+// renewal, whose list replaces the one recorded before.
 func recordTokenList(t *testing.T, database *store.Store, session string, projects ...string) {
 	t.Helper()
-	if err := access.RecordTokenProjects(context.Background(), database.Pool, session, projects); err != nil {
-		t.Fatalf("record %s's token list %v: %v", session, projects, err)
+	var expires time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		select greatest(now(), (select token_expires_at from session_token_projects where session_id = $1)) + interval '1 hour'
+	`, session).Scan(&expires); err != nil {
+		t.Fatalf("read the expiry recorded with %s's token list: %v", session, err)
+	}
+	recordTokenListExpiring(t, database, session, expires, projects...)
+}
+
+// recordTokenListExpiring records projects as the list of a broker-issued token that proved
+// session and expires at expires (access.RecordTokenProjects).
+func recordTokenListExpiring(t *testing.T, database *store.Store, session string, expires time.Time, projects ...string) {
+	t.Helper()
+	if err := access.RecordTokenProjects(context.Background(), database.Pool, session, projects, expires); err != nil {
+		t.Fatalf("record %s's token list %v expiring at %v: %v", session, projects, expires, err)
 	}
 }
 
@@ -295,8 +310,9 @@ func eachArm(t *testing.T, row func(t *testing.T, visible bool)) {
 // tied to nobody is sent a private project's event only where its listener list names the
 // project, a list of [] naming none (O8). Where the stored listener answer does not list a
 // session, the list its broker-issued token recorded decides which private projects it is sent,
-// for a session tied to a person who sees the project (O9) as for one tied to nobody (O10), and a
-// session with neither list is sent none. The write rows of this name are package api's.
+// for a session tied to a person who sees the project (O9) as for one tied to nobody (O10), also
+// once the token that recorded it has expired (O10), and a session with neither list is sent none.
+// The write rows of this name are package api's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	follower, others := withholdDestinations()
@@ -531,13 +547,17 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		// TT is private. withholdUnlisted is tied to nobody, as a session of a token that names a
 		// service and no person is, and the stored listener answer, fresh, lists another session
 		// and not it, as the answer leaves out a session whose pod was released. Its token's
-		// recorded list naming TT, it is sent TT's event; with no recorded list, it is not.
+		// recorded list naming TT, it is sent TT's event, and so it is where the token that
+		// recorded that list has expired since, as a stopped session's last token has: a recorded
+		// list counts whatever its expiry. With no recorded list, it is not sent the event.
 		for _, arm := range []struct {
 			name     string
 			projects []string
+			expired  bool
 			sent     bool
 		}{
 			{name: "token_list_names_TT_is_sent", projects: []string{"TT"}, sent: true},
+			{name: "token_list_names_TT_of_an_expired_token_is_sent", projects: []string{"TT"}, expired: true, sent: true},
 			{name: "no_token_list_is_withheld"},
 		} {
 			t.Run(arm.name, func(t *testing.T) {
@@ -545,7 +565,15 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 				logtest.SetDefault(t, recorder)
 				route := "session:" + withholdUnlisted
 				database := seedWithholdProject(t, &route, false)
-				if arm.projects != nil {
+				switch {
+				case arm.expired:
+					recordTokenListExpiring(t, database, withholdUnlisted, time.Now().Add(-time.Hour), arm.projects...)
+					var lapsed bool
+					if err := database.Pool.QueryRow(context.Background(),
+						`select token_expires_at < now() from session_token_projects where session_id = $1`, withholdUnlisted).Scan(&lapsed); err != nil || !lapsed {
+						t.Fatalf("%s's recorded token list: expired %v, %v; want a list whose token has expired: the arm proves nothing", withholdUnlisted, lapsed, err)
+					}
+				case arm.projects != nil:
 					recordTokenList(t, database, withholdUnlisted, arm.projects...)
 				}
 				listenerRecord(t, database, false)

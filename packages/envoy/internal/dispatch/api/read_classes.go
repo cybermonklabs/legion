@@ -26,8 +26,8 @@ const (
 	//     names, the first time this process records that person for the session
 	//     (recordSessionToken);
 	//   - the upsert of session_token_projects that records a broker token's project list for its
-	//     session, the first time this process records that list for the session
-	//     (recordSessionToken);
+	//     session, the first time this process records a token of the session that expires later
+	//     than every one whose list it recorded before (recordSessionToken);
 	//   - the update of a personal token's last_used_at;
 	//   - the insert into text_trees that a read with Dispatch-Trees: 1 makes;
 	//   - the upsert of a stale route_roster;

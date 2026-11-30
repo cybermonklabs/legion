@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,7 +37,7 @@ const (
 	// token's requests ties it to anybody.
 	writesTied = "ses_writes_tied"
 	// writesTokenListed is the session of W8's broker-issued tokens, which act for rlsMember and
-	// which no listener lists: the list of the token that last proved it decides which private
+	// which no listener lists: the list of its latest-expiring token decides which private
 	// projects it sees.
 	writesTokenListed = "ses_writes_token_listed"
 )
@@ -194,8 +195,9 @@ func (w *tiedWritesWorld) tieWrites() int {
 // tokenListWritesWorld is W8's world: the people of rls_world_test.go, rlsOpen, public, and
 // rlsHush, private, whose list names rlsMember, a full member, so he sees both. The stand-in broker
 // answers two tokens of rlsMember's own naming writesTokenListed, bound to caller's key:
-// listingOpen, whose list is [rlsOpen], and listingHush, whose list is [rlsHush]. The listener's
-// answer does not list writesTokenListed.
+// listingOpen, whose list is [rlsOpen] and which expires in an hour, and listingHush, whose list
+// is [rlsHush] and which expires an hour later. The listener's answer does not list
+// writesTokenListed.
 type tokenListWritesWorld struct {
 	*writesWorld
 	caller                   *brokerCaller
@@ -212,16 +214,17 @@ func newTokenListWritesWorld(t *testing.T) *tokenListWritesWorld {
 	listOnProject(t, database, rlsHush, "person", rlsMember)
 	world.awaitWork(t)
 	caller := newBrokerCaller(t)
-	listing := func(token string, projects ...string) string {
+	listing := func(token string, life time.Duration, projects ...string) string {
 		answer := personScopedTokenAnswer(caller.jkt)
 		answer.Session, answer.Person, answer.Projects = writesTokenListed, rlsMember, projects
+		answer.ExpiresAt = time.Now().Add(life).Unix()
 		broker.Says(token, answer)
 		return token
 	}
 	return &tokenListWritesWorld{
 		writesWorld: world, caller: caller,
-		listingOpen: listing("a-broker-token-of-bobs-listing-open", rlsOpen),
-		listingHush: listing("a-broker-token-of-bobs-listing-hush", rlsHush),
+		listingOpen: listing("a-broker-token-of-bobs-listing-open", time.Hour, rlsOpen),
+		listingHush: listing("a-broker-token-of-bobs-listing-hush", 2*time.Hour, rlsHush),
 	}
 }
 
@@ -445,9 +448,9 @@ func (w *writesWorld) requireMade(t *testing.T, write sessionWrite, session, see
 // does not renew; with no private project and no limited member every such write is made as on
 // main (W6). A broker-issued token's requests tie its session to the person the token names,
 // which bounds what the session sees by that person's sight (W7), and record the token's project
-// list for its session, the newest replacing an earlier one, which decides the private projects a
-// session the listener does not list sees (W8). The outbox's rows of this name are package
-// outbox's.
+// list for its session, a token that expires later replacing an earlier one's, which decides the
+// private projects a session the listener does not list sees (W8). The outbox's rows of this name
+// are package outbox's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	t.Parallel()
 	t.Run("W1_route_to_a_session_outside_priv_is_refused", func(t *testing.T) {
@@ -521,7 +524,7 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 			t.Errorf("after two requests under %s's token, session_owners ties it to %s %s times, want once", writesTied, rlsListed, tied)
 		}
 		// The first request writes the tie, and the process remembers the session's person and
-		// list, so the second sends the system store no write of it.
+		// its token's expiry, so the second sends the system store no write of it.
 		if writes := w.tieWrites(); writes != 1 {
 			t.Errorf("two requests under %s's token wrote its tie %d times, want once", writesTied, writes)
 		}
@@ -534,10 +537,10 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		w := newTokenListWritesWorld(t)
 		route := w.writeOf(t, writeRoute)
 		// rlsMember sees rlsHush, and the listener's answer does not list writesTokenListed, so the
-		// list of the token that last proved it decides which private projects it sees. After a
+		// list of its latest-expiring token decides which private projects it sees. After a
 		// request under the token listing rlsOpen alone, a route of rlsHush's issue to it is
-		// refused with nothing written; after one under the token listing rlsHush, whose list
-		// replaces the first, the same route is made, the control.
+		// refused with nothing written; after one under the token listing rlsHush, which expires
+		// later and whose list replaces the first, the same route is made, the control.
 		w.whoamiUnder(t, w.caller, w.listingOpen)
 		w.requireRefused(t, route, writesTokenListed, rlsHush)
 		w.whoamiUnder(t, w.caller, w.listingHush)

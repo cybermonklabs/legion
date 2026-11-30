@@ -807,11 +807,11 @@ type server struct {
 	// viewerResolutions counts the viewers withViewer has resolved, one for each request it
 	// serves, which TestEveryRouteResolvesItsViewer reads around each request it sends.
 	viewerResolutions atomic.Int64
-	// sessionRecords is, for each session, the person and the project list of the broker-issued
-	// token this process last recorded for it (recordSessionToken), so a broker-issued token's
-	// requests after its first write nothing until its session's person or list changes. Nothing
-	// evicts an entry: it holds one for each session a broker-issued token proved to this process,
-	// until the process restarts.
+	// sessionRecords is, for each session, the person of the last token this process recorded for
+	// it and the expiry of the latest-expiring broker-issued token whose project list it recorded
+	// (recordSessionToken), so a broker-issued token's requests after its first write nothing
+	// until a token names another person or expires later. Nothing evicts an entry: it holds one
+	// for each session a broker-issued token proved to this process, until the process restarts.
 	sessionRecords sessionRecords
 }
 

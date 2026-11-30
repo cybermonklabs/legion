@@ -16,8 +16,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -164,8 +164,9 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that does not state
 // ResultsScope (routeDecl.ResultsScope), ahead of everything else the route does.
 //
-// A verified token's session is recorded with the token's person and project list before the
-// request does anything else (recordSessionToken).
+// A verified token's session is recorded with the token's person, and with its project list where
+// no token recorded for the session expires as late, before the request does anything else
+// (recordSessionToken).
 //
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
@@ -197,7 +198,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
-	caller, err := s.deps.BrokerTokens.Verify(r.Context(), r)
+	caller, expires, err := s.deps.BrokerTokens.VerifyUntil(r.Context(), r)
 	switch {
 	case err == nil:
 	case errors.Is(err, ciphertoken.ErrNotActive):
@@ -227,7 +228,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 	}
-	if err := s.recordSessionToken(r.Context(), caller.Session, caller.Person, caller.Projects); err != nil {
+	if err := s.recordSessionToken(r.Context(), caller.Session, caller.Person, caller.Projects, expires); err != nil {
 		return model.Actor{}, false, err
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
@@ -360,10 +361,11 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 }
 
 // sessionRecord is what recordSessionToken last recorded for one session: the person its token
-// named, "" for a token that names a service and no person, and the token's project list.
+// named, "" for a token that names a service and no person, and the expiry of the latest-expiring
+// token whose project list it recorded, the zero time before it recorded any.
 type sessionRecord struct {
-	person   string
-	projects []string
+	person  string
+	expires time.Time
 }
 
 // sessionRecords is, for each session, what this process last recorded of the broker-issued token
@@ -376,25 +378,37 @@ type sessionRecords struct {
 
 // recordSessionToken records what a verified broker-issued token says of the session it names,
 // before the request does anything else: that the session acts for the token's person
-// (access.TieSession, session_owners), and the token's project list (access.RecordTokenProjects,
-// session_token_projects), which replaces the list an earlier token recorded for the session. The
-// outbox and the writes that give a session work judge the session by both
-// (access.SessionSeesProjectClause): it is shown only what every person tied to it sees, and,
-// where the stored listener answer does not list it, as for a session stopped or gone, only the
-// private projects its recorded list names. A token that names a service and no person - a
-// machine's, a read entry's, an account entry's naming no person, a job's - ties its session to
-// nobody and records its list all the same. A session tied to nobody is shown every public
-// project, which a limited member does not see.
+// (access.TieSession, session_owners), and the token's project list beside its expiry, expires
+// (access.RecordTokenProjects, session_token_projects). The outbox and the writes that
+// give a session work judge the session by both (access.SessionSeesProjectClause): it is shown
+// only what every person tied to it sees, and, where the stored listener answer does not list it,
+// as for a session stopped or gone, only the private projects its recorded list names. A token
+// that names a service and no person - a machine's, a read entry's, an account entry's naming no
+// person, a job's - ties its session to nobody and records its list all the same. A session tied
+// to nobody is shown every public project, which a limited member does not see.
 //
-// It writes only what differs from what this process last recorded for the session: the tie where
-// the token names a person other than the one last recorded, and the list where it is not the one
-// last recorded, no list and an empty one being the same list. What it wrote is remembered only
-// after its writes returned, so a write that failed is made again by the session's next request.
-// The tie is written before the list, so a request that fails between the two leaves its session
-// bounded by the new tie and the list recorded before. Two first requests of one session at once
-// may both write: every reader of session_owners reads a pair however many rows hold it, and the
-// table holds the list written last, which this process may not remember until a request with
-// another list writes again. The writes run on the system store, as the server's own record of a
+// The token that expires last decides a session's recorded list: a token that expires later than
+// the one whose list the table holds replaces that list, and one that expires at the same time or
+// earlier changes nothing. So whichever process each request reaches, and in whatever order, the
+// table holds the list of the session's newest token, and a request still made under an older
+// token puts no older list back. A token whose introspection answer names no expiry (expires is
+// the zero time) records no list and changes none, since it can be ordered against no other
+// token; it still writes its tie. A session whose tokens all name no expiry keeps no list, so
+// while the listener does not list it, it is shown the public projects alone. A recorded list
+// still counts once its token has expired: a session stopped or gone is judged by the list of the
+// newest token it held.
+//
+// What this process wrote is remembered for each session, so each process writes at most once
+// for each token: the tie where the token names a person other than the one last recorded, and
+// the list where the token expires later than the latest-expiring token whose list this process
+// recorded. A list it skips is never newer than the table's: it skips only a token that expires
+// no later than one whose list it wrote, and the table holds that list or one that expires later.
+// What it wrote is remembered only after its writes returned, so a write that failed is made
+// again by the session's next request. The tie is written before the list, so a request that
+// fails between the two leaves its session bounded by the new tie and the list recorded before.
+// Two first requests of one session at once may both write: every reader of session_owners reads
+// a pair however many rows hold it, and the table keeps the list of the later-expiring token
+// whichever write lands last. The writes run on the system store, as the server's own record of a
 // credential it verified, whatever the caller sees. A server with no system store has no database
 // to record them in.
 //
@@ -403,7 +417,7 @@ type sessionRecords struct {
 // is: a request that went on without its tie or its list would have its writes that give its
 // session work, and the outbox's copies to the session, judged by what an earlier token recorded,
 // or as for a session tied to nobody, which is shown every public project whatever its person sees.
-func (s *server) recordSessionToken(ctx context.Context, session, person string, projects []string) error {
+func (s *server) recordSessionToken(ctx context.Context, session, person string, projects []string, expires time.Time) error {
 	system := s.deps.System
 	if system == nil || system.Pool == nil {
 		return nil
@@ -412,7 +426,7 @@ func (s *server) recordSessionToken(ctx context.Context, session, person string,
 	last, seen := s.sessionRecords.recorded[session]
 	s.sessionRecords.mu.RUnlock()
 	tie := person != "" && (!seen || last.person != person)
-	list := !seen || !slices.Equal(last.projects, projects)
+	list := !expires.IsZero() && expires.After(last.expires)
 	if !tie && !list {
 		return nil
 	}
@@ -422,7 +436,7 @@ func (s *server) recordSessionToken(ctx context.Context, session, person string,
 		}
 	}
 	if list {
-		if err := access.RecordTokenProjects(ctx, system.Pool, session, projects); err != nil {
+		if err := access.RecordTokenProjects(ctx, system.Pool, session, projects, expires); err != nil {
 			return fmt.Errorf("record the project list of the broker-issued token that proved a session: %w", err)
 		}
 	}
@@ -430,7 +444,13 @@ func (s *server) recordSessionToken(ctx context.Context, session, person string,
 	if s.sessionRecords.recorded == nil {
 		s.sessionRecords.recorded = map[string]sessionRecord{}
 	}
-	s.sessionRecords.recorded[session] = sessionRecord{person: person, projects: slices.Clone(projects)}
+	// The expiry remembered only rises: a request that wrote an earlier token's list while
+	// another of the same session wrote a later one leaves the later expiry remembered.
+	record := sessionRecord{person: person, expires: s.sessionRecords.recorded[session].expires}
+	if list && expires.After(record.expires) {
+		record.expires = expires
+	}
+	s.sessionRecords.recorded[session] = record
 	s.sessionRecords.mu.Unlock()
 	return nil
 }

@@ -1,9 +1,12 @@
 package api
 
 // rls_session_token_processes_test.go holds the token list a session's broker-issued tokens
-// record (recordSessionToken, session_token_projects) where more than one Dispatch process serves
-// the session: the list each process remembers it last wrote must not keep a list another process
-// wrote since in place of the newest token's.
+// record (recordSessionToken, session_token_projects): the token that expires last decides it,
+// whichever Dispatch process each request reaches and in whatever order, so a request still made
+// under an older token puts no older list back, even where the process it reaches remembers
+// nothing of the session or remembers a list another process has replaced since. A token whose
+// introspection answer names no expiry records no list and changes none, and still ties its
+// session to its person.
 
 import (
 	"testing"
@@ -13,57 +16,172 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Two processes of one deployment share the database and the broker. The session holds two live
-// tokens: one that lists rlsHush, issued first and expiring first, and its renewal, which lists
-// rlsOpen alone. The renewal reaches process A, then a request still under the older token
-// reaches process B, and then the renewal reaches process A again: the newest request, under the
-// newest token. The listener's answer does not list the session, so the recorded list decides,
-// and the session's newest token lists no private project: a route of rlsHush's issue to it is
-// refused, with nothing written. The control is the same three requests to one process.
-func TestTheTokenListTwoProcessesRecordIsTheNewestRequests(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		processes  int
-		wantListed string
-	}{
-		{name: "one process (control)", processes: 1, wantListed: "{" + rlsOpen + "}"},
-		{name: "two processes", processes: 2, wantListed: "{" + rlsOpen + "}"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			seedRLSPeople(t, database)
-			broker := ciphertokentest.NewStubBroker(t)
-			a := newWritesServer(t, database, rlsServerConfig{broker: broker}, rlsOpen, rlsHush)
-			makeRLSPrivate(t, database, a.deps.Events, rlsHush)
-			listOnProject(t, database, rlsHush, "person", rlsMember)
-			a.awaitWork(t)
-			b := a
-			if tc.processes == 2 {
-				b = newWritesServer(t, database, rlsServerConfig{broker: broker})
-				b.issue = a.issue
-			}
-			caller := newBrokerCaller(t)
-			listing := func(token string, expires time.Duration, projects ...string) string {
-				answer := personScopedTokenAnswer(caller.jkt)
-				answer.Session, answer.Person, answer.Projects = writesTokenListed, rlsMember, projects
-				answer.ExpiresAt = time.Now().Add(expires).Unix()
-				broker.Says(token, answer)
-				return token
-			}
-			listingHush := listing("a-broker-token-of-bobs-listing-hush", 30*time.Minute, rlsHush)
-			listingOpen := listing("a-broker-token-of-bobs-listing-open", time.Hour, rlsOpen)
+// The sessions T4's tokens that name no expiry prove beside writesTokenListed. No listener lists
+// either.
+const (
+	// tokenUndatedMember is a session whose only token acts for rlsMember, who sees rlsHush.
+	tokenUndatedMember = "ses_token_undated_member"
+	// tokenUndatedLimited is a session whose only token acts for rlsListed, a limited member
+	// whom rlsOpen's list does not name.
+	tokenUndatedLimited = "ses_token_undated_limited"
+)
 
-			a.whoamiUnder(t, caller, listingOpen)
-			b.whoamiUnder(t, caller, listingHush)
-			a.whoamiUnder(t, caller, listingOpen)
+// latestTokenWorld is a row's world: the people of rls_world_test.go, rlsOpen, public, and
+// rlsHush, private, whose list names rlsMember, a full member, so he sees both; servers, each one
+// Dispatch process, on one database and asking one stub broker; and the caller whose key every
+// token is bound to. The listener's answer lists no session the rows name, so a session's
+// recorded token list decides which private projects it sees.
+type latestTokenWorld struct {
+	servers []*writesWorld
+	broker  *ciphertokentest.StubBroker
+	caller  *brokerCaller
+}
 
-			if listed := a.text(t, `select projects::text from session_token_projects where session_id = $1`, writesTokenListed); listed != tc.wantListed {
-				t.Errorf("after the renewal listing %s reached A, the older token listing %s reached B and the renewal reached A again, "+
-					"session_token_projects holds %s for %s, want %s, the list of the newest request and the newest token", rlsOpen, rlsHush, listed, writesTokenListed, tc.wantListed)
-			}
-			a.requireRefused(t, a.writeOf(t, writeRoute), writesTokenListed, rlsHush)
-		})
+// newLatestTokenWorld builds the world with processes servers, the first of which made the
+// projects and their issues.
+func newLatestTokenWorld(t *testing.T, processes int) *latestTokenWorld {
+	t.Helper()
+	database := storetest.Open(t)
+	seedRLSPeople(t, database)
+	broker := ciphertokentest.NewStubBroker(t)
+	first := newWritesServer(t, database, rlsServerConfig{broker: broker}, rlsOpen, rlsHush)
+	makeRLSPrivate(t, database, first.deps.Events, rlsHush)
+	listOnProject(t, database, rlsHush, "person", rlsMember)
+	first.awaitWork(t)
+	world := &latestTokenWorld{servers: []*writesWorld{first}, broker: broker, caller: newBrokerCaller(t)}
+	for range processes - 1 {
+		other := newWritesServer(t, database, rlsServerConfig{broker: broker})
+		other.issue = first.issue
+		world.servers = append(world.servers, other)
 	}
+	return world
+}
+
+// says has the broker answer token as a token of person's own naming session and listing
+// projects, bound to the world's caller, that expires life from now, or, where life is 0, whose
+// answer names no expiry.
+func (w *latestTokenWorld) says(token, session, person string, life time.Duration, projects ...string) string {
+	answer := personScopedTokenAnswer(w.caller.jkt)
+	answer.Session, answer.Person, answer.Projects = session, person, projects
+	answer.ExpiresAt = 0
+	if life != 0 {
+		answer.ExpiresAt = time.Now().Add(life).Unix()
+	}
+	w.broker.Says(token, answer)
+	return token
+}
+
+// bobsTokens are rlsMember's two live tokens of writesTokenListed: older, which lists rlsHush and
+// expires in half an hour, and its renewal, which lists rlsOpen alone and expires in an hour.
+func (w *latestTokenWorld) bobsTokens() (older, renewal string) {
+	return w.says("a-broker-token-of-bobs-listing-hush", writesTokenListed, rlsMember, 30*time.Minute, rlsHush),
+		w.says("a-broker-token-of-bobs-listing-open", writesTokenListed, rlsMember, time.Hour, rlsOpen)
+}
+
+// listed is the list session_token_projects holds for session, or "no row" where it holds none.
+func (w *latestTokenWorld) listed(t *testing.T, session string) string {
+	t.Helper()
+	return w.servers[0].text(t, `select coalesce((select projects::text from session_token_projects where session_id = $1), 'no row')`, session)
+}
+
+// requireListed fails t unless session_token_projects holds want for writesTokenListed once the
+// requests after names were made.
+func (w *latestTokenWorld) requireListed(t *testing.T, after, want string) {
+	t.Helper()
+	if listed := w.listed(t, writesTokenListed); listed != want {
+		t.Errorf("after %s, session_token_projects holds %s for %s, want %s", after, listed, writesTokenListed, want)
+	}
+}
+
+// TestTheRecordedTokenListIsTheLatestExpiringTokens: rlsMember's session writesTokenListed holds
+// two live tokens, an older one that lists rlsHush and expires first, and its renewal, which
+// lists rlsOpen alone. The listener's answer does not list the session, so its recorded list
+// decides, and after the renewal's request the session sees no private project: a route of
+// rlsHush's issue to it is refused, with nothing written, however the older token's requests fall
+// around the renewal's and whichever process they reach (T1, T2), while in one process the older
+// token alone records its list and the renewal then replaces it (T3). A token whose answer names
+// no expiry records no list, beside a later token's list or for a session with no other, and
+// still ties its session to its person, which bounds what the session is shown (T4).
+func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
+	t.Parallel()
+	hush, open := "{"+rlsHush+"}", "{"+rlsOpen+"}"
+	t.Run("T1_two_processes_keep_the_renewals_list", func(t *testing.T) {
+		t.Parallel()
+		// Two processes of one deployment share the database and the broker. The renewal reaches
+		// process A, then a request still under the older token reaches process B, which has
+		// recorded nothing of the session, and then the renewal reaches process A again, which
+		// remembers recording it.
+		w := newLatestTokenWorld(t, 2)
+		a, b := w.servers[0], w.servers[1]
+		older, renewal := w.bobsTokens()
+		a.whoamiUnder(t, w.caller, renewal)
+		b.whoamiUnder(t, w.caller, older)
+		a.whoamiUnder(t, w.caller, renewal)
+		w.requireListed(t, "the renewal listing "+rlsOpen+" reached A, the older token listing "+rlsHush+
+			" reached B and the renewal reached A again", open)
+		a.requireRefused(t, a.writeOf(t, writeRoute), writesTokenListed, rlsHush)
+	})
+	t.Run("T2_an_older_tokens_request_changes_nothing", func(t *testing.T) {
+		t.Parallel()
+		// The renewal is recorded, and the older token's request comes last: in the process that
+		// recorded the renewal, and in another process, which remembers nothing of the session.
+		for _, arm := range []struct {
+			name      string
+			processes int
+		}{
+			{name: "in_the_renewals_process", processes: 1},
+			{name: "in_another_process", processes: 2},
+		} {
+			t.Run(arm.name, func(t *testing.T) {
+				w := newLatestTokenWorld(t, arm.processes)
+				first, last := w.servers[0], w.servers[arm.processes-1]
+				older, renewal := w.bobsTokens()
+				first.whoamiUnder(t, w.caller, renewal)
+				last.whoamiUnder(t, w.caller, older)
+				w.requireListed(t, "the renewal listing "+rlsOpen+" and then the older token listing "+rlsHush+" "+arm.name, open)
+				first.requireRefused(t, first.writeOf(t, writeRoute), writesTokenListed, rlsHush)
+			})
+		}
+	})
+	t.Run("T3_one_process_takes_the_later_token", func(t *testing.T) {
+		t.Parallel()
+		w := newLatestTokenWorld(t, 1)
+		a := w.servers[0]
+		older, renewal := w.bobsTokens()
+		a.whoamiUnder(t, w.caller, older)
+		w.requireListed(t, "the older token's request alone", hush)
+		a.whoamiUnder(t, w.caller, renewal)
+		w.requireListed(t, "the older token's request and then the renewal's", open)
+		a.whoamiUnder(t, w.caller, older)
+		w.requireListed(t, "the older token's request, the renewal's and the older token's again", open)
+		a.requireRefused(t, a.writeOf(t, writeRoute), writesTokenListed, rlsHush)
+	})
+	t.Run("T4_a_token_with_no_expiry_records_nothing", func(t *testing.T) {
+		t.Parallel()
+		w := newLatestTokenWorld(t, 1)
+		a := w.servers[0]
+		route := a.writeOf(t, writeRoute)
+		// (a) After the renewal is recorded, a token whose answer names no expiry and lists rlsHush
+		// leaves the renewal's list.
+		_, renewal := w.bobsTokens()
+		a.whoamiUnder(t, w.caller, renewal)
+		a.whoamiUnder(t, w.caller, w.says("a-broker-token-of-bobs-naming-no-expiry", writesTokenListed, rlsMember, 0, rlsHush))
+		w.requireListed(t, "the renewal listing "+rlsOpen+" and then a token naming no expiry listing "+rlsHush, open)
+		a.requireRefused(t, route, writesTokenListed, rlsHush)
+		// (b) A session whose only token names no expiry has no recorded list, though that token
+		// lists rlsHush and its person sees rlsHush: it is shown the public projects alone.
+		a.whoamiUnder(t, w.caller, w.says("a-broker-token-of-bobs-other-session-naming-no-expiry", tokenUndatedMember, rlsMember, 0, rlsHush))
+		if listed := w.listed(t, tokenUndatedMember); listed != "no row" {
+			t.Errorf("after a request under %s's only token, which names no expiry, session_token_projects holds %s for it, want no row", tokenUndatedMember, listed)
+		}
+		a.requireRefused(t, route, tokenUndatedMember, rlsHush)
+		// (c) Such a token still ties its session to its person: rlsListed, a limited member whom
+		// rlsOpen's list does not name, so a route of rlsOpen's issue to the session is refused,
+		// where a session tied to nobody would be shown every public project.
+		a.whoamiUnder(t, w.caller, w.says("a-broker-token-of-liams-naming-no-expiry", tokenUndatedLimited, rlsListed, 0))
+		if tied := a.text(t, `select count(*)::text from session_owners where session_id = $1 and login = $2`, tokenUndatedLimited, rlsListed); tied != "1" {
+			t.Errorf("after a request under %s's token, which names no expiry, session_owners ties it to %s %s times, want once", tokenUndatedLimited, rlsListed, tied)
+		}
+		a.requireRefused(t, route, tokenUndatedLimited, rlsOpen)
+	})
 }

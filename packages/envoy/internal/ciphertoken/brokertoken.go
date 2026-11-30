@@ -460,15 +460,24 @@ func Presented(r *http.Request) (string, bool) {
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
 // called live and whose proof verified.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
+	caller, _, err := v.VerifyUntil(ctx, r)
+	return caller, err
+}
+
+// VerifyUntil is Verify and the instant the broker's answer says the token stops being live: its
+// 'exp', or the zero time when the broker named none, as LiveUntil answers it beside Live. Verify
+// is this without the instant, so the two decide a caller alike. Dispatch reads it to order the
+// tokens of one session by when each expires (api's recordSessionToken).
+func (v *Verifier) VerifyUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	token, answer, caller, err := v.live(ctx, r, true)
 	if err != nil {
-		return Caller{}, err
+		return Caller{}, time.Time{}, err
 	}
 	signed := v.atOrigin(r, v.originFor(r))
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
-		return Caller{}, v.refused(err, signed, answer.Thumbprint)
+		return Caller{}, time.Time{}, v.refused(err, signed, answer.Thumbprint)
 	}
-	return caller, nil
+	return caller, expiryOf(answer), nil
 }
 
 // Live is Verify without the proof check: the broker's answer alone, cached or fresh.

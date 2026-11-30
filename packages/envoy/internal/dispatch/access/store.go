@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -731,23 +732,29 @@ func TieSession(ctx context.Context, q Querier, session, login string) error {
 }
 
 // RecordTokenProjects records projects, the project list of a broker-issued token that proved
-// session, as that session's (session_token_projects), in a statement of its own: the list replaces
-// the one an earlier token recorded, and a list the row holds already is not written again. A nil
-// or empty list is recorded as one that names nothing, never as no list. Where the stored listener
-// answer does not list the session, SessionSeesProjectClause reads this list for the private
-// projects the session is shown, whether a person is tied to the session or not. The statement runs
-// as q runs it: the API writes it on the system store, as the server's own record of a credential
-// it verified, which no viewer narrows.
-func RecordTokenProjects(ctx context.Context, q Querier, session string, projects []string) error {
+// session, as that session's (session_token_projects), with expires, the instant that token stops
+// being live, beside it, in a statement of its own. The token that expires last decides the list:
+// where the row holds a list already, this replaces the list and its expiry only when expires is
+// later than the expiry recorded with it, and changes nothing when expires is the same or
+// earlier, so writes that arrive in any order leave the list of the latest-expiring token. A nil
+// or empty list is recorded as one that names nothing, never as no list. expires is the expiry
+// the token's introspection answer names; a token whose answer names none is not recorded here
+// (the API's recordSessionToken). Where the stored listener answer does not list the session,
+// SessionSeesProjectClause reads this list for the private projects the session is shown, whether
+// a person is tied to the session or not, and whether or not the token has expired since. The
+// statement runs as q runs it: the API writes it on the system store, as the server's own record
+// of a credential it verified, which no viewer narrows.
+func RecordTokenProjects(ctx context.Context, q Querier, session string, projects []string, expires time.Time) error {
 	if err := q.QueryRow(ctx, `
 		with written as (
-			insert into session_token_projects (session_id, projects) values ($1, coalesce($2::text[], '{}'))
-			on conflict (session_id) do update set projects = excluded.projects, recorded_at = now()
-				where session_token_projects.projects is distinct from excluded.projects
+			insert into session_token_projects (session_id, projects, token_expires_at) values ($1, coalesce($2::text[], '{}'), $3)
+			on conflict (session_id) do update
+				set projects = excluded.projects, token_expires_at = excluded.token_expires_at, recorded_at = now()
+				where session_token_projects.token_expires_at < excluded.token_expires_at
 			returning 1
 		)
 		select count(*) from written
-	`, session, projects).Scan(nil); err != nil {
+	`, session, projects, expires).Scan(nil); err != nil {
 		return fmt.Errorf("record the project list of a session's token: %w", err)
 	}
 	return nil
