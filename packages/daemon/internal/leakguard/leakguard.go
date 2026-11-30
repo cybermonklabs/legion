@@ -1,5 +1,6 @@
 // Package leakguard is the one check a Legion write to a public GitHub repository passes before
-// it writes. Two checks run, in this order, and either one refuses the write:
+// it writes, but a push of a tmux pane's git or jj, which runs no leak guard (docs/deployment.md).
+// Two checks run, in this order, and either one refuses the write:
 //
 //   - The shared public leak check, a script this repository does not hold, found at each call
 //     (Resolve) and run in the shape the write has: a push, a gh call, or a piece of text. The
@@ -196,9 +197,9 @@ const RunByRealGhVar = "LEGION_GH_RUN_BY_REAL_GH"
 // from that one copy (Guard.command).
 //
 // RunByRealGhVar is blanked because the guard, and not the real gh, is what runs its children. A
-// real gh's own push reaches the guard with that variable set: gh's git inherits it, and git's
-// pre-push hook runs `legion leak-check pre-push`. The guard's visibility reads run `gh`, which in
-// a pod is `legion gh`, and the shared check's own read reaches `legion gh` too (its
+// real gh's own push in a pod reaches the guard with that variable set: gh's git inherits it, and
+// the pod's pre-push hook runs `legion leak-check pre-push`. The guard's visibility reads run `gh`,
+// which in a pod is `legion gh`, and the shared check's own read reaches `legion gh` too (its
 // answerVisibilityRead, which reads through a guard of its own). Under the variable every one of
 // them would be refused, and so would the push. Blanking it stays bounded: `legion gh` runs each
 // read with a real gh it gives the variable again, so a real gh that leads back to `legion gh` is

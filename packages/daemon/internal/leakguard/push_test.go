@@ -68,7 +68,7 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 		// ref is the ref the destination would hold, "refs/heads/main" where the case leaves it
 		// empty.
 		ref string
-		// newRef is whether the destination holds that ref already: a new one has no sha of its
+		// newRef is whether the ref is new to the destination: a new one has no sha of its
 		// own to bound the push's commits, so the remote-tracking refs bound them, since both of
 		// the guard's reads of theURL fail here (above).
 		newRef bool
@@ -437,8 +437,10 @@ func TestAPushNamesAFileWhosePathHoldsASpaceByItsPath(t *testing.T) {
 	}
 }
 
-// A push the destination already holds everything of adds no commit and so has no record but its
-// ref name, which is what a push of an existing commit to a new name is.
+// A push whose update's remote side is already the commit it pushes adds no commit and so has no
+// record but its ref name: that remote commit bounds what the push reads, whatever the guard's
+// reads of the destination answer (both fail here, at an https:// URL under the
+// GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets).
 func TestAPushThatAddsNoCommitReadsNoCommit(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	repo := filepath.Join(root, "repo")
@@ -467,11 +469,13 @@ func TestAPushThatAddsNoCommitReadsNoCommit(t *testing.T) {
 // A push that fast-forwards a branch far behind the destination's main reads only the commits
 // of its own. The destination holds the branch at an old main, and the push is that branch based
 // on today's main, so every main commit between the two tips stands between the branch's old tip
-// and its new one; each is on the destination's main already, on a remote-tracking ref of this
-// repository, so the push publishes nothing of it. One of those main commits has an author a rule
-// refuses, as main's own commits once refused the push of a branch the destination held at a main
-// of weeks before. The control is a commit of the push's own with that same author: it is
-// refused, and the report names it and nothing of main's.
+// and its new one; each is on the destination's main already, so the push publishes nothing of
+// it, and on a remote-tracking ref of this repository, which bounds the push, since both of the
+// guard's reads of theURL, an https:// URL, fail under the GIT_ALLOW_PROTOCOL=file that
+// fixtureenv.MustGuard sets. One of those main commits has an author a rule refuses, as main's own
+// commits once refused the push of a branch the destination held at a main of weeks before. The
+// control is a commit of the push's own with that same author: it is refused, and the report names
+// it and nothing of main's.
 func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
@@ -544,8 +548,8 @@ func TestARootCommitsAddedLinesAreRead(t *testing.T) {
 	fixture.Run(repo, "git", "commit", "--quiet", "-m", "the first commit")
 	head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	// The destination holds nothing: a ref the push creates, in a repository with no remote
-	// whose tracking refs could say otherwise.
+	// The destination holds nothing: a ref the push creates, at an https:// URL both of the
+	// guard's reads fail on, from a repository with no remote-tracking ref to bound the push.
 	err := guard.Push(bound(t), PushRequest{
 		Dir:     repo,
 		Remote:  "origin",
@@ -712,13 +716,14 @@ func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 // to origin took 18 s. origin here names the destination by its https URL, and its main holds a
 // commit whose author a rule refuses; the push's own commit names nothing. Each row names the
 // destination as a push can: by origin's name, which is the control; by that URL; by the URL with
-// a token in its userinfo; in git's scp syntax for ssh; and in other capitals, which GitHub reads
-// as the same repository. In each, the push's own commit is the one commit read, and the push
-// passes. A second remote, local, names by a path that holds a space a repository that is not
-// there, so both reads of that path fail, and its main holds the same commits: a push to that path
-// holds local's refs and reads its own commit alone, as git prints the path on one line. The last
-// row pushes to a URL of a repository no remote names, whose tracking refs nobody has and whose
-// reads fail, so it reads every commit and is refused over main's.
+// a token in its userinfo; by a name an insteadOf rewrote to that URL; in git's scp syntax for
+// ssh; and in other capitals, which GitHub reads as the same repository. In each, the push's own
+// commit is the one commit read, and the push passes. A second remote, local, names by a path
+// that holds a space a repository that is not there, so both reads of that path fail, and its main
+// holds the same commits: a push to that path holds local's refs and reads its own commit alone,
+// as git prints the path on one line. The last row pushes to a URL of a repository no remote
+// names, whose tracking refs nobody has and whose reads fail, so it reads every commit and is
+// refused over main's.
 func TestAPushToAURLReadsOnlyWhatTheRemoteWithThatURLDoesNotHold(t *testing.T) {
 	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 	fixture := fixturegit.Isolated(t, home)
@@ -1066,8 +1071,9 @@ func TestAPushReadsWhatItsRemoteFetchedFromAnotherRepository(t *testing.T) {
 // origin` as before, though the destination cannot deepen a commit it does not hold.
 //
 // The fetch the refusal names is from the push's own destination: the remote a push names, even
-// one whose refs the guard does not hold (here because a remote named origin/extra can file refs
-// among origin's), and for a push to a URL, that URL as the URL rule prints it
+// one whose refs the guard does not hold (here since the reads of origin's file:// URL answer, and
+// a remote named origin/extra can file refs among origin's, which keeps them unheld where both
+// reads fail), and for a push to a URL, that URL as the URL rule prints it
 // (redact.URLCredentials): its authority, which holds the token, written as the mark and its path
 // kept, so no part of the token is printed. The failure's own error is read, beneath the
 // redaction a refusal's text gets.
@@ -1242,18 +1248,19 @@ func mainPush(repo, base, head, remote, url string) PushRequest {
 var v0Negotiation = []string{"warning: --negotiate-only requires protocol v2", "fatal: the remote end hung up unexpectedly"}
 
 // A new branch's first push is judged on what it adds to the destination, not on the
-// destination's own history: its range is bounded by what the destination itself says it holds,
-// its advertised refs and a fetch negotiation from the branch's commit (R10 of
-// dispatch://INFRA-3524's spec). Each case pushes, through Guard.Push under the fixture rule file,
-// a new branch work of a clone to a local bare destination whose main holds a commit of a seed's
-// that adds a line the rules refuse, and the branch's own commit adds none. The push passes in
-// four cases: the clone's remote-tracking refs are current (current); they are stale, since the
-// clone took the destination's main with `git fetch <url> main`, which files no tracking ref, and
-// branched from FETCH_HEAD (stale); the clone took the destination's main at T0 so, the
-// destination then moved to a T1 the clone does not hold, and the branch starts from T0, so the
-// advertised refs name nothing the clone holds and the negotiation finds T0 (moved); and the push
-// names by URL a destination no remote of the clone names, the clone's origin being the seed
-// (by URL).
+// destination's own history, where the guard's fetch negotiation with the destination answers:
+// its range is bounded by what the destination itself says it holds, its advertised refs and the
+// negotiation from the branch's commit (R10 of dispatch://INFRA-3524's spec); the sixth to ninth
+// cases below say what bounds it where a read fails or none is made. Each case pushes, through
+// Guard.Push under the fixture rule file, a new branch work of a clone to a local bare destination
+// whose main holds a commit of a seed's that adds a line the rules refuse, and the branch's own
+// commit adds none. The push passes in four cases: the clone's remote-tracking refs are current
+// (current); they are stale, since the clone took the destination's main with `git fetch <url>
+// main`, which files no tracking ref, and branched from FETCH_HEAD (stale); the clone took the
+// destination's main at T0 so, the destination then moved to a T1 the clone does not hold, and the
+// branch starts from T0, so the advertised refs name nothing the clone holds and the negotiation
+// finds T0 (moved); and the push names by URL a destination no remote of the clone names, the
+// clone's origin being the seed (by URL).
 //
 // In the fifth case the clone's origin named a second bare repository while a push to it filed
 // refs/remotes/origin/rehearsal at a commit that adds the refused line, and `git remote set-url`
@@ -1274,7 +1281,7 @@ var v0Negotiation = []string{"warning: --negotiate-only requires protocol v2", "
 // which reads the history the destination holds below T1: the push of the branch's own commit is
 // refused over the destination's commit that adds the refused line, where the base, bounded by
 // origin/main, passes it, which is what R10 accepts to fail closed where the negotiation fails. In
-// the eighth both reads fail, the destination a git:// URL on 127.0.0.1 nothing listens on, which
+// the eighth both reads fail, its URL a git:// URL on 127.0.0.1 nothing listens on, which
 // the clone's origin names and whose tracking ref holds the destination's main: the push is judged
 // as it was before the reads, bounded by the tracking refs, with the same text.
 //

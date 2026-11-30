@@ -414,12 +414,13 @@ func wantNoCredential(t *testing.T, err error) {
 // A read of what the destination holds that does not answer ends at its own bound
 // (heldReadBound), although the caller's context has no deadline, as the hook's has none: a
 // destination that stops answering does not hold the push. A read past its bound counts as
-// failed, which refuses nothing: the push is read as it was before the reads, here from the
-// commit its remote side names, which the clone has, and its own commit, which adds a line the
-// rules refuse, is refused, the URL's credential in no part of the answer. The push answers no
-// sooner than the read's bound of 2 s, which the read waited out. The stand-in git here never
-// answers an ls-remote, and runs the real git for every other call; the fetch negotiation with the
-// URL fails at once, since the test's GIT_ALLOW_PROTOCOL lets no https through.
+// failed, which refuses nothing; here the negotiation fails too (below), so the push is read as it
+// was before the reads, from the commit its remote side names, which the clone has, and its own
+// commit, which adds a line the rules refuse, is refused, the URL's credential in no part of the
+// answer. The push answers no sooner than the read's bound of 2 s, which the read waited out. The
+// stand-in git here never answers an ls-remote, and runs the real git for every other call; the
+// fetch negotiation with the URL fails at once, since the test's GIT_ALLOW_PROTOCOL lets no https
+// through.
 func TestAReadOfWhatTheDestinationHoldsThatDoesNotAnswerEndsAtItsBound(t *testing.T) {
 	shorten(t, &heldReadBound, 2*time.Second)
 	bin := t.TempDir()

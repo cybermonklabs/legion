@@ -211,7 +211,8 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 	}
 	base := commit(t, "main", "", "one\n", "the commit the destination holds")
 	// The destination holds the base commit on a remote-tracking ref of this repository, and
-	// origin then names it by the URL each push below is made to.
+	// origin then names it by theURL, each push's URL below, whose two reads by the guard fail
+	// (GIT_ALLOW_PROTOCOL=file): that ref and each push's remote commit, base, bound the push.
 	fixture.Run(repo, "git", "remote", "add", "origin", remote)
 	fixture.Run(repo, "git", "push", "--quiet", "origin", "main")
 	fixture.Run(repo, "git", "remote", "set-url", "origin", theURL)

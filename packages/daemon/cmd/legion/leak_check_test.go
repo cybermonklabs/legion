@@ -61,7 +61,7 @@ func noSharedCheck(t *testing.T, checker string) {
 var theChecker = strings.Repeat("5e", 32)
 
 // aPushFixture is a repository holding one commit whose message is message, and the line git
-// hands a pre-push hook for a push of it to a remote that holds the ref yet.
+// hands a pre-push hook for a push of it to a remote that does not hold the ref yet.
 func aPushFixture(t *testing.T, message string) (dir, line string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -218,10 +218,10 @@ func legionLeakCheckPrePush(t *testing.T, dir string, env map[string]string, lin
 	return code, stderr.String()
 }
 
-// A push a real gh makes — `gh repo create --source=. --push` — runs git's pre-push hook, `legion
-// leak-check pre-push`, under the variable `legion gh` gives every real gh it runs
+// A push a real gh makes in a pod — `gh repo create --source=. --push` — runs git's pre-push
+// hook, `legion leak-check pre-push`, under the variable `legion gh` gives every real gh it runs
 // (leakguard.RunByRealGhVar), since gh's git inherits it. With a rule file named, the guard reads
-// the destination's visibility with `gh`, which in a pane or pod is `legion gh`, and it blanks the
+// the destination's visibility with `gh`, which in a pod is `legion gh`, and it blanks the
 // variable for that read, so the read reaches the real gh and the push is cleared. Under the
 // variable the read would be refused as a real gh leading back to `legion gh`, and the push with
 // it, leaving the repository gh created empty. The command runs as its own process, so the
@@ -837,11 +837,13 @@ func (r localPush) pushElsewhere(t *testing.T, runner fixturegit.Runner, remote 
 }
 
 // Every push the hook does not clear gets the guard it got on the base this change merges onto,
-// its exit status and its whole text (R2 of dispatch://INFRA-3524's spec). Each row's commit adds
-// a line the fixture rule file refuses, and each row runs with no shared check under a deployment
-// that names one, with a stand-in check that refuses, and, where its URL names no repository on
-// GitHub, with a stand-in that passes, whose push the rules refuse. A URL that names one makes the
-// guard read its visibility with gh after the shared check has answered, which the first two never
+// its exit status and its whole text (R2 of dispatch://INFRA-3524's spec), wherever both of the
+// guard's reads of what the destination holds fail or neither is made: every row but the push to
+// `.` (below), whose reads answer. Each row's commit adds a line the fixture rule file refuses,
+// and each row runs with no shared check under a deployment that names one, with a stand-in check
+// that refuses, and, where its URL names no repository on GitHub, with a stand-in that passes,
+// whose push the rules refuse. A URL that names one makes the guard read its visibility with gh
+// after the shared check has answered, which the first two never
 // let it reach. The rows are a local URL with each condition of R1 broken alone: another remote at
 // a host, a pushurl at a host, a rewrite to a host by insteadOf and by pushInsteadOf,
 // remote.<name>.vcs and remote.<name>.receivepack in the repository's configuration and on git's

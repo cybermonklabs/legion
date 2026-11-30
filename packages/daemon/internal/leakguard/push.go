@@ -176,29 +176,30 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // deletions alone reads nothing of the repository. An error of emit stops the read and is the
 // answer.
 //
-// Which commits the push would add is bounded by what the destination says it holds: before the
-// first update with a commit, the push's URL is read twice, its advertised refs and a fetch
-// negotiation from every update's local commit (destinationHolds), and the remotes whose
-// remote-tracking refs hold what the destination has are read (heldRemotes). Wherever one of the
-// two reads of the URL answers, the destination's answers bound the range, and the
-// remote-tracking refs bound nothing (Guard.commits): where the negotiation answers, its commits
-// and the advertised commits the repository holds; where it fails and the advertised read
-// answers, the advertised commits the repository holds, and where that read lists none of them,
-// none, so that the push reads every commit it sends. In every case the update's remote commit
-// also bounds the range where the repository holds it, since the destination's ref was at that
-// commit when git push read it. The remote-tracking refs bound the range only where both reads
-// fail, and where the URL is not read. The URL is read only where the reads
-// reach the repository the push writes to (readsReachItsRepository), and so only for a URL whose
-// transport git serves itself: https://, http://, git://, file:// or a local path. git reaches the
-// server of any other URL through a program, over ssh an ssh program, the first `ssh` on PATH
-// where the push names none, and for another <scheme>:// a git-remote-<scheme> found on PATH;
-// that program, like a program or a proxy the push names, can send the push's git-receive-pack to
-// another repository than the reads' git-upload-pack. A push that can write somewhere else — a
-// receive-pack program of its own, a remote helper, another exec path's git-receive-pack — writes
-// where that program writes, which the URL says nothing of; and a url.<base>.insteadOf, or a
-// remote whose name is the URL, would lead the reads elsewhere than the push went. For each,
-// neither read is made: not is empty and the remote-tracking refs bound the range alone, with the
-// remote's commit where the repository holds it, as they bounded every push before these reads.
+// Which commits the push would add is bounded by what the destination is taken to hold: before
+// the first update with a commit, the remotes whose URLs name the push's destination are read
+// (heldRemotes), and, where the reads reach the repository the push writes to (below), the push's
+// URL is read twice, its advertised refs and a fetch negotiation from every update's local commit
+// (destinationHolds). Wherever one of the two reads of the URL answers, the destination's answers
+// bound the range, and the remote-tracking refs bound nothing (Guard.commits): where the
+// negotiation answers, its commits and the advertised commits the repository holds; where it
+// fails and the advertised read answers, the advertised commits the repository holds, and where
+// that read lists none of them, none, so that the push reads every commit it sends. In every case
+// the update's remote commit also bounds the range where the repository holds it, since the
+// destination's ref was at that commit when git push read it. The remote-tracking refs bound the
+// range only where both reads fail, and where the URL is not read. The URL is read only where the
+// reads reach the repository the push writes to (readsReachItsRepository), and so only for a URL
+// whose transport git serves itself: https://, http://, git://, file:// or a local path. git
+// reaches the server of any other URL through a program, over ssh an ssh program, the first `ssh`
+// on PATH where the push names none, and for another <scheme>:// a git-remote-<scheme> found on
+// PATH; that program, like a program or a proxy the push names, can send the push's
+// git-receive-pack to another repository than the reads' git-upload-pack. A push that can write
+// somewhere else — a receive-pack program of its own, a remote helper, another exec path's
+// git-receive-pack — writes where that program writes, which the URL says nothing of; and a
+// url.<base>.insteadOf, or a remote whose name is the URL, would lead the reads elsewhere than the
+// push went. For each, neither read is made: not is empty and the remote-tracking refs bound the
+// range, with the remote's commit where the repository holds it, as they bounded every push before
+// these reads.
 // The push's configuration is read once, as the push reads it (Guard.pushConfiguration), and
 // handed to heldRemotes and readsReachItsRepository both; that read failing is a setup failure of
 // the push, as each failed read of heldRemotes is. Guard.StaysLocal, which the hook asks before
