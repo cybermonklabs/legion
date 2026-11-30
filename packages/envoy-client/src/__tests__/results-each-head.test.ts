@@ -396,10 +396,9 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
-  // Each head's line names when Dispatch learned that head, as the head line named each basis
-  // before the heads had lines of their own: a reader tells a stale head from a fresh one by it.
-  // #21's head is Dispatch's own read of it, and #22's is GitHub's update time as an event carried
-  // it; a head with no time names none.
+  // Each head's line names when Dispatch learned that head: a reader tells a stale head from a
+  // fresh one by it. #21's head is Dispatch's own read of it, and #22's is GitHub's update time as
+  // an event carried it; a head with no time names none.
   test("names when Dispatch learned each head, on that head's line", () => {
     const [h21, h22, h23] = [hex("1"), hex("2"), hex("3")];
     const heads = [
