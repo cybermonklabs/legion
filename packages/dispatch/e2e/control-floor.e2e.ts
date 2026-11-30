@@ -76,6 +76,7 @@ function aliceWith(browser: Browser, hasTouch: boolean): Promise<BrowserContext>
 /** The box of `control`, which must be drawn. */
 async function box(control: Locator, what: string): Promise<{ height: number; width: number }> {
   await expect(control, `${what} is not drawn`).toBeVisible();
+  // The control is drawn, waited for above, so its box is the drawn one.
   const read = await control.boundingBox();
   if (read === null) throw new Error(`${what} has no box`);
   return { height: read.height, width: read.width };
@@ -113,8 +114,7 @@ async function inboxLink(page: Page, askId: string, width: number): Promise<Loca
 }
 
 // SLOW(>=2s): an issue and a question seeded, and each control read at three widths.
-// @pr: R4's fix: with a mouse below 1280 px a control takes the size its own classes give it.
-test("with a mouse below 1280 px a control takes its 1280 px height @pr", async ({ browser }) => {
+test("with a mouse below 1280 px a control takes its 1280 px height", async ({ browser }) => {
   const seed = await seedFloor();
   const context = await aliceWith(browser, false);
   try {
@@ -126,6 +126,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height @pr", async 
         `Focus branch at ${width}`
       );
       expect(toggle.height, `Focus branch at ${width} px is not its own 24 px`).toBeCloseTo(24, 0);
+      // The menu's first item is drawn (`menuItems` waits for it), and its items draw together.
       for (const item of await (await menuItems(page)).all()) {
         expect(
           (await box(item, `a view menu item at ${width}`)).height,
@@ -148,8 +149,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height @pr", async 
 });
 
 // SLOW(>=2s): an issue and a question seeded, and each control read with touch on.
-// @pr: R4 keeps the floor for touch: every control below 1280 px is at least 44 by 44 px.
-test("with touch the floor holds @phone @pr", async ({ browser }, testInfo) => {
+test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   const seed = await seedFloor();
   const width = testInfo.project.name === "iphone" ? 390 : 1024;
   const context = await aliceWith(browser, true);
@@ -166,6 +166,7 @@ test("with touch the floor holds @phone @pr", async ({ browser }, testInfo) => {
     };
     atLeast44(await box(await focusToggle(page, seed.key, width), "Focus branch"), "Focus branch");
     if (width < 1024) await page.keyboard.press("Escape");
+    // The menu's first item is drawn (`menuItems` waits for it), and its items draw together.
     for (const item of await (await menuItems(page)).all()) {
       expect
         .soft(
@@ -195,6 +196,7 @@ test("a dialog keeps the floor with touch", async ({ browser }) => {
     await page.getByRole("button", { exact: true, name: CONTROL_LABELS.keys }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
+    // The dialog is drawn, waited for above, and its buttons are drawn with it.
     const buttons = await dialog.getByRole("button").all();
     expect(buttons.length, "the Keys dialog draws no button").toBeGreaterThan(0);
     for (const button of buttons) {
@@ -230,6 +232,7 @@ test("at 1280 px and above nothing changes", async ({ browser }) => {
           (await box(await focusToggle(page, seed.key, width), `Focus branch at ${width}`)).height,
         ];
         await expect(presetToolbar(page)).toBeVisible();
+        // The toolbar is drawn, waited for above, and its toggles are drawn with it.
         for (const one of await presetToggles(page).all()) {
           read.push((await box(one, `a toolbar toggle at ${width}`)).height);
         }

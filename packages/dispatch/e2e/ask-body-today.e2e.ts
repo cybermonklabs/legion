@@ -345,6 +345,7 @@ async function expectRow(body: Locator, question: string, author: string | Locat
 async function expectWholeColumn(body: Locator, question: string, askedOf: boolean): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
+  // The words are drawn, waited for above, and the column and Asked of are drawn with them.
   const place = await words.evaluate((node) => {
     const root = node.closest("[data-ask-body]");
     const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
@@ -590,8 +591,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
 ];
 
 // SLOW(>=2s): seed the real records and read the first line on each surface R1 names.
-// @pr: R1's fix: an open ask's first line stands above its question, which takes the whole column, on every surface.
-test("the first line stands above the question on every surface @phone @pr", async ({ page }) => {
+test("the first line stands above the question on every surface @phone", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
   const long = await askAsCarol(data.key);
@@ -638,8 +638,7 @@ async function askAsKeyedAgent(key: string): Promise<string> {
 }
 
 // SLOW(>=2s): seed the real records and read one agent's name on each surface at 390 px.
-// @pr: a name never breaks inside itself: at a phone's width an agent's name and the issue key in it stay whole on one line.
-test("at 390 px an asker's name and the issue key in it never break @phone @phone-only @pr", async ({
+test("at 390 px an asker's name and the issue key in it never break @phone @phone-only", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -722,8 +721,7 @@ test("at 390 px an asker's name and the issue key in it never break @phone @phon
 });
 
 // SLOW(>=2s): seed the real records and open the Answers page in change mode.
-// @pr: R1's fix in change mode: an answered ask's first line stands above its question too.
-test("the first line of an answered ask stands above it in change mode @phone @pr", async ({
+test("the first line of an answered ask stands above it in change mode @phone", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");

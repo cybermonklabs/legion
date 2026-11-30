@@ -791,8 +791,7 @@ function requestDocuments(head: Locator): Locator {
 }
 
 // SLOW(>=2s): a request of two documents seeded through five writes, then read and approved.
-// @pr: The fault the owner hit: an approval whose spec stays approved is approved from the Inbox, in one answer.
-test("an approval whose Verification changed since its request is approved from the Inbox @phone @pr", async ({
+test("an approval whose Verification changed since its request is approved from the Inbox @phone", async ({
   browser,
 }) => {
   const seed = await seedPairedRequest("verification");
@@ -949,8 +948,7 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
 
 // SLOW(>=2s): a request seeded through five writes, a sixth while the page holds its refresh,
 // and the refresh released.
-// @pr: The version guard: an answer to a request a new version moved stores no review, and the head offers it again.
-test("an approval whose document changed after the Inbox drew it stores no review @phone @pr", async ({
+test("an approval whose document changed after the Inbox drew it stores no review @phone", async ({
   browser,
 }) => {
   const seed = await seedPairedRequest("verification");
