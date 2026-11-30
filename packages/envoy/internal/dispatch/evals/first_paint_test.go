@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1639,4 +1641,100 @@ func comparedText(r *Range) string {
 		return "none"
 	}
 	return daysText(*r)
+}
+
+// rewroteLine is the message of the line a settings rewrite logs (rewriteTimes.log).
+const rewroteLine = "dispatch: the eval day-row refresher rewrote what a delivery settings change moved"
+
+// TestARewriteWhoseFoldAfterItsCommitFailsLogsItsCommitAndDrain: over buildPierAndQuay's history,
+// settled, a save of the delivery settings that renames the production job, which
+// settings_rewrite.go rewrites and which marks cuts that owe their first paints, is published by a
+// pass while a second session holds eval_range_figures and eval_day_figures in share mode; once the
+// fold of the first paints after the rewrite's commit waits for the hold (pg_blocking_pids), the
+// pass's context is cancelled, so that fold fails. The pass answers that error, the settings stand
+// published (eval_days_settings), and the rewrite's own line is logged with its commit_ms and
+// drain_ms: the rewrite committed and drained, as a move logs its line before the fold after its
+// commit (commitPage). Not parallel: it reads the default logger's records. Red where the rewrite
+// logs its line only once the fold after its commit has succeeded.
+func TestARewriteWhoseFoldAfterItsCommitFailsLogsItsCommitAndDrain(t *testing.T) {
+	r := newRefresherRig(t)
+	pool := r.database.Pool
+	buildPierAndQuay(t, r)
+	r.settle(t)
+	renamed, err := delivery.GetSettings(t.Context(), pool)
+	if err != nil {
+		t.Fatalf("read the delivery settings: %v", err)
+	}
+	renamed.ProductionJobNames = []string{"production / release"}
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	holder, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the hold of the stored figures: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `lock table eval_range_figures, eval_day_figures in share mode`); err != nil {
+		t.Fatalf("hold the stored figures: %v", err)
+	}
+	r.putSettings(t, renamed, alice)
+	if _, err := r.horizon.Await(t.Context()); err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	passed := make(chan error, 1)
+	go func() {
+		_, _, err := r.registry.refresh(ctx, RefresherDeps{Horizon: r.horizon, Build: r.build},
+			refresherSchedule{gap: RefresherGap, page: refresherPage, batch: r.batch, now: func() time.Time { return r.now }}, r.seeds, nil)
+		passed <- err
+	}()
+	waiter := testwait.Until(t, "the fold after the rewrite's commit to wait for the hold", func() (uint32, bool) {
+		select {
+		case err := <-passed:
+			t.Fatalf("the pass answered (%v) with no write of a stored figure waiting for the hold, and the check needs the fold after the rewrite's commit held", err)
+		default:
+		}
+		var waiter uint32
+		if err := holder.QueryRow(t.Context(), `
+			select coalesce((select pid from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)) limit 1), 0)
+		`).Scan(&waiter); err != nil {
+			t.Fatalf("read the waits for the hold: %v", err)
+		}
+		return waiter, waiter != 0
+	})
+	cancel()
+	passErr := testwait.Receive(t, "the pass", passed)
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("let go of the stored figures: %v", err)
+	}
+	if passErr == nil {
+		t.Fatalf("the pass whose fold after the rewrite's commit was cancelled while backend %d waited answered no error, and the check needs that fold failed", waiter)
+	}
+	var stands bool
+	if err := pool.QueryRow(t.Context(), `select production_job_names = $1::text[] from eval_days_settings where singleton`, renamed.ProductionJobNames).Scan(&stands); err != nil {
+		t.Fatalf("read the settings the rows stand built under: %v", err)
+	}
+	if !stands {
+		t.Fatalf("the fold after the rewrite's commit failed (%v), and the settings the rows stand built under are not the saved ones: the rewrite did not commit, so the check compares nothing", passErr)
+	}
+	var lines []slog.Record
+	for _, record := range recorder.Records() {
+		if record.Message == rewroteLine {
+			lines = append(lines, record)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("the rewrite committed and drained, the fold after its commit failed (%v), and it logged %d lines %q, want one: its commit and drain are logged whether the fold after them succeeds", passErr, len(lines), rewroteLine)
+	}
+	attrs := map[string]bool{}
+	lines[0].Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = true
+		return true
+	})
+	for _, key := range []string{"commit_ms", "drain_ms"} {
+		if !attrs[key] {
+			t.Errorf("the rewrite's line holds no %s", key)
+		}
+	}
+	t.Logf("backend %d waited for the hold; the pass answered %v; the rewrite logged its line", waiter, passErr)
 }
