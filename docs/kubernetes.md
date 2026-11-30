@@ -4778,7 +4778,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
-`20261129151407_pod_replacement_pause_hold.up.sql` adds the nullable `pod_replacements.pause_hold_id` column and touches none of the six tables in the phase entry block.
+20261129151407_pod_replacement_pause_hold adds the nullable `pod_replacements.pause_hold_id` column and touches none of the six tables in the phase entry block.
 A rollback that keeps `pod_replacements` can leave the column and the version row in place (the migration's header).
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
