@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/natsgrant"
@@ -37,9 +38,8 @@ const (
 	// refusedNotOpened is the line openPrivate logs for each create of a private consumer that did
 	// not go through.
 	refusedNotOpened = "intake: a private consumer was not opened"
-	// refusedHoldWaits is the words of the line a position reading logs for a Dispatch consumer
-	// that is not open and whose probe is unconfirmed, which it reads as not idle at ack floor 0.
-	refusedHoldWaits = "an admission hold waits for the consumer to open or its probe to confirm"
+	// refusedHoldWaits identifies a position warning about an unread private filter.
+	refusedHoldWaits = "an admission hold waits for a confirmed reading"
 )
 
 // refusedPublicIssue and refusedPrivateIssue are the subjects of CAPTURE-3's issue.updated in the
@@ -316,75 +316,68 @@ func TestARefusedPrivateCreateIsTriedAgainAndStopsNothing(t *testing.T) {
 	}
 }
 
-// An admission hold waits on a private Dispatch filter the daemon cannot read, and releases once
-// the filter's probe confirms. The grant refuses the private creates and their probes (a static
-// user of the hub holding the held grant without them), so each private Dispatch consumer is not
-// open and its probe unconfirmed:
-//
-//   - DispatchTarget answers no target, with an error wrapping ErrTargetUnconfirmed, at the end of
-//     its context: no reading that left a filter unread becomes a hold's target.
-//   - A root held at the public Dispatch event's sequence, the target a reading reads here once the
-//     probes answer, stays held while the daemon applies that public event: each reading, the
-//     reconcile's and the poller's, is not idle at ack floor 0, and says at warn, for each private
-//     Dispatch consumer, its name, its probe and the project.
-//   - Once the hub admits the probes but not the creates (a second static user, the daemon
-//     connected again), each private Dispatch consumer is still not open, its probe confirms that
-//     its filter stores nothing, and the poller's reading releases the hold.
-//
-// Control: a consumer not open whose probe is unconfirmed, left out of the target and the
-// position, answers the public event's sequence as the target and releases the hold once the
-// public event is applied.
+// refusedConnection lets a test restore a grant while keeping the Consumers and their target.
+// The test switches the client only while intake is stopped and no reading is in progress.
+type refusedConnection struct{ jetstream.JetStream }
+
+func (r *refusedConnection) NewInbox() string { return r.Conn().NewInbox() }
+
+func (r *refusedConnection) RequestMsgWithContext(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return r.Conn().RequestMsgWithContext(ctx, msg)
+}
+
+// The hub refuses both private creates and their probes. The target reads the public event,
+// and the hold waits while intake applies that event. With the grant restored, one private
+// probe confirms an empty filter, and another finds a backlog the consumer must apply.
 func TestAHoldWaitsOnAPrivateFilterTheDaemonCannotRead(t *testing.T) {
 	t.Parallel()
 	_, privateDispatch := privateRows(t)
-	rig := newRefusedRig(t, heldWithout(t, privateConsumer), heldWithout(t, func(name string) bool { return privateConsumer(name) && !strings.HasSuffix(name, "-probe") }))
-	js := rig.connect(t, 0)
-	consumers, err := intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
+	rig := newRefusedRig(t, heldWithout(t, privateConsumer), intake.GrantWithout(t, nil))
+	connection := &refusedConnection{JetStream: rig.connect(t, 0)}
+	rig.spec.ProbeConn = connection
+	consumers, err := intake.OpenConsumers(context.Background(), connection, rig.pool, rig.spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers with every private create and probe refused: %v\n%s", err, rig.logs)
 	}
 	public := rig.publishIssue(t, refusedPublicIssue, "dispatch-public-1")
-	// Longer than the two private Dispatch probes' two-second bounds together, so a reading that
-	// left their filters out would answer before the context ends.
-	read, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	target, err := consumers.DispatchTarget(read)
-	cancel()
-	if !errors.Is(err, intake.ErrTargetUnconfirmed) || target != 0 {
-		t.Fatalf("DispatchTarget with the private probes refused = %d, %v; want no target and an error wrapping ErrTargetUnconfirmed\n%s", target, err, rig.logs)
+	rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-1")
+	target := rig.target(t, consumers)
+	if target != int64(public.Sequence) {
+		t.Fatalf("DispatchTarget with private probes refused = %d, want public event's %d\n%s", target, public.Sequence, rig.logs)
 	}
-	rig.reconcile(t, consumers, int64(public.Sequence))
+	rig.reconcile(t, consumers, target)
 
 	stop := intake.GrantRun(t, consumers, refusedHandler{})
 	defer stop()
 	testwait.Eventually(t, "the public Dispatch event applied while the root is held", func() bool { return rig.applied(t, "dispatch-public-1") })
-	if position := rig.release(t, consumers, "release-unread"); position.Idle || position.AckFloorStream != 0 || !rig.admission.Held() {
-		t.Fatalf("the position with the private Dispatch filters unread and the public event applied = %+v, held = %v; want not idle at ack floor 0, and the root held\n%s",
+	if position := rig.release(t, consumers, "release-unread"); !position.Unread || position.Reached(target) || !rig.admission.Held() {
+		t.Fatalf("the position with private filters unread and the public event applied = %+v, held = %v; want unread and held\n%s",
 			position, rig.admission.Held(), rig.logs)
 	}
 	for _, row := range privateDispatch {
+		if got := rig.lines("level=WARN", "the reconcile target omits its filter", "consumer="+row.Name, "probe="+row.Probe, "project="+refusedProject); got != 1 {
+			t.Fatalf("%d target warnings name %s and its probe %s, want one\n%s", got, row.Name, row.Probe, rig.logs)
+		}
 		if got := rig.lines("level=WARN", refusedHoldWaits, "consumer="+row.Name, "probe="+row.Probe, "project="+refusedProject); got != 2 {
 			t.Fatalf("%d warnings say the hold waits on %s and its probe %s, want one for each reading, the reconcile's and the poller's\n%s", got, row.Name, row.Probe, rig.logs)
 		}
 	}
 	stop()
-	js.Conn().Close()
-
-	// The hub now admits the probes but not the creates: the daemon connects again as the second
-	// user.
-	js = rig.connect(t, 1)
-	consumers, err = intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers with the private creates refused: %v", err)
+	connection.JetStream = rig.connect(t, 1)
+	if position := rig.release(t, consumers, "release-readable"); position.Unread || !position.CatchUpPending || position.Reached(target) || !rig.admission.Held() {
+		t.Fatalf("position after private probes confirm, without intake = %+v, held = %v; want catch-up pending and held",
+			position, rig.admission.Held())
 	}
 	defer intake.GrantRun(t, consumers, refusedHandler{})()
+	testwait.Eventually(t, "the private backlog applied after the grant is restored", func() bool { return rig.applied(t, "dispatch-private-1") })
 	var position intake.DispatchConsumerPosition
 	for i := 0; rig.admission.Held(); i++ {
 		if i == 10 {
-			t.Fatalf("the root is still held after ten readings, the last %+v, want it released once the private probes confirm\n%s", position, rig.logs)
+			t.Fatalf("the root is still held after ten readings, the last %+v, want it released once the private backlog is applied\n%s", position, rig.logs)
 		}
 		position = rig.release(t, consumers, fmt.Sprintf("release-%d", i))
 	}
-	if !position.Idle || position.AckFloorStream != int64(public.Sequence) {
-		t.Fatalf("the position that released the root = %+v, want idle at the public event's %d", position, public.Sequence)
+	if position.Unread || position.CatchUpPending || !position.Reached(target) {
+		t.Fatalf("the position that released the root = %+v, want caught up to target %d", position, target)
 	}
 }

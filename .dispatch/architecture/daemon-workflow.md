@@ -32,19 +32,21 @@ To read the last stored sequence for a Dispatch filter, the daemon creates a sho
 The probe has the same filter, starts at the last matching message and has no delivery subscriber.
 The stream leader answers the create with the probe's position and pending count.
 The daemon reads the last sequence from that answer, without calling the stream API.
-After listing Dispatch issues, the reconcile uses the largest of the four Dispatch filters' last stored sequences as its target.
-An unconfirmed probe prevents choosing a target, whether its consumer is open or not.
-The boot retries the reconcile in that case.
+After listing Dispatch issues, reconcile uses the largest last stored sequence among the Dispatch filters it can read.
+An unconfirmed probe of an open consumer makes the boot retry reconcile.
+For a private consumer that is not open, an unconfirmed probe causes reconcile to omit the filter from the target and log a warning.
+The boot starts intake and applies public events while the admission hold waits.
 
 For an open consumer, the daemon reads its pending counts and acknowledgement floor (`CONSUMER.INFO`).
 It counts the consumer as idle if nothing is pending or awaiting an acknowledgement and the probe finds no message after the delivered sequence.
 If the probe is unconfirmed, the reconcile counts the consumer as busy.
-The hold poller instead uses the pending counts and logs a warning.
+The hold poller uses the pending counts and logs a warning, except when an omitted filter still needs confirmation or catch-up.
 For a private consumer that is not open, a probe that finds a message counts it as busy at floor zero.
-A confirmed empty filter is idle.
-If that probe cannot confirm a result either, the daemon counts the consumer as busy at floor zero and logs a warning.
-So the hold waits until the consumer opens or its probe confirms.
-The hold ends when all the Dispatch consumers are idle or the lowest busy acknowledgement floor reaches the target.
+A confirmed empty filter counts as idle.
+An unread filter blocks release even when the target is zero.
+The first confirmed probe of an omitted filter sets its own catch-up sequence.
+That filter stops blocking release when it is idle or its acknowledgement floor reaches that sequence.
+The hold ends when no filter is unread or still catching up and the remaining filters are idle or have reached the target.
 The daemon uses the notification retention limit compiled into Envoy's stream configuration, rather than reading stream info.
 
 Admission and the workflow read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) wherever they compare a repository's name, so a transfer that renames a repository leaves the trees already recorded under the old name running:

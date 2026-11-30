@@ -3086,10 +3086,10 @@ type positionReader interface {
 // strength of an error.
 // The event id folds in the project and this boot (bootID): processed_events is one table
 // shared by every project's daemon, and a stream a later boot recreates would otherwise repeat an
-// earlier boot's (ack floor, idle) pairs and have its own release swallowed as a duplicate of one
+// earlier boot's positions and have its own release swallowed as a duplicate of one
 // that ran under the old boot. It folds in the hold too, admission's count of its holds and the
 // target the hold waits for: a repository's recovery can hold again in the same boot (the boot's
-// hold is not the only one), and its release can read the same (ack floor, idle) as an earlier
+// hold is not the only one), and its release can read the same position as an earlier
 // hold's, which would otherwise be applied as that earlier release's duplicate, or skipped as
 // the reading last applied, and the hold never released.
 func (w *workflowRuntime) pollHoldRelease(ctx context.Context) {
@@ -3158,13 +3158,21 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		if waiting := time.Since(heldSince); waiting >= warnAfter && time.Since(warnedAt) >= warnEvery {
 			warnedAt = time.Now()
 			w.log.Warn("admission: a hold has not released", "waiting", waiting.Round(time.Second),
-				"target", w.admission.Target(), "ack_floor", position.AckFloorStream)
+				"target", w.admission.Target(), "ack_floor", position.AckFloorStream,
+				"unread", position.Unread, "catch_up_pending", position.CatchUpPending)
 		}
 		hold := w.admission.Holds()
 		if haveLast && position == last && hold == lastHold {
 			continue
 		}
 		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, w.admission.Target(), position.AckFloorStream, position.Idle)
+		// No suffix means all filters were read and none of the omitted filters is catching up.
+		if position.Unread {
+			eventID += ":unread"
+		}
+		if position.CatchUpPending {
+			eventID += ":catch-up"
+		}
 		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue

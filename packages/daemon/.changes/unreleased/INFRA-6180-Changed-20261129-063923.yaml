@@ -7,7 +7,8 @@ body: |-
   The decoder filters by repository without a JetStream request.
 
   The daemon uses short-lived consumer probes for the reconcile target and idleness, without calling the stream API.
-  While a private Dispatch consumer is not open and its probe cannot confirm, an admission hold does not release and the boot's reconcile waits for a target.
+  If a private Dispatch consumer and its probe do not answer, the daemon starts intake and applies public events.
+  Admission stays held until the private filter is confirmed and the consumer catches up.
   In `legion state`, `last acknowledgement` gives the time since JetStream last processed an acknowledgement for any of the consumer's messages.
   A recent acknowledgement does not mean the oldest waiting message was handled.
   A service-token connection uses an account-specific reply prefix and subscribes to its project's private role exceptions.

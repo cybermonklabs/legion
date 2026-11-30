@@ -267,26 +267,24 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 //     server's store and its count): not idle, from the probe, with no warning;
 //   - a private consumer not open with nothing stored on its filter: idle;
 //   - with a message stored on it: not idle, at ack floor 0, and its sequence the target;
-//   - with its probe unconfirmed too: no target, the probe tried again until the call's context
-//     ends, then an error wrapping ErrTargetUnconfirmed; and, the rest caught up, each reading not
-//     idle at ack floor 0, short of a target above 0, with one warning naming the consumer, its
-//     probe and the project;
+//   - with its probe unconfirmed too: the target omits it after one bounded probe, and both
+//     position readings report it unread, short of even target zero. Its first confirmed reading
+//     holds it back while it catches up. A fresh target discards that separate catch-up check;
 //   - an unconfirmed probe of an open consumer in the target: tried again until the call's context
 //     ends, then an error wrapping ErrTargetUnconfirmed and no target;
 //   - an unconfirmed probe of an open consumer in a position reading: a reconcile's reading is not
 //     idle, the poller's keeps the counts' idle, each with one warning.
 //
 // Control: an unconfirmed probe of an open consumer read as idle releases the reconcile's hold
-// (the last row), and one read as no stored message makes the target 0 (the row before it). A
-// consumer not open whose probe is unconfirmed, left out of the reading, reads idle at the rest's
-// floor and makes the rest's target (the row with its probe unconfirmed too).
+// (the last row), and one read as no stored message makes the target 0 (the row before it).
+// Ignoring the unread flag lets a position at floor zero reach a target of zero.
 func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 	t.Parallel()
 	const project = "CAPTURE"
 	dispatch, mergeHolds := dispatchConsumerName(project), mergeHoldsConsumerName(project)
 	privateDispatch, privateMergeHolds := privateDispatchConsumerName(project), tableRow(project, "private-merge-holds").Name
 	privateProbe := tableRow(project, "private-dispatch").Probe
-	holdWaits := "an admission hold waits for the consumer to open or its probe to confirm"
+	holdWaits := "an admission hold waits for a confirmed reading"
 
 	t.Run("all idle", func(t *testing.T) {
 		t.Parallel()
@@ -395,31 +393,47 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 
 	t.Run("a private consumer not open whose probe is unconfirmed too", func(t *testing.T) {
 		t.Parallel()
-		r := newPositionRig(t, func(js jetstream.JetStream) { storeIssueEvent(t, js, privateIssueSubject, "dispatch-private-1") }, privateDispatch, privateMergeHolds)
+		var stored *jetstream.PubAck
+		r := newPositionRig(t, func(js jetstream.JetStream) {
+			stored = storeIssueEvent(t, js, privateIssueSubject, "dispatch-private-1")
+		}, privateDispatch, privateMergeHolds)
 		r.gate.refuse(privateProbe)
+		target := r.target(t)
+		if target != 0 {
+			t.Fatalf("DispatchTarget with only an unread filter storing a message = %d, want 0", target)
+		}
+		if tries := r.gate.creates(privateProbe); tries != 1 {
+			t.Fatalf("the refused probe was sent %d creates, want one", tries)
+		}
 		applied := storeIssueEvent(t, r.js, publicIssueSubject, "dispatch-issue-1")
-		read, cancel := context.WithTimeout(context.Background(), 4*probeRetry)
-		target, err := r.consumers.DispatchTarget(read)
-		cancel()
-		if !errors.Is(err, ErrTargetUnconfirmed) || target != 0 {
-			t.Fatalf("DispatchTarget with %s not open and its probe refused = %d, %v; want no target and an error wrapping ErrTargetUnconfirmed: no reading that left its filter unread is a target",
-				privateDispatch, target, err)
-		}
-		if tries := r.gate.creates(privateProbe); tries < 2 {
-			t.Fatalf("the refused probe was sent %d creates, want it tried again within the call's context", tries)
-		}
 		r.runHolding(t, 1)
 		assertAcknowledgedThrough(t, r.stream, dispatch, applied)
 		for _, position := range r.positions(t) {
-			if position.Idle || position.AckFloorStream != 0 || position.Reached(int64(applied.Sequence)) {
-				t.Fatalf("position with %s not open, its probe unconfirmed and the rest caught up = %+v, want not idle at ack floor 0, short of the public event's %d",
-					privateDispatch, position, applied.Sequence)
+			if position.Idle || position.AckFloorStream != 0 || !position.Unread || position.Reached(target) {
+				t.Fatalf("position with %s unread and the public event applied = %+v, want unread at floor 0 and not reached at target %d",
+					privateDispatch, position, target)
 			}
 		}
-		named := r.warnings(holdWaits, "consumer="+privateDispatch, "probe="+privateProbe, "project="+project)
-		if named != 2 || r.warnings(holdWaits) != 2 {
-			t.Fatalf("%d warnings name %s, its probe and the project as holding the hold, and %d any, want one for each position reading and no other\n%s",
-				named, privateDispatch, r.warnings(holdWaits), r.logs)
+		named := []string{"consumer=" + privateDispatch, "probe=" + privateProbe, "project=" + project}
+		if got := r.warnings(append(named, "the reconcile target omits its filter")...); got != 1 {
+			t.Fatalf("got %d warnings naming the filter omitted from the target, want one\n%s", got, r.logs)
+		}
+		if got := r.warnings(append(named, holdWaits)...); got != 2 {
+			t.Fatalf("got %d warnings naming the unread filter in position readings, want two\n%s", got, r.logs)
+		}
+
+		r.gate.refuse()
+		if position := r.position(t, false); position.Unread || !position.CatchUpPending || position.Reached(target) {
+			t.Fatalf("position after %s's probe reads event %d while still unopened = %+v, want catch-up pending at target %d",
+				privateDispatch, stored.Sequence, position, target)
+		}
+		target = r.target(t)
+		if target != int64(applied.Sequence) {
+			t.Fatalf("DispatchTarget after the probe confirms = %d, want %d", target, applied.Sequence)
+		}
+		if position := r.position(t, false); position.Unread || position.CatchUpPending || position.Reached(target) {
+			t.Fatalf("position after the next target includes %s = %+v, want behind target %d without separate catch-up",
+				privateDispatch, position, target)
 		}
 	})
 

@@ -2256,12 +2256,14 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
 
 The daemon reads no stored message to report lag or release an admission hold.
 A short-lived consumer probes the last stored sequence for each Dispatch filter.
-An unconfirmed probe makes the boot retry the reconcile instead of choosing a target, whether its consumer is open or not.
-For an idle count that a probe cannot confirm, reconcile treats the consumer as busy.
-The hold poller uses the consumer's counts in that case and logs a warning.
-A private consumer that is not open and whose probe cannot confirm counts as busy at floor zero.
-The daemon then logs `intake: a Dispatch consumer that is not open, and whose probe is unconfirmed, reads as not idle at ack floor 0` at WARN, with the consumer, its probe and the project.
-A hold waits until the consumer opens or its probe confirms.
+An unconfirmed probe of an open consumer makes boot retry reconcile instead of choosing a target.
+If a private consumer is not open and its probe does not confirm, the daemon logs a warning and omits that filter from the target.
+The daemon starts intake and applies public events, but admission stays held.
+The warning names the consumer, its probe and the project.
+The warning `admission: a hold has not released` includes `unread` and `catch_up_pending`.
+An unread filter blocks release even when the target is zero.
+Once a probe of an omitted filter confirms, the filter must be idle or acknowledge through the sequence that probe read.
+For other filters, reconcile treats an unconfirmed idle count as busy, and the hold poller uses the count and logs a warning.
 
 While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
 timer. The daemon's read of an issue's pull request

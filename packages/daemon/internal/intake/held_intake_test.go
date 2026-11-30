@@ -40,7 +40,7 @@ const heldIssueSubject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.u
 
 // heldHoldWaits is the words of the line a position reading logs for a Dispatch consumer that is
 // not open and whose probe is unconfirmed.
-const heldHoldWaits = "an admission hold waits for the consumer to open or its probe to confirm"
+const heldHoldWaits = "an admission hold waits for a confirmed reading"
 
 type grantEntry struct{ direction, subject string }
 
@@ -520,28 +520,10 @@ func (u *unreadPrivate) RequestMsgWithContext(ctx context.Context, msg *nats.Msg
 	return u.conn.RequestMsgWithContext(ctx, msg)
 }
 
-// requireAHoldWaitsOnAnUnreadPrivateFilter proves, through the daemon's grant, that an admission
-// hold does not release while a private Dispatch consumer is not open and its probe has not
-// confirmed, and that it releases once either one does and the events of that filter stored
-// before the hold's reading are applied. The daemon opens its consumers again with the private
-// Dispatch consumer's creates refused (unreadPrivate); a public and then a private Dispatch event
-// are stored, the target is the private event's, read through the consumer's probe, and a root
-// behind its log is held at it.
-//
-//   - The probe gets no answer: DispatchTarget answers no target and an error wrapping
-//     intake.ErrTargetUnconfirmed, the probe tried again; the daemon applies the public event; and
-//     each reading, the reconcile's and the poller's, is not idle at ack floor 0, short of the
-//     target, and says at warn that the hold waits, naming the consumer, its probe and the project;
-//     the root stays held.
-//   - The probe confirms, the consumer still not open: the reading is not idle at ack floor 0, as
-//     the filter stores the private event and no consumer of this daemon applied it; the root stays
-//     held.
-//   - The consumer opens, its probe unanswered again: it applies the private event, and the
-//     poller's reading, which keeps the open consumer's counted idle, releases the hold.
-//
-// Control: a consumer not open whose probe is unconfirmed, left out of the position, reads idle
-// once the public event is applied and releases the hold in the first step; left out of the target,
-// it answers a target there.
+// requireAHoldWaitsOnAnUnreadPrivateFilter runs the hold with a public event and a private
+// backlog. The target includes only the public event because the private probe does not answer.
+// Once the probe confirms, the hold waits for the private consumer to open and acknowledge
+// through that reading. An event published after the probe's reading does not extend the hold.
 func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetStream, stream jetstream.Stream, js jetstream.JetStream, conn *nats.Conn,
 	pool *pgxpool.Pool, spec intake.ConsumerSpec, table []natsgrant.DaemonConsumer, logs *testlog.Buffer) {
 	t.Helper()
@@ -552,20 +534,52 @@ func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetS
 	gate.createsRefused.Store(true)
 	gated := spec
 	gated.ProbeConn, gated.PrivateRetry = gate, 100*time.Millisecond
+	// Pause before the fact transaction so the position fact can apply while intake waits.
+	beforeLast, beforeLater := make(chan struct{}), make(chan struct{})
+	applyLast, applyLater := make(chan struct{}), make(chan struct{})
+	var prepared atomic.Int32
+	gated.AckWait = testwait.Remaining(t)
+	gated.PrepareRepository = func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+		var proceed <-chan struct{}
+		switch prepared.Add(1) {
+		case 3: // The public event and the first private event can apply without waiting.
+			close(beforeLast)
+			proceed = applyLast
+		case 4:
+			close(beforeLater)
+			proceed = applyLater
+		default:
+			return issue, nil
+		}
+		select {
+		case <-proceed:
+			return issue, nil
+		case <-ctx.Done():
+			return issue, ctx.Err()
+		}
+	}
 	consumers, err := intake.OpenConsumers(ctx, gate, pool, gated)
 	if err != nil {
 		t.Fatalf("OpenConsumers with %s's creates refused: %v", row.Name, err)
 	}
 	issue := intake.GrantIssueEnvelope(t)
 	public := intake.GrantPublish(t, admin, heldIssueSubject, intake.GrantEnvelopeWithID(t, issue, "public-unread"))
-	unread := intake.GrantPublish(t, admin, privateSubject, intake.GrantEnvelopeWithID(t, issue, "private-unread"))
-	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(unread.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the private event's %d, read through %s's probe while %s is not open", target, err, unread.Sequence, row.Probe, row.Name)
+	first := intake.GrantPublish(t, admin, privateSubject, intake.GrantEnvelopeWithID(t, issue, "private-unread"))
+	last := intake.GrantPublish(t, admin, privateSubject, intake.GrantEnvelopeWithID(t, issue, "private-last"))
+	gate.probeUnanswered.Store(true)
+	read, cancel := context.WithTimeout(ctx, 4*time.Second)
+	target, err := consumers.DispatchTarget(read)
+	cancel()
+	if tries := gate.probes.Load(); err != nil || target != int64(public.Sequence) || tries != 1 {
+		t.Fatalf("DispatchTarget with %s unread = %d, %v after %d creates of the probe; want the public event's %d and one try",
+			row.Name, target, err, tries, public.Sequence)
+	}
+	if got := intake.GrantLogLines(logs.String(), "level=WARN", "the reconcile target omits its filter", "consumer="+row.Name, "probe="+row.Probe, "project="+spec.Project); got != 1 {
+		t.Fatalf("got %d warnings naming the filter omitted from the target, want one\n%s", got, logs)
 	}
 	behind, err := consumers.ReconcilePosition(ctx)
-	if err != nil || behind.Reached(target) {
-		t.Fatalf("ReconcilePosition = %+v, %v; want behind target %d", behind, err, target)
+	if err != nil || !behind.Unread || behind.Reached(target) {
+		t.Fatalf("ReconcilePosition = %+v, %v; want unread and behind target %d", behind, err, target)
 	}
 	engine, admission := holdBehind(t, pool, spec, "CAPTURE-901", target, behind)
 	apply := func(id string, position intake.DispatchConsumerPosition) {
@@ -573,16 +587,6 @@ func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetS
 		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, position, engine, admission); err != nil {
 			t.Fatalf("apply the Dispatch position %+v as the daemon's hold poll does: %v", position, err)
 		}
-	}
-
-	gate.probeUnanswered.Store(true)
-	gate.probes.Store(0)
-	read, cancel := context.WithTimeout(ctx, 4*time.Second) // Twice a probe's two-second bound, so the probe is tried again.
-	unconfirmed, err := consumers.DispatchTarget(read)
-	cancel()
-	if tries := gate.probes.Load(); !errors.Is(err, intake.ErrTargetUnconfirmed) || unconfirmed != 0 || tries < 2 {
-		t.Fatalf("DispatchTarget with %s not open and its probe unanswered = %d, %v after %d creates of the probe; want no target, an error wrapping intake.ErrTargetUnconfirmed and the probe tried again",
-			row.Name, unconfirmed, err, tries)
 	}
 	stop := intake.GrantRun(t, consumers, intake.GrantHandler(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 		if _, ok := fact.(intake.DispatchIssue); !ok {
@@ -592,13 +596,12 @@ func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetS
 	}))
 	defer stop()
 	intake.GrantAssertAcknowledged(t, stream, heldConsumerFor(t, table, heldIssueSubject).Name, public)
-	if pos, err := consumers.ReconcilePosition(ctx); err != nil || pos.Idle || pos.AckFloorStream != 0 || pos.Reached(target) {
-		t.Fatalf("ReconcilePosition with %s not open, its probe unanswered and the public event applied = %+v, %v; want not idle at ack floor 0, short of the target %d",
-			row.Name, pos, err, target)
+	if !slices.Contains(intake.GrantAppliedEvents(t, pool), "public-unread") {
+		t.Fatal("the public event was acknowledged but not applied while the private filter was unread")
 	}
 	unreadPosition, err := consumers.DispatchPosition(ctx)
-	if err != nil || unreadPosition.Idle || unreadPosition.AckFloorStream != 0 || unreadPosition.Reached(target) {
-		t.Fatalf("DispatchPosition with %s not open, its probe unanswered and the public event applied = %+v, %v; want not idle at ack floor 0, short of the target %d",
+	if err != nil || !unreadPosition.Unread || unreadPosition.Reached(target) {
+		t.Fatalf("DispatchPosition with %s unread and the public event applied = %+v, %v; want unread and not reached at %d",
 			row.Name, unreadPosition, err, target)
 	}
 	apply("unread-held", unreadPosition)
@@ -611,9 +614,9 @@ func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetS
 
 	gate.probeUnanswered.Store(false)
 	probed, err := consumers.DispatchPosition(ctx)
-	if err != nil || probed.Idle || probed.AckFloorStream != 0 {
-		t.Fatalf("DispatchPosition with %s not open and its probe confirmed = %+v, %v; want not idle at ack floor 0: its filter stores the private event, which no consumer of this daemon applied",
-			row.Name, probed, err)
+	if err != nil || probed.Unread || !probed.CatchUpPending || probed.Reached(target) {
+		t.Fatalf("DispatchPosition with %s not open and its probe confirmed = %+v, %v; want catch-up pending at target %d",
+			row.Name, probed, err, target)
 	}
 	apply("unread-probed", probed)
 	if !admission.Held() || slices.Contains(intake.GrantAppliedEvents(t, pool), "private-unread") {
@@ -621,20 +624,41 @@ func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetS
 			admission.Held(), row.Name, intake.GrantAppliedEvents(t, pool))
 	}
 
-	gate.probeUnanswered.Store(true)
+	awaitFloor := func(sequence uint64) {
+		t.Helper()
+		testwait.Eventually(t, fmt.Sprintf("%s has acknowledged through %d", row.Name, sequence), func() bool {
+			return intake.GrantConsumerInfo(t, stream, row.Name).AckFloor.Stream == sequence
+		})
+	}
+	intake.GrantPublish(t, admin, privateSubject, intake.GrantEnvelopeWithID(t, issue, "private-later"))
 	gate.createsRefused.Store(false)
-	intake.GrantAssertAcknowledged(t, stream, row.Name, unread)
-	if got := intake.GrantAppliedEvents(t, pool); !slices.Contains(got, "private-unread") {
-		t.Fatalf("applied events once %s opened = %q, want the private event", row.Name, got)
+	testwait.Receive(t, "the private event at the first confirmed sequence to reach preparation", beforeLast)
+	awaitFloor(first.Sequence)
+	catchingUp, err := consumers.DispatchPosition(ctx)
+	if err != nil || catchingUp.AckFloorStream != int64(first.Sequence) || catchingUp.Reached(target) {
+		t.Fatalf("DispatchPosition with %s open at %d, before the first confirmed sequence %d = %+v, %v; want not reached even past the public target %d",
+			row.Name, first.Sequence, last.Sequence, catchingUp, err, target)
+	}
+	apply("unread-catching-up", catchingUp)
+	if !admission.Held() {
+		t.Fatalf("the hold released before %s acknowledged sequence %d", row.Name, last.Sequence)
+	}
+
+	close(applyLast)
+	testwait.Receive(t, "the later private event to reach preparation", beforeLater)
+	awaitFloor(last.Sequence)
+	if got := intake.GrantAppliedEvents(t, pool); !slices.Contains(got, "private-last") || slices.Contains(got, "private-later") {
+		t.Fatalf("applied events = %q; want the private event at the first confirmed sequence, but not the later event", got)
 	}
 	opened, err := consumers.DispatchPosition(ctx)
 	if err != nil || !opened.Reached(target) {
-		t.Fatalf("DispatchPosition once %s opened and applied the private event = %+v, %v; want it to reach the target %d", row.Name, opened, err, target)
+		t.Fatalf("DispatchPosition at the first confirmed sequence %d = %+v, %v; want it to reach target %d with a later event still waiting", last.Sequence, opened, err, target)
 	}
 	apply("unread-opened", opened)
 	if admission.Held() {
 		t.Fatalf("admission still holds at %d once %s opened and applied the private event", target, row.Name)
 	}
+	close(applyLater)
 	stop()
 }
 

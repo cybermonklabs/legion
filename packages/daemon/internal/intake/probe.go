@@ -32,15 +32,16 @@ const (
 	// probeRetry is how long a create whose name a probe still holds after that wait (another
 	// process's, or one the leader has not deleted yet) waits before it tries again. The tries end
 	// at probeBound, so a probe of the name that stands on is unconfirmed. targetOf also waits it
-	// between two tries of an unconfirmed probe.
+	// between tries of an unconfirmed probe of an open consumer.
 	probeRetry = 3 * probeInactive
 )
 
-// ErrTargetUnconfirmed is the error DispatchTarget's error wraps when the probe of a Dispatch
-// consumer, open or not, stayed unconfirmed to the end of the call's context, after it was tried
-// again: the daemon could not read that consumer's filter, so it has no target, and no reading
-// that left a filter unread becomes a hold's target. The boot's reconcile treats it as transient
-// and tries again.
+// ErrTargetUnconfirmed is the error DispatchTarget's error wraps when the probe of an open
+// Dispatch consumer stayed unconfirmed to the end of the call's context, after it was tried again:
+// the daemon could not read that consumer's filter, so it has no target, and no reading that left
+// an open filter unread becomes a hold's target. The boot's reconcile treats it as transient and
+// tries again. A private consumer that is not open and whose probe is unconfirmed is no such
+// error: the target leaves its filter out, and the position holds the hold back for it.
 var ErrTargetUnconfirmed = errors.New("the reconcile target is unconfirmed: the probe of a Dispatch consumer's filter got no answer of its own")
 
 // ProbeConn is what a probe sends its create on and names its delivery subject from: the daemon's
