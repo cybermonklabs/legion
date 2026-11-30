@@ -87,10 +87,9 @@ func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile strin
 	cr.cancel = cancel
 	served := make(chan struct{})
 	t.Cleanup(func() {
+		// Remove closes each session's stop channel and ends watchExit, which closes the peer.
 		for _, sess := range cr.srv.Registry.List() {
-			if cr.srv.Registry.Remove(sess) && sess.peer != nil {
-				sess.peer.Close()
-			}
+			cr.srv.Registry.Remove(sess)
 		}
 		cr.srv.Registry.Close()
 		cancel()

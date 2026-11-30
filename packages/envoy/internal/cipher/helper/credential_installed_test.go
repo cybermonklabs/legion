@@ -13,10 +13,10 @@ import (
 
 // TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt holds installCredential's one publication:
 // a subscriber that took CredentialInstalled before an install is woken by it, and a reader that
-// has seen the install issued (LoginStatus) takes a channel that install does not close. A
-// session registered just after a login otherwise took that login's wake and retried at once from
-// the install it had already used (enroll_session_held_test.go's hang). The hook reads inside the
-// install, so a split publication fails row 2 on every run.
+// has seen the install issued (LoginStatus) takes a channel that install does not close.
+// The hook reads inside the install, so the check that the channel a reader takes after "issued"
+// differs from the one taken before the install (after != pre) fails on every run against a
+// split publication.
 func TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt(t *testing.T) {
 	t.Parallel()
 	b := &Broker{}

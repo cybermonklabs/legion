@@ -142,18 +142,15 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 	t.Cleanup(func() {
 		// A registered session's watchExit goroutine only ends when Registry.Remove closes its
 		// stop channel — cancel(ctx) alone stops enrollLoop/renewLoop (they select on
-		// ctx.Done()) but never watchExit (see retire's doc comment). A test whose
-		// sleeper(t)-spawned child is killed by ITS OWN t.Cleanup (which runs before this one,
-		// since t.Cleanup is LIFO and sleeper is called after startRig returns) has usually
-		// already died by the time we get here, so retire() has often already removed the
-		// session (and started an async Registry.Save()) before this sweep even runs. Close a
-		// session's peer only when our own Remove call is the one that actually found and
-		// removed it — otherwise retire() already owns (or will own) that Close, and racing it
-		// here would double-close the pidfd.
+		// ctx.Done()) but never watchExit. A test whose sleeper(t)-spawned child is killed by
+		// ITS OWN t.Cleanup (which runs before this one, since t.Cleanup is LIFO and sleeper is
+		// called after startRig returns) has usually already died by the time we get here, so
+		// retire() has often already removed the session (and started an async
+		// Registry.Save()) before this sweep even runs, and this Remove finds nothing. Either
+		// way the session's watchExit closes its peer once its WaitExit returns (Peer.Close's
+		// rule), so the sweep closes no peer itself.
 		for _, sess := range r.srv.Registry.List() {
-			if r.srv.Registry.Remove(sess) && sess.peer != nil {
-				sess.peer.Close()
-			}
+			r.srv.Registry.Remove(sess)
 		}
 		// Close lets a Save already in flight finish and makes every later one (a retire() that
 		// removed its session above before this sweep saw it, or an enrollLoop between
@@ -192,8 +189,7 @@ func startRig(t *testing.T, statePath string) *rig {
 // login logs r's Broker in against its own fake and waits for the login to read "issued".
 // Broker.installCredential publishes the credential, issued state and new wake channel together.
 // Once LoginStatus reads "issued", CredentialInstalled returns a channel the same install does
-// not close. A session registered after the login can no longer take that install's wake.
-// TestEnrollRetriesUntilTheBrokerAnswers met the old race: the wake restarted its enroll backoff.
+// not close.
 func (r *rig) login(t *testing.T) {
 	t.Helper()
 	if _, err := r.srv.Broker.Login(context.Background(), r.srv.Hostname); err != nil {
@@ -692,16 +688,13 @@ func TestRecoverRepinsLiveSessionsWithFreshKeys(t *testing.T) {
 	// an already-empty registry and overwrites the state file with nothing to recover.
 	awaitSaved(t, state, child.Process.Pid, first.EnrollmentID)
 	// Quiesce the old session's watchExit before simulating the helper's death: r.cancel() only
-	// stops enrollLoop/renewLoop (they select on ctx.Done()), never watchExit (which only ends
-	// via Registry.Remove closing sess.stop, by design — see retire's doc comment). Left running,
-	// it would still be pinning the same child pid when srv2 recovers below, and both would race
+	// stops enrollLoop/renewLoop (they select on ctx.Done()), never watchExit, which ends only when
+	// Registry.Remove closes sess.stop, and then closes the session's peer itself. Left running, it
+	// would still be pinning the same child pid when srv2 recovers below, and both would race
 	// retire/Save against each other — and against this test's own t.TempDir() cleanup — once the
 	// child process is killed during test teardown. Remove (not retire): retire would also
 	// delete/revoke the enrollment this test is about to recover from disk.
 	r.srv.Registry.Remove(oldSess)
-	if oldSess.peer != nil {
-		oldSess.peer.Close()
-	}
 	r.cancel() // the helper dies; keys are gone with it
 	// And it saves nothing more: a save the old helper still had in flight finishes, and any
 	// later one writes nothing, so srv2 below reads the state the old helper left and no save
@@ -737,12 +730,10 @@ func TestRecoverRepinsLiveSessionsWithFreshKeys(t *testing.T) {
 	// watchExit is still pinning the same child pid and would otherwise still be live when
 	// t.Cleanup kills the child and t.TempDir() removes this test's directories — an async
 	// retire/Save racing the state directory's own removal, exactly like the old rig's session
-	// above. All assertions are already made; nothing further needs srv2's registry.
+	// above. Remove ends that watchExit, which closes the session's peer. All assertions are
+	// already made; nothing further needs srv2's registry.
 	if sess != nil {
 		srv2.Registry.Remove(sess)
-		if sess.peer != nil {
-			sess.peer.Close()
-		}
 	}
 	// srv2 isn't fenced by startRig's own t.Cleanup (it's a second, manually-constructed
 	// server); apply the same fence directly here. Close waits for any of srv2's own Save calls
@@ -778,10 +769,8 @@ func TestRecoverRevokesThePriorEnrollmentBeforeReenrolling(t *testing.T) {
 	// see TestRecoverRepinsLiveSessionsWithFreshKeys's identical wait for why this is needed.
 	awaitSaved(t, state, child.Process.Pid, first.EnrollmentID)
 	oldSess := r.srv.Registry.Get(child.Process.Pid)
+	// Remove closes the session's stop channel and ends watchExit, which closes the peer.
 	r.srv.Registry.Remove(oldSess)
-	if oldSess.peer != nil {
-		oldSess.peer.Close()
-	}
 	r.cancel()             // the helper dies; keys are gone with it
 	r.srv.Registry.Close() // and saves nothing more (TestRecoverRepinsLiveSessionsWithFreshKeys)
 	// Hold the old row "live" once srv2.Recover asks to revoke it: nothing has issued a DELETE
@@ -840,9 +829,6 @@ func TestRecoverRevokesThePriorEnrollmentBeforeReenrolling(t *testing.T) {
 	// Quiesce srv2's own recovered session, synchronously, before this test returns — see
 	// TestRecoverRepinsLiveSessionsWithFreshKeys's identical teardown for why this is needed.
 	srv2.Registry.Remove(sess)
-	if sess.peer != nil {
-		sess.peer.Close()
-	}
 	srv2.Registry.Close()
 	srv2.Broker.Close()
 }
@@ -890,10 +876,8 @@ func TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff(t
 	// helper's goroutines do as they stop; then its session ends and it stops serving.
 	r.srv.Registry.Close()
 	oldSess := r.srv.Registry.Get(child.Process.Pid)
+	// Remove closes the session's stop channel and ends watchExit, which closes the peer.
 	r.srv.Registry.Remove(oldSess)
-	if oldSess.peer != nil {
-		oldSess.peer.Close()
-	}
 	r.cancel() // the helper dies; keys are gone with it
 	testwait.Receive(t, "the old helper's Serve to return", r.served)
 	r.srv.waitRevokes(t)

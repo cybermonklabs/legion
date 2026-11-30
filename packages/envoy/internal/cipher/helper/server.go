@@ -1847,8 +1847,17 @@ func (s *Server) revokeOnce(ctx context.Context, id string) error {
 	return err
 }
 
+// watchExit waits for the session's process to exit, and retires the session when it does. It is
+// the one goroutine that waits on the session's peer (adopt starts it once), so it owns the peer:
+// it closes it once WaitExit has returned, whatever ended the wait, and after retire on an exit,
+// as Peer.Close requires. retire closes nothing: Registry.Retire closes sess.stop, which ends
+// this wait, and the pidfd must stay open until the poll on it has returned.
 func (s *Server) watchExit(ctx context.Context, sess *Session) {
-	if sess.peer == nil || !sess.peer.WaitExit(sess.stop) {
+	if sess.peer == nil {
+		return
+	}
+	defer sess.peer.Close()
+	if !sess.peer.WaitExit(sess.stop) {
 		return
 	}
 	s.retire(ctx, sess, "process exited")
@@ -1938,9 +1947,6 @@ func (s *Server) retire(ctx context.Context, sess *Session, why string) {
 	})
 	if !retired {
 		return
-	}
-	if sess.peer != nil {
-		sess.peer.Close()
 	}
 	s.save()
 	if cur.SessionID != "" {

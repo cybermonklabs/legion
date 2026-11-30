@@ -96,10 +96,8 @@ func endSessionThenReleaseRevokes(t *testing.T, r *rig, srv *Server, fake *clock
 	if n != 0 {
 		t.Fatalf("%d revokes are in flight before the session ends; the session loop's hand-off could not be told apart from them", n)
 	}
+	// Remove closes the session's stop channel and ends watchExit, which closes the peer.
 	srv.Registry.Remove(sess)
-	if sess.peer != nil {
-		sess.peer.Close()
-	}
 	handedOff := testwait.Until(t, "the ended session's revoke loop to hand its lapsed id to the bounded revoke", func() (chan struct{}, bool) {
 		if revoked(r, id) {
 			t.Fatalf("%s was revoked before the ended session handed it to the bounded revoke, while every revoke was to fail", id)
@@ -659,11 +657,10 @@ func TestASecondRestartBeforeTheLoginStillRevokesThePriorEnrollment(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	first.Recover(ctx)
 	cancel() // the helper process ends: its goroutines stop, and nothing revokes or saves again
+	// Remove closes the session's stop channel, which ends its watchExit; watchExit closes the
+	// session's peer.
 	if sess := first.Registry.Get(pid); sess != nil {
 		first.Registry.Remove(sess)
-		if sess.peer != nil {
-			sess.peer.Close()
-		}
 	}
 
 	// The second restart, then the login.

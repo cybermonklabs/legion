@@ -209,13 +209,9 @@ func (p *Peer) PID() int {
 // alone. The poll waits on the pidfd and on an eventfd that a goroutine of its own writes when
 // stop closes, so a stop is seen at once and not at the end of a timed slice; that goroutine has
 // ended and the eventfd is closed before WaitExit returns. Where no eventfd can be made, it polls
-// in 1 s slices and reads stop between them, as it did before.
+// in 1 s slices and reads stop between them.
 func (p *Peer) WaitExit(stop <-chan struct{}) bool {
 	fds := [2]unix.PollFd{{Fd: int32(p.pidfd), Events: unix.POLLIN}}
-	if stop == nil {
-		return waitExitPoll(fds[:1], -1, nil)
-	}
-
 	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
 		return waitExitPoll(fds[:1], 1000, stop)
