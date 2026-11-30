@@ -242,10 +242,8 @@ func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *t
 			armed := fake.Armed()
 			return len(armed) > 0 && !armed[0].After(second)
 		})
-	select {
-	case <-done:
+	if loopReturned() {
 		t.Fatal("enrollLoop returned while the session was refused SESSION_HELD; nothing would start it again for a live session")
-	default:
 	}
 
 	// And it backs off rather than spinning: the ladder is 1 s doubling, read from the wait

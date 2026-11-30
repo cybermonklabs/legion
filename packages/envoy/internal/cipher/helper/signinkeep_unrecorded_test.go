@@ -86,7 +86,7 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 		logged := &logtest.Recorder{}
 		b.Log = slog.New(logged)
 		signIns := &stubSignIns{authority: signedIn(t, f, ada, "credential-of-adas-sign-in")}
-		k := startKeeping(t, b, signIns, fake)
+		k := startKeeping(t, b, signIns)
 		asksOnTicks(t, k, 3, "three asks for the sign-in on the box, with no record of its boxes")
 		if messages, people := warnings(logged); len(people) != 1 || people[0] != ada {
 			t.Fatalf("the helper's WARN lines %q name %q; want one naming %s, the person whose sign-in it holds", messages, people, ada)
@@ -113,7 +113,7 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 		firstClock := clocktest.New(time.Now())
 		first, _, _ := machineIdentityBrokerOn(t, f, firstClock)
 		first.SignInBoxesFile = file
-		firstKeeper := startKeeping(t, first, &stubSignIns{authority: person}, firstClock)
+		firstKeeper := startKeeping(t, first, &stubSignIns{authority: person})
 		firstKeeper.stop()
 
 		againClock := clocktest.New(time.Now())
@@ -121,7 +121,7 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 		again.SignInBoxesFile = file
 		logged := &logtest.Recorder{}
 		again.Log = slog.New(logged)
-		k := startKeeping(t, again, &stubSignIns{authority: person}, againClock)
+		k := startKeeping(t, again, &stubSignIns{authority: person})
 		asksOnTicks(t, k, 3, "three asks for the sign-in the helper before held")
 		if messages, _ := warnings(logged); len(messages) != 0 {
 			t.Fatalf("a helper that read the record logged WARN lines %q; want none", messages)
@@ -134,7 +134,7 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 		b, _, _ := machineIdentityBrokerOn(t, f, fake)
 		b.SignInBoxesFile = file
 		signIns := &stubSignIns{}
-		k := startKeeping(t, b, signIns, fake)
+		k := startKeeping(t, b, signIns)
 		if boxes, held := recordedHolds(t, file); len(boxes) != 0 || len(held) != 0 {
 			t.Fatalf("the record the helper started holds boxes %q and sign-ins %q; want an empty record", boxes, held)
 		}
@@ -157,7 +157,7 @@ func TestAHelperWithNoRecordOfItsBoxesKeepsTheSignInOnTheBoxTraded(t *testing.T)
 		b.SignInBoxesFile = file
 		logged := &logtest.Recorder{}
 		b.Log = slog.New(logged)
-		k := startKeeping(t, b, &stubSignIns{authority: signedIn(t, f, ada, "credential-of-adas-sign-in")}, fake)
+		k := startKeeping(t, b, &stubSignIns{authority: signedIn(t, f, ada, "credential-of-adas-sign-in")})
 		asksOnTicks(t, k, 3, "three asks for the sign-in on the box, with a record that cannot be read")
 		if messages, people := warnings(logged); len(people) != 1 || people[0] != ada {
 			t.Fatalf("the helper's WARN lines %q name %q; want one naming %s", messages, people, ada)

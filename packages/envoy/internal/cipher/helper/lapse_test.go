@@ -212,7 +212,7 @@ func TestALapsedEnrollmentStopsSigningWhileItsRevokeRetries(t *testing.T) {
 	r.fake.mu.Lock()
 	r.fake.revokeFailFirst = 0
 	r.fake.mu.Unlock()
-	r.clock.Set(r.clock.Now().Add(time.Second))
+	r.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
 	testwait.Until(t, "the session to enroll afresh once its lapsed id is revoked", func() (string, bool) {
 		id := r.srv.Registry.Get(os.Getpid()).identity().EnrollmentID
 		return id, id != "" && id != lapsed
@@ -252,7 +252,7 @@ func TestRegisterWaitWaitsForTheReEnrollmentAfterALapse(t *testing.T) {
 	r.fake.revokeFailFirst = 0 // the lapsed id's next revoke lands; the re-enrollment then waits at the gate
 	r.fake.mu.Unlock()
 	replies := registerWaitBlocked(t, r, nil)
-	r.clock.Set(r.clock.Now().Add(time.Second))
+	r.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
 	open()
 	freshEnrollment(t, replies, lapsed)
 }
@@ -279,7 +279,7 @@ func TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs(t *testing.T) {
 	r.fake.mu.Lock()
 	r.fake.revokeFailFirst = 0 // the first lapsed id's revoke lands, and the session enrolls again
 	r.fake.mu.Unlock()
-	r.clock.Set(r.clock.Now().Add(time.Second))
+	r.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
 	second := freshEnrollment(t, replies, first)
 
 	enrollGate, releaseEnroll := testGate(t)
@@ -512,7 +512,7 @@ func TestARegisterWaitIsReadOnTheRigsOwnServer(t *testing.T) {
 		return false, false
 	})
 	bFired()
-	a.clock.Set(a.clock.Now().Add(time.Second))
+	a.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
 	open()
 	freshEnrollment(t, replies, lapsed)
 }

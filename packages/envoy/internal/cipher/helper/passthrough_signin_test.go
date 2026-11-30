@@ -66,9 +66,10 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	}
 	// The code is already approved, so the fixture redeems it with one token request rather than
 	// DeviceFlow.Wait, which waits the code's poll interval before its first poll.
-	// Config.Exchange sends the device poll's form through the round trip and decoder
-	// Config.DeviceAccessToken uses (x/oauth2's retrieveToken), so every answer Wait's poll
-	// refuses is refused here, and the checks after it are DeviceFlow.signIn's. Its deadline is
+	// Config.Exchange sends the device poll's form, with the empty `code` field Exchange always
+	// adds (which the stand-in issuer's device grant does not read), through the round trip and
+	// decoder Config.DeviceAccessToken uses (x/oauth2's retrieveToken), so every answer Wait's
+	// poll refuses is refused here, and the checks after it are DeviceFlow.signIn's. Its deadline is
 	// the one Wait gives its poll: the end of the bounded code (cipherclient.BoundDeviceAuth).
 	req, err := http.NewRequestWithContext(setupCtx, http.MethodGet, issuer.URL()+"/.well-known/openid-configuration", nil)
 	if err != nil {
@@ -99,7 +100,7 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	}
 	bounded := *authorization
 	cipherclient.BoundDeviceAuth(&bounded, time.Now())
-	ctx, cancel := context.WithDeadline(testwait.Context(t), bounded.Expiry)
+	ctx, cancel := context.WithDeadline(setupCtx, bounded.Expiry)
 	defer cancel()
 	token, err := config.Exchange(ctx, "",
 		oauth2.SetAuthURLParam("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),

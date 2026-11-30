@@ -42,13 +42,7 @@ func TestALoginPollSettlesOnTheBrokersRefusal(t *testing.T) {
 			r := newPollRigTuned(t, nil, func(f *fakeBroker) {
 				f.loginOutcome, f.oauthErrorStatus = c.outcome, c.status
 			}, 0)
-			ls := testwait.Until(t, "the login to settle", func() (loginState, bool) {
-				ls := r.b.LoginStatus()
-				return ls, ls.State != "pending"
-			})
-			if ls.State != c.outcome {
-				t.Fatalf("the login settled %q with reason %q, want %q", ls.State, ls.Reason, c.outcome)
-			}
+			r.settles(t, c.outcome)
 			waits, _ := r.seen()
 			if polls := r.polls(); !slices.Equal(waits, []time.Duration{time.Second}) || polls != 1 {
 				t.Fatalf("the login waited %v and polled %d times, want [1s] and 1 poll", waits, polls)
@@ -82,13 +76,7 @@ func TestALoginPollTheBrokerCouldNotAnswerSettlesNothing(t *testing.T) {
 			r := newPollRigTuned(t, nil, func(f *fakeBroker) {
 				f.loginOutcome, f.oauthErrorStatus = c.outcome, 0
 			}, 0, answering(c.status, code))
-			ls := testwait.Until(t, "the login to settle", func() (loginState, bool) {
-				ls := r.b.LoginStatus()
-				return ls, ls.State != "pending"
-			})
-			if ls.State != c.outcome {
-				t.Fatalf("the login settled %q with reason %q, want %q", ls.State, ls.Reason, c.outcome)
-			}
+			r.settles(t, c.outcome)
 			waits, _ := r.seen()
 			if polls := r.polls(); !slices.Equal(waits, []time.Duration{time.Second, 6 * time.Second}) || polls != 2 {
 				t.Fatalf("the login waited %v and polled %d times, want [1s 6s] and 2 polls", waits, polls)
@@ -213,6 +201,19 @@ func (r *pollRig) polls() int {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()
 	return r.f.devicePolls
+}
+
+// settles uses testwait to wait for the login to leave pending, then fails t at once with the
+// settled state and its reason if the state is not want.
+func (r *pollRig) settles(t *testing.T, want string) {
+	t.Helper()
+	ls := testwait.Until(t, "the login to settle", func() (loginState, bool) {
+		ls := r.b.LoginStatus()
+		return ls, ls.State != "pending"
+	})
+	if ls.State != want {
+		t.Fatalf("the login settled %q with reason %q, want %q", ls.State, ls.Reason, want)
+	}
 }
 
 // TestALoginPollGrowsItsIntervalAsRFC8628Has: each poll waits the interval first, the fake's 1 s.
