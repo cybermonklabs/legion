@@ -14,14 +14,17 @@ import (
 
 // answeringTransport answers every request itself, counting them, so a test sees which transport
 // a call went through; with err set it answers none, as a transport that reached no server. It
-// answers status (200 where zero), a Location header where location is set, and body, or {} where
-// body is empty, whose read then fails with bodyErr where bodyErr is set, as a connection cut in
-// the body does.
+// answers status (200 where zero), a Location header where location is set, the declared length
+// length (ContentLength), and body, or {} where body is empty, whose read then fails with bodyErr
+// where bodyErr is set, as a connection cut in the body does. read counts the bytes the client read
+// of the bodies it answered.
 type answeringTransport struct {
 	calls    atomic.Int32
+	read     atomic.Int64
 	err      error
 	status   int
 	location string
+	length   int64
 	body     string
 	bodyErr  error
 }
@@ -47,7 +50,20 @@ func (a *answeringTransport) RoundTrip(request *http.Request) (*http.Response, e
 	if a.bodyErr != nil {
 		read = io.MultiReader(read, iotest.ErrReader(a.bodyErr))
 	}
-	return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(read), Request: request}, nil
+	return &http.Response{StatusCode: status, Header: headers, ContentLength: a.length,
+		Body: io.NopCloser(countedReader{read, &a.read}), Request: request}, nil
+}
+
+// countedReader adds to n each byte read reads.
+type countedReader struct {
+	read io.Reader
+	n    *atomic.Int64
+}
+
+func (c countedReader) Read(p []byte) (int, error) {
+	n, err := c.read.Read(p)
+	c.n.Add(int64(n))
+	return n, err
 }
 
 // A Client call goes through the transport SetTransport set, which HTTPClient carries, GetPage's
@@ -113,6 +129,31 @@ func TestGetPageAnswersARedirectWhoseBodyIsCut(t *testing.T) {
 	want := "http://github.invalid/repositories/42/pulls?per_page=100"
 	if err != nil || moved.Items != nil || moved.Next != "" || moved.Redirect != want {
 		t.Fatalf("GetPage of a redirect whose body is cut = %+v, %v; want no error, no items and Redirect %s", moved, err, want)
+	}
+}
+
+// A redirect's body is drained only where its declared length is unknown or at most
+// redirectDrain, as Go's own client drains one it follows (net/http's maxBodySlurpSize); a longer
+// body is closed unread.
+func TestGetPageDrainsARedirectsBodyOnlyUpToItsBound(t *testing.T) {
+	t.Cleanup(func() { SetTransport(nil) })
+	body := strings.Repeat("x", 3*redirectDrain)
+	for _, tc := range []struct {
+		length int64
+		read   int64
+	}{
+		{-1, redirectDrain},
+		{redirectDrain, redirectDrain},
+		{redirectDrain + 1, 0},
+	} {
+		moving := &answeringTransport{status: http.StatusMovedPermanently, location: "/repositories/42/pulls", length: tc.length, body: body}
+		SetTransport(moving)
+		if _, err := GetPage[string](context.Background(), Client{Token: "token", API: "http://github.invalid/repos/acme/widgets"}, "/pulls"); err != nil {
+			t.Fatalf("GetPage of a redirect whose body declares %d bytes: %v", tc.length, err)
+		}
+		if read := moving.read.Load(); read != tc.read {
+			t.Errorf("GetPage of a redirect whose body declares %d bytes read %d of them, want %d", tc.length, read, tc.read)
+		}
 	}
 }
 
