@@ -184,7 +184,7 @@ test("the previous arm stages the supplied revision and directory instead of a f
   );
 }, 30000);
 
-test("explicit historical input preserves staged bytes, directory and the legacy cache identity", async () => {
+test("explicit previous-skill input stages synthetic bytes and uses content-based cache identity", async () => {
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
   const { repository, revision, path, skill, reference } = await historicalSkillFixture(directory);
   const executable = await stat(process.execPath);
@@ -196,21 +196,21 @@ test("explicit historical input preserves staged bytes, directory and the legacy
       [process.execPath, executable.size, executable.mtimeMs],
     ])
   );
-  const legacy = hash(
+  const expectedIdentity = hash(
     JSON.stringify({
       arm: "previous",
-      caseId: "legacy",
+      caseId: "synthetic",
       run: 0,
       packet: "Judge",
       principles: [],
       alwaysAsk: [],
       owner: { email: "owner@example.com", github: "owner" },
-      skill: `references\nnever-decide.md\n${reference}\nSKILL.md\n${skill}`,
+      skill: `references\ndecision-policy.md\n${reference}\nSKILL.md\n${skill}`,
       runtimeIdentity,
     })
   );
   const runtime = await prepareOwnerRun({
-    out: join(directory, "legacy-previous"),
+    out: join(directory, "synthetic-previous"),
     model: "test-model",
     omp: process.execPath,
     yq: await yqFixture(directory),
@@ -218,24 +218,23 @@ test("explicit historical input preserves staged bytes, directory and the legacy
     previousSkill: `${revision}:${path}`,
     repository,
   });
-  const request = await runtime.prepare("previous", "legacy", 0, "Judge", [], []);
-  expect(request.directory.split("/").at(-1)).toBe(legacy);
-  expect(request.skillName).toBe("approval-review");
+  const request = await runtime.prepare("previous", "synthetic", 0, "Judge", [], []);
+  expect(request.skillName).toBe("synthetic-policy");
+  expect(request.directory.split("/").at(-1)).toBe(expectedIdentity);
+  expect(await Bun.file(join(request.directory, path, "SKILL.md")).text()).toBe(skill);
   expect(
-    await Bun.file(join(request.directory, "skills", "approval-review", "SKILL.md")).text()
-  ).toBe(skill);
-  expect(
-    await Bun.file(
-      join(request.directory, "skills", "approval-review", "references/never-decide.md")
-    ).text()
+    await Bun.file(join(request.directory, path, "references/decision-policy.md")).text()
   ).toBe(reference);
   const cached = {
-    text: "Historical cached answer",
+    text: "Synthetic cached answer",
     model: "test-model",
     failure: null,
     latencyMs: 1,
     attempts: 1,
   };
-  await Bun.write(join(runtime.out, "judgements", legacy, "answer.json"), JSON.stringify(cached));
-  expect(await runtime.ask("previous", "legacy", 0, "Judge", [], [])).toEqual(cached);
+  await Bun.write(
+    join(runtime.out, "judgements", expectedIdentity, "answer.json"),
+    JSON.stringify(cached)
+  );
+  expect(await runtime.ask("previous", "synthetic", 0, "Judge", [], [])).toEqual(cached);
 }, 30000);

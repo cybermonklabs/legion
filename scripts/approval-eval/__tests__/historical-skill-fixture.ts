@@ -39,15 +39,19 @@ export function historicalSkillFixture(root: string): Promise<HistoricalSkillFix
       return text.trim();
     };
     await run(["git", "init", "--colocate", repository]);
-    const path = ["skills", "approval-review"].join("/");
-    const skill = await Bun.file(
-      new URL("../fixtures/previous-skill/SKILL.md", import.meta.url)
-    ).text();
-    const reference = await Bun.file(
-      new URL("../fixtures/previous-skill/references/never-decide.md", import.meta.url)
-    ).text();
+    const path = "skills/synthetic-policy";
+    const skill = `---
+name: synthetic-policy
+description: A synthetic policy for previous-skill staging tests.
+---
+
+# Synthetic policy
+
+Read references/decision-policy.md, then decide from the supplied evidence.
+`;
+    const reference = "# Decision policy\nUse the recorded decision and cite its source.\n";
     await Bun.write(join(repository, path, "SKILL.md"), skill);
-    await Bun.write(join(repository, path, "references/never-decide.md"), reference);
+    await Bun.write(join(repository, path, "references/decision-policy.md"), reference);
     const otherPath = "skills/test-policy",
       otherSkill = "# Test policy\nUse the recorded owner decision.\n";
     await Bun.write(join(repository, otherPath, "SKILL.md"), otherSkill);

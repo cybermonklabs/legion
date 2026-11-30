@@ -105,7 +105,7 @@ async function runDirectory(
 
 test("historical pooling identifies the skill staged by the old producer", async () => {
   const directory = await runDirectory({ historical: [true, false] });
-  const staged = join(directory, "skills", "approval-review");
+  const staged = join(directory, "skills/synthetic-policy");
   await mkdir(staged, { recursive: true });
   await writeFile(join(staged, "SKILL.md"), "historical skill\n");
   const read = await readRun(directory, "without");
