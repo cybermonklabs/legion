@@ -541,7 +541,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       if (!isPhone(page)) await wide(page);
       await page.goto(`/issues/${seed.key}/dashboard`);
       return {
-        card: page.getByTestId(`dashboard-item-ask-${long}`),
+        card: page.getByTestId(`dashboard-item-question-${long}`),
         question: LONG_QUESTION,
       };
     },
@@ -648,9 +648,9 @@ const WHOLE_WORDS_AGENT = {
   as: "agent",
 } as const;
 
-// The comments margin is a column about 384 px wide at a desktop width, where the first line's
-// end (the kind, an agent's name control and the time) stands beside the words. The words must
-// keep room to wrap at their spaces there, as they do on a phone, and never break inside a word.
+// The comments margin is a column about 384 px wide at a desktop width, where the first line (the
+// kind, an agent's name control and the time) stands above the words. The words must keep room to
+// wrap at their spaces there, as they do on a phone, and never break inside a word.
 test("in today's comments margin an agent's ask keeps each word of its question whole", async ({
   page,
 }) => {
