@@ -86,23 +86,40 @@ func caStandService(t *testing.T, options proxyrulestest.CAOptions) (*proxyrules
 	return stand, service
 }
 
+// intermediateRetryOffset is how far TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate moves
+// the broker's clock once its pool answers: past the longest wait of the retry's backoff
+// (intermediateRetryMax, 5 minutes), so whichever wait the retry is in ends at once, and days
+// short of the moment the broker renews the intermediate it then takes (IntermediateRenewBefore,
+// 2 days before its end).
+const intermediateRetryOffset = time.Hour
+
 // TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate: a broker whose settings name a pool
 // serves, and answers 503 NO_INTERMEDIATE while the service fails every request, logging each
 // failure; once the service answers it logs its intermediate, with the names of its bound host,
-// and is ready. The stand-in is sent no credential.
+// and is ready. The stand-in is sent no credential. The retry's backoff waits seconds on the
+// broker's clock, so the broker and the stand run on a clock file, which the row moves on once
+// the service answers: the retry then asks at once rather than at the end of its real wait.
 func TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate(t *testing.T) {
 	t.Parallel()
-	stand, service := caStandService(t, proxyrulestest.CAOptions{})
+	clockFile := filepath.Join(t.TempDir(), "clock-offset")
+	writeWhole(t, clockFile, "0s\n")
+	clock, err := proxy.NewOffsetFileClock(clockFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand, service := caStandService(t, proxyrulestest.CAOptions{Now: clock.Now})
 	stand.Fail(true)
 	broker := startBroker(t, brokerOptions{Env: append(localProxyEnv(t, storetest.URL(t)),
 		"BROKER_PROXY_CA_POOL="+testProxyPool,
 		"BROKER_PROXY_TEST_CA_URL="+service.URL(),
+		"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE="+clockFile,
 	)})
 	broker.AwaitRecord(t, "proxy intermediate request failed", map[string]any{"pool": testProxyPool})
 	if status, body := healthz(t, broker.Addr); status != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"NO_INTERMEDIATE"`) {
 		t.Fatalf("GET /healthz while the pool fails = %d %s; want 503 NO_INTERMEDIATE", status, body)
 	}
 	stand.Fail(false)
+	writeWhole(t, clockFile, intermediateRetryOffset.String()+"\n")
 	line := broker.AwaitRecord(t, "proxy intermediate", map[string]any{"names": "api.deel.com"})
 	issued := stand.Issued()
 	if len(issued) != 1 || line["serial"] != issued[0].SerialNumber.Text(16) {
