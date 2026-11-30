@@ -512,6 +512,15 @@ type referenceQuestion struct {
 // refs.ScopeOf reads: a document version, an ask, a comment and an issue message.
 var questionSourceKinds = []string{"artifact", "ask", "comment", "message"}
 
+// sourceQuestionsCacheControl lets a browser answer a repeat of an ask's, a comment's or a
+// message's question map from its own cache for a minute. A page reads a source's map once, when
+// its text mounts, and the document's map (kind=artifact) after that, which an event refreshes
+// and which carries no cache header. A page loaded from a build before
+// cybermonklabs/legion#6273 reads every source map it holds again on each document version and
+// each ask event anywhere, and this is the one answer of the server that reaches such a page
+// already open: its repeats within the minute stay in the browser.
+const sourceQuestionsCacheControl = "private, max-age=60"
+
 // getReferenceQuestions answers the question map a `#id` in one source's text resolves against:
 // refs.ScopeOf for the document that text belongs to, then refs.QuestionMap for that document's
 // question blocks. The page that renders a text reads it once for the whole text, as the
@@ -547,6 +556,9 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
 	if !ok {
 		return
+	}
+	if kind != "artifact" {
+		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
