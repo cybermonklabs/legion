@@ -1393,7 +1393,12 @@ What the two processes share, and what each keeps to itself:
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
-  When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing. Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`). The delivery sweep retries the original attempt. Later copies on the role's kept lane can reach the new holder first. Separate retries can also arrive out of order. If the listener still refuses after an hour from the attempt's creation, Dispatch records it as `failed` with the listener's reason.
+  When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
+  Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`).
+  The delivery sweep retries the original attempt.
+  Later copies on the role's kept lane can reach the new holder first.
+  Separate retries can also arrive out of order.
+  If the listener still refuses after an hour from the attempt's creation, Dispatch records it as `failed` with the listener's reason.
 
 - A send waits out a listener take-over.
   While the active Envoy listener pod is replaced, its successor refuses connections, answers 502, 503 or 504, or does not hold the session yet;
