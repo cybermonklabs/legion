@@ -110,14 +110,13 @@ type envoyEnvelope struct {
 }
 
 // decodeMessage decodes the Envoy envelope first, then the subject's source-specific payload.
-// project is the daemon's Dispatch project: another project's issue or document event is a nil
-// Fact. An issue event's project is decided from the issue key its subject names before the
-// envelope is read, so a message of another project's that does not decode is no give-up of this
-// daemon's, and no record of it (every daemon hears every project's issue events). A name in
-// neither form goes on to the decode, which refuses it (errIssueNameInNeitherForm). The document
-// events the Dispatch durable hears are this project's own (mergeHoldsSubject), so one that does
-// not decode is this daemon's give-up. repositories are its configured repositories: a GitHub
-// event whose payload names another repository is a nil Fact, whatever subject carried it.
+// project is the daemon's Dispatch project: another project's issue event is a nil Fact. An issue
+// event's project is decided from the issue key its subject names before the envelope is read, so
+// a message of another project's that does not decode is no give-up of this daemon's, and no
+// record of it (every daemon hears every project's issue events). A name in neither form goes on to
+// the decode, which refuses it (errIssueNameInNeitherForm). repositories are its configured
+// repositories: a GitHub event whose payload names another repository is a nil Fact, whatever
+// subject carried it.
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, data []byte) (decodedMessage, error) {
 	if key, legacy, ok := subjectforms.IssueEventKey(subject); ok && !projectIssueKey(key, project) {
 		return decodedMessage{LegacyName: legacy}, nil
@@ -146,11 +145,6 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
 		}
 		fact, unread, legacy, err = decodeDispatchFact(subject, project, envelope.Payload)
-	case strings.HasPrefix(subject, dispatchDocumentPrefix):
-		if envelope.Source != "dispatch" {
-			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
-		}
-		fact, err = decodeDispatchDocumentFact(subject, project, envelope.factID(), envelope.Payload)
 	case strings.HasPrefix(subject, "notifications.github."):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
@@ -481,11 +475,16 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
 			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}, nil
 	case "artifact.version":
+		// digest_owed and content_sha256 are Dispatch's hash gate (R1 of dispatch://INFRA-6065):
+		// a version of a Dispatch that sends neither, or of a document it gives no digest, decodes
+		// with both unset.
 		var artifact struct {
 			ArtifactID string `json:"artifact_id"`
 			Version    struct {
 				Number int `json:"number"`
 			} `json:"version"`
+			DigestOwed    *bool  `json:"digest_owed"`
+			ContentSHA256 string `json:"content_sha256"`
 		}
 		if err := json.Unmarshal(event.Payload, &artifact); err != nil {
 			return nil, fmt.Errorf("decode Dispatch artifact version payload: %w", err)
@@ -497,7 +496,34 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.version payload has no positive integer version.number")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number,
-			Mark: event.mark(), Actor: dispatch.Actor(event.Actor)}, nil
+			Mark: event.mark(), Actor: dispatch.Actor(event.Actor), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
+	case "artifact.digest":
+		// Dispatch's verdict on a version, which its fill writes after the version (R1 and R3 of
+		// dispatch://INFRA-6065): whether the approval of the document stands for it. Its
+		// approved_version is read for nothing: the version approved stays the one of the approval
+		// the gate applied.
+		var digest struct {
+			ArtifactID      string `json:"artifact_id"`
+			Version         int    `json:"version"`
+			ContentSHA256   string `json:"content_sha256"`
+			ApprovalCurrent *bool  `json:"approval_current"`
+			ApprovedSHA256  string `json:"approved_sha256"`
+		}
+		if err := json.Unmarshal(event.Payload, &digest); err != nil {
+			return nil, fmt.Errorf("decode Dispatch artifact digest payload: %w", err)
+		}
+		if digest.ArtifactID == "" {
+			return nil, fmt.Errorf("Dispatch artifact.digest payload has no artifact_id")
+		}
+		if digest.Version <= 0 {
+			return nil, fmt.Errorf("Dispatch artifact.digest payload has no positive integer version")
+		}
+		if digest.ApprovalCurrent == nil {
+			return nil, fmt.Errorf("Dispatch artifact.digest payload has no approval_current")
+		}
+		return DispatchArtifact{Key: event.IssueKey, ArtifactID: digest.ArtifactID, Kind: DispatchArtifactDigest, Version: digest.Version,
+			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: dispatch.Actor(event.Actor), ContentSHA256: digest.ContentSHA256,
+			ApprovedSHA256: digest.ApprovedSHA256}, nil
 	case "ask.opened":
 		ask, err := decodeAskPayload(event, unread)
 		if err != nil {
