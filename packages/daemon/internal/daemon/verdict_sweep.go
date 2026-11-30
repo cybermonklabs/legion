@@ -40,6 +40,11 @@ const verdictSwept = "verdict: the writers' sweep read a verdict repository"
 // (sweptPullRequest.view).
 const verdictSweptPageRefused = "verdict: GitHub answered a page of the open pull requests with errors, so the sweep reads the heads they name over REST"
 
+// verdictSweptNull is what the sweep logs of a page that holds pull requests GitHub answered as
+// null, with how many: GitHub nulls a node where a field of it that may not be null fails, and such
+// a node names no pull request, so the pass passes it over and its head waits for the next pass.
+const verdictSweptNull = "verdict: GitHub answered a pull request of the open list as null, so the sweep passes it over"
+
 // The page sizes of openPullRequestsQuery, written into its text once each: the pull requests of
 // a page, the check suites of the implement App on a head, and the legion-verdict runs of a suite.
 // GitHub makes one check suite of an App for each commit it makes check runs on, and a run that is
@@ -483,7 +488,9 @@ func (w *workflowRuntime) sweptHeadOwed(ctx context.Context, entry config.Verdic
 // GitHub's GraphQL limit stands on repository's owner (verdictLimit). A page GitHub answers with
 // errors beside its data is taken, with each pull request an error names marked unread
 // (markRefused), so its head is read over REST, and logged with how many heads that is
-// (verdictSweptPageRefused); a page with no repository in it fails the read.
+// (verdictSweptPageRefused). A pull request GitHub answered as null names nothing, so it is passed
+// over and logged (verdictSweptNull). A page whose list GitHub answered as null, or with no
+// repository in it, fails the read.
 func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, repository ghrepo.Repository, reviews bool) (sweptListing, error) {
 	client := githubrest.Client{Token: token, API: githubrest.GraphQLEndpoint(w.githubAPI)}
 	var listing sweptListing
@@ -516,16 +523,25 @@ func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, re
 		}
 		var refused githubrest.GraphQLErrors
 		switch {
+		case errors.As(err, &refused) && page.Repository != nil && page.Repository.PullRequests.Nodes == nil:
+			return listing, fmt.Errorf("read the open pull requests of %s: GitHub answered a page's list as null: %w", repository, err)
 		case errors.As(err, &refused) && page.Repository != nil:
-			unread := markRefused(page.Repository.PullRequests.Nodes, refused)
-			w.log.Warn(verdictSweptPageRefused, "repository", repository.String(), "rest_heads", unread, "error", err)
+			markRefused(page.Repository.PullRequests.Nodes, refused)
 		case err != nil:
 			return listing, fmt.Errorf("read the open pull requests of %s: %w", repository, err)
 		case page.Repository == nil:
 			return listing, fmt.Errorf("read the open pull requests of %s: GitHub answered no repository", repository)
 		}
 		listed := page.Repository.PullRequests
-		listing.pulls = append(listing.pulls, listed.Nodes...)
+		answered := len(listed.Nodes)
+		nodes := slices.DeleteFunc(listed.Nodes, func(pull sweptPullRequest) bool { return pull.Number == 0 })
+		if passed := answered - len(nodes); passed > 0 {
+			w.log.Warn(verdictSweptNull, "repository", repository.String(), "pull_requests", passed, "error", err)
+		}
+		if unread := countUnread(nodes); unread > 0 {
+			w.log.Warn(verdictSweptPageRefused, "repository", repository.String(), "rest_heads", unread, "error", err)
+		}
+		listing.pulls = append(listing.pulls, nodes...)
 		if !listed.PageInfo.HasNextPage {
 			return listing, nil
 		}
@@ -592,20 +608,24 @@ func (w *workflowRuntime) queueEntries(ctx context.Context, token string, reposi
 }
 
 // markRefused marks unread each pull request of nodes, one page of the listing, that an error of
-// refused names by its path (repository.pullRequests.nodes[i] and on, refusedNode), and answers
-// how many it marked, each a head the sweep then reads over REST. An error whose path names no pull
-// request of the page says nothing of which head it is about, so it marks the whole page.
-func markRefused(nodes []sweptPullRequest, refused githubrest.GraphQLErrors) int {
+// refused names by its path (repository.pullRequests.nodes[i] and on, refusedNode), each a head the
+// sweep then reads over REST. An error whose path names no pull request of the page says nothing of
+// which head it is about, so it marks the whole page.
+func markRefused(nodes []sweptPullRequest, refused githubrest.GraphQLErrors) {
 	for _, entry := range refused {
 		i, named := refusedNode(entry.Path)
 		if !named || i >= len(nodes) {
 			for j := range nodes {
 				nodes[j].unread = true
 			}
-			break
+			return
 		}
 		nodes[i].unread = true
 	}
+}
+
+// countUnread is how many pull requests of nodes markRefused marked unread.
+func countUnread(nodes []sweptPullRequest) int {
 	unread := 0
 	for _, node := range nodes {
 		if node.unread {

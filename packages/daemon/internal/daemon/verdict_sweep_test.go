@@ -77,9 +77,11 @@ func latestOpinionated(reviews []sweptReview) []sweptReview {
 // field of each head commit, checkSuites or status, that GitHub answers null, with an error naming
 // each, as GitHub answers a field a token may not read; refuseNumber, where it is not 0, is the one
 // pull request whose head it refuses. morePages names, for a head, the connection of its checks,
-// checkSuites or checkRuns, that GitHub answers with another page after it. gadgets is the open pull
-// requests of beta/gadgets, a repository of another owner, listed the same way, whose merge queue
-// holds no entry.
+// checkSuites or checkRuns, that GitHub answers with another page after it. nullNumber, where it is
+// not 0, is the one pull request GitHub answers as a null node, and nullNodes has GitHub answer the
+// nodes of each page null, each with an error naming it, as GitHub nulls a node or a list when a
+// field in it that may not be null fails. gadgets is the open pull requests of beta/gadgets, a
+// repository of another owner, listed the same way, whose merge queue holds no entry.
 type sweepGitHub struct {
 	*verdictGitHub
 	open         []sweptPull
@@ -92,6 +94,8 @@ type sweepGitHub struct {
 	refuse       string
 	refuseNumber int
 	morePages    map[string]string
+	nullNumber   int
+	nullNodes    bool
 }
 
 // fakeEntry is one entry of a fake merge queue: its pull request and its group's commit, "" for an
@@ -199,7 +203,7 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 	if after, _ := sent.Variables["after"].(string); after != "" {
 		at, _ = strconv.Atoi(after)
 	}
-	nodes := []map[string]any{}
+	nodes := []any{}
 	var refusals []map[string]any
 	for i, pull := range open[min(at, len(open)):min(at+perPage, len(open))] {
 		commit := g.headChecks(pull.head)
@@ -223,12 +227,22 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 			}
 			node["latestOpinionatedReviews"] = map[string]any{"nodes": reviews}
 		}
+		if pull.number == g.nullNumber {
+			node = nil
+			refusals = append(refusals, map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query.",
+				"path": []any{"repository", "pullRequests", "nodes", i, "headRefOid"}})
+		}
 		nodes = append(nodes, node)
 	}
 	next := at + perPage
+	listed := map[string]any{"pageInfo": map[string]any{"hasNextPage": next < len(open), "endCursor": strconv.Itoa(next)}, "nodes": nodes}
+	if g.nullNodes {
+		listed["nodes"] = nil
+		refusals = append(refusals, map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query.",
+			"path": []any{"repository", "pullRequests", "nodes"}})
+	}
 	answer := map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": sweepCost(sent.Variables["reviews"] == true)},
-		"repository": map[string]any{"pullRequests": map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": next < len(open), "endCursor": strconv.Itoa(next)}, "nodes": nodes}}}}
+		"repository": map[string]any{"pullRequests": listed}}}
 	if len(refusals) > 0 {
 		answer["errors"] = refusals
 	}
@@ -1255,6 +1269,52 @@ func TestTheSweepReadsOverRESTOnlyTheHeadAPagesErrorNames(t *testing.T) {
 	}
 	if lines := loggedMessages(t, rig.logs.String(), sweptPageRefusedLine); len(lines) != 1 || lines[0]["rest_heads"] != float64(1) {
 		t.Fatalf("%q lines = %v, want one naming the 1 head read over REST", sweptPageRefusedLine, lines)
+	}
+}
+
+// sweptNullLine is what the sweep logs of a page that holds a pull request GitHub answered as null.
+const sweptNullLine = "verdict: GitHub answered a pull request of the open list as null, so the sweep passes it over"
+
+// sweepFailedLine is what the sweep logs of a pass over a verdict repository that failed.
+const sweepFailedLine = "verdict: the writers' sweep of a verdict repository failed; its next pass reads it again"
+
+// GitHub answers a pull request of the list as null where a field of it that may not be null
+// failed, with an error naming that node. The pass passes that pull request over and says so, and
+// sweeps the rest of the page: pull request 90's head, whose CI reviewer's approval the record
+// holds, gets its run.
+func TestTheSweepPassesOverAPullRequestGitHubAnsweredAsNull(t *testing.T) {
+	t.Parallel()
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside,
+		sweptPull{number: 92, ref: "feature/faster-tests", head: "out-9"})
+	rig.sweep.perPage = sweptPullsPerPage
+	rig.sweep.nullNumber = 92
+	rig.swept(t)
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+		t.Fatalf("legion-verdict runs on out-1 = %+v, want the daemon's success: a null pull request fails no pass", runs)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), sweptNullLine); len(lines) != 1 || lines[0]["repository"] != "acme/widgets" ||
+		lines[0]["pull_requests"] != float64(1) {
+		t.Fatalf("%q lines = %v, want one naming acme/widgets and the 1 pull request passed over", sweptNullLine, lines)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), sweptLine); len(lines) != 1 || lines[0]["pull_requests"] != float64(1) {
+		t.Fatalf("%q lines = %v, want one naming the 1 pull request swept", sweptLine, lines)
+	}
+}
+
+// GitHub answers a page's whole list of pull requests as null where a field in it that may not be
+// null failed, with an error naming the list. That page says nothing of which pull requests are
+// open, so the pass of the repository fails and says so, and the next pass reads it again; it does
+// not go on as if the repository had no open pull request.
+func TestTheSweepFailsAPassWhosePageGitHubAnsweredWithANullList(t *testing.T) {
+	t.Parallel()
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
+	rig.sweep.nullNodes = true
+	rig.swept(t)
+	if lines := loggedMessages(t, rig.logs.String(), sweptLine); len(lines) != 0 {
+		t.Fatalf("%q lines = %v, want none: the pass read no list", sweptLine, lines)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), sweepFailedLine); len(lines) != 1 || lines[0]["repository"] != "acme/widgets" {
+		t.Fatalf("%q lines = %v, want one naming acme/widgets", sweepFailedLine, lines)
 	}
 }
 
