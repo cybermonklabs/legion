@@ -1960,10 +1960,11 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
     // Open the action where the bar draws it, and remember the stop the closed bar can offer.
     const openForm = async () => {
       const action = await barAction(page, "New priority");
-      const returnTo =
-        (await more.count()) === 0
-          ? bar.getByRole("button", { exact: true, name: "New priority" })
-          : more;
+      // barAction above settled where the action stands, in the bar's line or in More.
+      const inMore = (await more.count()) > 0;
+      const returnTo = inMore
+        ? more
+        : bar.getByRole("button", { exact: true, name: "New priority" });
       await action.click();
       return returnTo;
     };
