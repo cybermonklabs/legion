@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -54,7 +55,18 @@ func newProcessPairTo(t *testing.T, logger *slog.Logger) processPair {
 // running on serviceClock (newSeededProcessPairOnClock).
 func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
+	return newProcessPairExpiringOnClock(t, logger, serviceClock, awarenessExpiry)
+}
+
+// newProcessPairExpiringOnClock is newProcessPairOnClock with each process's rooms forgetting an
+// awareness client they hear nothing from after expiry (Server.AwarenessExpiry), not after the
+// awarenessExpiry New gives them. ygo reads that field as it creates each room, and starts the
+// room's expiry sweep then: the seeded pair holds no room, and the settlement below loads task
+// A's, so the field is set between the two.
+func newProcessPairExpiringOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock, expiry time.Duration) processPair {
+	t.Helper()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", logger, serviceClock)
+	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = expiry, expiry
 	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 	return pair
 }
@@ -98,12 +110,19 @@ func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Log
 	}
 }
 
-// runRoomSync runs both processes' room sync, as cmd/dispatch does: each process's listener makes
-// it a member (roomSyncMembers) and carries what the other announces.
+// runRoomSync is runRoomSyncOnClock on the real clock.
 func (pair processPair) runRoomSync(t *testing.T) {
 	t.Helper()
-	runRoomSync(t, newRoomSync(pair.taskA))
-	runRoomSync(t, newRoomSync(pair.taskB))
+	pair.runRoomSyncOnClock(t, nil)
+}
+
+// runRoomSyncOnClock runs both processes' room sync, as cmd/dispatch does, each on a listener hub
+// whose waits run on hubClock (the function runRoomSyncOnClock): each process's listener makes it
+// a member (roomSyncMembers) and carries what the other announces.
+func (pair processPair) runRoomSyncOnClock(t *testing.T, hubClock clock.Clock) {
+	t.Helper()
+	runRoomSyncOnClock(t, newRoomSync(pair.taskA), hubClock)
+	runRoomSyncOnClock(t, newRoomSync(pair.taskB), hubClock)
 }
 
 // openReader connects login's reader to the document on server and waits for the document.

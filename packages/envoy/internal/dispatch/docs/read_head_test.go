@@ -123,8 +123,9 @@ func newReadPairOn(t *testing.T, readerClock clock.Clock) readPair {
 	if err := reader.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the reader's room: %v", err)
 	}
-	// The sweep after the first LISTEN catches the room up, with the gate open.
-	runRoomSync(t, newRoomSync(reader))
+	// The sweep after the first LISTEN catches the room up, with the gate open. The hub's idle
+	// wait and ping run on a held clock, which nothing moves, so neither ends the reader's LISTEN.
+	runRoomSyncOnClock(t, newRoomSync(reader), clocktest.Held())
 	// Runs before the room sync stops and the services shut down: a catch-up held then would
 	// keep the lane, and so both, from returning.
 	testcleanup.Add(t, gate.open)

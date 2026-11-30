@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,12 +33,15 @@ import (
 //
 // Both processes run on a fake that stands where it starts and that the test never moves, so the
 // bound on each send of their relays (roomSyncSendTimeout, relayClock) never ends one: every frame
-// task A's relay sends reaches task B, however long Postgres takes to carry it.
+// task A's relay sends reaches task B, however long Postgres takes to carry it. Their listener hubs
+// run on a held clock (clocktest.Held, pglisten.Hub.Clock), which nothing moves, so the hub's idle
+// wait and ping never end the connection a relayed frame crosses.
 func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
-	runAwareness(t, pair.taskA)
-	mostOnB := runAwarenessRecordingHeldClients(t, pair.taskB, pair.artifactID)
+	hubClock := clocktest.Held()
+	runAwarenessOnClock(t, pair.taskA, hubClock)
+	mostOnB := runAwarenessRecordingHeldClients(t, pair.taskB, pair.artifactID, hubClock)
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	aw, resident := pair.taskA.srv.GetAwareness(pair.artifactID)
@@ -94,11 +98,12 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 	t.Logf("task A's room tracks %d client entries; task B's tracked at most %d after any relayed apply (bound %d)", onA, onB, boundB)
 }
 
-// runAwarenessRecordingHeldClients runs service's room sync, as runAwareness does, and returns the
-// most client entries service's room of room has held after any awareness notification its relay
-// handled: read once received has returned, so after the purge it runs after each apply
-// (reclaimAwarenessSlots), and before the lane runs the next notification.
-func runAwarenessRecordingHeldClients(t *testing.T, service *Service, room string) *atomic.Int64 {
+// runAwarenessRecordingHeldClients runs service's room sync on a listener hub whose waits run on
+// hubClock, as runAwarenessOnClock does, and returns the most client entries service's room of room
+// has held after any awareness notification its relay handled: read once received has returned, so
+// after the purge it runs after each apply (reclaimAwarenessSlots), and before the lane runs the
+// next notification.
+func runAwarenessRecordingHeldClients(t *testing.T, service *Service, room string, hubClock clock.Clock) *atomic.Int64 {
 	t.Helper()
 	rs := newRoomSync(service)
 	relay := rs.awareness
@@ -115,7 +120,7 @@ func runAwarenessRecordingHeldClients(t *testing.T, service *Service, room strin
 			most.Store(int64(held))
 		}
 	}
-	runRoomSync(t, rs)
+	runRoomSyncOnClock(t, rs, hubClock)
 	return &most
 }
 
