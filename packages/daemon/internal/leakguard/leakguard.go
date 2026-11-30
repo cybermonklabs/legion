@@ -46,8 +46,8 @@
 // The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
 // shared check. That is a decision of this issue's approved spec, not an omission: with those two
 // switches on, the shared check refuses a dispatch:// link, and 786 tracked files of this
-// repository hold one, so every write of this repository would be refused. A later reader who
-// wants either switch is changing that decision, not filling a gap.
+// repository hold one, so every write of this repository that the guard checks would be refused.
+// A later reader who wants either switch is changing that decision, not filling a gap.
 package leakguard
 
 import (

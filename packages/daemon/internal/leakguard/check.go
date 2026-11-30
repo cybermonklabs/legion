@@ -163,7 +163,8 @@ func NoneNamed(err error) bool {
 // path a variable, an option or a pointer file names is not there or is no executable file
 // (found), a file of the check's name on PATH is no executable and nothing else names a check
 // (unusableOnPath), or the pointer file cannot be read or names nothing. path is that path, or the
-// pointer file's. Each refuses every write whatever the deployment runs.
+// pointer file's. Each refuses every write the guard runs over, whatever the deployment runs; a
+// push that can only write to a local path is cleared before Resolve is asked (Guard.StaysLocal).
 type brokenCheck struct {
 	path string
 	error
@@ -172,9 +173,10 @@ type brokenCheck struct {
 func (b brokenCheck) Unwrap() error { return b.error }
 
 // BrokenAt is the path err, an answer of Resolve, names where the setup is broken (brokenCheck).
-// The tmux runtime tells a pane that path as CheckVar, so the pane's guard refuses its writes as
-// the daemon's own guard would, though the pane cannot read the place that named it: the path is
-// not there, or it is no executable file (found), and either refuses every write, a push included.
+// The tmux runtime tells a pane that path as CheckVar, so the pane's `legion gh` refuses its
+// writes as the daemon's own guard would, though the pane cannot read the place that named it: the
+// path is not there, or it is no executable file (found), and either refuses every write the
+// pane's guard runs over. A pane's git and jj run no leak guard at all (docs/deployment.md).
 func BrokenAt(err error) (string, bool) {
 	var broken brokenCheck
 	if errors.As(err, &broken) {
@@ -222,9 +224,10 @@ func (r sharedRun) remove() {
 // Options.PrivateCopyBase), and never the directory they were read from: a pod's install is on
 // the issue's scratch, which every role of the pod can write, since they all run as one user, so
 // a file replaced there between the read and the run would otherwise be the check that judges the
-// write. So a role runs every write under the one check its deployment named, whatever
-// PUBLIC_LEAK_CHECK, PATH or the pointer file found, and a launcher script edited beside an
-// unchanged program is another check.
+// write. So a role runs every write the guard runs over under the one check its deployment named,
+// whatever PUBLIC_LEAK_CHECK, PATH or the pointer file found, and a launcher script edited beside
+// an unchanged program is another check. A push that can only write to a local path runs no check:
+// the pre-push hook clears it first (Guard.StaysLocal).
 //
 // With no digest told there is nothing to hold the check to, and the write runs the check where
 // Resolve found it, as it did before the deployment's setting existed: a tmux pane's check in its
@@ -329,10 +332,11 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 // looked up on PATH when it is run, and a push runs it in the repository's directory, so the file
 // the digest held need not be the file that runs. It is refused, as is a stale one, or one that
 // names a directory or a file with no execute bit, each reported as the broken setup it is rather
-// than as a child process that would not start; and every shape refuses it alike, a push included,
-// which runs the check through bash and would otherwise run a file the others cannot. The report
-// names the path as shownText shows it, and once: the error under it is what went wrong alone
-// (withoutPath).
+// than as a child process that would not start; and every shape refuses it alike, a push the
+// guard checks included, which runs the check through bash and would otherwise run a file the
+// others cannot (a push that can only write to a local path is cleared before, Guard.StaysLocal).
+// The report names the path as shownText shows it, and once: the error under it is what went wrong
+// alone (withoutPath).
 func found(path, source string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", brokenCheck{path: path, error: fmt.Errorf("%s names %s, which is no absolute path", source, shownText(path))}

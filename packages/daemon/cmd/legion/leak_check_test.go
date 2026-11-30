@@ -126,8 +126,8 @@ func says(t *testing.T, printed string, wants []string) {
 // as its arguments. With the deployment's rule file named (here the fixture's, through
 // LEGION_PRIVATE_NAME_RULES_FILE), either check refuses the push, and the statuses are the shared
 // check's own — 0 clean, 3 refused, 2 a check that could not be made to run. Under a deployment
-// that names no shared check (no leakguard.CheckerVar) a push with no check is not refused for its
-// absence, and the deployment's rules still read it.
+// that names no shared check (no leakguard.CheckerVar) a push to a host with no check is not
+// refused for its absence, and the deployment's rules still read it.
 func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	for _, tc := range []struct {

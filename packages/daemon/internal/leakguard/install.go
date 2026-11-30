@@ -421,7 +421,8 @@ func unpackServed(body []byte, dir string) (int, error) {
 // role's own namespaces but in the launcher's, PID 1 of the roles' container, so beyond its
 // environment it can read what that process can: /var/run/legion/roles/*, every role's launcher
 // token, gh directory and private directory. That is accepted because whoever can move a tag of
-// the check already runs code in every role on every write that role makes (plan D10).
+// the check already runs code in every role on every write of that role's that the guard runs
+// over, which is every write but a push that can only write to a local path (plan D10).
 //
 // What is read is what it printed on standard output, never its status and never its standard
 // error, where a trace of the launcher or of its python can name both shapes for a check that
