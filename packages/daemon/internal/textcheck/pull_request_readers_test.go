@@ -60,8 +60,8 @@ const (
 	// alone among each task's rows (TaskPullRequestRows); the issue's own for a plan of one task and
 	// a run with no plan rows.
 	itsAgent pullRequestClass = "the task its role's agent works"
-	// eachTask is the pull request of each task of the issue (record.Store.TaskPullRequests): a write
-	// that ends the work of every task, as a leave does.
+	// eachTask reads the issue's pull requests together (whole or as rows), for a leave that ends
+	// every task's work or a later plan version that checks which tasks have already merged.
 	eachTask pullRequestClass = "each task's"
 )
 
@@ -137,6 +137,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames"},
 	{file: "internal/workflow/merge_forward.go", fn: "Engine.conflictConfirmDone"}: {reads: []string{"TaskPullRequests"}, class: itsFact, part: "P2",
 		test: "TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow"},
+	{file: "internal/workflow/plan_given.go", fn: "Engine.mergeChangeRefusals"}: {reads: []string{"TaskPullRequestRows"}, class: eachTask, part: "slice 9 part 3",
+		test: "TestAVersionThatChangesWhetherATaskMergesFollowsItsState"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.startAtFirstStep"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",
 		test: "TestAResumedStepNamesItsTasksPullRequest"},
 	{file: "internal/workflow/pullrequest.go", fn: "Engine.putPullRequest"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P2",

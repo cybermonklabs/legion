@@ -1666,10 +1666,10 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange; MergeMovedFromRunningTask; StartedBeforePlans for an issue that ran before
-// Legion took plans; or AgentUnnamed for a version in which an agent would need a name, its key's
-// or its role's, that another agent of the plan holds from an earlier version, refused before
-// anything is written),
+// (plan.RunningChange; MergeOfStartedActChanged; DoneTaskWouldMerge; StartedBeforePlans for an
+// issue that ran before Legion took plans; or AgentUnnamed for a version in which an agent would
+// need a name, its key's or its role's, that another agent of the plan holds from an earlier
+// version, refused before anything is written),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -2426,10 +2426,11 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange), one that moves the merge away from a running task
-// (MergeMovedFromRunningTask), or one whose agent this release cannot name (AgentUnnamed). The
-// message holds every reason given, in its order, so a reader of the sentence alone reads every
-// reason the list holds.
+// its text (plan.RunningChange), one that changes whether a task merges while its retro or merge
+// is started or held (MergeOfStartedActChanged), one that leaves a done task to merge work it
+// did not merge (DoneTaskWouldMerge), or one whose agent this release cannot name (AgentUnnamed).
+// The message holds every reason given, in its order, so a reader of the sentence alone reads
+// every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
@@ -2453,18 +2454,22 @@ func AgentUnnamed(task string, place int, name, holder string) plan.Refusal {
 		"a name a key held is that key's alone, and this release runs one agent of each role for an issue. This release of Legion does not carry it out yet.", place, task, held, name)}
 }
 
-// MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
-// merge away from task, the task that merges (the one task no task needs), while task runs or is
-// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
-// It started as the task that merges, and its line ends at its retro and its merge; its owner stops
-// it first, so it starts again on the plan that version gives.
-func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
-	named := "task " + needers[0]
-	if len(needers) > 1 {
-		named = "tasks " + strings.Join(needers, ", ")
+// MergeOfStartedActChanged refuses a change to whether a task merges while its retro or merge
+// has started or is held.
+func MergeOfStartedActChanged(task, act string, held bool) plan.Refusal {
+	stands := "has started"
+	if held {
+		stands = "is held"
 	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf(
+		"task %s stands at its %s, which %s, so this version cannot change whether its work merges. Keep each need on task %s as it is until it is done.",
+		task, act, stands, task)}
+}
+
+// DoneTaskWouldMerge refuses the removal of the last need on a done task whose work did not merge.
+func DoneTaskWouldMerge(task string) plan.Refusal {
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is done and its work did not merge, and in this version no task needs it, "+
+		"so its work would merge by itself; a done task does not start again. Add a task that needs task %s, or keep a need on it.", task, task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,

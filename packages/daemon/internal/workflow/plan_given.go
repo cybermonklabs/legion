@@ -136,11 +136,12 @@ func (g givenVersion) retakesDefault() bool {
 // so is a version below it (laterVersionRefusal). Whatever the plan's count of tasks, a task the
 // version adds waits, and each task it changes or removes must wait or be stopped, but for a
 // running task whose text alone it changes, which it takes (plan.RunningChange): every other change
-// of a running task, a held one among them, is refused, one reason for each, and so is a version
-// that moves the merge away from a running task (mergeMovedFromRunning) and any change of a task
-// that is done or left the workflow. A refusal of one task refuses the version whole, so a version
-// that changes the text of one running task and the steps of another writes nothing. A plan given
-// in a lingering tree is refused too, the version in force among them.
+// of a running task, a held one among them, is refused, as is any change of a task that is done
+// or left the workflow. A change elsewhere in the plan may change whether a task's work merges,
+// but not once its retro or merge starts or is held, nor if it would leave a done task to merge
+// work it did not merge (mergeChangeRefusals). A refusal of one task refuses the version whole,
+// so a version that changes the text of one running task and the steps of another writes nothing.
+// A plan given in a lingering tree is refused too, the version in force among them.
 //
 // Each step of the version is named from every row of the issue as it stands now
 // (record.NameAgents, Store.PlanStepsOf), before anything is written, since the write deletes the
@@ -276,44 +277,47 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
+	running, err = e.mergeChangeRefusals(ctx, tx, fact, given.stored, running)
+	if err != nil {
+		return nil, err
+	}
 	if len(running) > 0 {
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
 }
 
-// mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
-// stored that merges (record.StoredPlan.MergingTask, the one task no task needs) while that task
-// runs or is held, read as a running task as compareVersion reads it: next keeps that task and
-// makes another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That
-// task started as the task that merges: its line ends at its retro and its merge (plan.Line,
-// Walk.Merges), and it took the issue's own branch at its first start, whose pull request is the
-// issue's merge (record.StoredPlan.TaskOfBranch); the version would end its line at its last step
-// and give the merge to a task that started on none of that. A task that waits, and a stopped
-// task that starts again, start on whatever the plan in force gives them then (startReady,
-// startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
-// refused, the reasons compareVersion gives already, names that task (a change of it beyond its
-// text, plan.RunningChange), so no task is named twice.
-func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	merging, ok := stored.MergingTask()
-	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
-		return nil
-	}
-	if task, _ := stored.TaskOf(merging); !task.State.RunningOrHeld() {
-		return nil
-	}
-	var needers []string
-	for _, task := range next.Tasks {
-		if slices.Contains(task.Needs, merging) {
-			needers = append(needers, task.ID)
+// mergeChangeRefusals adds refusals where a version changes whether a task merges by itself.
+// A step can end on the new line; a retro or merge that has started or is held cannot.
+// A done task cannot start a merge it never made. Tasks already refused for a block change
+// keep that reason alone.
+func (e *Engine) mergeChangeRefusals(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, refused []plan.Refusal) ([]plan.Refusal, error) {
+	was, will := stored.Merging(), plan.Merging(fact.Plan.Tasks)
+	var prs []record.PullRequest
+	var readPRs bool
+	for _, task := range stored.Tasks {
+		_, mergedByOldPlan := slices.BinarySearch(was, task.Task)
+		_, mergesByNewPlan := slices.BinarySearch(will, task.Task)
+		if mergedByOldPlan == mergesByNewPlan || slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
+			continue
+		}
+		switch {
+		case task.State.RunningOrHeld() && (task.Place.Kind == record.PlaceRetro || task.Place.Kind == record.PlaceMerge):
+			refused = append(refused, intake.MergeOfStartedActChanged(task.Task, task.Place.Kind, task.State == record.TaskHeld))
+		case task.State == record.TaskDone && mergesByNewPlan:
+			if !readPRs {
+				var err error
+				if prs, err = e.store.TaskPullRequestRows(ctx, tx, fact.Issue); err != nil {
+					return nil, err
+				}
+				readPRs = true
+			}
+			if !record.WorkMerged(task.Task, prs) {
+				refused = append(refused, intake.DoneTaskWouldMerge(task.Task))
+			}
 		}
 	}
-	if len(needers) == 0 {
-		return nil
-	}
-	slices.Sort(needers)
-	return []plan.Refusal{intake.MergeMovedFromRunningTask(merging, needers)}
+	return refused, nil
 }
 
 // refusalUnless is refusal where err is nil, and nil where a read failed, which answers the error

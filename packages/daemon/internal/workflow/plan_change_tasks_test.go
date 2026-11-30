@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -347,62 +348,62 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	}
 }
 
-// A version that moves the merge away from a running task is refused: of tasks a, done, and c,
-// which needs a and so is the task that merges, running at its implementer's step, a version that
-// adds d, which needs c, would make d the task that merges and end c's line at its last step. It is
-// refused with the one reason of c, which names d, and writes nothing: the plan holds no d, and a
-// and c stand as they stood. The same holds while c is held at its step, which is read as a running
-// task. The twin: while a runs and c waits, the same version is taken, and d waits for c.
+// A version that adds a need on a task running at a step is taken: its line reads the new answer
+// when that step passes. So c, the task that merged, ends at its last step with no retro, and d,
+// which needs it, starts. c keeps its branch and its pull request, and the issue's merge pull
+// request is d's once d has one.
 //
-// The fault it catches is a version that gives the merge of a running task to another task (its
-// control: compareVersion comparing only the blocks of the running tasks, under which the version
-// is taken), and a refusal of the version whatever the state of the task that merges (the twin).
-func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
+// The fault it catches is the blanket refusal of a need on a running task that merges (its control:
+// mergeMovedFromRunning as before part 3, under which the version is refused).
+func TestAVersionThatAddsANeedOnATaskAtAStepIsTaken(t *testing.T) {
 	t.Parallel()
-	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
-		keyed(t, "d", "", []string{"tester:d"}, "c")}
-	for _, held := range []bool{false, true} {
-		t.Run(map[bool]string{false: "c runs", true: "c is held"}[held], func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := definingAgents(returnEngine())
-			root := stepRoot(t, pool, phase.Implementing)
-			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-			if held {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().HoldTask(t.Context(), tx, root.Key, root.Generation, "c", "")
-				})
-			}
-			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "c")
+		return err
+	})
+	branch := tasksOf(t, pool, engine, root.Key)["c"].Branch
+	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 41, Branch: branch, Base: "main", State: record.PullRequestOpen})
 
-			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
+	mustTake(t, "the version that adds d, needing the running c", applyFacts(t, pool, engine)("version-2",
+		laterVersion(t, root.Key, root.Generation, 2,
+			keyed(t, "c", "", []string{"implementer:c"}), keyed(t, "d", "", []string{"tester:d"}, "c"))))
 
-			want := intake.PlanRefused([]plan.Refusal{{Task: "c", Reason: "task c is running and is the task that merges, and this version makes task d need it, " +
-				"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it."}})
-			if !reflect.DeepEqual(result.Refusal, want) {
-				t.Fatalf("the version that adds d, needing the running c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "d", record.TaskWaiting, record.TaskPlace{})
+	checkPRs := func(wantMerge int) {
+		t.Helper()
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			pr, err := engine.store.PullRequestOfTask(ctx, tx, issue.Key, "c")
+			if err != nil {
+				return err
 			}
-			if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
-				!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
-				t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
-					after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
+			if pr == nil || pr.Number != 41 || pr.Branch != branch {
+				t.Fatalf("task c's pull request = %+v, want #41 on %s", pr, branch)
 			}
+			merge, err := engine.store.MergePullRequestRow(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if wantMerge == 0 && merge != nil || wantMerge != 0 && (merge == nil || merge.Number != wantMerge || merge.Task != "d") {
+				t.Fatalf("merge pull request = %+v, want number %d (0 means none)", merge, wantMerge)
+			}
+			return nil
 		})
 	}
-	t.Run("the twin: c waits", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
-		root := stepRoot(t, pool, phase.Implementing)
-		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskWaiting})
+	checkPRs(0)
 
-		mustTake(t, "the version that adds d while c waits", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...)))
-
-		tasks := tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
-		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
-		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-	})
+	taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	tasks := tasksIn(stored)
+	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
+	if id, ok := stored.TaskOfBranch(root.Key, branch); !ok || id != "c" || tasks["c"].Branch != branch {
+		t.Fatalf("branch %q maps to task %q (%t), want c with its branch unchanged", branch, id, ok)
+	}
+	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 42, Branch: tasks["d"].Branch, Base: "main", State: record.PullRequestOpen})
+	checkPRs(42)
 }
