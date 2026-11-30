@@ -189,20 +189,16 @@ func startRig(t *testing.T, statePath string) *rig {
 	return r
 }
 
-// login logs r's Broker in against its own fake and waits for the credential to install, which
-// ends when the install has woken its waiters (Broker.CredentialInstalled), not when the login
-// first reads "issued": installCredential stores the credential and the issued login before it
-// wakes them, so a session registered between the two takes that install's wake channel, and its
-// first enroll retry is woken by the install it already used, restarting its backoff rather than
-// waiting it out (a run of TestEnrollRetriesUntilTheBrokerAnswers met that and waited for a 2 s
-// retry the server never armed).
+// login logs r's Broker in against its own fake and waits for the login to read "issued".
+// Broker.installCredential publishes the credential, issued state and new wake channel together.
+// Once LoginStatus reads "issued", CredentialInstalled returns a channel the same install does
+// not close. A session registered after the login can no longer take that install's wake.
+// TestEnrollRetriesUntilTheBrokerAnswers met the old race: the wake restarted its enroll backoff.
 func (r *rig) login(t *testing.T) {
 	t.Helper()
-	installed := r.srv.Broker.CredentialInstalled()
 	if _, err := r.srv.Broker.Login(context.Background(), r.srv.Hostname); err != nil {
 		t.Fatalf("rig login: %v", err)
 	}
-	testwait.Receive(t, "the rig's login to install its credential and wake the install's waiters", installed)
 	waitFor(t, func() bool { return r.srv.Broker.LoginStatus().State == "issued" })
 }
 
