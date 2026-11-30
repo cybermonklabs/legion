@@ -891,7 +891,7 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
   }
 });
 
-test("View original text keeps a comment id containing ?, &, # and a space whole", async () => {
+test("View original text keeps a comment id that holds an ampersand or a number sign whole", async () => {
   const user = userEvent.setup();
   const id = "a&b#c?d e";
   const stub = stubLists({
