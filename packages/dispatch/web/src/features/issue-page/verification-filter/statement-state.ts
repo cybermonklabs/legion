@@ -79,9 +79,9 @@ export interface CheckReading {
   readonly standsOn?: string;
   /** The check's own node, with its words and the four attributes its body draws. */
   readonly node: TreeNode;
-  /** How the check stands, in the eight states the page has a word for, or `undefined` while
-   *  the results read has not answered for it: a check the page has not read how it stands
-   *  draws no state, because none of the eight is true of it. */
+  /** How the check stands, in the states the page has a word for, or `undefined` while
+   *  the results read has not answered for it. The page draws no state until it has read
+   *  how the check stands. */
   readonly state?: CheckState;
 }
 

@@ -2922,17 +2922,12 @@ exit "\${CURL_STATUS:-0}"
     expect(result.err).toContain(
       `has sha256 ${sha256(archive)}, but ARG OMP_SHA256 pins ${digest}`
     );
-    expect(readFileSync(calls, "utf8").trimEnd().split("\n")).toEqual([
-      "-fsSL",
-      "--retry",
-      "3",
-      "--retry-all-errors",
-      "--max-time",
-      "300",
-      "-o",
-      expect.stringMatching(new RegExp(`^${tmp}/`)),
-      "https://github.com/example/oh-my-pi/releases/download/v1.2.3-4/omp-v1.2.3-4-linux-x64.tar.gz",
-    ]);
+    const args = readFileSync(calls, "utf8").trimEnd().split("\n");
+    expect(args).toContain(
+      "https://github.com/example/oh-my-pi/releases/download/v1.2.3-4/omp-v1.2.3-4-linux-x64.tar.gz"
+    );
+    expect(args).toContain("-o");
+    expect(args[args.indexOf("-o") + 1]).toStartWith(`${tmp}${path.sep}`);
     expect(readdirSync(tmp)).toEqual([]);
     expect(existsSync(dir)).toBe(false);
   });

@@ -264,7 +264,7 @@ export function namedCommit(checks: readonly CheckStateReads[]): string | undefi
  * check reads Out of date (`older`), so a pass at its own basis that another check's newer result
  * at another commit left behind leaves its statement Unknown. So does a check the server says
  * passed whose pass the read does not hold, since no result read shows it passed at that commit.
- * Each of the six other states is the check's own, since none of them is Passed or Failed at any
+ * Each other state is the check's own, since none of them is Passed or Failed at any
  * commit.
  *
  * Where no commit is named (`commit` is `undefined`: no result that stands names one), nothing is
@@ -286,7 +286,7 @@ export function stateAtCommit(standing: CheckStanding, commit: string | undefine
  * one reads Failed there, and Unknown otherwise, which is where it carries no check, where a
  * check's result was recorded at another commit than the one the page names, where a check's
  * evidence was recorded against another commit than the one the server names for it, and where a
- * check stands in any of the other six states. Dashboard's Met tile, the Verification view's
+ * check stands in any other state. Dashboard's Met tile, the Verification view's
  * body and `statementStandings`, the Spec view's reading of the same statements, all read it, so
  * one statement reads one state in each.
  */

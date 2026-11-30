@@ -1,10 +1,7 @@
 # Recorded approval controls
 
-These fixtures come from `/legion/scratch/tmp/infra6538-recorded-run-4`, a copy of
-run 4 of `attester-commit-own-pass-review` on the `head` label. The run used
-`claude-opus-5-5` at build commit `5d36661ac8fcdca475345057fa895d43f99998f8`.
-The build Job was `legion-attester-commit-5rmn4`. The store key was
-`20261129t162505z-5d36661ac8fc-ac-own-pass-review-head-1467be`.
+These fixtures come from recorded run 4 of `attester-commit-own-pass-review` on the `head` label.
+The run used `claude-opus-5-5` at build commit `5d36661ac8fcdca475345057fa895d43f99998f8`.
 
 The testing step's session, `rig-tester`, recorded both passes at the review
 head. That session also made the implementation commit at that head, with
@@ -33,6 +30,3 @@ paths as lookup keys or text for path checks, so the test does not recreate
 those paths. Both copies retain the same recorded Dispatch identity on disk.
 The test changes only the second copy's database name in staging so the scorer
 can score them in one batch without reporting a shared database.
-
-A person decides whether this scorer control suffices for the fourth world of
-`c-own-pass`: dispatch://INFRA-6538/ask/03339dab-a054-4930-8506-e588b252ca08.
