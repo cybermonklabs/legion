@@ -7,7 +7,9 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import type { DisplayTree } from "../../api/types";
 import * as markdownEngine from "../refs/markdown-engine";
+import * as plainText from "../refs/plain-text";
 import { ReferenceNamesProvider, usePublishReferenceNames } from "../refs/reference-names";
+import * as referenceTarget from "../refs/reference-target";
 import { NoTooltips } from "./NoTooltips";
 import { publishedNames } from "./projection-fixture";
 import { ROW_TIMING, RowText } from "./RowText";
@@ -15,14 +17,14 @@ import { ROW_TIMING, RowText } from "./RowText";
 /**
  * A text whose read sent no reading of it waits for the shared engine, drawing nothing, and is
  * drawn once the engine has loaded. While it waits it asks no name of any reference its words
- * hold, sends no request and draws no element: what it reads then is the hooks it calls and the
- * values they hold, which a later drawing reads again. Drawn then, it is the text a reading draws
- * at once: each pass the text makes over its own box - the controls it holds taken out of the tab
- * order, both the ones it is drawn with and the ones its words bring later, its references
- * linked, and its first line marked - reaches the words it drew after its wait, as it reaches the
- * words of a text drawn at once. The engine's load stands still through the exports the text
- * reads it by (`loadedEngine`, `warmMarkdownRenderer`, through `useLoadedEngine`), as
- * `NodeRow.drawn.test.tsx` holds it for a row, until the case lands it.
+ * hold, sends no request, and mounts no read and no element: what it reads then is the hooks it
+ * calls and the values they hold, which a later drawing reads again. Drawn then, it is the text
+ * a reading draws at once: each pass the text makes over its own box - the controls it holds
+ * taken out of the tab order, both the ones it is drawn with and the ones its words bring later,
+ * its references linked, and its first line marked - reaches the words it drew after its wait,
+ * as it reaches the words of a text drawn at once. The engine's load stands still through the
+ * exports the text reads it by (`loadedEngine`, `warmMarkdownRenderer`, through
+ * `useLoadedEngine`), as `NodeRow.drawn.test.tsx` holds it for a row, until the case lands it.
  */
 
 beforeAll(async () => {
@@ -87,6 +89,37 @@ function settle(): Promise<void> {
     setTimeout(resolve, 20);
     await promise;
   });
+}
+
+/** An agent session a text's words name: a party, whose name a row reads on its own. */
+const SESSION = "7c0f3a52-5d0e-4b8e-9a51-2f4d6c8e1b90";
+
+/** What a text asks of its own reads of its references' names from now on: each address it hands
+ *  `useReferenceNamesWhereUnread`, and the route of each read it mounts. A mounted read
+ *  (`plain-text.tsx`'s `OwnNameRead`) draws no element, so it is seen by the target read it makes
+ *  (`useReferenceTarget`). Each call goes through to the hook. */
+function watchOwnReads(): { readonly asked: () => string[]; readonly mounted: () => string[] } {
+  const asked: string[] = [];
+  const mounted: string[] = [];
+  const unread = plainText.useReferenceNamesWhereUnread;
+  const target = referenceTarget.useReferenceTarget;
+  const addresses = spyOn(plainText, "useReferenceNamesWhereUnread").mockImplementation(
+    (given, issue) => {
+      asked.push(...given);
+      return unread(given, issue);
+    }
+  );
+  const reads = spyOn(referenceTarget, "useReferenceTarget").mockImplementation(
+    (route, options) => {
+      mounted.push(route === undefined ? "none" : JSON.stringify(route));
+      return target(route, options);
+    }
+  );
+  restores.push(() => {
+    addresses.mockRestore();
+    reads.mockRestore();
+  });
+  return { asked: () => asked, mounted: () => mounted };
 }
 
 /** The names the page's one batched read brought, published as the page publishes them. */
@@ -199,22 +232,27 @@ test("a text that waited for the engine in a view no tree's keys reach keeps its
   expect(linkTo(view.container, "https://example.com/guide")?.tabIndex).toBe(0);
 });
 
-test("a text with no reading asks no name, sends no request and draws no element while the engine loads", async () => {
+test("a text with no reading asks no name, sends no request and mounts no read while the engine loads", async () => {
   holdEngine();
   const sent = watchRequests();
-  // CORE-2 is a name the page published, and the address of CORE-9 one it did not: a text that
-  // read its words' references would ask its own read of CORE-9's name.
-  const words = "Draw the outline as CORE-2 says, and as dispatch://CORE-9 says.";
+  const reads = watchOwnReads();
+  // CORE-2 is a name the page published. The agent session is a party, which the page's names
+  // read is never asked about (`unreadOf` keeps it), so a text that read its words' references
+  // would ask its own read of it, and mount that read.
+  const words = `Draw the outline as CORE-2 says, and ask dispatch://agent/${SESSION} to look.`;
   const view = draw(<RowText markdown={words} />);
   await settle();
+  // The three together, so a failure names each of them that a waiting text did.
+  const none = { asked: [], mounted: [], sent: [] };
+  const waited = () => ({ asked: reads.asked(), mounted: reads.mounted(), sent: sent() });
+  expect(waited(), "the waiting text asked, sent or mounted").toEqual(none);
   const line = view.container.querySelector("[data-line]");
-  expect(sent(), "the waiting text sent a request").toEqual([]);
   expect(line?.childElementCount, "the waiting text drew an element").toBe(0);
   expect(line?.textContent).toBe("");
   // A press made while the engine loads draws the rows again: the text still waits, and still
-  // asks, sends and draws nothing.
+  // asks, sends and mounts nothing.
   view.redraw(<RowText focused markdown={words} />);
   await settle();
-  expect(sent(), "the waiting text drawn again sent a request").toEqual([]);
+  expect(waited(), "the waiting text drawn again asked, sent or mounted").toEqual(none);
   expect(line?.childElementCount, "the waiting text drawn again drew an element").toBe(0);
 });
