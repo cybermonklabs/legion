@@ -85,7 +85,7 @@ jobs:
           token: ''
           cache: false
 
-      # prepush: out-of-scope: behavior
+      # prepush: check
       - name: Test the private-name rules' port against the frozen script
         run: .github/scripts/check-private-names-port.test.sh
 

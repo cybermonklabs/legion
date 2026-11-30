@@ -21,10 +21,17 @@ func runCheckout(t *testing.T, lint string) checkout {
 	return co
 }
 
-// runOptions runs Run on the checkout with the stand-in filter and no GitHub.
-func runOptions(co checkout, out string) Options {
+// runOptions runs Run on the checkout with the stand-in filter, no runner Node, and a gh that
+// answers that the branch has no pull request and the repository no variable.
+func runOptions(t *testing.T, co checkout, out string) Options {
+	t.Helper()
 	return Options{
 		Repo: co.caller, Target: "main", Out: out, Jobs: 2, Repository: "acme/repo",
+		GH: fakeGH(t, map[string]string{
+			"repos/acme/repo/pulls?head=acme:feat/x&state=open&per_page=100": `[]`,
+			"repos/acme/repo/actions/variables?per_page=100":                 `{"total_count":0,"variables":[]}`,
+		}),
+		runnerBin: []string{},
 		overrides: map[string]run.LocalAction{"dorny/paths-filter": func(context.Context, run.ActionCall) (run.ActionEffect, error) {
 			return run.ActionEffect{Outputs: map[string]string{"fast": "true", "slow": "false", "changes": `["fast"]`}}, nil
 		}},
@@ -35,7 +42,7 @@ func TestOutFileIsNeverReadForReuse(t *testing.T) {
 	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Fails\n        run: exit 1\n")
 	out := filepath.Join(t.TempDir(), "result.json")
 	var stdout, stderr bytes.Buffer
-	res, err := Run(context.Background(), runOptions(co, out), &stdout, &stderr)
+	res, err := Run(context.Background(), runOptions(t, co, out), &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +54,7 @@ func TestOutFileIsNeverReadForReuse(t *testing.T) {
 	if err := os.WriteFile(out, forged, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err = Run(context.Background(), runOptions(co, out), &stdout, &stderr)
+	res, err = Run(context.Background(), runOptions(t, co, out), &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +79,7 @@ func TestCallerHeadMovementCannotPass(t *testing.T) {
 	co := newCheckout(t, map[string]string{"a.txt": "a\n"})
 	testgit.Commit(t, co.caller, map[string]string{".github/workflows/ci.yaml": routerWorkflow + strings.Replace(lint, "%s", co.caller, 1)}, nil, "a check that moves the caller")
 	var stdout, stderr bytes.Buffer
-	opts := runOptions(co, "")
+	opts := runOptions(t, co, "")
 	res, err := Run(context.Background(), opts, &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)

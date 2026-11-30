@@ -200,6 +200,31 @@ func TestTreeUnderCacheOrGitIsRefused(t *testing.T) {
 	}
 }
 
+// A check can be held to one commit of the target, as a CI run is to the base its merge was built
+// on: a newer target tip is not taken.
+func TestCheckCommitHoldsTheTarget(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "base\n"})
+	first := f.moveTarget(t, map[string]string{"t1.txt": "1\n"})
+	f.moveTarget(t, map[string]string{"t2.txt": "2\n"})
+	tree := openTree(t, f.caller)
+	checked, err := tree.CheckCommit(context.Background(), "main", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked.Target != first {
+		t.Fatalf("target %s, want the held commit %s", checked.Target, first)
+	}
+	if parent := testgit.Git(t, tree.Dir, "rev-parse", "HEAD^1"); parent != first {
+		t.Fatalf("the merge's first parent is %s, want %s", parent, first)
+	}
+	if _, err := os.Stat(filepath.Join(tree.Dir, "t2.txt")); err == nil {
+		t.Fatal("the newer target tip's file is in the checked tree")
+	}
+	if _, err := tree.CheckCommit(context.Background(), "main", strings.Repeat("0", 40)); err == nil {
+		t.Fatal("a commit origin does not hold is accepted")
+	}
+}
+
 func TestConcurrentCallerRunsShareOneLock(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": "base\n"})
 	first, err := OpenTree(context.Background(), f.caller)

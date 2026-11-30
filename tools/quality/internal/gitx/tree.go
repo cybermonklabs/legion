@@ -229,6 +229,19 @@ func (t *Tree) prepare(ctx context.Context) error {
 // A step that ran in the tree may have left it shallow (CI steps fetch with --depth=1): the
 // fetch then takes --unshallow, so the merge base and the merge read the whole history.
 func (t *Tree) Check(ctx context.Context, targetRef string) (Checked, error) {
+	return t.check(ctx, targetRef, "")
+}
+
+// CheckCommit is Check with the target held to commit, a commit of targetRef's history that
+// origin holds, rather than targetRef's tip: the base a CI run's merge was built on.
+func (t *Tree) CheckCommit(ctx context.Context, targetRef, commit string) (Checked, error) {
+	if commit == "" {
+		return Checked{}, fmt.Errorf("CheckCommit names no commit of %s", targetRef)
+	}
+	return t.check(ctx, targetRef, commit)
+}
+
+func (t *Tree) check(ctx context.Context, targetRef, at string) (Checked, error) {
 	if t.lock == nil {
 		return Checked{}, fmt.Errorf("the execution tree %s is closed: Check runs only under the lock OpenTree takes", t.Dir)
 	}
@@ -254,6 +267,17 @@ func (t *Tree) Check(ctx context.Context, targetRef string) (Checked, error) {
 	target, err := commitOf(ctx, t.Dir, remote)
 	if err != nil {
 		return Checked{}, err
+	}
+	if at != "" {
+		if _, err := treeGit(ctx, t.Dir, nil, "fetch", "--quiet", "--no-tags", "origin", at); err != nil {
+			return Checked{}, fmt.Errorf("fetch the target commit %s from origin: %w", at, err)
+		}
+		if target, err = commitOf(ctx, t.Dir, at); err != nil {
+			return Checked{}, err
+		}
+		if _, err := treeGit(ctx, t.Dir, nil, "merge-base", "--is-ancestor", target, remote); err != nil {
+			return Checked{}, fmt.Errorf("the target commit %s is not in the history of %s: %w", at, targetRef, err)
+		}
 	}
 	base, err := t.mergeBase(ctx, target, head)
 	if err != nil {

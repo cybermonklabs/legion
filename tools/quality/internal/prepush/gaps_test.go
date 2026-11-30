@@ -1,0 +1,266 @@
+package prepush
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+)
+
+// A report-only step that could not run leaves the run incomplete: only a finding of one that
+// ran is tolerated.
+func TestAdvisoryIncompleteLeavesTheRunIncomplete(t *testing.T) {
+	job := routerWorkflow + `  report:
+    needs: changes
+    runs-on: x
+    continue-on-error: true
+    steps:
+      # prepush: check
+      - name: Report with a missing tool
+        run: quality-no-such-reporter --findings
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	if r := result(t, res, "Report with a missing tool"); r.Status != run.StepIncomplete || !r.Advisory {
+		t.Fatalf("the report is %+v, want incomplete and advisory", r)
+	}
+	if res.Verdict != run.StepIncomplete {
+		t.Fatalf("verdict %s, want incomplete: a report-only step that never ran is no finding", res.Verdict)
+	}
+}
+
+const compositeAction = `name: local
+runs:
+  using: composite
+  steps:
+    # prepush: prepare
+    - name: Install
+      if: env.FAIL_INSTALL == 'yes'
+      shell: bash
+      run: exit 3
+    # prepush: check
+    - name: First rule
+      shell: bash
+      run: test "${FAIL_FIRST:-}" != yes
+    # prepush: check
+    - name: Second rule
+      shell: bash
+      run: echo second
+    # prepush: prepare
+    - name: Tolerated fetch
+      continue-on-error: ${{ env.TOLERATE == 'yes' }}
+      shell: bash
+      run: test "${TOLERATE:-}" != yes
+    # prepush: check
+    - name: Third rule
+      shell: bash
+      run: echo third
+`
+
+// A local composite action's children follow the job's rules: a failed check does not stop the
+// checks after it, a failed preparation leaves the checks after it incomplete, and a child's
+// continue-on-error is read as an expression.
+func TestCompositeChildrenFollowTheJobRules(t *testing.T) {
+	job := func(env string) string {
+		return routerWorkflow + `  rules:
+    needs: changes
+    runs-on: x
+    env:
+` + env + `    steps:
+      # prepush: check
+      - uses: ./.github/actions/local
+`
+	}
+	files := func(env string) map[string]string {
+		return map[string]string{".github/workflows/ci.yaml": job(env), ".github/actions/local/action.yml": compositeAction}
+	}
+	root, plan := fixture(t, files("      FAIL_FIRST: yes\n      TOLERATE: yes\n"))
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	if r := result(t, res, "First rule"); r.Status != run.StepFailed {
+		t.Fatalf("the failing rule is %+v", r)
+	}
+	for _, name := range []string{"Second rule", "Third rule"} {
+		if r := result(t, res, name); r.Status != run.StepPassed {
+			t.Errorf("%s after a failed check is %+v, want passed", name, r)
+		}
+	}
+	if r := result(t, res, "Tolerated fetch"); r.Status != run.StepFailed || !r.Advisory {
+		t.Errorf("the tolerated fetch is %+v, want failed and advisory", r)
+	}
+	if res.Verdict != run.StepFailed {
+		t.Fatalf("verdict %s, want failed on the first rule: %v", res.Verdict, res.Reasons)
+	}
+
+	root, plan = fixture(t, files("      FAIL_INSTALL: yes\n"))
+	res = execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	for _, name := range []string{"First rule", "Second rule", "Third rule"} {
+		if r := result(t, res, name); r.Status != run.StepIncomplete || !strings.Contains(r.Reason, "preparation before it failed") {
+			t.Errorf("%s after a failed preparation is %+v, want incomplete", name, r)
+		}
+	}
+	if res.Verdict != run.StepIncomplete {
+		t.Fatalf("verdict %s, want incomplete", res.Verdict)
+	}
+}
+
+// A tool a step could not provision (the image runner's refusal, a missing loader) says so in
+// the file QUALITY_PREPUSH_INCOMPLETE names, and the step is incomplete whatever its exit: the
+// ShellCheck gate's xargs turns the runner's 125 into 123.
+func TestProvisioningRefusalIsIncompleteWhateverTheExit(t *testing.T) {
+	job := routerWorkflow + `  lint:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: A gate whose tool could not run
+        run: echo "the image runner refused" >> "$QUALITY_PREPUSH_INCOMPLETE"; exit 123
+      # prepush: check
+      - name: A gate that ran and failed
+        run: exit 1
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	if r := result(t, res, "A gate whose tool could not run"); r.Status != run.StepIncomplete || !strings.Contains(r.Reason, "the image runner refused") {
+		t.Fatalf("the unprovisioned gate is %+v, want incomplete with the runner's words", r)
+	}
+	if r := result(t, res, "A gate that ran and failed"); r.Status != run.StepFailed {
+		t.Fatalf("the gate that ran is %+v, want failed", r)
+	}
+}
+
+// The image runner's refusal reaches that file, and its tool is recorded.
+func TestImageRunnerRefusalNamesItselfIncomplete(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "incomplete")
+	t.Setenv("QUALITY_PREPUSH_INCOMPLETE", marker)
+	t.Setenv("GITHUB_WORKSPACE", repoRoot(t))
+	var stdout, stderr bytes.Buffer
+	code := DockerMain([]string{"run", "--rm", "docker.io/library/alpine:3"}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("an unpinned image ran")
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil || !strings.Contains(string(got), "is not one .github/ci-images.yaml pins") {
+		t.Fatalf("the incomplete file holds %q, %v", got, err)
+	}
+}
+
+// The router's own preparation overlaps the preparation of a job that starts beside it.
+func TestRouterPreparationOverlapsOtherPreparation(t *testing.T) {
+	workflow := strings.Replace(routerWorkflow, "    steps:\n", "    steps:\n      # prepush: prepare\n      - name: Generate the filters\n        run: sleep 1.5\n", 1) + `  lint:
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: x
+    steps:
+      # prepush: prepare
+      - name: Install the lint tools
+        run: sleep 1.5 && echo installed
+      # prepush: check
+      - name: Lint
+        run: echo lint
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 4)
+	gen, inst := result(t, res, "Generate the filters"), result(t, res, "Install the lint tools")
+	if !inst.Started.Before(gen.Finished) || !gen.Started.Before(inst.Finished) {
+		t.Fatalf("the router's generation (%v-%v) and the lint job's install (%v-%v) did not overlap", gen.Started, gen.Finished, inst.Started, inst.Finished)
+	}
+}
+
+// A failed filter generation selects every job and leaves the run incomplete.
+func TestFailOpenGenerationIsIncomplete(t *testing.T) {
+	workflow := strings.Replace(routerWorkflow, "    steps:\n", "    steps:\n      # prepush: prepare\n      - id: generate\n        name: Generate the filters\n        run: echo every_filter=true >> \"$GITHUB_OUTPUT\"\n", 1) + `  lint:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Lint
+        run: echo lint
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "true"}, nil, 2)
+	if res.Filters.Generation == "" || res.Verdict != run.StepIncomplete {
+		t.Fatalf("generation %q verdict %s, want the fall-open named and incomplete", res.Filters.Generation, res.Verdict)
+	}
+	if !slices.ContainsFunc(res.Reasons, func(r string) bool { return strings.Contains(r, "fell open") }) {
+		t.Fatalf("reasons %v name no fall-open", res.Reasons)
+	}
+}
+
+// A setup action is preparation: an out-of-scope marker on one is refused.
+func TestSetupActionUnderOutOfScopeIsRefused(t *testing.T) {
+	root := tree(t, map[string]string{".github/workflows/ci.yaml": prWorkflow + "      # prepush: out-of-scope: transport\n      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e\n"})
+	mustHave(t, problems(t, root), "actions/setup-go is tool setup, which only a prepare marker can name")
+}
+
+// A pull request the command could not read leaves the run incomplete: its number, labels and
+// base decide what CI selects.
+func TestUnreadPullRequestLeavesTheRunIncomplete(t *testing.T) {
+	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n")
+	for name, gh := range map[string]string{"no gh": "", "a refused read": fakeGH(t, map[string]string{})} {
+		opts := runOptions(t, co, "")
+		opts.GH = gh
+		var stdout, stderr bytes.Buffer
+		res, err := Run(context.Background(), opts, &stdout, &stderr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Verdict != run.StepIncomplete || !slices.ContainsFunc(res.Reasons, func(r string) bool { return strings.Contains(r, "pull request") }) {
+			t.Errorf("%s: verdict %s reasons %v, want incomplete naming the pull request", name, res.Verdict, res.Reasons)
+		}
+	}
+}
+
+// A run that cannot start its checks still writes its result: incomplete, with the reason.
+func TestOutIsWrittenWhenTheChecksCannotStart(t *testing.T) {
+	co := newCheckout(t, map[string]string{"a.txt": "base\n", ".github/workflows/ci.yaml": routerWorkflow})
+	testgit.Commit(t, co.caller, map[string]string{"a.txt": "head\n"}, nil, "the change")
+	co.moveTarget(t, map[string]string{"a.txt": "target\n"})
+	out := filepath.Join(t.TempDir(), "result.json")
+	var stdout, stderr bytes.Buffer
+	if _, err := Run(context.Background(), runOptions(t, co, out), &stdout, &stderr); err == nil {
+		t.Fatal("a conflicting merge ran")
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("no result was written: %v", err)
+	}
+	var res run.CIResult
+	if err := json.Unmarshal(raw, &res); err != nil || res.Verdict != run.StepIncomplete || !strings.Contains(strings.Join(res.Reasons, "\n"), "conflicts") {
+		t.Fatalf("the result is %+v, %v; want incomplete naming the conflict", res, err)
+	}
+}
+
+// The command runs on Linux alone: the pinned images' tools are Linux programs.
+func TestPrepushRefusesAHostThatIsNotLinux(t *testing.T) {
+	saved := hostOS
+	t.Cleanup(func() { hostOS = saved })
+	hostOS = "darwin"
+	co := runCheckout(t, "")
+	var stdout, stderr bytes.Buffer
+	if _, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "Linux") {
+		t.Fatalf("Run on darwin = %v, want a refusal naming Linux", err)
+	}
+}
+
+// Two jobs' preparations are one only when their whole environments agree.
+func TestPreparationsOfDifferentJobEnvironmentsAreNotShared(t *testing.T) {
+	step := "    steps:\n      # prepush: prepare\n      - name: Install\n        run: echo \"$MODE\" > \"$RUNNER_TEMP/mode\"\n      # prepush: check\n      - name: Check %s\n        run: test \"$(cat \"$RUNNER_TEMP/mode\")\" = %s\n"
+	workflow := routerWorkflow +
+		"  a:\n    needs: changes\n    runs-on: x\n    env:\n      MODE: a\n" + strings.ReplaceAll(step, "%s", "a") +
+		"  b:\n    needs: changes\n    runs-on: x\n    env:\n      MODE: b\n" + strings.ReplaceAll(step, "%s", "b")
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	for _, name := range []string{"Check a", "Check b"} {
+		if r := result(t, res, name); r.Status != run.StepPassed {
+			t.Errorf("%s is %+v: its job took the other job's preparation", name, r)
+		}
+	}
+}

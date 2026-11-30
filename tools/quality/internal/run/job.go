@@ -22,6 +22,15 @@ import (
 // defaultJobMinutes is GitHub's job timeout when a job names none.
 const defaultJobMinutes = 360
 
+// The two files a step's tools write besides GitHub's file commands, each named by an
+// environment variable of this name: a line in IncompleteFile is a tool the step could not
+// provision (the image runner's refusal, a missing loader), which makes the step incomplete
+// whatever its exit; a name=version line in ToolsFile is a tool it ran, for its result.
+const (
+	IncompleteFile = "QUALITY_PREPUSH_INCOMPLETE"
+	ToolsFile      = "QUALITY_PREPUSH_TOOLS"
+)
+
 // sharedStep is one preparation the run does once: its first job runs it, and every other job
 // whose step is the same command waits for it and takes its effects.
 type sharedStep struct {
@@ -414,7 +423,9 @@ func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts,
 		}
 	}
 	res.Advisory = advisory
-	if s.Marker.Class == ClassPrepare {
+	// The router's preparation starts while other jobs prepare: it writes its runner temp and
+	// outputs, and what it installs is the same install another job's step shares.
+	if s.Marker.Class == ClassPrepare && js.n != e.router {
 		e.prep.Lock()
 		defer e.prep.Unlock()
 	}
@@ -433,12 +444,13 @@ func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts,
 }
 
 // shared runs a preparation once per run: a later job whose same step names the same command,
-// inputs and environment takes the first one's effect.
+// inputs and environment takes the first one's effect. A preparation that writes its job's runner
+// temp, which is the job's own, runs in each job.
 func (e *executor) shared(js *jobState, s *Step, c Contexts, res *StepResult, run func() stepEffect) stepEffect {
-	if s.Marker.Class != ClassPrepare {
+	if s.Marker.Class != ClassPrepare || readsRunnerTemp(s) {
 		return run()
 	}
-	key, err := sharedKey(s, c)
+	key, err := sharedKey(s, c, js.n)
 	if err != nil {
 		return run()
 	}
@@ -459,10 +471,22 @@ func (e *executor) shared(js *jobState, s *Step, c Contexts, res *StepResult, ru
 	return first.effect
 }
 
+// readsRunnerTemp reports whether a step, or a step of the action it calls, names its job's
+// runner temp.
+func readsRunnerTemp(s *Step) bool {
+	text := stepText(s)
+	return strings.Contains(text, "RUNNER_TEMP") || strings.Contains(text, "runner.temp")
+}
+
 // sharedKey is what makes two preparations the same: the action or script with its inputs and
-// step environment, interpolated, and its working directory.
-func sharedKey(s *Step, c Contexts) (string, error) {
-	parts := map[string]any{"uses": s.Uses, "run": s.Run, "shell": s.Shell, "dir": s.WorkingDirectory}
+// step environment, interpolated, its working directory and shell with the job's and the
+// workflow's defaults, and the job's whole environment.
+func sharedKey(s *Step, c Contexts, n *node) (string, error) {
+	parts := map[string]any{
+		"uses": s.Uses, "run": s.Run, "jobenv": c.Env,
+		"shell": firstNonEmpty(s.Shell, n.job.Defaults.Shell, n.wf.Defaults.Shell),
+		"dir":   firstNonEmpty(s.WorkingDirectory, n.job.Defaults.WorkingDirectory, n.wf.Defaults.WorkingDirectory),
+	}
 	for _, m := range []struct {
 		name string
 		v    map[string]string
@@ -565,7 +589,7 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 		return stepEffect{outcome: ResultCancelled, reason: res.Reason}
 	}
 	fileCmd := map[string]string{}
-	for _, name := range []string{"GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE"} {
+	for _, name := range []string{"GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE", IncompleteFile, ToolsFile} {
 		p := filepath.Join(files, strings.ToLower(name))
 		if err := os.WriteFile(p, nil, 0o644); err != nil {
 			res.Status, res.Reason = StepIncomplete, err.Error()
@@ -609,6 +633,15 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	js.mu.Unlock()
 	writeLog(res.Log, cmd, out)
 	effect, ferr := readFileCommands(fileCmd)
+	unprovisioned, uerr := os.ReadFile(fileCmd[IncompleteFile])
+	if uerr != nil && ferr == nil {
+		ferr = uerr
+	}
+	if tools, err := ReadKeyValues(fileCmd[ToolsFile]); err == nil {
+		effect.tools = tools
+	} else if ferr == nil {
+		ferr = err
+	}
 	switch {
 	case out.Incomplete != "":
 		res.Status, res.Reason = StepIncomplete, out.Incomplete
@@ -616,6 +649,9 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	case ferr != nil:
 		res.Status, res.Reason = StepIncomplete, "its file commands cannot be read: "+ferr.Error()
 		effect.outcome = ResultCancelled
+	case strings.TrimSpace(string(unprovisioned)) != "":
+		res.Status, res.Reason = StepIncomplete, "a tool it runs could not be provisioned: "+strings.TrimSpace(string(unprovisioned))+"; see "+res.Log
+		effect.outcome = ResultFailure
 	case code == 127:
 		res.Status, res.Reason = StepIncomplete, "a program it runs is not on this machine (exit 127); see "+res.Log
 		effect.outcome = ResultFailure
@@ -838,7 +874,10 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 	total := stepEffect{env: map[string]string{}, outcome: ResultSuccess, tools: map[string]string{}}
 	res.Command = call.Uses
 	res.Started = time.Now()
-	failed := ""
+	// The job's rules, inside the action: a failed check does not stop the children after it, and
+	// a failed preparation or completion leaves the children after it that would run on a
+	// healthy job incomplete, while those that run on a failed one (always(), failure()) run.
+	prepFailed, checkFailed, checkIncomplete := "", "", ""
 	for _, s := range a.Steps {
 		if s.Marker.Class == ClassOutOfScope {
 			if s.ID != "" {
@@ -847,22 +886,42 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 			continue
 		}
 		c.JobStatus = ResultSuccess
-		if failed != "" {
+		if prepFailed != "" {
 			c.JobStatus = ResultFailure
 		}
-		child := StepResult{Identity: js.n.key + "/" + stepKey(call) + ">" + a.File + "#" + stepKey(s), File: s.File, Line: s.Line, Job: js.n.display, Name: s.Display(), Class: string(s.Marker.Class), SelectedBy: res.SelectedBy}
+		child := StepResult{Identity: js.n.key + "/" + stepKey(call) + ">" + a.File + "#" + stepKey(s), File: s.File, Line: s.Line, Job: js.n.display, Name: s.Display(), Class: string(s.Marker.Class), SelectedBy: res.SelectedBy, Advisory: res.Advisory}
 		run, err := Condition(s.If, c)
 		var effect stepEffect
 		switch {
 		case err != nil:
 			child.Status, child.Reason = StepIncomplete, "its condition cannot be judged: "+err.Error()
 			effect.outcome = ResultCancelled
+		case !run && prepFailed != "":
+			healthy := c
+			healthy.JobStatus = ResultSuccess
+			if would, _ := Condition(s.If, healthy); would {
+				child.Status, child.Reason = StepIncomplete, "a preparation before it failed: "+prepFailed
+			} else {
+				child.Status, child.Reason = StepNotApplicable, fmt.Sprintf("its condition %q is false", s.If)
+			}
+			effect.outcome = ResultSkipped
 		case !run:
 			child.Status, child.Reason = StepNotApplicable, fmt.Sprintf("its condition %q is false", s.If)
 			effect.outcome = ResultSkipped
-		case s.Uses != "":
-			effect = e.remoteIn(js, s, c, &child, total.path)
 		default:
+			if s.ContinueOnError != "" {
+				v, err := Interpolate(s.ContinueOnError, c)
+				if err != nil {
+					child.Status, child.Reason = StepIncomplete, "its continue-on-error cannot be read: "+err.Error()
+					effect.outcome = ResultCancelled
+					break
+				}
+				child.Advisory = child.Advisory || v == "true"
+			}
+			if s.Uses != "" {
+				effect = e.remoteIn(js, s, c, &child, total.path)
+				break
+			}
 			extra := maps.Clone(callEnv)
 			maps.Copy(extra, total.env)
 			js.mu.Lock()
@@ -875,19 +934,40 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 			js.mu.Unlock()
 		}
 		if s.ID != "" {
-			c.Steps[s.ID] = StepState{Outputs: effect.outputs, Outcome: effect.outcome, Conclusion: effect.outcome}
+			st := StepState{Outputs: effect.outputs, Outcome: effect.outcome, Conclusion: effect.outcome}
+			if child.Advisory && effect.outcome == ResultFailure {
+				st.Conclusion = ResultSuccess
+			}
+			c.Steps[s.ID] = st
 		}
 		maps.Copy(total.env, effect.env)
 		total.path = append(slices.Clone(effect.path), total.path...)
 		maps.Copy(total.tools, effect.tools)
-		if (effect.outcome == ResultFailure || effect.outcome == ResultCancelled) && s.ContinueOnError != "true" && failed == "" {
-			failed = s.Display()
-			total.outcome = effect.outcome
-			total.reason = s.Display() + ": " + child.Reason
+		// A check child never stops the children after it, failed or incomplete; any other child
+		// that did not succeed does. The call is incomplete when a child is, else failed when a
+		// check failed.
+		if child.Status == StepIncomplete && !child.Advisory && checkIncomplete == "" {
+			checkIncomplete = s.Display() + ": " + child.Reason
 		}
-		if s.Marker.Class != ClassOutOfScope {
-			e.add(child)
+		if (effect.outcome == ResultFailure || effect.outcome == ResultCancelled) && !child.Advisory {
+			switch {
+			case s.Marker.Class == ClassCheck:
+				if checkFailed == "" {
+					checkFailed = s.Display() + ": " + child.Reason
+				}
+			case prepFailed == "":
+				prepFailed = s.Display()
+			}
 		}
+		e.add(child)
+	}
+	switch {
+	case prepFailed != "":
+		total.outcome, total.reason = ResultCancelled, "a preparation of the action failed: "+prepFailed
+	case checkIncomplete != "":
+		total.outcome, total.reason = ResultCancelled, checkIncomplete
+	case checkFailed != "":
+		total.outcome, total.reason = ResultFailure, checkFailed
 	}
 	total.outputs = map[string]string{}
 	for name, expr := range a.Outputs {

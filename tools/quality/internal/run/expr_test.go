@@ -129,11 +129,6 @@ func TestUnknownContextIsIncomplete(t *testing.T) {
 	if got, err := Condition("vars.QUALITY_REPORT != 'off'", c); err != nil || !got {
 		t.Errorf("an unset variable read %v, %v; want true", got, err)
 	}
-	// A secret the command holds is known.
-	c.Secrets = map[string]string{"PRIVATE_NAME_TERMS": ""}
-	if _, err := Condition("secrets.PRIVATE_NAME_TERMS != ''", c); err != nil {
-		t.Errorf("a held secret is refused: %v", err)
-	}
 }
 
 // A workflow a pull request starts has no inputs: each reads as null, as GitHub reads the
@@ -148,5 +143,20 @@ func TestInputsOfAPullRequestRunAreNull(t *testing.T) {
 	c.NoInputs = false
 	if _, err := Interpolate("${{ inputs.every-job }}", c); err == nil {
 		t.Fatal("an undeclared input of a called workflow is known")
+	}
+}
+
+// A secret's value never enters an expression: CI reads it there and this command does not hold
+// it, so `if: secrets.X != ”` would decide differently. A step's env that names the secret whole
+// is the one place a secret is handed on, and that is no expression evaluation.
+func TestSecretsAreNeverReadIntoExpressions(t *testing.T) {
+	c := prContexts()
+	c.Secrets = map[string]string{"PRIVATE_NAME_TERMS": ""}
+	var u *UnknownContextError
+	if _, err := Condition("secrets.PRIVATE_NAME_TERMS != ''", c); !errors.As(err, &u) {
+		t.Fatalf("a condition on a held secret = %v, want refused", err)
+	}
+	if _, err := Interpolate("--terms=${{ secrets.PRIVATE_NAME_TERMS }}", c); !errors.As(err, &u) {
+		t.Fatalf("a secret written into text = %v, want refused", err)
 	}
 }

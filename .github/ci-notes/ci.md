@@ -159,19 +159,21 @@ file this computation replaced; what a job reads is its gate's, and the filter f
 
 `go -C tools run ./quality/cmd/quality prepush` runs on a contributor's machine the checks this
 router selects for a change, from these same workflow files, on the merge of HEAD into the fetched
-target. Each step tells it what the step is by a marker, the comment line right above the step's
-`- `:
+target. Each step tells it what the step is by a marker, the comment line right above the line
+that starts the step:
 
-- `# prepush: check`: a lint, type, repository-rule, text or document-layout verdict, which it runs.
-- `# prepush: prepare`: a tool setup or an input a check needs, which it runs before its job's
-  checks. For a remote setup action (`actions/setup-go`, `oven-sh/setup-bun`, `actions/setup-node`,
+* `# prepush: check`: a lint, type, repository-rule, text or document-layout verdict, which it
+  runs. The self-test of a check's own script is a check too.
+* `# prepush: prepare`: a tool setup or an input a check needs, which it runs before its job's
+  checks. For a remote action (`actions/setup-go`, `oven-sh/setup-bun`, `actions/setup-node`,
   `dorny/paths-filter`, `actions/upload-artifact`, `actions/download-artifact`) it runs its own
-  version, with the exact release the step's files name.
-- `# prepush: completion`: a step that joins work earlier steps started in the background and reads
-  its verdict, as `harness-pool.sh wait` does.
-- `# prepush: out-of-scope: <reason>`: a step it does not run. The reasons in use are `transport`
-  (checkouts, caches, uploads for people, the ci-ok report), `behavior` (a product test or build),
-  `reporting`, `merge queue`, `reads pull requests from GitHub` and `reads a product build`.
+  version, with the exact release the step's files name. A setup action is always `prepare`.
+* `# prepush: completion`: a step that joins work earlier steps started in the background and
+  reads its verdict, as `harness-pool.sh wait` does.
+* `# prepush: out-of-scope: <reason>`: a step it does not run. The reasons in use are `transport`
+  (checkouts, caches, uploads for people, the ci-ok report), `behavior` (a product test or build,
+  and the tests of CI's own machinery), `reporting`, `merge queue`, `reads pull requests from
+  GitHub` and `reads a product build`.
 
 `TestInventoryClassifiesEveryWorkflowAndCompositeStep` in `tools/quality/internal/prepush` reads
 every workflow a pull request or a merge group starts, the reusable workflows they call and the
@@ -182,22 +184,24 @@ of main conflicts beside a marker, keep both sides' steps, each with its own mar
 
 A local run differs from CI's run in these ways:
 
-- Every job runs in one tree, the merge under
+* Every job runs in one tree, the merge under
   `${XDG_STATE_HOME:-$HOME/.local/state}/legion/quality-prepush/<hash of the git common dir>/<registration>/tree`,
   never under a directory named `.git` or `.cache`: Biome 2.5, run under either, loads only the
-  root `biome.json` and skips the nested ones (`packages/claude-envoy`'s among them).
-  Preparations of different jobs run one at a time, and two jobs' identical preparation runs once.
-- A failed check does not stop its job: the checks after it still run, so one run names every
+  root `biome.json` and skips the nested ones (`packages/claude-envoy`'s among them). The
+  preparations of different jobs run one at a time, but for the router's, and two jobs' identical
+  preparation runs once.
+* A failed check does not stop its job: the checks after it still run, so one run names every
   failing check. A failed preparation leaves the checks that need it incomplete.
-- `github.token` and `github.run_id` are empty, since a local run has no workflow token or run.
-- The paths filter detects the change with git from the merge base; CI's lists the same files
+* `github.token` and `github.run_id` are empty, since a local run has no workflow token or run.
+* The runner image's Node, which a step runs with no setup step of its own, is the Node the worker
+  image pins (`packages/daemon/docker/worker.Dockerfile`); `actions/setup-node` with a major, such
+  as `24`, gets that Node too, where CI gets the newest release of the major.
+* The paths filter detects the change with git from the merge base; CI's lists the same files
   through GitHub's API.
-- `actions/setup-node` with a major, such as `24`, gets the Node the worker image pins
-  (`packages/daemon/docker/worker.Dockerfile`); CI gets the newest release of that major.
-- `docker run` of an image `.github/ci-images.yaml` pins runs the image's own program from its
+* `docker run` of an image `.github/ci-images.yaml` pins runs the image's own program from its
   extracted files, through its loader, without a container: `--cpus` and `--memory` bound nothing.
-- A job with a matrix or a job container is refused as incomplete, and so is a step whose program
-  is not on the machine (exit 127).
+* A job with a matrix or a job container is refused as incomplete, and so is a step whose program
+  or tool is not on the machine.
 
 ## Why the filters were one file, and the steps they stood in
 

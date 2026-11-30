@@ -367,13 +367,13 @@ func (c Contexts) resolve(expr, root string, path []segment) error {
 		}
 		return nil
 	case "secrets":
+		// A secret reaches a step only as its env's whole value, handed by the broker to that
+		// process (job.go's script); its value is never read into an expression, which CI
+		// evaluates over the value.
 		if !named {
 			return unknown(len(path), "names every secret, and this command holds only the ones a step of it is handed")
 		}
-		if _, ok := lookupFold(c.Secrets, name); !ok {
-			return unknown(1, "is no secret this command can hand a step")
-		}
-		return nil
+		return unknown(1, "is a secret, whose value this command never reads into an expression: only a step's env that names it whole is handed it")
 	case "inputs":
 		if !named {
 			return nil

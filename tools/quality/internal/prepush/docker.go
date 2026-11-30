@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/tools/quality/internal/fetch"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 // imageResolver is an image's extracted filesystem and configuration, by digest reference.
@@ -27,6 +28,7 @@ type dockerPlan struct {
 	argv    []string
 	env     []string
 	dir     string
+	ref     string
 	ignored []string
 }
 
@@ -38,34 +40,51 @@ type dockerPlan struct {
 // binds. It starts no container and needs no Docker client, daemon or socket. --cpus, --memory
 // and --memory-swap bound a container's resources, which this command does not apply; it says so
 // on standard error. Any other docker command, an image no row pins, or a flag it does not read
-// is refused with exit 125, as Docker refuses a run it cannot make.
+// is refused with exit 125, as Docker refuses a run it cannot make, and the refusal is written to
+// the file QUALITY_PREPUSH_INCOMPLETE names, so the step is incomplete rather than failed; the
+// image it ran is written to the file QUALITY_PREPUSH_TOOLS names. Images come from the tool
+// cache QUALITY_PREPUSH_TOOL_CACHE names, else the user's.
 func DockerMain(args []string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
-	cache, err := fetch.DefaultCache()
-	if err != nil {
+	refuse := func(err error) int {
 		fmt.Fprintln(stderr, "quality docker:", err)
+		if path := os.Getenv(run.IncompleteFile); path != "" {
+			if f, ferr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); ferr == nil {
+				fmt.Fprintf(f, "docker %s: %v\n", strings.Join(args, " "), err)
+				f.Close()
+			}
+		}
 		return 125
+	}
+	cache := fetch.Cache{Dir: os.Getenv("QUALITY_PREPUSH_TOOL_CACHE")}
+	if cache.Dir == "" {
+		var err error
+		if cache, err = fetch.DefaultCache(); err != nil {
+			return refuse(err)
+		}
 	}
 	pinned, err := pinnedDigests(os.Getenv("GITHUB_WORKSPACE"))
 	if err != nil {
-		fmt.Fprintln(stderr, "quality docker:", err)
-		return 125
+		return refuse(err)
 	}
 	p, err := planDockerRun(ctx, args, cache.Image, pinned, os.Getenv)
 	if err != nil {
-		fmt.Fprintln(stderr, "quality docker:", err)
-		return 125
+		return refuse(err)
 	}
 	if len(p.ignored) > 0 {
 		fmt.Fprintf(stderr, "quality docker: runs the image's program without a container, so %s bound nothing\n", strings.Join(p.ignored, ", "))
 	}
+	if path := os.Getenv(run.ToolsFile); path != "" {
+		if f, ferr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); ferr == nil {
+			fmt.Fprintf(f, "image %s=%s\n", filepath.Base(p.exe), p.ref)
+			f.Close()
+		}
+	}
 	if err := os.Chdir(p.dir); err != nil {
-		fmt.Fprintln(stderr, "quality docker:", err)
-		return 125
+		return refuse(err)
 	}
 	err = syscall.Exec(p.exe, p.argv, p.env)
-	fmt.Fprintf(stderr, "quality docker: cannot run %s from the image: %v\n", p.exe, err)
-	return 127
+	return refuse(fmt.Errorf("cannot run %s from the image: %w", p.exe, err))
 }
 
 // pinnedDigests is every image reference .github/ci-images.yaml under workspace pins: its
@@ -201,6 +220,7 @@ func planDockerRun(ctx context.Context, args []string, resolve imageResolver, pi
 	if !pinned[ref] {
 		return p, fmt.Errorf("the image %s is not one .github/ci-images.yaml pins: its registry at a row's digest", ref)
 	}
+	p.ref = ref
 	rootfs, cfg, err := resolve(ctx, ref, "linux/"+runtime.GOARCH)
 	if err != nil {
 		return p, err

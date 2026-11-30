@@ -727,10 +727,9 @@ func (e *executor) verdict(ctx context.Context) {
 				reasons = append(reasons, fmt.Sprintf("%s: %s failed", r.Job, r.Name))
 			}
 		case StepIncomplete:
-			if !r.Advisory {
-				incomplete = true
-				reasons = append(reasons, fmt.Sprintf("%s: %s is incomplete: %s", r.Job, r.Name, r.Reason))
-			}
+			// A report-only step that never ran is no finding: incomplete whatever its severity.
+			incomplete = true
+			reasons = append(reasons, fmt.Sprintf("%s: %s is incomplete: %s", r.Job, r.Name, r.Reason))
 		case StepPassed:
 		}
 		if r.Class == string(ClassCheck) && r.Status != StepNotApplicable {

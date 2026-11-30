@@ -35,8 +35,10 @@ type Options struct {
 	// Repository is the GitHub repository, owner/name; "" is read from the caller's origin URL.
 	Repository string
 
-	// overrides replace local actions, for the package's tests.
+	// overrides replace local actions, and runnerBin the runner image's tool directories (the
+	// pinned Node), for the package's tests.
 	overrides map[string]run.LocalAction
+	runnerBin []string
 }
 
 // runnerPath is the PATH of a GitHub-hosted Ubuntu runner before any step adds to it: no tool of
@@ -47,13 +49,43 @@ var runnerPath = []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/us
 // certificates, which reach the network as this machine does and change no verdict.
 var passed = []string{"USER", "LOGNAME", "TMPDIR", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"}
 
+// hostOS is the operating system this process runs on.
+var hostOS = runtime.GOOS
+
 // Run checks the change the caller's HEAD makes: it locks the checkout's execution tree, fetches
 // the target, builds the merge of HEAD into it, reads CI's definitions from that merge, builds
 // the pull request event, and runs through run.ExecuteCI every check CI selects for the change,
 // with CI's commands, tools and conditions. It prints a summary to stdout and each step's start
 // and end to stderr, and writes the result to o.Out. A result whose caller HEAD moved while the
-// checks ran is incomplete: it judged a head that is no longer the one to push.
+// checks ran is incomplete: it judged a head that is no longer the one to push. So is one whose
+// pull request could not be read: its number, labels and base decide what CI selects. A run
+// that cannot start its checks writes an incomplete result naming why. It runs on Linux alone:
+// the tools the pinned images hold are Linux programs.
 func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResult, error) {
+	if hostOS != "linux" {
+		err := fmt.Errorf("quality prepush runs on Linux alone, and this is %s: run it in the Linux checkout you push from (over SSH from a laptop)", hostOS)
+		writeIncomplete(o.Out, err)
+		return run.CIResult{}, err
+	}
+	res, err := check(ctx, o, stdout, stderr)
+	if err != nil {
+		writeIncomplete(o.Out, err)
+	}
+	return res, err
+}
+
+// writeIncomplete writes, to out when one is named, the result of a run whose checks could not
+// start: incomplete, with why.
+func writeIncomplete(out string, cause error) {
+	if out == "" {
+		return
+	}
+	if err := WriteJSON(out, run.CIResult{Verdict: run.StepIncomplete, Reasons: []string{cause.Error()}}); err != nil {
+		fmt.Fprintf(os.Stderr, "quality prepush: write %s: %v\n", out, err)
+	}
+}
+
+func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResult, error) {
 	repo, err := callerRoot(ctx, o.Repo)
 	if err != nil {
 		return run.CIResult{}, err
@@ -63,7 +95,7 @@ func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResult
 		return run.CIResult{}, err
 	}
 	defer tree.Close()
-	var notes []string
+	var notes, unknown []string
 	repository := o.Repository
 	if repository == "" {
 		origin, err := gitx.Run(ctx, repo, nil, "config", "--get", "remote.origin.url")
@@ -78,12 +110,12 @@ func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResult
 	var pr *PullRequest
 	switch {
 	case o.GH == "":
-		notes = append(notes, "no gh was given, so the run is judged as before a pull request exists: number 0 and no label")
+		unknown = append(unknown, "no gh is on PATH, so whether this branch has a pull request, and its number, labels and base, are unknown")
 	case branch == "":
-		notes = append(notes, "HEAD is detached, so no pull request of a branch is read: number 0 and no label")
+		unknown = append(unknown, "HEAD is detached, so no pull request of a branch can be read: its number, labels and base are unknown")
 	default:
 		if pr, err = ReadPullRequest(ctx, o.GH, repository, branch, o.Target); err != nil {
-			notes = append(notes, "the pull request could not be read, so the run is judged as before one exists: "+err.Error())
+			unknown = append(unknown, "the pull request could not be read, so its number, labels and base are unknown: "+err.Error())
 		}
 	}
 	target := o.Target
@@ -134,6 +166,24 @@ func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResult
 	if err != nil {
 		return run.CIResult{}, err
 	}
+	// A GitHub runner's image holds a Node that steps run without a setup step
+	// (check-biome-tree.sh, the quality report's ryl): here it is the Node the worker image pins.
+	runnerBin := o.runnerBin
+	if runnerBin == nil {
+		dockerfile, err := os.ReadFile(filepath.Join(tree.Dir, "packages", "daemon", "docker", "worker.Dockerfile"))
+		if err != nil {
+			return run.CIResult{}, fmt.Errorf("the worker image's Node pin cannot be read: %w", err)
+		}
+		nodeVersion, nodeDigest, err := fetch.NodePin(dockerfile)
+		if err != nil {
+			return run.CIResult{}, err
+		}
+		node, err := cache.Node(ctx, nodeVersion, nodeDigest)
+		if err != nil {
+			return run.CIResult{}, fmt.Errorf("the runner's Node %s could not be installed: %w", nodeVersion, err)
+		}
+		runnerBin = []string{node.Bin}
+	}
 	actions := LocalActions(cache, tree.Dir, &Artifacts{Dir: filepath.Join(inv, "artifacts")})
 	actions["dorny/paths-filter"] = pinnedPathsFilter(cache, selectRepo, checked.MergeBase)
 	maps.Copy(actions, o.overrides)
@@ -147,7 +197,7 @@ func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResult
 			baseEnv = append(baseEnv, k+"="+v)
 		}
 	}
-	baseEnv = append(baseEnv, "LANG=C.UTF-8")
+	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir)
 	var secret func([]string) ([]string, []string, error)
 	if client, err := exec.LookPath("agent-secrets"); err == nil {
 		var brokerEnv []string
@@ -163,17 +213,22 @@ func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResult
 	}
 	jobs := o.Jobs
 	if jobs <= 0 {
-		jobs = min(runtime.NumCPU(), 8)
+		// GOMAXPROCS is the CPUs this process may use, a container's CPU limit among them.
+		jobs = min(runtime.GOMAXPROCS(0), 8)
 	}
 	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
-		Path: []string{bin}, BasePath: runnerPath, BaseEnv: baseEnv,
+		Path: []string{bin}, BasePath: append(slices.Clone(runnerBin), runnerPath...), BaseEnv: baseEnv,
 		Actions: actions, Secret: secret, Changed: changed, Log: stderr,
 	})
 	if err != nil {
 		return run.CIResult{}, err
 	}
 	res.Notes, res.Logs = notes, inv
+	if len(unknown) > 0 {
+		res.Verdict = run.StepIncomplete
+		res.Reasons = append(res.Reasons, unknown...)
+	}
 	if now, err := tree.CallerHead(ctx); err != nil || now != checked.Head {
 		res.Verdict = run.StepIncomplete
 		res.Reasons = append(res.Reasons, fmt.Sprintf("the caller's HEAD moved from %s to %s while the checks ran, so they judged a head that is not the one to push (%v)", checked.Head, now, err))

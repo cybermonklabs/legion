@@ -44,6 +44,8 @@ const (
 	remotePrepare remoteKind = "preparation"
 	// remoteBehavior builds or analyses the product, outside the fast checks.
 	remoteBehavior remoteKind = "product behavior"
+	// remoteSetup installs a tool a later step runs: preparation alone, never out of scope.
+	remoteSetup remoteKind = "tool setup"
 )
 
 // remoteActions is every remote action a reachable step may name, by its path without the ref.
@@ -56,9 +58,9 @@ var remoteActions = map[string]remoteKind{
 	"actions/attest-build-provenance":   remoteTransport,
 	"actions/upload-artifact":           remotePrepare,
 	"actions/download-artifact":         remotePrepare,
-	"actions/setup-go":                  remotePrepare,
-	"actions/setup-node":                remotePrepare,
-	"oven-sh/setup-bun":                 remotePrepare,
+	"actions/setup-go":                  remoteSetup,
+	"actions/setup-node":                remoteSetup,
+	"oven-sh/setup-bun":                 remoteSetup,
 	"dorny/paths-filter":                remotePrepare,
 	"docker/build-push-action":          remoteBehavior,
 	"docker/setup-buildx-action":        remoteBehavior,
@@ -376,7 +378,10 @@ func (l *loader) uses(s *run.Step) {
 	switch {
 	case !ok:
 		l.refuse("%s:%d: step %s: the remote action %s is in no class this command knows", s.File, s.Line, s.Display(), name)
-	case s.Marker.Class == "" || s.Marker.Class == run.ClassOutOfScope:
+	case s.Marker.Class == "":
+	case kind == remoteSetup && s.Marker.Class != run.ClassPrepare:
+		l.refuse("%s:%d: step %s: %s is tool setup, which only a prepare marker can name", s.File, s.Line, s.Display(), name)
+	case kind == remoteSetup, s.Marker.Class == run.ClassOutOfScope:
 	case kind == remotePrepare && s.Marker.Class == run.ClassPrepare:
 	default:
 		l.refuse("%s:%d: step %s: %s is %s, which only an out-of-scope marker can name", s.File, s.Line, s.Display(), name, kind)
