@@ -43,7 +43,8 @@ type Call struct {
 // reader skips, then Text, in one piece, then Calls, and finishes with Finish ("stop", or
 // "tool_calls" where it calls a tool, by default), having written Output completion tokens, of
 // which it counts Reasoning as reasoning tokens, for a prompt it counts at Prompt tokens, 10
-// where Prompt is 0.
+// where Prompt is 0. A reply with neither Text nor Calls streams no text and no call and still
+// counts Output and Reasoning: a reply of reasoning tokens alone where Reasoning is set.
 // Hold, where set, is waited on before anything is sent, until it closes or the client leaves;
 // Endless streams text with no end until the client leaves. Empty answers an empty reply,
 // whatever Text, Calls, Output and Reasoning hold: no text and no call, finished as Finish says,

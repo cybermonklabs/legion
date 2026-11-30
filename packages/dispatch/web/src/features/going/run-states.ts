@@ -13,7 +13,7 @@ import {
 /** Where a run stands: none started yet (idle), working, waiting for the person's approval of its
  *  plan, done, stopped at a pause the server offers Continue on (`stopped_bound`: at a bound of
  *  its level, where the model's provider refused part of what it found once it had withheld some,
- *  or where the model sent an empty reply twice), stopped otherwise (`stopped_person`: by its
+ *  or where the model sent no answer twice), stopped otherwise (`stopped_person`: by its
  *  person, whose own Stop offers Continue, by its grant, or by the provider's refusal of its words
  *  alone, which offer nothing), or failed. */
 export type RunState =
@@ -203,14 +203,13 @@ export function providerRefusedWords(reason: string): string {
     : "The model's provider refused to read part of what this run found";
 }
 
-/** The code of a stop the model sent an empty reply for: no text, no tool call and no token, to a
- *  model call of the run and again to that call made again (`emptied`, `going/agent/run.go`). */
+/** The code of a stop for a model that sent no answer, a reply with no text and no tool call, to
+ *  a model call of the run and again to that call made again (`emptied`, `going/agent/run.go`). */
 const EMPTY_REPLY = "MODEL_EMPTY_REPLY";
 
 /** What such a stop says, wherever it is named: Continue, or a new question, asks the model
  *  again. */
-const EMPTY_REPLY_WORDS =
-  "The model sent an empty reply. Continue or a new question asks it again.";
+const EMPTY_REPLY_WORDS = "The model sent no answer. Continue or a new question asks it again.";
 
 /** What a failure says, by its reason's code (`going/agent/run.go`, `api/going_agent.go`), and its
  *  action where it is not Try again. */
@@ -270,7 +269,7 @@ export function withdrawalOf(reason: string): Withdrawal | undefined {
  * (`didSoFar`, "read 14 items") and Continue, with Continue in Deep below Deep. A stop the model's
  * provider refused says what it refused to read, as its reason says (`providerRefusedWords`), and
  * what the person can do: Continue, or ask in other words, where its end offered Continue, else
- * ask in other words. A stop the model sent an empty reply for says so, and that Continue or a new
+ * ask in other words. A stop for a model that sent no answer says so, and that Continue or a new
  * question asks it again (`EMPTY_REPLY_WORDS`), with Continue and no Continue in Deep, whether it
  * reads as a bound from its end frame or, from its record alone, as a stop. A Stop is the person's
  * own pause, so it says what the run did before it, "Stopped · read 1 item", and offers Continue;

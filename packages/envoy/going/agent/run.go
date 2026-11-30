@@ -536,7 +536,7 @@ func (w *worker) step() stepOutcome {
 	case errors.Is(err, errReplyFiltered):
 		return w.withhold("the provider's content filter stopped the reply")
 	case errors.Is(err, errReplyEmpty):
-		return w.emptied()
+		return w.emptied(result.Usage)
 	case err != nil:
 		return stepOutcome{state: agentwire.StateFailed, reason: fmt.Sprintf("%s: %v", codeAgentFailed, err)}
 	case result.Fault == agentloop.FaultContentFilter:
@@ -605,34 +605,42 @@ func (w *worker) filterStopped(detail string) stepOutcome {
 }
 
 // emptyReply reports whether step, a model call's reply, is empty: it holds no text and no tool
-// call, and its usage counts no token of any kind. Such a reply is no answer. A preview's real
-// model sent 4 of 232 model calls such a reply, each with a usage of zero, and the agent saved
-// each as its turn's answer: the run ended done, saying nothing.
+// call, whatever tokens its usage counts. Such a reply is no answer: a preview's real model sent
+// 4 of 232 model calls such a reply, each with a usage of zero, and the agent saved each as its
+// turn's answer, so the run ended done, saying nothing; a reply of reasoning tokens alone says
+// nothing either. A reply the provider cut at its output tokens, with text or without, is not
+// empty here: it already stops the run OUTPUT_TOKEN_BUDGET (Level.cut), which offers Continue and
+// Continue in Deep, so it never ends a run done with no answer.
 func emptyReply(step agentloop.Step) bool {
+	if step.Finish == finishLength {
+		return false
+	}
 	for _, block := range step.Blocks {
 		if block.Kind == agentloop.ToolCallBlock || (block.Kind == agentloop.TextBlock && block.Text != "") {
 			return false
 		}
 	}
-	usage := step.Usage
-	return usage.Input == 0 && usage.Output == 0 && usage.CacheWrite == 0 && usage.CacheRead == 0 && usage.Reasoning == 0
+	return true
 }
 
 // emptied is how a step goes on whose model call sent an empty reply (emptyReply), which saves
-// nothing. A first empty reply makes the same call again, after the wait a 429 gets (work); the
-// empty call counts against the run's calls and time as every model call does (runModel). An
-// empty reply to the call made again stops the run with codeModelEmpty and offers Continue:
-// Continue, or a new question, asks the model again. A step that saves its model call makes the
-// next empty reply a first one again.
-func (w *worker) emptied() stepOutcome {
+// nothing; usage is what that call spent, which the log names. A first empty reply makes the same
+// call again, after the wait a 429 gets (work); the empty call counts against the run's calls and
+// time as every model call does (runModel). An empty reply to the call made again stops the run
+// with codeModelEmpty and offers Continue: the model sent no answer, and Continue, or a new
+// question, asks it again. A step that saves its model call makes the next empty reply a first
+// one again.
+func (w *worker) emptied(usage agentloop.Usage) stepOutcome {
 	if !w.emptyReplied {
 		w.emptyReplied = true
-		slog.Warn("agent: the chat model sent an empty reply, with no text, no tool call and no token; the call is made again", "run", w.run.ID)
+		slog.Warn("agent: the chat model sent no answer, no text and no tool call; the call is made again",
+			"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
 		return stepOutcome{retry: true}
 	}
-	slog.Warn("agent: the chat model sent an empty reply to the call made again; the run stops", "run", w.run.ID)
+	slog.Warn("agent: the chat model sent no answer to the call made again; the run stops",
+		"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
 	return stepOutcome{state: agentwire.StateStopped, offers: []string{agentwire.OfferContinue}, reason: codeModelEmpty +
-		": the chat model sent an empty reply, with no text, no tool call and no token, to a model call of this run twice in a row; Continue or a new question asks it again"}
+		": the chat model sent no answer, no text and no tool call, to a model call of this run twice in a row; Continue or a new question asks it again"}
 }
 
 // lastCallNote is what the run's last model call is told, which agentloop offers no tool: a model
