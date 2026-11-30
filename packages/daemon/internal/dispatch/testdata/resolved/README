@@ -2,8 +2,9 @@ Dispatch's answers to the three reads the daemon takes an issue's priority from,
 Dispatch serves it: the project's listing (GET /api/v1/issues?project=<P>&all=true, which
 HTTPClient.ListIssues reads), the detail read (GET /api/v1/issues/<KEY>, GetIssue) and the issue
 a status write's PATCH answers (PATCH /api/v1/issues/<KEY>, SetStatusAt). They are read by
-TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes (internal/dispatch's
-resolved_test.go), TestEveryDispatchReadDecodesEachPriorityField (internal/intake) and
+TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes and
+TestAnIssueReadWithADueDateDecodesAsWithoutIt (internal/dispatch's resolved_test.go),
+TestEveryDispatchReadDecodesEachPriorityField (internal/intake) and
 TestTheDispatchShapeReachesTheRecordFromBytes (internal/admit).
 
   listing-acme-1549.json  captured from a real Dispatch on 2026-11-25, a release that sends
