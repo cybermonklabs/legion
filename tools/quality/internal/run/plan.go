@@ -106,7 +106,7 @@ type Job struct {
 	Outputs         map[string]string
 	ContinueOnError string
 	TimeoutMinutes  string
-	// Strategy is the job's strategy block as written: its matrix is expanded at run time.
+	// Strategy is the job's strategy block as written; a job with one is refused as incomplete.
 	Strategy *yaml.Node
 	// Services names the job's service containers.
 	Services []string

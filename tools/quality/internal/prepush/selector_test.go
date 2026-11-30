@@ -179,11 +179,9 @@ func TestSelectionRenameDeletionAndExcludedFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		eventPath := filepath.Join(t.TempDir(), "event.json")
-		sel, err := Event(EventInputs{Checked: checked, Repository: "acme/repo", Branch: "feat/x", VarsRead: true, Workspace: tree.Dir, EventPath: eventPath, Changed: len(changed)})
-		if err != nil {
+		if _, err := Event(EventInputs{Checked: checked, Repository: "acme/repo", Branch: "feat/x", VarsRead: true, Workspace: tree.Dir, EventPath: eventPath, Changed: len(changed)}); err != nil {
 			t.Fatal(err)
 		}
-		_ = sel
 		act := PathsFilter(node, action, selectRepo, checked.MergeBase)
 		effect, err := act(context.Background(), run.ActionCall{
 			Uses:       "dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d",

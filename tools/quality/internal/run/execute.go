@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nektos/act/pkg/workflowpattern"
 )
 
 // ExecOptions is how ExecuteCI runs a plan on this machine.
@@ -286,91 +288,30 @@ func (e *executor) triggered(wf *Workflow) (bool, error) {
 	if len(f.Types) == 0 && e.sel.Event == "pull_request" && !slices.Contains([]string{"opened", "synchronize", "reopened"}, e.sel.Action) {
 		return false, nil
 	}
-	if len(f.Branches) > 0 {
-		ok, err := matchFilter(f.Branches, []string{e.sel.TargetRef})
-		if err != nil || !ok {
-			return false, err
+	// act's workflowpattern is GitHub's filter pattern reading: Skip is true when no name
+	// matches the include patterns, Filter when every name matches the ignore patterns.
+	for _, f := range []struct {
+		patterns []string
+		names    []string
+		match    func([]*workflowpattern.WorkflowPattern, []string, workflowpattern.TraceWriter) bool
+	}{
+		{f.Branches, []string{e.sel.TargetRef}, workflowpattern.Skip},
+		{f.BranchesIgnore, []string{e.sel.TargetRef}, workflowpattern.Filter},
+		{f.Paths, e.opts.Changed, workflowpattern.Skip},
+		{f.PathsIgnore, e.opts.Changed, workflowpattern.Filter},
+	} {
+		if len(f.patterns) == 0 {
+			continue
 		}
-	}
-	if len(f.BranchesIgnore) > 0 {
-		ok, err := matchFilter(f.BranchesIgnore, []string{e.sel.TargetRef})
-		if err != nil || ok {
-			return false, err
+		compiled, err := workflowpattern.CompilePatterns(f.patterns...)
+		if err != nil {
+			return false, fmt.Errorf("%s: the filter patterns %v do not compile: %w", wf.Path, f.patterns, err)
 		}
-	}
-	if len(f.Paths) > 0 {
-		return matchFilter(f.Paths, e.opts.Changed)
-	}
-	if len(f.PathsIgnore) > 0 {
-		for _, file := range e.opts.Changed {
-			ignored, err := matchFilter(f.PathsIgnore, []string{file})
-			if err != nil {
-				return false, err
-			}
-			if !ignored {
-				return true, nil
-			}
+		if f.match(compiled, f.names, &workflowpattern.EmptyTraceWriter{}) {
+			return false, nil
 		}
-		return false, nil
 	}
 	return true, nil
-}
-
-// matchFilter reports whether any of names matches GitHub's filter patterns, read in order with
-// a `!` pattern taking back what the patterns before it matched:
-// https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#filter-pattern-cheat-sheet.
-func matchFilter(patterns, names []string) (bool, error) {
-	res := make([]*regexp.Regexp, len(patterns))
-	for i, p := range patterns {
-		re, err := regexp.Compile("^" + globRegexp(strings.TrimPrefix(p, "!")) + "$")
-		if err != nil {
-			return false, fmt.Errorf("the filter pattern %q does not compile: %w", p, err)
-		}
-		res[i] = re
-	}
-	for _, name := range names {
-		in := false
-		for i, p := range patterns {
-			if res[i].MatchString(name) {
-				in = !strings.HasPrefix(p, "!")
-			}
-		}
-		if in {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// globRegexp is a filter pattern as a regular expression: `**` any characters, `*` any but `/`,
-// `?` one or none of the character before it, `+` one or more of it, `[...]` a class.
-func globRegexp(p string) string {
-	var b strings.Builder
-	for i := 0; i < len(p); i++ {
-		switch c := p[i]; {
-		case strings.HasPrefix(p[i:], "**/"):
-			b.WriteString("(?:.*/)?")
-			i += 2
-		case strings.HasPrefix(p[i:], "**"):
-			b.WriteString(".*")
-			i++
-		case c == '*':
-			b.WriteString("[^/]*")
-		case c == '?', c == '+':
-			b.WriteByte(c)
-		case c == '[':
-			end := strings.IndexByte(p[i:], ']')
-			if end < 0 {
-				b.WriteString(`\[`)
-				continue
-			}
-			b.WriteString(p[i : i+end+1])
-			i += end
-		default:
-			b.WriteString(regexp.QuoteMeta(string(c)))
-		}
-	}
-	return b.String()
 }
 
 // runNode waits for what n needs, decides whether it runs, and runs its steps. A job whose

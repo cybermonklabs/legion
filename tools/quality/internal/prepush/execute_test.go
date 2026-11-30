@@ -5,10 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
@@ -236,7 +234,6 @@ func TestLaneRewriteOnlyExpandsMarkedChecks(t *testing.T) {
 }
 
 func TestIndependentStepsOverlapAfterPreparation(t *testing.T) {
-	stamp := `date +%s%N > "$RUNNER_TEMP/$1"`
 	job := routerWorkflow + `  lint:
     needs: changes
     runs-on: x
@@ -251,7 +248,6 @@ func TestIndependentStepsOverlapAfterPreparation(t *testing.T) {
       - name: Two
         run: test -f prepared; date +%s%N > "$RUNNER_TEMP/two.start"; sleep 1; date +%s%N > "$RUNNER_TEMP/two.end"
 `
-	_ = stamp
 	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job})
 	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 4)
 	if res.Verdict != run.StepPassed {
@@ -378,6 +374,4 @@ func TestReportOnlyAdvisoryAndJobSeverityPreserved(t *testing.T) {
 	if res.Verdict != run.StepPassed {
 		t.Fatalf("verdict %s with only advisory findings: %v", res.Verdict, res.Reasons)
 	}
-	_ = strconv.Itoa
-	_ = time.Second
 }
