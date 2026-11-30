@@ -676,6 +676,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/near-copy-checks":       url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/deploys":                url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v1/artifacts/{id}/changes": url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
+		// The one push of the project's spec source seedTwoProjects stores.
+		"GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison": url.Values{"commit": {owned.specCommit}}.Encode(),
 		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
 		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
 		"GET /api/v1/agents/known": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
@@ -742,6 +744,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
 		{"/spec/{owner}/{repo}/nodes/{id}", "/spec/" + owned.specSource + "/nodes/" + owned.specNode},
+		{"/spec/{owner}/{repo}/comparison", "/spec/" + owned.specSource + "/comparison"},
 		{"/issues/{key}/artifacts/{slug}", "/issues/" + owned.issue + "/artifacts/" + owned.slug},
 		{"/projects/{key}/artifacts/{slug}", "/projects/TEST/artifacts/" + owned.documentSlug},
 		{"/projects/{key}", "/projects/TEST"},
@@ -829,8 +832,10 @@ type crossProject struct {
 	// specSource is the repository, owner/repo, of the project's spec source, and specNode the id
 	// of one node of that repository's approved spec: what the cross-project probe sends the
 	// source's removal and the node's read, which address them by the key and the repository
-	// together (crossProjectPath), and what the traversal probe reads the node at.
-	specSource, specNode string
+	// together (crossProjectPath), and what the traversal probe reads the node at. specCommit is
+	// the commit of one push of that repository whose spec files Dispatch holds: what the
+	// comparison's read is sent under either key.
+	specSource, specNode, specCommit string
 	// nearCopyCheck is the id of the near-copy gate's record of one of the project's creates.
 	nearCopyCheck string
 	// deployRepo is the repository, owner/repo, of the one deploy seedTwoProjects records: the
@@ -953,6 +958,11 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 		t.Fatalf("the approval of %s wrote no node %s into the approved spec of %s: status=%d body=%s",
 			proposal.Key, owned.specNode, owned.specSource, read.Code, read.Body.String())
 	}
+	// A push of that repository whose spec files hold the statement's approved text, stored as the
+	// comparer stores one (specpush), so the comparison's read answers a row.
+	owned.specCommit = "5555555555555555555555555555555555555555"
+	storeSpecPush(t, database, "TEST", owned.specSource, owned.specCommit, "main", owned.specCommit,
+		map[string]string{"spec.md": approvedSpecFile(t, database, "TEST", owned.specSource)})
 	// A priority is written through its own route, as a person writes one, because its history
 	// answers a row only for a priority the store holds: at a placeholder id it answers 404, and
 	// its traversal probe would read nothing.
@@ -1047,7 +1057,10 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 //     source of the key's own project;
 //   - {owner}/{repo} and {id} of /projects/{key}/spec/{owner}/{repo}/nodes/{id}: the repository
 //     of the project's spec source and one node of its approved spec, which the node's read
-//     addresses by the key and the repository together.
+//     addresses by the key and the repository together;
+//   - {owner}/{repo} of /projects/{key}/spec/{owner}/{repo}/comparison: the repository of the
+//     project's spec source, whose push's comparison the read addresses by the key and the
+//     repository together, sent with that push's commit (crossProjectRequest).
 //
 // A route under a key whose {slug}, {id} or {owner}/{repo} is of a kind no line above names fails
 // the test: an identifier of another kind is refused under every key alike, and would prove
@@ -1090,6 +1103,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/projects/{key}/spec/{owner}/{repo}/nodes/{id}", "{owner}/{repo}", owned.specSource},
 		{"/projects/{key}/spec/{owner}/{repo}/nodes/{id}", "{id}", owned.specNode},
+		{"/projects/{key}/spec/{owner}/{repo}/comparison", "{owner}/{repo}", owned.specSource},
 	} {
 		if strings.Contains(route.Pattern, place.named) {
 			pattern = strings.ReplaceAll(pattern, place.wildcard, place.object)
@@ -1221,7 +1235,10 @@ func ownedNamed(answer string, owned crossProject) string {
 //     a body each accepts: the rating carries one, the experiment write an experiment and its
 //     variant, and the plan write the default plan of a run (defaultPlanBody);
 //   - a named version requires a summary and refuses a body without one 400 INVALID_VERSION before
-//     it reads the slug (createNamedVersion), so its body carries one.
+//     it reads the slug (createNamedVersion), so its body carries one;
+//   - the comparison's read refuses a query that names no commit 400 COMPARISON_INPUT before it
+//     reads the push (getSpecComparison), so it is sent the commit of this project's push, which
+//     under another project's key reads no push and answers 404 SPEC_COMPARISON_NOT_FOUND.
 func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	switch route.Method + " " + route.Pattern {
@@ -1239,6 +1256,8 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, tar
 		return sessionRequest(t, handler, route.Method, target, defaultPlanBody(daemonSessionOf(owned.otherKey), 1))
 	case "POST /api/v1/issues/{key}/artifacts/{slug}/versions", "POST /api/v1/projects/{key}/artifacts/{slug}/versions":
 		return dispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
+	case "GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison":
+		return dispatchRequest(t, handler, route.Method, target+"?"+url.Values{"commit": {owned.specCommit}}.Encode(), nil, "alice")
 	}
 	return dispatchRequest(t, handler, route.Method, target, routeProbeBodyValue(route), "alice")
 }
