@@ -383,8 +383,8 @@ const (
 	// acceptance runs, and nothing starts its owner.
 	ownerLeft ownerRestart = iota
 	// ownerStopped is an issue whose task was stopped at its acceptance (stoppedAtAcceptance):
-	// that stop is how the architect above, or the controller for a root, stops an owner that
-	// fails at each start.
+	// that stop is how the architect above a child stops an owner that fails at each start; a
+	// root's owner is parked on a person's word, which the controller asks for.
 	ownerStopped
 	// ownerElsewhere is an issue at no acceptance of its owner's: the next phase start of a child
 	// starts its failed architect again (reviveArchitect).
@@ -487,8 +487,8 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 }
 
 // stoppedAtAcceptance is whether issue's task was stopped at its acceptance (stop_task), which is
-// how the architect above, or the controller for a root, stops an owner that fails at each start:
-// a later failure of the owner's claim starts nothing.
+// how the architect above a child stops an owner that fails at each start: a later failure of the
+// owner's claim starts nothing.
 func stoppedAtAcceptance(issue record.Issue) bool {
 	hold := issue.Hold
 	return hold != nil && hold.Reason == record.HoldTaskStopped && hold.From == phase.Accepting
