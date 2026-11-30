@@ -83,7 +83,7 @@ func hookCount(hook Hook, counts map[string]int) int {
 // rule every reader of a role asks), and it takes none of the settings the deployment keys by that
 // name, a hook's prompt among them, so the firing passes it over on that issue: w, the walk of the
 // issue's run the move read, holds the roles of that plan (Walk.planRole). Legion's names are no
-// plan's and read no plan.
+// plan's.
 //
 // Each prompt names the claim of the agent that works its role's step in the round the move
 // opened (workerClaim), read once the move's start has written that agent, and the outbox
