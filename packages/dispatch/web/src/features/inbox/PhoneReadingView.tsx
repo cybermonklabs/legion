@@ -203,8 +203,10 @@ export function PhoneReadingView({
       data-testid="inbox-reading-view"
       ref={viewRef}
     >
+      {/* 8 px between the strip's 36 px controls, so the centres stand 44 px apart and each
+          control's 44 px hit target (`ds-control`) is its own (dispatch://INFRA-6758). */}
       <div
-        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
         data-inbox-reading-bar=""
         data-inbox-strip-hidden={stripHidden ? "" : undefined}
       >

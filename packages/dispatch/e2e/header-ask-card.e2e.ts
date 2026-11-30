@@ -281,11 +281,14 @@ async function hitTargetsOf(page: Page): Promise<string[]> {
 
 /** No page scrolls sideways (`assertPageFits`), and no part of the header, the card, the sidebar
  *  or the Inbox bar stands past the window's edge: an ancestor that clips its overflow hides
- *  such a box rather than let the page scroll, so the page's scroll alone does not show it. */
+ *  such a box rather than let the page scroll, so the page's scroll alone does not show it. A
+ *  box cut inside one of these parts, by an ancestor of its own there that stands within the
+ *  window (a truncated title, whose whole text is its tooltip), is a cut line, not an overflow. */
 async function assertFits(page: Page): Promise<void> {
   await assertPageFits(page);
   const past = await page.evaluate(() => {
     const width = document.documentElement.clientWidth;
+    const inside = (box: DOMRect) => box.left >= -1 && box.right <= width + 1;
     const found: string[] = [];
     const roots = document.querySelectorAll<HTMLElement>(
       "[data-issue-header], [data-ask-card], [data-issue-sidebar], [data-inbox-bar]"
@@ -293,8 +296,19 @@ async function assertFits(page: Page): Promise<void> {
     for (const root of roots) {
       for (const element of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
         const box = element.getBoundingClientRect();
-        if (box.width === 0 || box.height === 0) continue;
-        if (box.left < -1 || box.right > width + 1) {
+        if (box.width === 0 || box.height === 0 || inside(box)) continue;
+        let clipped = false;
+        for (
+          let up = element.parentElement;
+          up !== null && root.contains(up);
+          up = up.parentElement
+        ) {
+          if (getComputedStyle(up).overflowX !== "visible" && inside(up.getBoundingClientRect())) {
+            clipped = true;
+            break;
+          }
+        }
+        if (!clipped) {
           found.push(`${element.tagName} from ${Math.round(box.left)} to ${Math.round(box.right)}`);
         }
       }
