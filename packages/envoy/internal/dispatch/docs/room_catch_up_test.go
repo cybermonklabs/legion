@@ -488,6 +488,7 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	ctx := context.Background()
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
@@ -541,6 +542,7 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
+	holdRoomsResident(t, service)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {

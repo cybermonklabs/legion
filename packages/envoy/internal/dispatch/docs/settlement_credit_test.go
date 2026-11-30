@@ -60,7 +60,8 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // block's ask, credited to that recorded author.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
 	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
 	ctx := context.Background()
@@ -264,7 +265,10 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 	for _, procs := range []int{4, 16} {
 		t.Run(fmt.Sprintf("GOMAXPROCS=%d", procs), func(t *testing.T) {
 			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
-			service, database := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
+			// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+			service, _ := newTestServiceOnClock(t, clocktest.Held())
+			holdRoomsResident(t, service)
+			database := service.store
 			service.settle = time.Hour
 			ctx := context.Background()
 			ids := createDocuments(t, database, 500)
@@ -347,7 +351,8 @@ func ledgerWrite(ctx context.Context, service *Service, artifactID string, actor
 // the document's issue closes and reopens credits only the author who wrote it.
 func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour // no settlement runs between the edits
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	alpha := model.Actor{Kind: "session", ID: "alpha-session"}
@@ -425,6 +430,8 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	t.Parallel()
 	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
 	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -610,6 +617,8 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 	t.Parallel()
 	// Nothing moves the fake, so the browsers' awarenessRelay.query send bound does not expire.
 	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -687,6 +696,8 @@ func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 	t.Parallel()
 	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
 	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -726,6 +737,8 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 	t.Parallel()
 	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
 	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	service.settle = time.Hour // no settlement runs between the edit and the upload
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -783,6 +796,8 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	t.Parallel()
 	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
 	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	service.settle = time.Hour // no settlement runs during the race window
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -911,6 +926,9 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	t.Parallel()
 	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
 	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+	holdRoomsResident(t, service)
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	// The writes below publish into this room, which the test then reloads; a write to a document
@@ -969,6 +987,8 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 	t.Parallel()
 	// Nothing moves the fake, so the browsers' awarenessRelay.query send bound does not expire.
 	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	service.settle = time.Hour // no settlement runs between the edits
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -1110,6 +1130,7 @@ func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t 
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
+			holdRoomsResident(t, service)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.seed)
 			settleCurrentGeneration(t, service, artifactID)

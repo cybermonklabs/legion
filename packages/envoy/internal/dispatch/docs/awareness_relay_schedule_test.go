@@ -79,8 +79,10 @@ const (
 	// to process A's room stands under; B's is the next one. A browser's awareness is a client
 	// of its own, as a room's is, and no schedule removes it.
 	scheduleBrowserClient uint64 = 1 << 33
-	// scheduleCount is how many schedules the test runs when scheduleCountEnv names no other
-	// number. It is what fits in a few seconds of CI; a local run raises it.
+	// scheduleCount is the default 10,000 schedules the test spreads over runtime.GOMAXPROCS
+	// workers. Under the race detector they take 8 to 22 s in a CI race-docs leg, depending on
+	// the leg's load. The count is what the test checks, so it is not lowered to fit a time
+	// budget. A local run can raise it through scheduleCountEnv.
 	scheduleCount = 10_000
 	// scheduleCountEnv raises that count: DISPATCH_RELAY_SCHEDULES=1000000 go test ...
 	scheduleCountEnv = "DISPATCH_RELAY_SCHEDULES"

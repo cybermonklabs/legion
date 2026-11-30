@@ -14,8 +14,6 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The room cap counts live rooms, and the service forgets a document's state once its room has
@@ -219,34 +216,6 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	service.srv.RoomIdleTimeout = time.Second
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	return service, database
-}
-
-// newRoomReleaseServiceWith is newRoomReleaseService with a room cap of roomCap (Deps.MaxLiveRooms;
-// zero is maxLiveRooms) and rooms that idle out idle after their last use (Deps.RoomIdleTimeout).
-// ygo's idle sweeper reads the window when the first room starts it, and New sets it before any.
-// A test whose rooms must leave only through a close it asks for hands heldRoomIdleTimeout. Its
-// cleanup's Shutdown fails the test on a drain cut short, so the drain ends where the test gives
-// up (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a
-// span on the wall clock that a loaded machine can outlast.
-func newRoomReleaseServiceWith(t *testing.T, roomCap int, idle time.Duration) (*Service, *store.Store) {
-	t.Helper()
-	database := storetest.Open(t)
-	service := New(Deps{
-		Store:                 database,
-		Events:                events.NewBroker(),
-		Identity:              identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Origins:               testOrigins,
-		Settle:                20 * time.Millisecond,
-		MaxLiveRooms:          roomCap,
-		RoomIdleTimeout:       idle,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

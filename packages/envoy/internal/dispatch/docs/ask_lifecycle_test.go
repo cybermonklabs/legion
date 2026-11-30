@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,6 +38,7 @@ const (
 func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, original, "Context\n\n"+regionBlock+"\n"+transportBlock+"\n"+shipBlock)
@@ -273,7 +275,8 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
+			// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+			service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 			service.settle = time.Hour
 			ctx := context.Background()
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
@@ -337,7 +340,9 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
+			// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+			service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+			holdRoomsResident(t, service)
 			service.settle = time.Hour
 			ctx := testwait.Context(t)
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
@@ -436,7 +441,8 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
+			// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+			service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 			service.settle = time.Hour
 			ctx := context.Background()
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
@@ -480,7 +486,9 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 // them open again.
 func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	t.Parallel()
-	service, original := newTestService(t)
+	// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+	service, original := newTestServiceOnClock(t, clocktest.Held())
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, original, "Context\n\n"+regionBlock)
