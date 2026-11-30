@@ -1,0 +1,337 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/comments?limit=20&person=in&order=activity",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": "\"cfd3440e1c2ed2777f581cdd8802e69bd606a50a51f1db859e6a6c3fe3ddc1e3\"",
+  "body": {
+    "threads": [
+      {
+        "comment": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "issue_key": "FLD-1",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "body": "Gamma.\n\nDelta.",
+          "anchor": {
+            "artifact_id": "00000000-0000-4000-8000-000000000002",
+            "block_id": "00000000-0000-4000-8000-000000000003",
+            "mark_id": "00000000-0000-4000-8000-000000000001",
+            "version": 1,
+            "quote": "reads what it draws",
+            "orphaned": false
+          },
+          "reply_to": null,
+          "answers": null,
+          "ask_id": null,
+          "turn": null,
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2000-01-01T00:00:01Z",
+          "mentions": [],
+          "deliveries": [],
+          "body_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Gamma."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Delta."
+                  }
+                ]
+              }
+            ]
+          },
+          "reply_block": null
+        },
+        "replies": [
+          {
+            "id": "00000000-0000-4000-8000-000000000004",
+            "issue_key": "FLD-1",
+            "artifact_id": null,
+            "author": {
+              "kind": "user",
+              "id": "bob",
+              "proven": true
+            },
+            "body": "Quoting gamma on the anchored thread.",
+            "anchor": null,
+            "reply_to": "00000000-0000-4000-8000-000000000001",
+            "answers": "00000000-0000-4000-8000-000000000001",
+            "ask_id": null,
+            "turn": null,
+            "resolved": false,
+            "resolved_by": null,
+            "resolved_at": null,
+            "edited_at": null,
+            "deleted_at": null,
+            "deleted_by": null,
+            "suggestion": null,
+            "created_at": "2000-01-01T00:00:02Z",
+            "mentions": [],
+            "deliveries": [],
+            "body_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Quoting gamma on the anchored thread."
+                    }
+                  ]
+                }
+              ]
+            },
+            "reply_block": {
+              "node": "comment/00000000-0000-4000-8000-000000000001#b1",
+              "ref": "dispatch://FLD-1/comment/00000000-0000-4000-8000-000000000001#b-b1",
+              "block_id": "b1",
+              "text": "Gamma.",
+              "removed": false,
+              "quote": "Gamma",
+              "occurrence": 0,
+              "text_tree": {
+                "type": "doc",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Gamma."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000005",
+            "issue_key": "FLD-1",
+            "artifact_id": null,
+            "author": {
+              "kind": "session",
+              "id": "session-0123456789abcdef"
+            },
+            "body": "An agent's reply on the anchored thread.",
+            "anchor": null,
+            "reply_to": "00000000-0000-4000-8000-000000000001",
+            "answers": "00000000-0000-4000-8000-000000000001",
+            "ask_id": null,
+            "turn": null,
+            "resolved": false,
+            "resolved_by": null,
+            "resolved_at": null,
+            "edited_at": null,
+            "deleted_at": null,
+            "deleted_by": null,
+            "suggestion": null,
+            "created_at": "2000-01-01T00:00:03Z",
+            "mentions": [],
+            "deliveries": [],
+            "body_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "An agent's reply on the anchored thread."
+                    }
+                  ]
+                }
+              ]
+            },
+            "reply_block": null
+          }
+        ],
+        "last_activity_at": "2000-01-01T00:00:03Z"
+      },
+      {
+        "comment": {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "issue_key": "FLD-1",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "body": "Alpha.\n\nBeta.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": null,
+          "turn": null,
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2000-01-01T00:00:04Z",
+          "mentions": [],
+          "deliveries": [],
+          "body_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Alpha."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Beta."
+                  }
+                ]
+              }
+            ]
+          },
+          "reply_block": null
+        },
+        "replies": [
+          {
+            "id": "00000000-0000-4000-8000-000000000007",
+            "issue_key": "FLD-1",
+            "artifact_id": null,
+            "author": {
+              "kind": "user",
+              "id": "bob",
+              "proven": true
+            },
+            "body": "A plain reply to alpha.",
+            "anchor": null,
+            "reply_to": "00000000-0000-4000-8000-000000000006",
+            "answers": "00000000-0000-4000-8000-000000000006",
+            "ask_id": null,
+            "turn": null,
+            "resolved": false,
+            "resolved_by": null,
+            "resolved_at": null,
+            "edited_at": null,
+            "deleted_at": null,
+            "deleted_by": null,
+            "suggestion": null,
+            "created_at": "2000-01-01T00:00:05Z",
+            "mentions": [],
+            "deliveries": [],
+            "body_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "A plain reply to alpha."
+                    }
+                  ]
+                }
+              ]
+            },
+            "reply_block": null
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000008",
+            "issue_key": "FLD-1",
+            "artifact_id": null,
+            "author": {
+              "kind": "user",
+              "id": "bob",
+              "proven": true
+            },
+            "body": "Quoting beta, and saying more.",
+            "anchor": null,
+            "reply_to": "00000000-0000-4000-8000-000000000006",
+            "answers": "00000000-0000-4000-8000-000000000006",
+            "ask_id": null,
+            "turn": null,
+            "resolved": false,
+            "resolved_by": null,
+            "resolved_at": null,
+            "edited_at": null,
+            "deleted_at": null,
+            "deleted_by": null,
+            "suggestion": null,
+            "created_at": "2000-01-01T00:00:06Z",
+            "mentions": [],
+            "deliveries": [],
+            "body_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Quoting beta, and saying more."
+                    }
+                  ]
+                }
+              ]
+            },
+            "reply_block": {
+              "node": "comment/00000000-0000-4000-8000-000000000006#b2",
+              "ref": "dispatch://FLD-1/comment/00000000-0000-4000-8000-000000000006#b-b2",
+              "block_id": "b2",
+              "text": "Beta.",
+              "removed": false,
+              "quote": "Beta",
+              "occurrence": 0,
+              "text_tree": {
+                "type": "doc",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Beta."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "last_activity_at": "2000-01-01T00:00:06Z"
+      }
+    ],
+    "before": null,
+    "remaining": 0
+  }
+}

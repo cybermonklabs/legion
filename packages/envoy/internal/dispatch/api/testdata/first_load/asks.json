@@ -1,0 +1,322 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/asks?state=all",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "issue_key": "FLD-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "session-0123456789abcdef"
+      },
+      "kind": "question",
+      "question": "Which day do we ship?",
+      "multiple": false,
+      "urgency": "med",
+      "anchor": null,
+      "state": "answered",
+      "opened_event_id": 257,
+      "created_at": "2000-01-01T00:00:01Z",
+      "referenced_by_count": 0,
+      "revision": 2,
+      "edited_at": null,
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on_person": "alice",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Which day do we ship?"
+              }
+            ]
+          }
+        ]
+      },
+      "options": [
+        {
+          "id": "b2",
+          "label": "Monday",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Monday"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "b3",
+          "label": "Tuesday",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Tuesday"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "id": "b4",
+        "user": "alice",
+        "selected": [
+          "Monday"
+        ],
+        "text": null,
+        "at": "2000-01-01T00:00:02Z",
+        "selected_trees": [
+          {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Monday"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "last_reply": {
+        "author": {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        },
+        "created_at": "2000-01-01T00:00:03Z"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "issue_key": "FLD-1",
+      "artifact_id": null,
+      "block_id": null,
+      "anchor_artifact": {
+        "project": "FLD",
+        "slug": "spec",
+        "name": "spec.md",
+        "primary": true
+      },
+      "author": {
+        "kind": "session",
+        "id": "session-0123456789abcdef"
+      },
+      "kind": "question",
+      "question": "Is one mark enough?",
+      "multiple": false,
+      "urgency": "med",
+      "anchor": {
+        "artifact_id": "00000000-0000-4000-8000-000000000003",
+        "block_id": "00000000-0000-4000-8000-000000000004",
+        "mark_id": "00000000-0000-4000-8000-000000000002",
+        "version": 1,
+        "quote": "marks what it left out",
+        "orphaned": false
+      },
+      "state": "open",
+      "opened_event_id": 261,
+      "created_at": "2000-01-01T00:00:04Z",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "edited_at": null,
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on": "agent",
+      "waiting_on_person": "alice",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Is one mark enough?"
+              }
+            ]
+          }
+        ]
+      },
+      "options": [
+        {
+          "id": "b2",
+          "label": "Yes",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Yes"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "b3",
+          "label": "No",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "No"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "answer": null,
+      "last_reply": {
+        "author": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "created_at": "2000-01-01T00:00:05Z"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "issue_key": "FLD-1",
+      "artifact_id": null,
+      "block_id": null,
+      "author": {
+        "kind": "session",
+        "id": "session-0123456789abcdef"
+      },
+      "kind": "question",
+      "question": "Should the summary read be cut too?",
+      "multiple": false,
+      "urgency": "med",
+      "anchor": null,
+      "state": "resolved",
+      "opened_event_id": 263,
+      "created_at": "2000-01-01T00:00:06Z",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "edited_at": null,
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null,
+      "waiting_on_person": "alice",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Should the summary read be cut too?"
+              }
+            ]
+          }
+        ]
+      },
+      "options": [
+        {
+          "id": "b2",
+          "label": "Cut it",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Cut it"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "b3",
+          "label": "Keep it",
+          "label_tree": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Keep it"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "answer": null,
+      "resolution": {
+        "kind": "declined",
+        "reason": "Not in this part.",
+        "dispatch_words": "The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed.",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "at": "2000-01-01T00:00:07Z",
+        "reason_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Not in this part."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "last_reply": null
+    }
+  ]
+}

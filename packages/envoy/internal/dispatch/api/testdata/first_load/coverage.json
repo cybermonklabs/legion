@@ -1,0 +1,122 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/coverage",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": {
+    "issue": "FLD-1",
+    "spec_artifact_id": "00000000-0000-4000-8000-000000000001",
+    "has_plan": true,
+    "requirements": [
+      {
+        "block_id": "r-one",
+        "ref": "dispatch://FLD-1/spec#b-r-one",
+        "text": "Each view reads what it draws, as the plan says.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Each view reads what it draws, as "
+                },
+                {
+                  "type": "text",
+                  "text": "the plan",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://example.com/first-load-plan"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " says."
+                }
+              ]
+            }
+          ]
+        },
+        "checks": 2,
+        "plan_tasks": 1,
+        "gaps": []
+      },
+      {
+        "block_id": "r-two",
+        "ref": "dispatch://FLD-1/spec#b-r-two",
+        "text": "Each narrowed answer marks what it left out, which dispatch://FLD-1/spec#b-r-one names.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Each narrowed answer marks what it left out, which dispatch://FLD-1/spec#b-r-one names."
+                }
+              ]
+            }
+          ]
+        },
+        "checks": 3,
+        "plan_tasks": 0,
+        "gaps": [
+          "has no plan task"
+        ]
+      },
+      {
+        "block_id": "r-three",
+        "ref": "dispatch://FLD-1/spec#b-r-three",
+        "text": "A requirement no check serves, with a link to .",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "A requirement no check serves, with a link to "
+                },
+                {
+                  "type": "text",
+                  "text": "https://example.com/no-check",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://example.com/no-check"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        "checks": 0,
+        "plan_tasks": 0,
+        "gaps": [
+          "has no check",
+          "has no plan task"
+        ]
+      }
+    ],
+    "gaps": [
+      "r-two has no plan task",
+      "r-three has no check",
+      "r-three has no plan task"
+    ]
+  }
+}

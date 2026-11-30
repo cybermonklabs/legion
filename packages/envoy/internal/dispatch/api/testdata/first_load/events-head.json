@@ -1,0 +1,129 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/events?limit=1&order=desc",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": "\"820ada1fe649202c91126c04b49aaf65ce193eea2b667c19273e8253252d827d\"",
+  "body": [
+    {
+      "id": 264,
+      "issue_key": "FLD-1",
+      "artifact_id": null,
+      "project": "FLD",
+      "seq": 262,
+      "type": "ask.resolved",
+      "actor": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "notify": true,
+      "created_at": "2000-01-01T00:00:01Z",
+      "payload": {
+        "anchor": null,
+        "answer": null,
+        "artifact_id": null,
+        "asked_of": null,
+        "asked_of_at": null,
+        "asked_of_by": null,
+        "author": {
+          "id": "session-0123456789abcdef",
+          "kind": "session"
+        },
+        "block_id": null,
+        "created_at": "2000-01-01T00:00:02Z",
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "issue_key": "FLD-1",
+        "kind": "question",
+        "multiple": false,
+        "opened_event_id": 263,
+        "options": [
+          {
+            "id": "b2",
+            "label": "Cut it"
+          },
+          {
+            "id": "b3",
+            "label": "Keep it"
+          }
+        ],
+        "question": "Should the summary read be cut too?",
+        "referenced_by_count": 0,
+        "resolution": {
+          "actor": {
+            "id": "alice",
+            "kind": "user",
+            "proven": true
+          },
+          "at": "2000-01-01T00:00:03Z",
+          "dispatch_words": "The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed.",
+          "kind": "declined",
+          "reason": "Not in this part."
+        },
+        "revision": 1,
+        "state": "resolved",
+        "thread_logins": [],
+        "urgency": "med"
+      },
+      "trees": {
+        "payload.options.0.label": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Cut it"
+                }
+              ]
+            }
+          ]
+        },
+        "payload.options.1.label": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Keep it"
+                }
+              ]
+            }
+          ]
+        },
+        "payload.question": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Should the summary read be cut too?"
+                }
+              ]
+            }
+          ]
+        },
+        "payload.resolution.reason": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Not in this part."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
