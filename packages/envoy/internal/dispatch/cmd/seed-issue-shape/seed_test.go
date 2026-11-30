@@ -1,4 +1,4 @@
-// Command seed-issue-shape fills a migrated Dispatch database with one issue of a given shape: its
+// Package seedissueshape fills a migrated Dispatch database with one issue of a given shape: its
 // documents and files with their versions, its children, an issue it blocks, its open asks, and
 // the links that point at it from other issues' documents, comments, messages and asks, each kind
 // in the count a shape file gives. A shape file holds the counts of one real issue, read on a
@@ -7,24 +7,34 @@
 //
 // It writes the rows as SQL in one transaction, as the count's own tests do, and prints what it
 // wrote as JSON. The issue is SHAPE-1 of project SHAPE; the sources that cite it hang under
-// SHAPE-2.
+// SHAPE-2. The seed is a test, TestSeedIssueShape, so the censuses of the writers of the store
+// and of its projections, which read the module's non-test files alone, hold none of its
+// statements to the server's writers.
 //
-// Usage:
+// To seed a database, name it and the shape file:
 //
-//	go run ./internal/dispatch/cmd/seed-issue-shape --database-url <url> --shape <file.json> [--no-migrate]
-package main
+//	cd packages/envoy && ISSUE_SHAPE_DATABASE_URL=<url> ISSUE_SHAPE_FILE=<shape.json> go test ./internal/dispatch/cmd/seed-issue-shape -run TestSeedIssueShape -count=1 -v
+//
+// The test migrates that database, seeds it and prints the report. go test runs a test in its
+// package's directory, so a relative ISSUE_SHAPE_FILE is read from the module's root,
+// packages/envoy, the nearest directory above the package that holds go.mod, where the command
+// above starts; an absolute one is read as it is. With neither variable set, the test checks the
+// seed instead: it seeds a small shape of its own (checkedShape) into a database of its own on the
+// server DISPATCH_TEST_DATABASE_URL names (storetest.Open) and holds each count it reads back to
+// what that shape implies, and each rule of refusal to a shape that breaks it. Where
+// DISPATCH_TEST_DATABASE_URL is unset too, the database's half is skipped with its reason, as
+// storetest.Open skips every Postgres test of Dispatch.
+package seedissueshape
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
-	"io"
 	"os"
-	"os/signal"
+	"path/filepath"
 	"strings"
-	"syscall"
+	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,13 +42,109 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+// databaseURLEnv and shapeFileEnv name the database a person seeds and the shape file it is
+// seeded with.
+const (
+	databaseURLEnv = "ISSUE_SHAPE_DATABASE_URL"
+	shapeFileEnv   = "ISSUE_SHAPE_FILE"
+)
+
+func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+
+// TestSeedIssueShape seeds the database ISSUE_SHAPE_DATABASE_URL names with the shape
+// ISSUE_SHAPE_FILE holds where both are set (seedNamedDatabase), and checks the seed where
+// neither is (checkTheRefusals, checkTheCounts). One of them set alone is refused: a person who
+// meant to seed a database and named half of what it takes would otherwise read the check's pass
+// on a database of the test's own as their seed's.
+func TestSeedIssueShape(t *testing.T) {
+	databaseURL, shapeFile := os.Getenv(databaseURLEnv), os.Getenv(shapeFileEnv)
+	named, shaped := strings.TrimSpace(databaseURL) != "", strings.TrimSpace(shapeFile) != ""
+	switch {
+	case named && shaped:
+		seedNamedDatabase(t, databaseURL, shapeFile)
+	case named || shaped:
+		t.Fatalf("%s and %s are set together, to seed that database with that shape, or neither, to check the seed on a database of the test's own",
+			databaseURLEnv, shapeFileEnv)
+	default:
+		t.Run("refusals", checkTheRefusals)
+		t.Run("counts", checkTheCounts)
+	}
+}
+
+// seedNamedDatabase refuses a database URL it cannot read or parse, without printing it, since it
+// can hold a password; reads the shape file and refuses a shape the seed cannot write; then
+// migrates the database, seeds it and prints the report, on stdout and in the test's log.
+func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
+	if err := pgdsn.Refusal(databaseURLEnv, databaseURL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pgxpool.ParseConfig(databaseURL); err != nil {
+		t.Fatal(pgdsn.ConnectError(databaseURLEnv, databaseURL, err))
+	}
+	path, err := shapePath(shapeFile)
+	if err != nil {
+		t.Fatalf("find the shape: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the shape: %v", err)
+	}
+	var shape Shape
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&shape); err != nil {
+		t.Fatalf("decode the shape: %v", err)
+	}
+	if refusal := shape.refusal(); refusal != "" {
+		t.Fatalf("the shape: %s", refusal)
+	}
+	ctx := t.Context()
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+	defer database.Pool.Close()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the database: %v", err)
+	}
+	written, err := seed(ctx, database, shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := json.MarshalIndent(written, "", "  ")
+	if err != nil {
+		t.Fatalf("print the report: %v", err)
+	}
+	fmt.Println(string(report))
+	t.Log(string(report))
+}
+
+// shapePath is where the shape file name names stands: an absolute name as it is, and a relative
+// one under the module's root, the nearest directory at or above the test's working directory
+// that holds go.mod. go test runs the test in its package's directory, and the command that names
+// the file starts at the module's root.
+func shapePath(name string) (string, error) {
+	if filepath.IsAbs(name) {
+		return name, nil
+	}
+	working, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("read the working directory: %w", err)
+	}
+	for directory := working; ; {
+		if _, err := os.Stat(filepath.Join(directory, "go.mod")); err == nil {
+			return filepath.Join(directory, name), nil
+		}
+		parent := filepath.Dir(directory)
+		if parent == directory {
+			return "", fmt.Errorf("no directory at or above %s holds go.mod, so %s, a relative name, is read from no module root", working, name)
+		}
+		directory = parent
+	}
 }
 
 // Shape is a shape file: the counts of one issue and of what points at it. Every count is a
@@ -150,60 +256,146 @@ func (s Shape) refusal() string {
 	return ""
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	// Go's flag package quotes the argument it refuses, which can be a database URL and its
-	// password, so its own output is discarded and the refusal names no argument.
-	flags := flag.NewFlagSet("seed-issue-shape", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
-	shapeFile := flags.String("shape", "", "the shape file, JSON (required)")
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
-	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
-		fmt.Fprintln(stderr, "seed-issue-shape: the arguments are refused and not printed, since one can be a database URL and its password; the command takes --database-url, --shape and --no-migrate")
-		flags.SetOutput(stderr)
-		flags.PrintDefaults()
-		return 2
+// checkedShape is the shape the check seeds: a few documents, files and a picture, the first
+// documents holding the most versions and the rest going to the last; two children, one blocked
+// issue and two open asks; two citing documents whose blocks state five relations, three of them
+// current, two with an older tuple, and whose own mentions their current blocks hold; and comments
+// with two links for one of them, a message with two, and asks with one each. It is refused
+// nothing, and each change of checkTheRefusals breaks one rule of refusal. A fresh value for each
+// caller, so a change to it reaches no other.
+func checkedShape() Shape {
+	return Shape{
+		Source:           "TestSeedIssueShape's checked shape",
+		Docs:             3,
+		Files:            2,
+		Images:           1,
+		Versions:         14,
+		LargestVersions:  []int{5, 3},
+		VersionBytes:     64,
+		Children:         2,
+		BlockedIssues:    1,
+		OpenAsks:         2,
+		CitingDocuments:  2,
+		BlockRelations:   5,
+		CurrentRelations: 3,
+		TupleRows:        7,
+		DocumentMentions: 2,
+		Comments:         ItemLinks{Items: 2, Links: 3},
+		Messages:         ItemLinks{Items: 1, Links: 2},
+		Asks:             ItemLinks{Items: 2, Links: 2},
 	}
-	if strings.TrimSpace(*databaseURL) == "" || strings.TrimSpace(*shapeFile) == "" {
-		fmt.Fprintln(stderr, "seed-issue-shape: --database-url and --shape are required")
-		return 2
+}
+
+// checkTheRefusals holds refusal to every rule it states: checkedShape is refused nothing, and
+// each change below breaks one rule and is refused by that rule's words, so a rule taken out of
+// refusal, or one that refuses what it should not, fails here.
+func checkTheRefusals(t *testing.T) {
+	if refusal := checkedShape().refusal(); refusal != "" {
+		t.Fatalf("the checked shape is refused: %s", refusal)
 	}
-	if err := pgdsn.Refusal("--database-url", *databaseURL); err != nil {
-		fmt.Fprintf(stderr, "seed-issue-shape: %v\n", err)
-		return 2
+	for _, refused := range []struct {
+		change func(*Shape)
+		want   string
+	}{
+		{func(s *Shape) { s.Docs = -1 }, "docs is below 0"},
+		{func(s *Shape) { s.Files = -1 }, "files is below 0"},
+		{func(s *Shape) { s.Images = -1 }, "images is below 0"},
+		{func(s *Shape) { s.Versions = -1 }, "versions is below 0"},
+		{func(s *Shape) { s.VersionBytes = -1 }, "version_bytes is below 0"},
+		{func(s *Shape) { s.Children = -1 }, "children is below 0"},
+		{func(s *Shape) { s.BlockedIssues = -1 }, "blocked_issues is below 0"},
+		{func(s *Shape) { s.OpenAsks = -1 }, "open_asks is below 0"},
+		{func(s *Shape) { s.CitingDocuments = -1 }, "citing_documents is below 0"},
+		{func(s *Shape) { s.BlockRelations = -1 }, "block_relations is below 0"},
+		{func(s *Shape) { s.CurrentRelations = -1 }, "current_relations is below 0"},
+		{func(s *Shape) { s.TupleRows = -1 }, "tuple_rows is below 0"},
+		{func(s *Shape) { s.DocumentMentions = -1 }, "document_mentions is below 0"},
+		{func(s *Shape) { s.LargestVersions = []int{5, 0} }, "largest_versions holds a document of no version"},
+		{func(s *Shape) { s.Docs, s.LargestVersions = 0, nil }, "docs must be at least 1: the versions go round the issue's documents"},
+		{func(s *Shape) { s.LargestVersions = []int{5, 3, 2, 1} }, "largest_versions names more documents than docs"},
+		// The fewest versions are the largest documents' eight and one for each of the other
+		// document, the two files and the picture: twelve.
+		{func(s *Shape) { s.Versions = 11 }, "versions is fewer than largest_versions and one for every other document and file"},
+		// Every document in largest_versions: their ten and one for each of the two files and the
+		// picture leave one of the fourteen versions to no document.
+		{func(s *Shape) { s.LargestVersions = []int{5, 3, 2} }, "versions is more than largest_versions and one for every file, with no document left to take the rest"},
+		{func(s *Shape) { s.CurrentRelations = 6 }, "current_relations is more than block_relations"},
+		{func(s *Shape) { s.TupleRows = 4 }, "tuple_rows must be at least block_relations, with at most one older tuple for each current relation"},
+		{func(s *Shape) { s.TupleRows = 9 }, "tuple_rows must be at least block_relations, with at most one older tuple for each current relation"},
+		{func(s *Shape) { s.CitingDocuments, s.DocumentMentions = 0, 0 }, "block_relations needs at least one citing document"},
+		{func(s *Shape) { s.DocumentMentions = 3 }, "document_mentions needs a citing document with a current block for each"},
+		{func(s *Shape) { s.CurrentRelations, s.TupleRows = 1, 6 }, "document_mentions needs a citing document with a current block for each"},
+		{func(s *Shape) { s.Comments = ItemLinks{Items: -1, Links: 0} }, "comments needs one or two links for each item"},
+		{func(s *Shape) { s.Messages = ItemLinks{Items: 2, Links: 1} }, "messages needs one or two links for each item"},
+		{func(s *Shape) { s.Asks = ItemLinks{Items: 1, Links: 3} }, "asks needs one or two links for each item"},
+	} {
+		shape := checkedShape()
+		refused.change(&shape)
+		if got := shape.refusal(); got != refused.want {
+			t.Errorf("a shape that breaks the rule %q is refused %q", refused.want, got)
+		}
 	}
-	if _, err := pgxpool.ParseConfig(*databaseURL); err != nil {
-		fmt.Fprintf(stderr, "seed-issue-shape: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
-		return 2
-	}
-	raw, err := os.ReadFile(*shapeFile)
+}
+
+// checkTheCounts seeds checkedShape into a database of the test's own and holds each count the
+// seed reads back to what the shape implies (wantCounts), or to the reason it is held to no
+// number (uncheckedCounts).
+func checkTheCounts(t *testing.T) {
+	database := storetest.Open(t)
+	shape := checkedShape()
+	written, err := seed(t.Context(), database, shape)
 	if err != nil {
-		fmt.Fprintf(stderr, "seed-issue-shape: read the shape: %v\n", err)
-		return 2
+		t.Fatal(err)
 	}
-	var shape Shape
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&shape); err != nil {
-		fmt.Fprintf(stderr, "seed-issue-shape: decode the shape: %v\n", err)
-		return 2
+	if written.Issue != shapeIssue {
+		t.Errorf("the report names the issue %s, want %s", written.Issue, shapeIssue)
 	}
-	if refusal := shape.refusal(); refusal != "" {
-		fmt.Fprintf(stderr, "seed-issue-shape: the shape: %s\n", refusal)
-		return 2
+	want := wantCounts(shape)
+	for name, count := range written.Counts {
+		expected, held := want[name]
+		if _, unchecked := uncheckedCounts[name]; !held && !unchecked {
+			t.Errorf("the seed reads %s back, %d, and this test holds it to nothing: say what the shape implies of it (wantCounts), or why it cannot (uncheckedCounts)",
+				name, count)
+			continue
+		}
+		if held && count != expected {
+			t.Errorf("the seed reads %s back as %d, and the shape implies %d", name, count, expected)
+		}
 	}
-	written, err := seed(ctx, *databaseURL, !*noMigrate, shape)
-	if err != nil {
-		fmt.Fprintf(stderr, "seed-issue-shape: %v\n", err)
-		return 1
+	for name := range want {
+		if _, read := written.Counts[name]; !read {
+			t.Errorf("the seed reads no %s back, which the shape implies a count of", name)
+		}
 	}
-	encoder := json.NewEncoder(stdout)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(written); err != nil {
-		fmt.Fprintf(stderr, "seed-issue-shape: print the report: %v\n", err)
-		return 1
+	t.Logf("the seed of the checked shape reads back %v", written.Counts)
+}
+
+// wantCounts is each count of readBacks that shape implies: the issue's documents, files and
+// pictures, and every version of them; its children, the issues it blocks and its open asks;
+// every tuple of the citing blocks, and a block_refs row for each current relation alone; the
+// mentions of the citing documents that mention the issue and of every citing item; and the
+// links of each citing item kind's current blocks.
+func wantCounts(shape Shape) map[string]int64 {
+	return map[string]int64{
+		"issue_artifacts":     int64(shape.Docs + shape.Files + shape.Images),
+		"issue_versions":      int64(shape.Versions),
+		"children":            int64(shape.Children),
+		"blocked_issues":      int64(shape.BlockedIssues),
+		"open_asks":           int64(shape.OpenAsks),
+		"block_tuple_rows":    int64(shape.TupleRows),
+		"block_refs_carried":  int64(shape.CurrentRelations),
+		"mentions":            int64(shape.DocumentMentions + shape.Comments.Items + shape.Messages.Items + shape.Asks.Items),
+		"comment_block_links": int64(shape.Comments.Links),
+		"message_block_links": int64(shape.Messages.Links),
+		"ask_block_links":     int64(shape.Asks.Links),
 	}
-	return 0
+}
+
+// uncheckedCounts are the counts of readBacks no number of a shape states, each with why.
+var uncheckedCounts = map[string]string{
+	"graph_edges_to_the_issue": "graph_edges is a view of many arms - the mentions, the children, the blocking link, " +
+		"the carried block links block_ref_listed lists, each item kind's current block links and more - and which " +
+		"of the seed's rows each arm lists is the view's rule, not a count of the shape",
 }
 
 // Report is what the seed wrote: the shape it was given, and each count read back from the
@@ -214,19 +406,9 @@ type Report struct {
 	Counts map[string]int64 `json:"counts"`
 }
 
-// seed migrates the database where migrate says so, writes the shape in one transaction and reads
-// each count back.
-func seed(ctx context.Context, databaseURL string, migrate bool, shape Shape) (Report, error) {
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		return Report{}, fmt.Errorf("open the database: %w", err)
-	}
-	defer database.Pool.Close()
-	if migrate {
-		if err := database.Migrate(ctx); err != nil {
-			return Report{}, fmt.Errorf("migrate the database: %w", err)
-		}
-	}
+// seed writes the shape into database, which is migrated, in one transaction and reads each count
+// back.
+func seed(ctx context.Context, database *store.Store, shape Shape) (Report, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return Report{}, fmt.Errorf("begin the seed: %w", err)

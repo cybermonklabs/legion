@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 )
 
-// The issue read answers what it answered with the count's statement before this one. Over
-// refstest's link seed - every arm of the count filled, the store's tuples among them, and
+// The issue read answers what it answered with the count's statement before this one. Over the
+// link seed (writeLinkSeed) - every arm of the count filled, the store's tuples among them, and
 // sources only their author sees - the issue's whole answer under refs's statement equals its
 // answer under today's (refstest.TodaysBacklinkCountSQL), byte for byte: for its author and for
 // another reader, in a plain read and in a read at a past time, each with and without
@@ -47,7 +47,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	}, "alice"); patched.Code != http.StatusOK {
 		t.Fatalf("block an issue on the counted one: status=%d body=%s", patched.Code, patched.Body.String())
 	}
-	issues := refstest.LinkSeedIssues{
+	issues := linkSeedIssues{
 		Project: "SEED", Issue: issue,
 		Host:      create(map[string]any{"title": "Holds what cites the counted issue"}),
 		CitedAsk:  createIssueAsk(t, handler, issue, "Is this ask cited?"),
@@ -58,7 +58,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 		t.Fatalf("begin the seed's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	seed := refstest.WriteLinkSeed(t, tx, issues)
+	seed := writeLinkSeed(t, tx, issues)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}

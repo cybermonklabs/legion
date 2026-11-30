@@ -64,10 +64,10 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-two entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three
-// loaders share one, the issue-shape and backlink-link seeders' four writers share a second, the
-// boot rename pass's three statement builders share a third, the migration runners' four writers
-// of their version tables share a fourth and the broker's hold store's five writers share a fifth
+// Eighteen entries take no owner lock - seven exceptions, since cmd/dispatch-seed's three
+// loaders share one, the boot rename pass's three statement builders share another, the
+// migration runners' four writers of their version tables share a third and the broker's hold
+// store's five writers share a fourth
 // - and each says why. Everything else on the list holds the item's owner,
 // which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
 // transaction they open are rows of the lock table, which proves it by holding it
@@ -151,10 +151,6 @@ var itemRowWriters = map[string]map[string]string{
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
 		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
 	},
-	"internal/dispatch/cmd/seed-issue-shape/main.go": {
-		"itemSteps": backlinkSeedException,
-		"openAsks":  backlinkSeedException,
-	},
 	"internal/dispatch/docs/anchor_blocks.go": {
 		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
 			"the row is read (refs.LockItemOwner)",
@@ -227,10 +223,6 @@ var itemRowWriters = map[string]map[string]string{
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
 			"its tables are refs and the item block-ref tables, no item row",
 	},
-	"internal/dispatch/refs/refstest/link_seed.go": {
-		"WriteLinkSeed":       backlinkSeedException,
-		"WriteLinkSeedIssues": backlinkSeedException,
-	},
 	"internal/dispatch/store/repo_rename_pass.go": {
 		"collisions": repoRenamePassException,
 		"nameWrite":  repoRenamePassException,
@@ -258,17 +250,6 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
-
-// backlinkSeedException is why the issue-shape seeder's two writers and the backlink count's link
-// seed's two writers are on the census with no lock. Each fills a development or test database
-// before any server serves it - cmd/seed-issue-shape from a shell against a migrated database, and
-// refs/refstest inside a test's own transaction - so while they write there is no second writer
-// for an owner lock to serialise against. No package of the server imports either, and pointed at
-// a database a server serves they would take the owner lock like every serving writer.
-const backlinkSeedException = "none, and none to take: each fills a development or test database " +
-	"before any server serves it (cmd/seed-issue-shape from a shell, refs/refstest in a test's " +
-	"own transaction), so while it writes there is no other writer for an owner lock to " +
-	"serialise against; no server package imports either"
 
 // repoRenamePassException is why the boot rename pass's three statement builders are on the
 // census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
@@ -316,7 +297,7 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the twenty-two entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the eighteen entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
 // on the census with the lock it takes.
@@ -480,11 +461,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
-	"internal/dispatch/api/broadcasts.go": {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/cmd/seed-issue-shape/main.go": {
-		"itemSteps": itemRowNoOwnerLock,
-		"openAsks":  itemRowNoOwnerLock,
-	},
+	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
 	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
@@ -505,10 +482,6 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"RebuildAll": itemRowNoOwnerLock,
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
-	},
-	"internal/dispatch/refs/refstest/link_seed.go": {
-		"WriteLinkSeed":       itemRowNoOwnerLock,
-		"WriteLinkSeedIssues": itemRowNoOwnerLock,
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
 		"collisions": itemRowNoOwnerLock,

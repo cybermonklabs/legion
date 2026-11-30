@@ -151,9 +151,7 @@ func moduleRelative(source string) string {
 }
 
 // askOpeningWriterCensus is every writer that opens an ask, as the census in spec_form.go names
-// them, by module-relative file. The last three are seeders of a database no request reaches: the
-// seeding tool, the issue-shape seeder (seed-issue-shape) and the backlink count's link seed
-// (refstest), which writes issues and opens asks for the refs test that calls WriteLinkSeedIssues.
+// them, by module-relative file.
 var askOpeningWriterCensus = map[string]string{
 	"openApprovalAsk":     "internal/dispatch/api/reviews.go",
 	"WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
@@ -161,8 +159,6 @@ var askOpeningWriterCensus = map[string]string{
 	"createAskBlock":      "internal/dispatch/docs/ask_blocks.go",
 	"restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":           "cmd/dispatch-seed/write_items.go",
-	"openAsks":            "internal/dispatch/cmd/seed-issue-shape/main.go",
-	"WriteLinkSeedIssues": "internal/dispatch/refs/refstest/link_seed.go",
 }
 
 // approvalCallers is each call the gate's census rests on, by the functions that make it, one

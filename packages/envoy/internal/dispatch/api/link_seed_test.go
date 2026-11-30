@@ -1,4 +1,4 @@
-package refstest
+package api
 
 import (
 	"context"
@@ -9,22 +9,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// LinkSeed is the two readers of the seed WriteLinkSeed writes around a LinkSeedIssues, which
-// holds the issue and the asks it counts. The tests of refs and of api count the seed with refs's
-// statement and with today's (TodaysBacklinkCountSQL) and hold the two to one answer.
-type LinkSeed struct {
+// linkSeed is the two readers of the seed writeLinkSeed writes around a linkSeedIssues, which
+// holds the issue and the asks it counts. This package's tests count the seed with refs's
+// statement and with today's (refstest.TodaysBacklinkCountSQL) and hold the two to one answer:
+// the count itself (TestBacklinkCountEqualsTodaysStatement) and the issue read that sends it
+// (TestIssueReadAnswerUnchangedInEveryForm).
+type linkSeed struct {
 	// Author wrote the sources that only their author sees, and Reader is another person, who
 	// does not see them: the two count the issue differently.
 	Author, Reader model.Actor
 }
 
-// LinkSeedIssues are the issues and asks a link seed is written around, which the caller makes:
+// linkSeedIssues are the issues and asks a link seed is written around, which the caller makes:
 // Issue is the counted one, which has a child and blocks another issue, and Host, of the same
 // project Project, holds the documents, comments and the message that cite it; CitedAsk and
-// CitingAsk are two open asks of Issue. A test of refs writes them as SQL (WriteLinkSeedIssues); a
-// test of a route makes them through the API, which writes the events an issue read and a read at
-// a past time find them by.
-type LinkSeedIssues struct {
+// CitingAsk are two open asks of Issue. The count's test writes them as SQL
+// (writeLinkSeedIssues); the issue read's test makes them through the API, which writes the
+// events an issue read and a read at a past time find them by.
+type linkSeedIssues struct {
 	Project, Issue, Host string
 	CitedAsk, CitingAsk  string
 }
@@ -37,10 +39,10 @@ const linkSeedAuthor = `{"kind":"user","id":"alice"}`
 // mentions: a block[] attribute of the block schema, whose kind the store writes as a tuple.
 const linkSeedPointer = "serves"
 
-// WriteLinkSeedIssues writes, into tx, the project project and four issues of it: <project>-1,
+// writeLinkSeedIssues writes, into tx, the project project and four issues of it: <project>-1,
 // the counted issue; <project>-2, its child; <project>-3, which it blocks; and <project>-4, the
 // host of the sources that cite it; and two open asks of <project>-1.
-func WriteLinkSeedIssues(t testing.TB, tx pgx.Tx, project string) LinkSeedIssues {
+func writeLinkSeedIssues(t testing.TB, tx pgx.Tx, project string) linkSeedIssues {
 	t.Helper()
 	ctx := context.Background()
 	issue := project + "-1"
@@ -60,7 +62,7 @@ func WriteLinkSeedIssues(t testing.TB, tx pgx.Tx, project string) LinkSeedIssues
 	`, project, issue); err != nil {
 		t.Fatalf("link seed: block an issue on the counted one: %v", err)
 	}
-	issues := LinkSeedIssues{Project: project, Issue: issue, Host: project + "-4"}
+	issues := linkSeedIssues{Project: project, Issue: issue, Host: project + "-4"}
 	for _, ask := range []*string{&issues.CitedAsk, &issues.CitingAsk} {
 		if err := tx.QueryRow(ctx, `
 			insert into asks (issue_key, author, question) values ($1, $2::jsonb, 'Link seed?') returning id::text
@@ -71,7 +73,7 @@ func WriteLinkSeedIssues(t testing.TB, tx pgx.Tx, project string) LinkSeedIssues
 	return issues
 }
 
-// WriteLinkSeed writes, into tx, the links that every arm of the count follows to issues.Issue, and
+// writeLinkSeed writes, into tx, the links that every arm of the count follows to issues.Issue, and
 // the open asks of that issue, whose read counts each:
 //
 //   - a document attached to the issue;
@@ -92,8 +94,10 @@ func WriteLinkSeedIssues(t testing.TB, tx pgx.Tx, project string) LinkSeedIssues
 //     part also cited; and CitingAsk citing the issue from its current part and cited by nothing.
 //
 // The rows are written as SQL, as refs's own fixture writes them, because the count is held to
-// what the tables hold, not to what a writer of today writes.
-func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) LinkSeed {
+// what the tables hold, not to what a writer of today writes. They are a test file's, as that
+// fixture is, so the source censuses of the writers of the store and of its projections, which
+// read the module's non-test files alone, hold none of them to the server's writers.
+func writeLinkSeed(t testing.TB, tx pgx.Tx, issues linkSeedIssues) linkSeed {
 	t.Helper()
 	ctx := context.Background()
 	exec := func(what, statement string, args ...any) {
@@ -299,7 +303,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) LinkSeed {
 	// A source kind this build cannot read, as a newer build would leave it.
 	mention("future", "x#y", "issue", issue)
 
-	return LinkSeed{
+	return linkSeed{
 		Author: model.Actor{Kind: "user", ID: "alice"},
 		Reader: model.Actor{Kind: "user", ID: "bob"},
 	}
