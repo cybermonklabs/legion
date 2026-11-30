@@ -148,21 +148,19 @@ def quint_definitions(path, module):
 
 
 def patch_paths(path):
-    """Map the repository paths of a -p1 unified diff to whether the patch creates them."""
+    """Return the repository paths of a -p1 unified diff."""
     lines = path.read_text().splitlines()
-    paths = {}
+    paths = set()
     for old, new, hunk in zip(lines, lines[1:], lines[2:]):
         if not (old.startswith('--- ') and new.startswith('+++ ') and hunk.startswith('@@ ')):
             continue
-        creates_file = old[4:].split('\t', 1)[0] == '/dev/null'
         for line, prefix in ((old, 'a/'), (new, 'b/')):
             name = line[4:].split('\t', 1)[0]
             if name == '/dev/null':
                 continue
             if not name.startswith(prefix) or not relative_path(name[2:]):
                 raise ValueError('diff paths must use a/<path> and b/<path>')
-            name = name[2:]
-            paths[name] = paths.get(name, False) or creates_file
+            paths.add(name[2:])
     if not paths:
         raise ValueError('expected a unified diff with a/<path> and b/<path> headers')
     return paths
@@ -179,10 +177,6 @@ def fault_patch_paths(model, root):
         yield manifest_path(fault['patch'])
 
 
-def nearest_existing_parent(root, path):
-    return next(parent for parent in path.parents if (root / parent).is_dir())
-
-
 def validation_paths(model, root):
     """List the paths Validator.model checks, for the CI gate that runs validate."""
     directory = manifest_path(model['dir'])
@@ -196,12 +190,8 @@ def validation_paths(model, root):
             continue
         if not (root / patch).resolve().is_relative_to(root.resolve()):
             raise UsageError('fault patch leaves the repository')
-        for name, creates_file in sorted(patch_paths(root / patch).items()):
-            path = Path(name)
-            if creates_file and not (root / path).exists():
-                # The target does not exist until the patch is applied.
-                path = nearest_existing_parent(root, path)
-            yield path, 'fault patch target'
+        for name in sorted(patch_paths(root / patch)):
+            yield Path(name), 'fault patch target'
     for _, item in array(model['inputs'], 'inputs'):
         yield manifest_path(item['path']), 'input path'
     if model['kind'] == 'lean':
@@ -231,11 +221,11 @@ def model_manifest_reads(root, *, patches_only=False):
                 else:
                     if not full.exists():
                         # A deletion or rename can leave the manifest pointing at the old path.
-                        path = nearest_existing_parent(root, path)
+                        path = next(parent for parent in path.parents if (root / parent).is_dir())
                     elif patches_only or not full.is_dir():
                         continue
                     found.append(((path / '**').as_posix(), model_id, role))
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError):
         # The manifest check reports malformed input. Do not stop CI filter generation.
         return []
     return found

@@ -3,7 +3,6 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
-from fnmatch import fnmatchcase
 import io
 import json
 import os
@@ -412,7 +411,6 @@ class ManifestTest(unittest.TestCase):
         patch_file = self.root / self.model['faults'][0]['patch']
         patch_file.write_text(f'--- /dev/null\n+++ b/{target}\n@@ -0,0 +1 @@\n+new\n'
                               f'--- a/{target}\n+++ b/{target}\n@@ -1 +1 @@\n-new\n+updated\n')
-        self.assertTrue(models.patch_paths(patch_file)[target])
         self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
         reads = models.model_manifest_reads(self.root)
         self.assertIn(('packages/example/**', 'fixture', 'fault patch target'), reads)
@@ -428,6 +426,11 @@ class ManifestTest(unittest.TestCase):
         for patches_only in (False, True):
             with self.subTest(patches_only=patches_only):
                 self.assert_no_derived_reads(patches_only=patches_only)
+        with redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()) as stdout:
+            status = models.main(['validate'], root=self.root)
+        self.assertEqual(status, 2, stderr.getvalue())
+        self.assertEqual(stdout.getvalue(), '')
+        self.assertTrue(stderr.getvalue().startswith('manifest: '), stderr.getvalue())
 
     def test_derived_reads_are_empty_when_an_entry_has_the_wrong_shape(self):
         for invalid in ({'id': None}, {'faults': None}, {'code': 'not-a-list'}, {'faults': {}}):
@@ -476,8 +479,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
         source.rename(source.with_name('renamed.go'))
         reads = models.model_manifest_reads(self.root)
-        self.assertTrue(any(fnmatchcase(old, glob) for glob, _, role in reads if role == 'modelled code path'),
-                        reads)
+        self.assertIn(('packages/example/**', 'fixture', 'modelled code path'), reads)
         self.assert_refused('code[0]', 'path does not exist')
 
 
