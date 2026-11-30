@@ -32,8 +32,18 @@ import { isSnoozed } from "./snooze";
 export interface AskCardHead {
   /** The issue's line: the Inbox's hosts draw it, the issue's own page leaves it out. */
   issueLine: boolean;
+  /** What stands first in the head, before the kind: the drawer's mark checkbox, so the open
+   *  row's checkbox stands inside the frame rather than outside its edge (the design's Part 2,
+   *  9.1). */
+  lead?: ReactNode;
+  /** What stands after the issue, before the controls at the right: the drawer's
+   *  "‹agent› replied" chip. */
+  trail?: ReactNode;
   /** The reader, for Assign to me; the Inbox's hosts pass it. */
   viewer?: string;
+  /** Whether the host holds this row's Assign to me write as live, in flight or refused, so
+   *  the control stays while the issue reads as held (the drawer's `assignLive`). */
+  assignLive?: boolean;
   onAssignWrite?: (askId: string, live: boolean) => void;
   /** Snooze is the Inbox's: a host that passes this draws it. */
   onSnoozeLive?: (askId: string, live: boolean) => void;
@@ -102,8 +112,9 @@ export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
 }
 
 /** An issue as one unit and one link: its status icon (no word beside it, R2), its key, which
- *  never breaks, and its title, which wraps. The same unit stands in the card's head and the
- *  Inbox row. */
+ *  never breaks, and its title. The whole key and title are the link's title, so a host that cuts
+ *  the unit to one line keeps them one hover away. The same unit stands in the card's head and
+ *  the Inbox row. */
 export function IssueUnit({
   className = "",
   issueKey,
@@ -119,6 +130,7 @@ export function IssueUnit({
     <Link
       className={`min-w-0 text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
+      title={`${issueKey} ${title}`}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       {status === undefined ? null : (
@@ -223,7 +235,8 @@ function MoreMenu({
  * the owner's requests of R2): one line of the design language's 28 px controls, 8 px above and
  * below. From the left: the kind with its mark, the urgency word, the issue's priority beside it
  * (R2: "those should be in the same spot"), and where the host draws it the issue as one unit,
- * whose title wraps; at the right end Assign to me while nobody holds the issue, Snooze, and the
+ * cut to the line's room so the head stays one line (R2: the head "still takes up too much
+ * vertical space"); at the right end Assign to me while nobody holds the issue, Snooze, and the
  * "⋯" menu. The head is the card's own: it replaces the reading pane's head line and the urgency
  * tab over the card's edge, so nothing is drawn twice.
  */
@@ -264,6 +277,7 @@ export function AskFrameHead({
       className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`}
       data-ask-card-head=""
     >
+      {head.lead}
       <span
         className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 ${pageInkText}`}
         data-ask-kind={kind}
@@ -279,7 +293,7 @@ export function AskFrameHead({
       )}
       {!head.issueLine ? null : issueKey !== null ? (
         <IssueUnit
-          className="min-w-0 flex-1 basis-60 py-1"
+          className="min-w-0 flex-1 basis-40 truncate"
           issueKey={issueKey}
           status={row.issue?.status}
           title={row.issue?.title ?? issueKey}
@@ -290,11 +304,12 @@ export function AskFrameHead({
           <span className={pageMutedText}>· Project document</span>
         </span>
       )}
+      {head.trail}
       <span className="ml-auto flex shrink-0 items-center gap-2">
         {issueKey !== null &&
         head.viewer !== undefined &&
         head.onAssignWrite !== undefined &&
-        (isUnassigned({ ask: row as InboxRow, kind: "ask" }) || assignLive) ? (
+        (isUnassigned({ ask: row as InboxRow, kind: "ask" }) || assignLive || head.assignLive) ? (
           <AssignToMe
             askId={ask.id}
             issueKey={issueKey}

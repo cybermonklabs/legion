@@ -35,8 +35,7 @@ import {
 import { searchWords } from "../agents/agent-search";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
-import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
+import { useDesktopLayout, usePhoneLayout } from "../prototype/prototype-choices";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -52,16 +51,13 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { type KeymapScope, takesTypedText, useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
-import { AssignToMe } from "./AssignToMe";
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
 import { BlockedOnYou, waitingOnHuman } from "./BlockedOnYou";
 import { BulkBar } from "./BulkBar";
 import { DismissControl, RowDismissContext } from "./DismissControl";
@@ -89,6 +85,7 @@ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
+import { openPagePath } from "./ReadingPaneHead";
 import {
   PANE_SCROLLER_SELECTOR,
   ReadingView,
@@ -97,12 +94,10 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
-import { SnoozeControl } from "./SnoozeControl";
 import {
   type InboxSection,
   inAssigneeFilter,
   isOwnList,
-  isUnassigned,
   sectionOf,
   sectionTitles,
 } from "./sections";
@@ -491,14 +486,11 @@ function ThreadShortRow({
 }
 
 /**
- * The drawer's row: the question's whole card, under a head of two lines, each a named group:
- *
- * - Line one, **Identity**: the mark checkbox, the kind's icon, the issue or document the
- *   question belongs to (its key whole, its title cut with an ellipsis), and the reply chip,
- *   which takes at most two fifths of the line and cuts its own words.
- * - Line two, **Actions**: the urgency, the priority control, "Assign to me" and Snooze, the
- *   controls that defer or reroute the question. Too narrow a line wraps them as whole
- *   controls, and a refusal from Snooze or Assign to me is a full-width line inside the group.
+ * The drawer's row: the question's whole card, whose frame's head is the row's two lines made
+ * one (dispatch://INFRA-6758; the design's Part 2, 9.1): the mark checkbox inside the frame, the
+ * kind, the urgency and the priority control beside it, the issue or document the question
+ * belongs to, the reply chip, and at the right "Assign to me", Snooze and the "⋯" menu. Each
+ * control shows once, and too narrow a head wraps them as whole controls.
  */
 function InboxCardRow({
   ask,
@@ -540,40 +532,23 @@ function InboxCardRow({
       section={section}
       selected={false}
     >
-      <div className="mb-1.5 flex flex-col gap-1">
-        <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
-          {reads}
-          <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
-          <RowKindIcon type={rowType(row)} />
-          <InboxOwnerLink ask={ask} rowOwner />
-          <InboxRowChip ask={ask} />
-        </div>
-        <div
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
-          data-inbox-card-actions=""
-        >
-          <RowUrgencyMark urgency={askUrgency(ask.urgency)} />
-          {ask.issue_key === null ? null : (
-            <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
-          )}
-          {ask.issue_key !== null && (isUnassigned(row) || assignLive) ? (
-            <AssignToMe
-              askId={ask.id}
-              issueKey={ask.issue_key}
-              onLive={onAssignLive}
-              viewer={viewer}
-            />
-          ) : null}
-          <SnoozeControl
-            askId={ask.id}
-            label={name}
-            onLive={onSnoozeLive}
-            snoozedUntil={section === "later" ? ask.snoozed_until : null}
-          />
-        </div>
-      </div>
       <AskCard
         ask={ask}
+        head={{
+          assignLive,
+          issueLine: true,
+          lead: (
+            <>
+              {reads}
+              <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
+            </>
+          ),
+          onAssignWrite: onAssignLive,
+          onSnoozeLive,
+          openPage: openPagePath(ask, undefined),
+          trail: <InboxRowChip ask={ask} />,
+          viewer,
+        }}
         initialThread={{ ask, ...ask.thread }}
         initialThreadUpdatedAt={threadUpdatedAt}
         onAnswered={onAnswered}
@@ -743,14 +718,16 @@ export function Inbox({
   const { search, state: entryState } = useLocation();
   const navigate = useNavigate();
   const filter = filterOverride ?? parseInboxSearch(search);
-  // The reading column stands beside the list from 1280 px, on the page alone (`columns`).
-  // Below that width the page draws the same short rows, and a row the reader opens is read in
-  // place of the list; the drawer is the list of cards at every width.
-  const wideEnoughForPane = useMediaQuery(READING_PANE_QUERY);
+  // The reading column stands beside the list from 1280 px, on the page alone (`columns`), and
+  // from 768 px where the reader chose the desktop layout there (`useDesktopLayout`). Below that
+  // the page draws the same short rows, and a row the reader opens is read in place of the
+  // list; the drawer is the list of cards at every width.
+  const wideEnoughForPane = useDesktopLayout();
   const columns = pane && wideEnoughForPane;
-  // The Inbox page on a phone: its header is the one bar of `PhoneInboxBar`, a short row shows
-  // who wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
-  const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
+  // The Inbox page on a phone, and up to 1279 px where the reader chose the phone layout there
+  // (`usePhoneLayout`): its header is the one bar of `PhoneInboxBar`, a short row shows who
+  // wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
+  const phonePage = usePhoneLayout() && pane;
   // On a phone the search box stands in the bar while it is open, and only Close search shuts
   // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
   // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as

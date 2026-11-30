@@ -12,16 +12,19 @@ import {
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskApproval, InboxRow } from "../../api/types";
+import type { AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { getAskThread } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
+import { useThreadOrder } from "../threads/thread-order";
 import { AskCard, type AskCardHead } from "./AskCard";
+import { AskThread } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
 import {
@@ -143,6 +146,23 @@ function CardBody({
       />
     </PaneFrame>
   );
+}
+
+/** The discussion under an approval request in the reading column, after its document and
+ *  before the reader acts (dispatch://INFRA-6758 R2; the design's Part 2, 9.6 row 4: "the thread
+ *  should maybe come before the ability to answer"): the replies in the reader's thread order,
+ *  with the order control on the thread's head and the fold over the earlier replies, as every
+ *  ask card's thread draws them (`AskThread`). It reads the thread under the same key the card
+ *  reads it by, seeded from the Inbox row. */
+function ApprovalThread({ ask }: { ask: InboxRow }): ReactNode {
+  const [order, setOrder] = useThreadOrder();
+  const thread = useQuery<AskRead, Error>({
+    initialData: { ask, ...ask.thread },
+    queryFn: () => getAskThread(ask.id),
+    queryKey: ["ask-thread", ask.id],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  return <AskThread ask={ask} onOrderChange={setOrder} order={order} thread={thread} />;
 }
 
 /** Whether the version drawn in `content` carries blocks marked as changed. The marks are drawn
@@ -367,6 +387,7 @@ function ApprovalBody({
             version={latestVersion}
           />
         )}
+        <ApprovalThread ask={ask} />
       </>
     );
   };

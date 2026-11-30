@@ -6,7 +6,7 @@
  * and reads with a mouse at 1440, 1024 and 390 px unless it names fewer; a row that reads with a
  * finger opens a context with touch.
  */
-import { STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { statusLabel } from "../web/src/features/project/board-model";
 import {
   forgetSeedProject,
@@ -178,8 +178,11 @@ test("row 4: each issue status draws one compact icon with no word @pr", async (
         status,
         await icon.evaluate((svg) => svg.innerHTML.replace(/<title>.*?<\/title>/, ""))
       );
-      // No word beside it: the icon's own box holds the only copy of the word, as its name.
-      const beside = await icon.evaluate((svg) => svg.parentElement?.textContent ?? "");
+      // No word beside it: the icon's own box holds the only copy of the word, as its name, so
+      // what its parent draws apart from the icon names no status.
+      const beside = await icon.evaluate(
+        (svg) => svg.parentElement?.textContent?.replace(svg.textContent ?? "", "") ?? ""
+      );
       expect(beside, `${set}: ${status} draws no word`).not.toContain(statusLabel(status as never));
       if (status === "done") await page.goto("/?assignee=everyone");
     }
@@ -330,18 +333,24 @@ for (const width of WIDTHS) {
           for (const element of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
             if (element.getClientRects().length === 0) continue;
             const style = getComputedStyle(element);
-            for (const property of [
-              "paddingTop",
-              "paddingRight",
-              "paddingBottom",
-              "paddingLeft",
-              "marginTop",
-              "marginRight",
-              "marginBottom",
-              "marginLeft",
-              "columnGap",
-              "rowGap",
+            // A margin Tailwind sets to `auto` pushes the element to the line's end: its used
+            // width is the room left, not a step of the scale.
+            const auto = (side: string) =>
+              element.classList.contains(`m${side}-auto`) ||
+              element.classList.contains(`m${side === "l" || side === "r" ? "x" : "y"}-auto`);
+            for (const [property, side] of [
+              ["paddingTop", ""],
+              ["paddingRight", ""],
+              ["paddingBottom", ""],
+              ["paddingLeft", ""],
+              ["marginTop", "t"],
+              ["marginRight", "r"],
+              ["marginBottom", "b"],
+              ["marginLeft", "l"],
+              ["columnGap", ""],
+              ["rowGap", ""],
             ] as const) {
+              if (side !== "" && auto(side)) continue;
               const value = style[property];
               if (value === "normal" || value === "auto") continue;
               found.push(`${element.tagName}.${property}=${value}`);
@@ -400,12 +409,13 @@ test("the header failure to pin draws the word list sentence @pr", async ({ page
   await at(page, 1440);
   await page.route(`**/api/v1/me/issues/${key}/state`, (route) =>
     route.request().method() === "PUT"
-      ? route.fulfill({ status: 500, body: "{}" })
+      ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
       : route.continue()
   );
   await page.goto(`/issues/${key}?issue_page=new`);
   await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
-  await page.keyboard.press("Shift+P");
+  await page.getByRole("button", { name: CONTROL_LABELS.issue_actions }).first().click();
+  await page.locator('button[data-issue-action="pin"]').first().click();
   await expect(page.getByText(STATE_LINES.header_pin_failed, { exact: true })).toBeVisible();
 });
 
@@ -416,11 +426,16 @@ test("the header failure to update the issue draws the word list sentence @pr", 
   await at(page, 1440);
   await page.route(`**/api/v1/issues/${key}`, (route) =>
     route.request().method() === "PATCH"
-      ? route.fulfill({ status: 500, body: "{}" })
+      ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
       : route.continue()
   );
   await page.goto(`/issues/${key}?issue_page=new`);
   await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
-  await page.locator("[data-header-status] select").first().selectOption("todo");
+  // A title's write, which the header says refused in its own line; a status pick alone rolls
+  // back in its control instead.
+  await page.getByRole("button", { name: CONTROL_LABELS.edit_title }).first().click();
+  const title = page.getByRole("textbox", { name: "Issue title" });
+  await title.fill("A title the server refuses");
+  await title.press("Enter");
   await expect(page.getByText(STATE_LINES.header_update_failed, { exact: true })).toBeVisible();
 });

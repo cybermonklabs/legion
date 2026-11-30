@@ -1,5 +1,13 @@
 import { useCallback, useSyncExternalStore } from "react";
 
+import {
+  COMPACT_VIEWPORT_QUERY,
+  MD_VIEWPORT_QUERY,
+  PHONE_VIEWPORT_QUERY,
+  READING_PANE_QUERY,
+  useMediaQuery,
+} from "../shell/useDialog";
+
 /**
  * The three proposals of the header and ask card design that the owner accepts or refuses on the
  * prototype itself (dispatch://INFRA-6758/spec#b-r-proposals): each is a choice the reader
@@ -99,4 +107,24 @@ export function usePrototypeChoice<N extends PrototypeChoiceName>(
     [name]
   );
   return [value, choose];
+}
+
+/** Whether the window draws the desktop layout - the Inbox's list beside its reading pane, the
+ *  issue page's sidebar beside its body: from 1280 px always, and from 768 px where the reader
+ *  chose the desktop layout for windows from 768 to 1279 px (`layout1024`). */
+export function useDesktopLayout(): boolean {
+  const [layout] = usePrototypeChoice("layout1024");
+  const wide = useMediaQuery(READING_PANE_QUERY);
+  const middle = useMediaQuery(MD_VIEWPORT_QUERY);
+  return wide || (layout === "desktop" && middle);
+}
+
+/** Whether the window draws the phone's layout - the Inbox's one bar and its short rows, the
+ *  issue page's sidebar after its body: below 768 px always, and up to 1279 px where the reader
+ *  chose the phone layout for windows from 768 to 1279 px (`layout1024`). */
+export function usePhoneLayout(): boolean {
+  const [layout] = usePrototypeChoice("layout1024");
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const compact = useMediaQuery(COMPACT_VIEWPORT_QUERY);
+  return phone || (layout === "phone" && compact);
 }

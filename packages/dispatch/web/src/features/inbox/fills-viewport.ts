@@ -1,7 +1,7 @@
 import { useLocation } from "react-router-dom";
 
+import { useDesktopLayout } from "../prototype/prototype-choices";
 import { parseInboxSearch } from "../refs/routes";
-import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { inboxEntryState } from "./pane-selection";
 
 /**
@@ -14,7 +14,7 @@ import { inboxEntryState } from "./pane-selection";
  * the column's width the Inbox drops it from the address and shows the list.
  */
 export function useInboxFillsViewport(): boolean {
-  const wide = useMediaQuery(READING_PANE_QUERY);
+  const wide = useDesktopLayout();
   const { search, state } = useLocation();
   return (
     wide ||
