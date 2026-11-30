@@ -2542,18 +2542,16 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// Its reader: a process started with it takes a document that puts a decision block,
-			// which its manifest stages for the next version, into a document that holds none. The
-			// same process started without it refuses that document, as a typed block it reads but
-			// cannot write yet. A subprocess runs the shipped manifest alone, so this case writes the
-			// element the shipped manifest stages now: decision, the one of its staged elements that
-			// stands in a document by itself, since a reading sits in a decision or an ask and shaped
-			// is an attribute of an ask. It moves to the next staged element at the version that
-			// makes decision creatable; pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold
-			// holds the hook on a made-up element. This manifest creates plan_task's merges, so
-			// each process, with the setting or without it, takes a plan that puts merges into a
-			// document that holds none.
+			// Its reader: a process started with it boots with every element its manifest stages
+			// for the next version creatable (pmdoc.CreateStagedForTest), and says so in its log;
+			// the same process started without it says nothing of the kind. This manifest stages
+			// no element past its own version, since it creates decision and reading, so no write
+			// can tell the two processes apart, and each takes a document holding a decision;
+			// pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a
+			// made-up element. This manifest creates plan_task's merges too, so each process takes
+			// a plan that puts merges into a document that holds none.
 			t.Run("process", func(t *testing.T) {
+				const said = "this test process creates the elements its block schema stages for the next version"
 				document, err := json.Marshal(map[string]string{
 					"name":    "decision.md",
 					"content": "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n",
@@ -2569,24 +2567,22 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, run := range []struct {
-					env     map[string]string
-					status  int
-					refusal string
+					env  map[string]string
+					says bool
 				}{
-					{env: nil, status: http.StatusBadRequest, refusal: `this Dispatch build reads typed block "decision" but cannot write it yet`},
-					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
+					{env: nil, says: false},
+					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, says: true},
 				} {
 					database := storetest.Open(t)
 					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 					process.waitHealthy(t)
+					if got := strings.Contains(process.Output.String(), said); got != run.says {
+						t.Errorf("%v: the boot log holds %q: %t, want %t:\n%s", run.env, said, got, run.says, process.Output.String())
+					}
 					process.createProject(t, "ACME", "Acme")
 					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
-					answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(document), asUser(dispatchTestLogin))
-					var refused struct {
-						Error string `json:"error"`
-					}
-					if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, run.refusal) {
-						t.Errorf("%v: the post of a document holding a decision answered %s, want %d %q", run.env, answer, run.status, run.refusal)
+					if answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(document), asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
+						t.Errorf("%v: the post of a document holding a decision answered %s, want %d: this build creates decision", run.env, answer, http.StatusCreated)
 					}
 					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), asUser(dispatchTestLogin))
 					if planned.status != http.StatusCreated {
