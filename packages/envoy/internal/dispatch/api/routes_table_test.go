@@ -780,8 +780,8 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	}
 }
 
-// Every route Dispatch refused a bearer token on, and each later row the list
-// below names with its reason, names the `person` scope now, and no other route of the /api/v1
+// Every route that only a browser reached before Dispatch had the `person` scope names that scope,
+// and so does each other row the list below names with its reason; no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
 // declarations alone with nothing mounted. The exceptions are the writes that record the writer
 // correctionActor resolves, which a session reaches by naming itself: `PATCH /api/v1/comments/{id}`,
@@ -799,29 +799,27 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	browserOnly := []string{
 		"GET /api/v1/settings/project-default-assignees",
 		"PUT /api/v1/projects/{key}/default-assignee",
-		// Turning a project's proven-sessions setting off is INFRA-4764's own row, and the
-		// person's as the default assignee above is: it weakens a check, which no credential the
-		// deployment configured may do.
+		// Turning a project's proven-sessions setting off is the person's, as the default assignee
+		// above is: it weakens a check, which no credential the deployment configured may do.
 		"DELETE /api/v1/projects/{key}/proven-sessions",
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",
-		// A person's own page is no older row either: it reads what one person wrote and what
-		// reached them, so a credential that proves no person has no business on it.
+		// A person's own page names the scope too: it reads what one person wrote and what reached
+		// them, so a credential that proves no person has no business on it.
 		"GET /api/v1/people/{login}/nodes",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
 		"GET /api/v1/me/replies",
 		"PUT /api/v1/me/threads/{id}/read",
-		// The Inbox's Mark all read is no older row either: it writes the person's own read
-		// marks, so it is theirs as the two rows above it are.
+		// The Inbox's Mark all read writes the person's own read marks, so it is theirs as the two
+		// rows above it are.
 		"POST /api/v1/me/inbox/read",
 		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
 		"POST /api/v1/me/inbox/dismiss",
 		"GET /api/v1/agents/{session_id}/messages",
-		// The conversation's files are this change's own row: they are part of the conversation
-		// the read above shows, so the list admits the callers that read admits and needs its
-		// scope.
+		// The conversation's files are part of the conversation the read above shows, so the list
+		// admits the callers that read admits and needs its scope.
 		"GET /api/v1/agents/{session_id}/artifacts",
 		"POST /api/v1/agents/{session_id}/messages",
 		"POST /api/v1/broadcasts",
@@ -831,17 +829,16 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// A decline is the person's own word that they will not answer, which nobody may give
 		// for them: no agent and no deployment credential declines a question on their behalf.
 		"POST /api/v1/asks/{id}/decline",
-		// Handing an ask to another person is this change's own row, and it is the person's as
-		// the answer above it is: Dispatch takes who hands the question on from the credential,
-		// and a credential the deployment configured is nobody to hand one on.
+		// Handing an ask to another person is the person's, as the answer above it is: Dispatch
+		// takes who hands the question on from the credential, and a credential the deployment
+		// configured is nobody to hand one on.
 		"PUT /api/v1/asks/{id}/asked-of",
 		"POST /api/v1/artifacts/{id}/rebuild",
 		"POST /api/v1/artifacts/{id}/reviews",
-		// The review that names the version its caller read is this change's own row, and the
-		// person's as the review above it is: it records the same review in the person's name.
+		// The review that names the version its caller read is the person's, as the review above
+		// it is: it records the same review in the person's name.
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-		// The removal is this change's own row: a document made by mistake is removed by the
-		// person whose credential it is.
+		// A document made by mistake is removed by the person whose credential it is.
 		"DELETE /api/v1/artifacts/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
@@ -855,23 +852,22 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/credential-requests",
 		"POST /api/v1/credential-requests/{id}/approve",
 		"POST /api/v1/credential-requests/{id}/deny",
-		// The dismissal of an expired request is this change's own row, and the person's for the
-		// reason the decisions above it are: Dispatch names the caller as the one who dismissed.
+		// The dismissal of an expired request is the person's for the reason the decisions above
+		// it are: Dispatch names the caller as the one who dismissed.
 		"POST /api/v1/credential-requests/{id}/dismiss",
 		"POST /api/v1/credential-requests/machine-lookup",
 		"GET /api/v1/credential-grants",
 		"POST /api/v1/credential-grants/{id}/revoke",
 		"GET /api/v1/machine-logins",
 		"POST /api/v1/machine-logins/{id}/revoke",
-		// The sign-in rows and the capabilities read are this change's own, and are the
-		// browser's alone for the reason the credential rows above them are: each names the
-		// calling person, whom Dispatch takes from the credential and never from the request.
+		// The sign-in rows and the capabilities read need the scope for the reason the credential
+		// rows above them do: each names the calling person, whom Dispatch takes from the
+		// credential and never from the request.
 		"GET /api/v1/signins",
 		"POST /api/v1/signins/{id}/revoke",
 		"GET /api/v1/credentials/capabilities",
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
-		// The scope edit is the one route that was no row at all before INFRA-1017: it is the
-		// person's own, as the mint and the revoke beside it are.
+		// The scope edit is the person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
 	}
 	for _, name := range browserOnly {

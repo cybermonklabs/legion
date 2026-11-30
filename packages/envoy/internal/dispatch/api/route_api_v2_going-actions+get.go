@@ -18,13 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and the graph relations its verbs write. A route's body is the fixed part of " +
 			"the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT " +
 			"/api/v2/asks/{id}/state; an argument that picks between two routes of one action " +
-			"is sent to neither. " +
-			"It leaves dispatch_review and dispatch_project_update out on purpose: a review records an approval " +
-			"or a changes request in a person's name, " +
-			"dispatch_project_update turns a check of a project on or off, and the loop that proposes operations " +
-			"must never propose either. It gives no row to dispatch_artifact_rename, dispatch_accept_suggestion, " +
-			"dispatch_reject_suggestion and dispatch_reopen_comment, a document's rename, a suggestion's accept and " +
-			"reject and a thread's reopen, so the loop proposes none of them. The actions are on one page unless the " +
+			"is sent to neither. " + goingCatalogueLeftOut + " The actions are on one page unless the " +
 			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
 		Handler:  s.listGoingActionsV2,
 		Resource: "going-actions", Kind: kindCollection,

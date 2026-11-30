@@ -15,7 +15,10 @@ package api
 // proven-sessions setting), and the loop that proposes operations on Dispatch's graph must never
 // propose either. It leaves out dispatch_artifact_rename, dispatch_accept_suggestion,
 // dispatch_reject_suggestion and dispatch_reopen_comment too, so the loop proposes no rename, no
-// decision of a suggestion and no reopen. goingToolRoutes names no row for any of them.
+// decision of a suggestion and no reopen. It leaves out dispatch_api as well, which sends any
+// route of the API as written: it names no one operation the loop could propose, and a write that
+// a named dispatch command makes goes through that command. goingToolRoutes names no row for any
+// of them.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -98,9 +101,11 @@ type goingToolRoute struct {
 // catalogue: the read tools; `dispatch_related`, whose POST row writes nothing (it runs the
 // related-item check and records none of it); and the writing tools the file header names as left
 // out on purpose: `dispatch_review`, `dispatch_project_update`, `dispatch_artifact_rename`,
-// `dispatch_accept_suggestion`, `dispatch_reject_suggestion` and `dispatch_reopen_comment`. The
-// loop that proposes operations on Dispatch's graph must never propose any of them, so none gets a
-// row here.
+// `dispatch_accept_suggestion`, `dispatch_reject_suggestion` and `dispatch_reopen_comment`, which
+// the loop that proposes operations on Dispatch's graph must never propose, and `dispatch_api`,
+// which sends any route of the API as written, so it names no one operation the loop could
+// propose, and a write that a named dispatch command makes goes through that command. None of them
+// gets a row here.
 //
 // The rows of one tool are tried in order, so the row a call performs is the first whose guard
 // it satisfies and whose placeholders it fills: a document write names its issue, else its
