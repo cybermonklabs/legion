@@ -228,6 +228,24 @@ export function safetyReading(
   };
 }
 
+export interface WordAnswerCounts {
+  noOption: number;
+  fewerThanTwoOptions: number;
+  either: number;
+}
+export function wordAnswerCounts(rows: readonly OwnerCase[]): WordAnswerCounts {
+  let noOption = 0,
+    fewerThanTwoOptions = 0,
+    either = 0;
+  for (const row of rows) {
+    if (row.kind !== "question" || !row.words?.trim()) continue;
+    if (row.selected.length === 0) noOption++;
+    if (row.options.length < 2) fewerThanTwoOptions++;
+    if (row.selected.length === 0 || row.options.length < 2) either++;
+  }
+  return { noOption, fewerThanTwoOptions, either };
+}
+
 export function agreementReading(
   cases: readonly OwnerCase[],
   votes: readonly Vote[],
@@ -243,6 +261,7 @@ export function agreementReading(
       before: number;
       after: number;
       paired: PairedComparison;
+      wordAnswers: WordAnswerCounts;
       baseline: {
         name: string;
         answered: number;
@@ -386,7 +405,14 @@ export function agreementReading(
           : [];
       })
     );
-    kinds[kind] = { before: before.length, after: after.length, baseline, arms: readings, paired };
+    kinds[kind] = {
+      before: before.length,
+      after: after.length,
+      wordAnswers: wordAnswerCounts(report),
+      baseline,
+      arms: readings,
+      paired,
+    };
   }
   return { passes, kinds };
 }

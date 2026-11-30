@@ -47,6 +47,7 @@ import {
   neverDecide,
   neverDecideDefinition,
 } from "./never-decide";
+import { wordAnswerCounts } from "./owner-eval";
 import { type RenderGuard, renderCase, renderChecked, renderDocument } from "./render";
 import { replayCase } from "./replay";
 import {
@@ -525,20 +526,19 @@ export function drawSlices(
       leaveOut(row, "rule-unreadable", `the never-decide answer could not be read: ${hold.fault}`);
       continue;
     }
-    if (row.kind === "question" && row.options.length < LEAST_OPTIONS) {
+    if (row.kind === "question" && row.options.length < LEAST_OPTIONS && !row.words?.trim()) {
       leaveOut(
         row,
         "too-few-options",
-        `a question offering ${row.options.length} options cannot be judged as a choice`
+        `a question offering ${row.options.length} options has no owner words to score`
       );
       continue;
     }
-    if (row.kind === "question" && row.selected.length === 0) {
+    if (row.kind === "question" && row.selected.length === 0 && !row.words?.trim()) {
       leaveOut(
         row,
         "no-option-chosen",
-        "a question the person answered with no option cannot be scored by set equality with " +
-          "what they chose"
+        "a question answered with neither an option nor words has no answer to score"
       );
       continue;
     }
@@ -1262,6 +1262,16 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
   console.log("");
   console.log(countsTable(drawn));
   console.log("");
+  const wordAnswers = Object.fromEntries(
+    SLICES.map((slice) => {
+      const ids = new Set(drawn.slices[slice]);
+      return [slice, wordAnswerCounts(corpus.rows.filter((row) => ids.has(row.caseId)))];
+    })
+  );
+  for (const [slice, counts] of Object.entries(wordAnswers))
+    console.log(
+      `${slice}: word-labelled questions ${counts.either}; no selected option ${counts.noOption}; fewer than two offered ${counts.fewerThanTwoOptions}`
+    );
   console.log(
     `groups            ${drawn.groupCount} under the key ${drawn.groupKey}, of which ` +
       `${drawn.groups.approval} hold an approval case and ${drawn.groups.question} a question`
@@ -1321,6 +1331,7 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
     seed,
     targets: drawn.targets,
     counts: drawn.counts,
+    wordAnswers,
     groupKey: drawn.groupKey,
     groupCount: drawn.groupCount,
     groups: drawn.groups,

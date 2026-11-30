@@ -4,6 +4,7 @@ import type { CaseKind } from "./build-corpus";
 import { CorpusError, listOf, recordOf, stringOf } from "./corpus-io";
 import type { ExcludedCase, SliceTargets, UndrawableKind } from "./draw";
 import type { IssueFacts, NeverDecideSource } from "./never-decide";
+import type { WordAnswerCounts } from "./owner-eval";
 import type { NearDuplicateJoin, ParentChange, TreeOutcome } from "./trees";
 
 /**
@@ -258,6 +259,7 @@ export interface DrawRecord {
   seed: number;
   targets: Readonly<Record<CaseKind, SliceTargets>>;
   counts: Record<SliceName, Record<CaseKind, number>>;
+  wordAnswers?: Record<string, WordAnswerCounts>;
   /** What the cases were grouped by. A draw made before this was recorded carries none. */
   groupKey?: string;
   /** How many groups there were under that key, where the draw recorded the key. */

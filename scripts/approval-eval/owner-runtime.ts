@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { cp, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { type AgentRequest, askAgent } from "./agent-process";
 import { CannotRunError, outDirectory, recordOf } from "./corpus-io";
@@ -18,6 +18,7 @@ export interface RuntimeOptions {
   modelsFile?: string;
   thinking?: string;
   homesRoot?: string;
+  previousSkill?: string;
   owner?: { email: string; github: string | null };
 }
 const Result = z.object({
@@ -208,27 +209,30 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
     providerSeparator > 0 ? options.model.slice(providerSeparator + 1) : options.model;
   const source = join(ROOT, OWNER_PROXY_SKILL_PATH);
   const current = await skillBytes(source);
-  const previous = join(out, "previous-05c3a040", "approval-review");
-  for (const name of ["SKILL.md", "references/never-decide.md"]) {
-    const path = join(previous, name);
-    if (!(await Bun.file(path).exists()))
+  let previous = "",
+    previousBytes = "",
+    previousName = "";
+  if (options.previousSkill) {
+    const separator = options.previousSkill.indexOf(":");
+    const revision = options.previousSkill.slice(0, separator);
+    const path = options.previousSkill.slice(separator + 1).replace(/\/+$/, "");
+    if (separator < 1 || !path || isAbsolute(path) || path.split("/").includes(".."))
+      throw new Error("--previous-skill needs <revision>:<path> within the repository");
+    previousName = basename(path);
+    previous = join(out, "previous-skills", digest(options.previousSkill), previousName);
+    const files = (
+      await command(["jj", "--ignore-working-copy", "file", "list", "-r", revision, path])
+    )
+      .split("\n")
+      .filter((file) => file.startsWith(`${path}/`));
+    if (!files.includes(`${path}/SKILL.md`)) throw new Error("The previous skill has no SKILL.md");
+    for (const file of files)
       await Bun.write(
-        path,
-        await command(
-          [
-            "jj",
-            "--ignore-working-copy",
-            "file",
-            "show",
-            "-r",
-            "05c3a040",
-            `skills/approval-review/${name}`,
-          ],
-          false
-        )
+        join(previous, file.slice(path.length + 1)),
+        await command(["jj", "--ignore-working-copy", "file", "show", "-r", revision, file], false)
       );
+    previousBytes = await skillBytes(previous);
   }
-  const previousBytes = await skillBytes(previous);
   const modelsPath =
     options.modelsFile ?? join(await command([options.omp, "config", "path"]), "models.yml");
   const models = (await Bun.file(modelsPath).exists()) ? await readFile(modelsPath, "utf8") : "";
@@ -257,6 +261,8 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
     alwaysAsk,
     purpose = "proxy"
   ) => {
+    if (arm === "previous" && !previous)
+      throw new Error("The previous arm requires --previous-skill <revision>:<path>");
     const identity = digest(
       JSON.stringify({
         arm,
@@ -275,7 +281,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
       home = join(directory, "home"),
       profile = join(home, ".omp/profiles/fresh/agent");
     await mkdir(profile, { recursive: true });
-    const skillName = arm === "skill" ? "owner-proxy" : "approval-review";
+    const skillName = arm === "previous" ? previousName : "owner-proxy";
     const selected = join(directory, "skills", skillName);
     if (arm !== "none" && !(await Bun.file(join(selected, "SKILL.md")).exists()))
       await cp(arm === "skill" ? source : previous, selected, { recursive: true });

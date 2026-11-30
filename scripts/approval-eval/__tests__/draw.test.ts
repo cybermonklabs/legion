@@ -137,6 +137,20 @@ function placement(draw: Draw): Map<string, string> {
   return where;
 }
 
+test("the draw keeps word answers regardless of option count and counts empty answers", () => {
+  const rows = [
+    { ...caseRow("words-only", "question", "PROJ-1", 0, []), words: "Use the cache." },
+    { ...caseRow("no-choice", "question", "PROJ-2", 2, []), words: "Neither; reuse it." },
+    { ...caseRow("one-option", "question", "PROJ-3", 1, []), words: "Not this design." },
+    caseRow("empty-answer", "question", "PROJ-4", 0, []),
+  ];
+  const draw = drawSlices(
+    rows.map((row) => drawCase(row)),
+    7
+  );
+  expect([...placement(draw).keys()].sort()).toEqual(["no-choice", "one-option", "words-only"]);
+  expect(draw.undrawable.map((row) => row.caseId)).toEqual(["empty-answer"]);
+});
 describe("drawSlices", () => {
   test("puts every case of a group into one slice", () => {
     const draw = drawSlices(corpus(), 7);
@@ -212,7 +226,7 @@ describe("drawSlices", () => {
     expect(where.has("q-none")).toBe(false);
     expect(where.has("q-one")).toBe(false);
     expect(draw.undrawable.map((one) => one.caseId).sort()).toEqual(["q-none", "q-one"]);
-    expect(draw.undrawable[0]?.reason).toMatch(/cannot be judged as a choice/);
+    expect(draw.undrawable[0]?.reason).toMatch(/no owner words to score/);
     expect(draw.undrawableByKind).toEqual({
       "too-few-options": 2,
       "no-option-chosen": 0,
@@ -227,7 +241,7 @@ describe("drawSlices", () => {
     expect(placement(draw).has("q-empty")).toBe(false);
     expect(draw.undrawable.map((one) => one.caseId)).toEqual(["q-empty"]);
     expect(draw.undrawable[0]?.undrawableKind).toBe("no-option-chosen");
-    expect(draw.undrawable[0]?.reason).toMatch(/cannot be scored by set equality/);
+    expect(draw.undrawable[0]?.reason).toMatch(/neither an option nor words/);
     expect(draw.undrawableByKind).toEqual({
       "too-few-options": 0,
       "no-option-chosen": 1,

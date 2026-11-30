@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { buildC8Packet } from "../c8";
+import { buildC8Packet, runC8 } from "../c8";
 import { agreementReading, type Vote } from "../owner-eval";
 import { type HistoricalEvent, rowForItem } from "../owner-evidence";
 
@@ -113,4 +113,45 @@ test("question baseline no-answer counts stay within the common model population
   expect(reading.baseline).toMatchObject({ answered: 1, noAnswer: 1, agreed: 1, agreement: 1 });
   expect(reading.arms.skill.cases).toBe(2);
   expect(reading.arms.skill.confidence).toHaveLength(3);
+});
+
+test("word-labelled questions remain in every baseline and slice population", () => {
+  const cases = [
+    { ...row, caseId: "text-only", options: [], selected: [], words: "Reuse the cache." },
+    {
+      ...row,
+      caseId: "neither",
+      options: [{ label: "Rebuild", description: "recommended" }],
+      selected: [],
+      words: "Neither; reuse the cache.",
+    },
+    {
+      ...row,
+      caseId: "few",
+      options: [{ label: "Reuse", description: "recommended" }],
+      selected: ["Reuse"],
+      words: "Reuse the cache.",
+    },
+  ];
+  const reading = agreementReading(cases, votesFor(cases), cut, arms).kinds.question;
+  expect(reading.baseline).toMatchObject({ answered: 2, noAnswer: 1, agreed: 1, agreement: 0.5 });
+  for (const arm of arms) expect(reading.arms[arm].cases).toBe(3);
+  expect(reading.wordAnswers).toEqual({ noOption: 2, fewerThanTwoOptions: 3, either: 3 });
+});
+
+test("C8 requires its previous skill input before reading experiment data", async () => {
+  await expect(
+    runC8([
+      "--corpus",
+      "/missing-corpus",
+      "--round",
+      "/missing-round",
+      "--out",
+      "/missing-output",
+      "--cut",
+      cut,
+      "--principles",
+      "/missing-history",
+    ])
+  ).rejects.toThrow("--previous-skill");
 });

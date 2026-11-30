@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { chmod } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -159,3 +160,83 @@ test("a request-invalid answer is retried instead of cached as complete", async 
   expect(answer.failure).toContain("Invalid answer for this request");
   expect(answer.attempts).toBe(3);
 });
+
+test("the previous arm stages the supplied revision and directory instead of a fixed skill", async () => {
+  const runtime = await prepareOwnerRun({
+    out: join(directory, "generic-previous"),
+    model: "test-model",
+    omp: process.execPath,
+    modelsFile: join(directory, "no-models"),
+    previousSkill: "c6b8f36d:skills/owner-proxy",
+  });
+  const request = await runtime.prepare("previous", "generic", 0, "Judge", [], []);
+  expect(request.skillName).toBe("owner-proxy");
+  expect(await Bun.file(join(request.directory, "skills/owner-proxy/SKILL.md")).text()).toBe(
+    await Bun.file(new URL("../../../skills/owner-proxy/SKILL.md", import.meta.url)).text()
+  );
+}, 30000);
+
+test("explicit historical input preserves staged bytes, directory and the legacy cache identity", async () => {
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const path = ["skills", "approval-review"].join("/");
+  const show = async (file: string) => {
+    const child = Bun.spawn(
+      ["jj", "--ignore-working-copy", "file", "show", "-r", "05c3a040", `${path}/${file}`],
+      { cwd: new URL("../../..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" }
+    );
+    const text = await new Response(child.stdout).text();
+    expect(await child.exited).toBe(0);
+    return text;
+  };
+  const skill = await show("SKILL.md"),
+    reference = await show("references/never-decide.md");
+  const executable = await stat(process.execPath);
+  const runtimeIdentity = hash(
+    JSON.stringify([
+      "test-model",
+      "high",
+      "",
+      [process.execPath, executable.size, executable.mtimeMs],
+    ])
+  );
+  const legacy = hash(
+    JSON.stringify({
+      arm: "previous",
+      caseId: "legacy",
+      run: 0,
+      packet: "Judge",
+      principles: [],
+      alwaysAsk: [],
+      owner: { email: "owner@example.com", github: "owner" },
+      skill: `references\nnever-decide.md\n${reference}\nSKILL.md\n${skill}`,
+      runtimeIdentity,
+    })
+  );
+  const runtime = await prepareOwnerRun({
+    out: join(directory, "legacy-previous"),
+    model: "test-model",
+    omp: process.execPath,
+    modelsFile: join(directory, "no-models"),
+    previousSkill: `05c3a040:${path}`,
+  });
+  const request = await runtime.prepare("previous", "legacy", 0, "Judge", [], []);
+  expect(request.directory.split("/").at(-1)).toBe(legacy);
+  expect(request.skillName).toBe("approval-review");
+  expect(
+    await Bun.file(join(request.directory, "skills", "approval-review", "SKILL.md")).text()
+  ).toBe(skill);
+  expect(
+    await Bun.file(
+      join(request.directory, "skills", "approval-review", "references/never-decide.md")
+    ).text()
+  ).toBe(reference);
+  const cached = {
+    text: "Historical cached answer",
+    model: "test-model",
+    failure: null,
+    latencyMs: 1,
+    attempts: 1,
+  };
+  await Bun.write(join(runtime.out, "judgements", legacy, "answer.json"), JSON.stringify(cached));
+  expect(await runtime.ask("previous", "legacy", 0, "Judge", [], [])).toEqual(cached);
+}, 30000);

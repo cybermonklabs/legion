@@ -338,7 +338,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const row = rowForItem(item, events);
   const records = dated ? cutRecords(events, item.t) : events.map(compactRecord);
   const replayed = await replayCase(row, undefined, (path) => source.read(path));
-  const cited = await citedEvidence(
+  let cited = await citedEvidence(
     source,
     row,
     events,
@@ -366,6 +366,19 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     replayed.documents = mergeDocuments(replayed.documents, additional.documents);
     replayed.complete &&= additional.complete;
   }
+  const documentCitations = await citedEvidence(
+    source,
+    row,
+    cited.events,
+    replayed.documents.flatMap((document) => document.markdown ?? []).join("\n"),
+    options.person,
+    false
+  );
+  cited = {
+    ...documentCitations,
+    words: mergeOwnerWords(cited.words, documentCitations.words),
+    omitted: [...new Set([...cited.omitted, ...documentCitations.omitted])],
+  };
   if (!replayed.complete) throw new Error(`Missing document version for ${item.id}`);
   for (const doc of replayed.documents)
     if (
@@ -556,14 +569,15 @@ export async function cachedCliSource(directory: string): Promise<HistoricalSour
         const named = /^([A-Z][A-Z0-9_]*):/.exec(reason)?.[1];
         const status =
           Number(/\bHTTP(?:\/[\d.]+)?\s+(4\d{2})\b/.exec(reason)?.[1]) ||
-          (named?.endsWith("_NOT_FOUND")
+          (named && /(?:^|_)NOT_FOUND$/.test(named)
             ? 404
-            : named?.endsWith("_FORBIDDEN")
+            : named && (/(?:^|_)FORBIDDEN$/.test(named) || named === "PROJECT_SCOPE")
               ? 403
               : named === "UNAUTHORIZED"
                 ? 401
                 : null);
-        if (status) throw new DispatchRefusedError(path, status, reason);
+        if (status && status !== 408 && status !== 429)
+          throw new DispatchRefusedError(path, status, reason);
         throw new Error(`Historical GET ${path} failed: ${reason}`);
       }
       const value: unknown = JSON.parse(text);
@@ -628,17 +642,18 @@ export function mergeDocuments(...lists: readonly ReplayedDocument[][]): Replaye
 }
 
 /** Direct citations add owner words, not documents. Callers must cut words at the case time;
- * later words are retained only for dating controls. Each source issue is read once. */
+ * later words are retained only for dating controls. */
 export async function citedEvidence(
   source: HistoricalSource,
   row: CaseRow,
   events: readonly HistoricalEvent[],
   request: string,
-  person: string
+  person: string,
+  historyCitations = true
 ) {
   const seeds = [
     request,
-    ...events
+    ...(historyCitations ? events : [])
       .filter((event) => Date.parse(event.created_at) < Date.parse(row.answeredAt))
       .map((event) => JSON.stringify(event.payload)),
   ].join("\n");
@@ -646,7 +661,7 @@ export async function citedEvidence(
     ...seeds.matchAll(/dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(ask|comment|message)\/([A-Za-z0-9-]+)/g),
   ];
   const history = [...events];
-  const issues = new Set<string>();
+  const issues = new Set(events.flatMap((event) => (event.issue_key ? [event.issue_key] : [])));
   const omitted: string[] = [];
   if (row.issueKey) issues.add(row.issueKey);
   for (const reference of references)
@@ -655,14 +670,20 @@ export async function citedEvidence(
       try {
         history.push(...(await readIssueEvents(source, reference[1])));
       } catch (error) {
-        const reason =
-          error instanceof DispatchRefusedError ? `HTTP ${error.status}` : "source read failed";
+        if (
+          !(error instanceof DispatchRefusedError) ||
+          error.status < 400 ||
+          error.status >= 500 ||
+          error.status === 408 ||
+          error.status === 429
+        )
+          throw error;
         for (const link of new Set(
           references
             .filter((candidate) => candidate[1] === reference[1])
             .map((candidate) => candidate[0])
         ))
-          omitted.push(`${link}: cited record not readable (${reason})`);
+          omitted.push(`${link}: cited record not readable (HTTP ${error.status})`);
       }
     }
   const named = new Set(references.map((reference) => reference[0]));

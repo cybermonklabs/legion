@@ -38,6 +38,7 @@ Only direct user answers become labels: an actor with `act` records an agent usi
 Those answers stay in ordinary issue history, explicitly marked as agent acts, but are excluded from labels, owner words, neighbours and owner-word dating controls.
 `snapshot.json`, `counts.json` and the build summary report dropped agent answers by kind.
 The draw separates whole issues into fit, report and anchor slices after the cut and a training set before it.
+Questions with owner words remain drawable when no option was selected or fewer than two were offered. A question with neither a selected option nor words is excluded and counted. Each slice reports the counts of word-labelled questions with no selected option, fewer than two offered options, and either condition.
 The never-decide classification cache is keyed on the definition's bytes.
 The reserve has ended, so no command needs `APPROVAL_EVAL_RESERVE`.
 
@@ -70,11 +71,12 @@ An undated entry is available only once the selected document version existed.
 ```bash
 bun scripts/approval-eval/c8.ts \
   --corpus "$R/corpus" --round "$R/round" --cut '<ISO time>' \
-  --principles "$R/principles-history.json" --out "$R/c8" --k 3
+  --principles "$R/principles-history.json" --out "$R/c8" --k 3 \
+  --previous-skill '<revision>:<skill directory>'
 ```
 
 The runner supplements cached documents with the actual owner's dated words on the issue.
-Direct owner records cited by the request or its pre-cut issue history are read from their source issues, even when they are not lexical neighbours. Only the named ask answers, comments and messages reach the dated packet, strictly before the answer. Documents are replayed only when the actual request names them; history links do not expand into documents. Unreadable cited records are listed as omissions in both packet kinds. The same collection feeds C6 and C8; it does not change neighbour ranking or private labels.
+Direct owner records cited by the request, its requested documents or its pre-cut issue history are read from their source issues, even when they are not lexical neighbours. Only the named ask answers, comments and messages reach the dated packet, strictly before the answer. Documents are replayed only when the actual request names them; history links do not expand into documents. Refused cited records are listed as omissions in both packet kinds. Server failures, timeouts, rate limits and other transient source failures fault the packet instead. The same collection feeds C6 and C8; it does not change neighbour ranking or private labels.
 Linked images and uploaded files are identified from artifact metadata, including links ending in `@vN`. Their bytes are not read as document JSON. The packet records `<name>: image/file artifact, not included` instead. An unreadable text document still faults that case without stopping other cases.
 `--person <owner login>` overrides the corpus owner's identity for this read-only replay.
 `--owner-github <login>` supplies the GitHub identity for the isolated config; it defaults to absent, never to an email's local part.
@@ -91,8 +93,8 @@ The runner never substitutes today's code.
 `--concurrency <n>` defaults to four.
 `--max-cases <n>` marks a smoke run, not a full reading.
 Fit cases whose issue also reaches report or anchor are dropped with `analyze.ts`'s crossing check.
-Every retained fit, report and anchor case receives at least three independent judgements in each arm: the whole `skills/owner-proxy`, no skill, and `approval-review` from revision `05c3a040`.
-The previous skill is staged outside the checkout.
+Every retained fit, report and anchor case receives at least three independent judgements in each arm: the whole `skills/owner-proxy`, no skill, and the skill supplied with `--previous-skill <revision>:<path>`. C8 requires this input; C6 accepts it for the shared runtime. C7 uses only the current skill and needs no previous input.
+The previous skill's complete directory is staged outside the checkout under the path's last component. Its bytes, not the spelling of the input, determine the arm's cached-answer identity.
 
 The same sealed packet, dated principles and earlier retrieved decisions reach every arm.
 “No guidance” means no skill; it does not mean missing evidence.
@@ -107,7 +109,7 @@ Shell redirections to exactly `/dev/null` are exempt from the path audit, includ
 This is an audited offline replay, not an operating-system security sandbox.
 
 Approvals use the verdict alone for both agreement and vote grouping, just as always-approve does.
-Questions use option sets and an arm-blind semantic comparison where the owner supplied words; the words take precedence.
+Questions use option sets and an arm-blind semantic comparison where the owner supplied words, including word-only answers; the words take precedence.
 Free-text paraphrases are grouped by the same substantive-equivalence criterion before confidence is counted.
 A hold, malformed response or tied plurality is not a decided agreement.
 Confidence is the winning answer group's counted share across independent judgements, not the model's stated certainty.
@@ -116,7 +118,7 @@ The fit slice selects a threshold with `stats.ts`'s one-sided 90% Clopper-Pearso
 The report prints counts on each side of the cut, share decided, report bound, anchor agreement, counted-confidence tables and baselines.
 Headline agreement compares the skill, previous version and no-guidance arms and their trivial baseline on the same common scored report cases, with the number dropped from each model arm's scored set printed beside it.
 The skill and previous arm also receive the exact paired McNemar test on that same common set.
-Within that common set, questions with an absent or ambiguous recommendation count as no baseline answer, reported separately. Counted-confidence tables, UNKNOWN counts and share decided retain their own full-report populations.
+Within that common set, questions with an absent or ambiguous recommendation count as no baseline answer, reported separately. A recommendation disagrees when the owner chose no option, even if his words are available. Counted-confidence tables, UNKNOWN counts and share decided retain their own full-report populations.
 A kind with no report cases prints zero and fails.
 The report records each case's principles version and entry count and warns if all counts are zero.
 
@@ -232,7 +234,7 @@ Different repetitions have distinct cache keys and homes.
 C6, C7 and C8 exit 0 for their reported pass, 1 for a measured failure and 2 when they cannot run or collect valid judgements.
 A `SMOKE ONLY` result is not evidence that the full check passed.
 `analyze.ts` remains the recipe-arm report and shares the question recommendation baseline.
-`fresh-agent.ts` retains historical two-arm result readers for `pool-runs.ts`; it has no executable runner.
+`fresh-agent.ts` retains historical two-arm result readers for `pool-runs.ts`; it has no executable runner. Pooling reads the saved run's single `skills/*/SKILL.md`, regardless of its directory name, for build provenance.
 
 ```bash
 bun test scripts/approval-eval

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -147,9 +148,6 @@ const NAMED_CASES = 10;
 
 /** How many characters of a sha256 a line carries, which is enough to tell two builds apart. */
 const DIGEST_SHOWN = 16;
-
-/** Where a historical run kept its staged skill. */
-const SKILL_IN_RUN = join(OWNER_PROXY_SKILL_PATH, "SKILL.md");
 
 /** Where this checkout's own copy of the command and of the skill sits. */
 const COMMAND_PATH = join(import.meta.dir, "fresh-agent.ts");
@@ -492,8 +490,28 @@ export async function readRun(directory: string, shape: Shape): Promise<RunOutco
     directory,
     cases,
     finishedAt: finishedAtOf(await readShapes(directory), shape),
-    skillSha: await sha256Of(join(directory, SKILL_IN_RUN)),
+    skillSha: await stagedSkillHash(directory),
   };
+}
+
+async function stagedSkillHash(directory: string): Promise<string | null> {
+  const root = join(directory, "skills");
+  let entries: Dirent[];
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  const hashes = (
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => sha256Of(join(root, entry.name, "SKILL.md")))
+    )
+  ).filter((hash): hash is string => hash !== null);
+  if (hashes.length > 1) throw new PoolError(`${root} holds more than one staged skill`);
+  return hashes[0] ?? null;
 }
 
 /** Some case ids of a refusal, named, with the rest counted. */
@@ -990,7 +1008,7 @@ function buildsLines(record: PooledRecord): string[] {
       ? `## The build this run ${told ? "falls into" : "does not record"}`
       : `## The builds these runs ${told ? "fall into" : "do not record"}`,
     "",
-    "A run directory holds the copy of skills/owner-proxy/SKILL.md that run's skill arm " +
+    "A run directory holds the copy of skills/*/SKILL.md that run's skill arm " +
       "read, so the sha256 of that copy is the build of that run, read off the run itself and " +
       "written by hand nowhere. A pooled number over runs of two builds is a number of " +
       "neither, so each build is read on its own here, beside the reading over every run above.",

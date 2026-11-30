@@ -131,6 +131,7 @@ export async function runC6(args: string[]): Promise<number> {
       thinking: { type: "string", default: "high" },
       omp: { type: "string" },
       "homes-root": { type: "string" },
+      "previous-skill": { type: "string" },
       "max-cases": { type: "string" },
       "case-ids": { type: "string" },
       concurrency: { type: "string", default: "4" },
@@ -255,6 +256,7 @@ export async function runC6(args: string[]): Promise<number> {
     omp: values.omp ?? Bun.which("omp") ?? "omp",
     homesRoot: values["homes-root"],
     owner,
+    previousSkill: values["previous-skill"],
   };
   let runtime: Promise<OwnerRuntime> | null = previous ? null : prepareOwnerRun(runtimeOptions);
   const getRuntime = () => (runtime ??= prepareOwnerRun(runtimeOptions));

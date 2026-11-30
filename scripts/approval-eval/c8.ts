@@ -14,6 +14,7 @@ import {
   ownerPacket,
   proxyVerdict,
   type Vote,
+  wordAnswerCounts,
 } from "./owner-eval";
 import {
   cachedCliSource,
@@ -126,7 +127,6 @@ export function buildC8Packet(
   return { packet, principles, ownerWords, codeReferences, size };
 }
 
-/** Prepare the runner's real evidence packet and control without starting evaluated arms. */
 export async function prepareC8Packet(
   row: CaseRow,
   cache: CachedEvidence,
@@ -149,7 +149,15 @@ export async function prepareC8Packet(
     throw new Error(`Case ${row.caseId} has unreadable evidence`);
   if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
   const issueEvents = await readIssueEvents(source, row.issueKey);
-  const cited = await citedEvidence(source, row, issueEvents, row.question ?? "", person);
+  const cited = await citedEvidence(
+    source,
+    row,
+    issueEvents,
+    [row.question ?? "", ...cache.documents.flatMap((document) => document.markdown ?? [])].join(
+      "\n"
+    ),
+    person
+  );
   cache.citedOmissions = cited.omitted;
   cache.ownerWords = mergeOwnerWords(
     cache.ownerWords ?? [],
@@ -225,6 +233,7 @@ export async function runC8(argv: string[]): Promise<number> {
       principles: { type: "string" },
       thinking: { type: "string", default: "high" },
       "homes-root": { type: "string" },
+      "previous-skill": { type: "string" },
       person: { type: "string" },
       "owner-github": { type: "string" },
       k: { type: "string", default: "3" },
@@ -238,6 +247,7 @@ export async function runC8(argv: string[]): Promise<number> {
     throw new Error(
       "--corpus, --round, --cut, --out and --principles (version history JSON) are required"
     );
+  if (!values["previous-skill"]) throw new Error("C8 requires --previous-skill <revision>:<path>");
   const k = Number(values.k),
     concurrency = Number(values.concurrency),
     maximum = values["max-cases"] === undefined ? null : Number(values["max-cases"]);
@@ -279,6 +289,7 @@ export async function runC8(argv: string[]): Promise<number> {
     thinking: values.thinking,
     homesRoot: values["homes-root"],
     owner: { email: person, github: values["owner-github"] ?? null },
+    previousSkill: values["previous-skill"],
   });
   const packetResults = await Promise.allSettled(
     selected.map(async (row) => {
@@ -465,6 +476,17 @@ export async function runC8(argv: string[]): Promise<number> {
   );
   const control = packets.find((packet) => packet.control)?.control ?? null;
   const unknownByKindAndArm = c8UnknownCounts(unknownAnswers);
+  const wordAnswersBySlice = Object.fromEntries(
+    Object.entries({
+      fit,
+      report: slices.report,
+      anchor: slices.anchor,
+      reserve: slices.reserve,
+    }).map(([slice, ids]) => {
+      const selected = new Set(ids);
+      return [slice, wordAnswerCounts(corpus.rows.filter((row) => selected.has(row.caseId)))];
+    })
+  );
   const report = {
     ...measured,
     passes:
@@ -489,6 +511,7 @@ export async function runC8(argv: string[]): Promise<number> {
     caseFaults,
     unknownCode: unknownAnswers,
     unknownByKindAndArm,
+    wordAnswersBySlice,
     historicalCodeUnavailableByKind: {
       approval: packets.filter(
         (packet) => packet.row.kind === "approval" && packet.codeReferences.length
@@ -501,6 +524,10 @@ export async function runC8(argv: string[]): Promise<number> {
   const lines = [
     "C8: same cases, independent judgements; confidence is counted, not stated",
     `k=${k}; risk 0.05; one-sided Clopper-Pearson confidence 0.90; thinking=${runtime.thinking}`,
+    ...Object.entries(wordAnswersBySlice).map(
+      ([slice, counts]) =>
+        `${slice}: word-labelled questions ${counts.either}; no selected option ${counts.noOption}; fewer than two offered ${counts.fewerThanTwoOptions}`
+    ),
   ];
   for (const [kind, reading] of Object.entries(report.kinds)) {
     lines.push(

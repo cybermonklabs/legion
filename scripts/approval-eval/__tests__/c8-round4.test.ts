@@ -30,7 +30,7 @@ function item(id: string, question: string): CaseRow {
     words: null,
   };
 }
-async function fixture(name: string, rows: CaseRow[]) {
+async function fixture(name: string, rows: CaseRow[], response = act) {
   const root = join(directory, name),
     out = join(root, "result");
   const config = join(root, "config"),
@@ -49,7 +49,7 @@ const absent = prompt.includes('Code notice:');
 const verdict = absent || n === 1 ? 'UNKNOWN' : 'ACT';
 const config = await Bun.file(join(process.env.HOME, '.config/legion/owner-proxy.yaml')).json();
 await Bun.write(config.ledger, [{kind:'start'}, {kind:'judgement',verdict}, {kind:'stop'}].map(JSON.stringify).join('\\n')+'\\n');
-const text = verdict === 'UNKNOWN' ? ${JSON.stringify(unknown)} : ${JSON.stringify(act)};
+const text = verdict === 'UNKNOWN' ? ${JSON.stringify(unknown)} : ${JSON.stringify(response)};
 console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'test-model',content:[{type:'text',text}]}}));
 `
   );
@@ -128,6 +128,8 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
       join(root, "round"),
       "--cut",
       "2026-01-02T00:00:00Z",
+      "--previous-skill",
+      `05c3a040:${["skills", "approval-review"].join("/")}`,
       "--principles",
       join(root, "principles.json"),
       "--out",
@@ -225,4 +227,38 @@ test("C8 records missing and unreadable question documents per case and still ju
   expect(markdown).toContain("packet faults 2");
   expect(markdown).toContain("sealed:missing");
   expect(markdown).toContain("sealed:unreadable");
+}, 30000);
+
+test("C8 semantically scores word-only answers in all three arms and counts their slices", async () => {
+  const answer =
+    "VERDICT: ACT\nOPTIONS: []\nANSWER: Reuse the cache.\nACTION: Written by the owner's proxy, an agent that acts for the owner. Reuse the cache.\nBASIS: packet";
+  const run = await fixture(
+    "words",
+    [
+      {
+        ...item("words", "How should the cache work?"),
+        options: [],
+        selected: [],
+        words: "Reuse the cache.",
+      },
+    ],
+    answer
+  );
+  expect(await runC8(run.args)).toBe(1);
+  const report = await Bun.file(join(run.out, "c8.json")).json();
+  expect(report.votes).toHaveLength(9);
+  expect(
+    report.votes.every((vote: { agreed: boolean; valid: boolean }) => vote.agreed && vote.valid)
+  ).toBe(true);
+  for (const arm of ["skill", "none", "previous"])
+    expect(report.kinds.question.arms[arm]).toMatchObject({ agreed: 1, cases: 1 });
+  expect(report.kinds.question.baseline).toMatchObject({ answered: 0, noAnswer: 1, agreed: 0 });
+  expect(report.wordAnswersBySlice.report).toEqual({
+    noOption: 1,
+    fewerThanTwoOptions: 1,
+    either: 1,
+  });
+  expect(await Bun.file(join(run.out, "c8.md")).text()).toContain(
+    "report: word-labelled questions 1; no selected option 1; fewer than two offered 1"
+  );
 }, 30000);

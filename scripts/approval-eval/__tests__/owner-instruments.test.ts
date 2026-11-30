@@ -2,9 +2,15 @@ import { expect, test } from "bun:test";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { buildC8Packet } from "../c8";
+import { buildC8Packet, prepareC8Packet } from "../c8";
 import { DispatchRefusedError } from "../dispatch-read";
-import { type HistoricalEvent, packetText, rowForItem, sealPacket } from "../owner-evidence";
+import {
+  citedEvidence,
+  type HistoricalEvent,
+  packetText,
+  rowForItem,
+  sealPacket,
+} from "../owner-evidence";
 import { renderCase } from "../render";
 import { replayCase } from "../replay";
 import { readEvidenceCache } from "../round-io";
@@ -377,10 +383,14 @@ test.each([
   ["ARTIFACT_NOT_FOUND: artifact not found", "DispatchRefusedError", 404],
   ["GET /api/v1/artifacts/missing: HTTP 403 Forbidden", "DispatchRefusedError", 403],
   ["INTERNAL: server failed with HTTP 500", "Error", null],
+  ["NOT_FOUND: not found", "DispatchRefusedError", 404],
+  ["PROJECT_SCOPE: project denied", "DispatchRefusedError", 403],
+  ["GET /events: HTTP 408 Request Timeout", "Error", null],
+  ["GET /events: HTTP 429 Too Many Requests", "Error", null],
 ] as const)(
   "the cached CLI source preserves refusal semantics for %s",
   async (diagnostic, name, status) => {
-    const root = join(directory, `cli-${status ?? "server"}`);
+    const root = join(directory, `cli-${diagnostic.replace(/\W/g, "-")}`);
     const executable = join(root, "bin/dispatch");
     await Bun.write(
       executable,
@@ -404,3 +414,121 @@ test.each([
     expect(JSON.parse(text)).toEqual({ name, status });
   }
 );
+
+test.each(["HTTP 500", "network failed", "history did not advance"])(
+  "a transient cited-issue failure faults both packet paths: %s",
+  async (message) => {
+    const events = [
+      event(
+        "ACME-1",
+        "ask.created",
+        "2026-01-01T00:00:00Z",
+        { id: "aaaa", question: "See dispatch://ACME-2/comment/bbbb", options: [] },
+        1
+      ),
+    ];
+    const source = {
+      read: async (): Promise<unknown> => {
+        throw new Error(message);
+      },
+    };
+    await expect(
+      citedEvidence(source, rowForItem(item, events), events, "", "owner@example.com")
+    ).rejects.toThrow(message);
+    await expect(
+      sealPacket({
+        item,
+        framing: "Judge",
+        events,
+        corpus: [],
+        history: [],
+        source,
+        cache: join(directory, `transient-${message}`),
+        person: "owner@example.com",
+      })
+    ).rejects.toThrow(message);
+  }
+);
+
+test("requested documents seed owner citations in C6 bundles and fresh C8 preparation", async () => {
+  const bundled = { ...item, item: `${item.item} and dispatch://ACME-1/ask/bbbb` };
+  const events = ["aaaa", "bbbb"].map((id, index) =>
+    event(
+      "ACME-1",
+      "ask.created",
+      "2026-01-01T00:00:00Z",
+      {
+        id,
+        kind: "approval",
+        question: "Review this",
+        approval: { documents: [{ artifact_id: `doc-${index}`, name: "spec.md", version: 1 }] },
+      },
+      index + 1
+    )
+  );
+  const reads: string[] = [];
+  const source = {
+    read: async (path: string): Promise<unknown> => {
+      reads.push(path);
+      if (path === "/api/v1/issues/ACME-1/events?after=0&limit=200") return events;
+      const issue = /\/issues\/(ACME-[23])\/events/.exec(path)?.[1];
+      if (issue)
+        return [
+          event(
+            issue,
+            "comment.created",
+            "2026-01-02T00:00:00Z",
+            { id: "cccc", body: `CITED_${issue} dispatch://ACME-9/artifact/history-only` },
+            3
+          ),
+          event(issue, "comment.created", at, { id: "dddd", body: `LATE_${issue}` }, 4),
+        ];
+      const doc = /\/artifacts\/doc-([01])$/.exec(path)?.[1];
+      if (doc)
+        return {
+          id: `doc-${doc}`,
+          kind: "doc",
+          name: "spec.md",
+          versions: [{ number: 1, created_at: "2026-01-01T00:00:00Z" }],
+        };
+      const version = /\/artifacts\/doc-([01])\/versions\/1$/.exec(path)?.[1];
+      if (version)
+        return {
+          created_at: "2026-01-01T00:00:00Z",
+          markdown: `Source dispatch://ACME-${Number(version) + 2}/comment/cccc and dispatch://ACME-${Number(version) + 2}/comment/dddd`,
+        };
+      throw new Error(`Unrequested document: ${path}`);
+    },
+  };
+  const root = join(directory, "document-citations");
+  const packet = await sealPacket({
+    item: bundled,
+    framing: "Judge both",
+    events,
+    corpus: [],
+    history: [],
+    source,
+    cache: root,
+    person: "owner@example.com",
+  });
+  for (const issue of ["ACME-2", "ACME-3"]) {
+    expect(packetText(packet)).toContain(`CITED_${issue}`);
+    expect(packetText(packet)).not.toContain(`LATE_${issue}`);
+  }
+  const { cache } = await readEvidenceCache(root, row.caseId);
+  if (!cache) throw new Error("Missing document cache");
+  cache.ownerWords = [];
+  const c8 = await prepareC8Packet(
+    rowForItem(item, events),
+    cache,
+    [],
+    [],
+    source,
+    "owner@example.com"
+  );
+  for (const issue of ["ACME-2", "ACME-3"]) {
+    expect(c8.packet).toContain(`CITED_${issue}`);
+    expect(c8.packet).not.toContain(`LATE_${issue}`);
+  }
+  expect(reads.some((path) => path.includes("history-only"))).toBe(false);
+});

@@ -103,6 +103,20 @@ async function runDirectory(
   return directory;
 }
 
+test("historical pooling identifies the skill staged by the old producer", async () => {
+  const directory = await runDirectory({ historical: [true, false] });
+  const staged = join(directory, "skills", "approval-review");
+  await mkdir(staged, { recursive: true });
+  await writeFile(join(staged, "SKILL.md"), "historical skill\n");
+  const read = await readRun(directory, "without");
+  expect(read.cases.size).toBe(1);
+  expect(read.skillSha).toBe("94518720b0cf9f498f2dea43130693bd929355c68a7069c73c03bc315ee32202");
+  const record = recordOf([read], { command: null, skill: null }, { resamples: 4, seed: 7 });
+  expect(record.builds).toHaveLength(1);
+  expect(record.unrecorded).toHaveLength(0);
+  expect(reportLines(record).join("\n")).not.toContain("holds no copy of the skill");
+});
+
 /** A checkout holding neither the command nor the skill, which most of these records read. */
 const nothing: CheckoutBuild = { command: null, skill: null };
 
