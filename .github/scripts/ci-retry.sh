@@ -71,7 +71,9 @@ fi
 # `timeout` process, one `mktemp`, one read of 16 bytes of /dev/urandom for the attempt's block,
 # the attempt's output written to that file and copied out of it with `cat`, and one `rm` — a
 # buffering round trip rather than the process alone, which is the price of a caller being able
-# to capture the value safely (the paragraph on the buffer below).
+# to capture the value safely (the paragraph on the buffer below). A caller that names
+# CI_RETRY_ATTEMPT_DIR pays one `mktemp -d`, one `mkfifo` and one `rm` more for the call, and one
+# `tee` process for each attempt (the paragraph on the command's standard error below).
 #
 # Each attempt is bounded because the fault this answers is not only a refusal: a host that accepts
 # the connection and then sends nothing would hold one attempt for as long as the job's own budget,
@@ -126,6 +128,29 @@ fi
 # not hold. The newline puts the close at the start of a line even where the command's last line
 # had none; where it had one, the log shows an empty line.
 #
+# A CALLER THAT MUST READ EACH ATTEMPT APART names a directory in CI_RETRY_ATTEMPT_DIR, and this
+# function keeps two files there for each attempt: `stderr.<n>`, what the command wrote on
+# standard error in attempt <n> and nothing else, no marker and no line of this function's own,
+# and `status.<n>`, that attempt's exit status on a line of its own. So a script that must say
+# which HTTP status each attempt answered can read them, with no wrapper of its own that copies
+# the command's standard error aside (dispatch://INFRA-2037, R1 and R2). The command's standard
+# error then goes into a fifo, in a private directory under ${TMPDIR:-/tmp} made once for the
+# call and removed by name on every way out, as the buffer is; for each attempt one `tee` copies
+# it from there into the attempt's file and on to this function's standard error as it comes,
+# inside the attempt's block, and the block closes only once that tee has ended. <n> is one more
+# than the highest <n> among the names `stderr.<n>` and `status.<n>` the directory holds before
+# the attempt, so a second call in the same directory, as gh-read.sh's gh_wait_reset makes
+# after it has waited for a spent rate limit, numbers its attempts after the first call's and
+# overwrites none of its files. A value that is not a directory this step can write is refused
+# before any attempt, with an `::error::` and status 2. Unset or empty, none of this happens: no
+# file, no fifo and no process, and the command's standard error is the caller's own
+# descriptor, as the paragraph above says.
+#
+# Each attempt's command reads that attempt's number in CI_RETRY_ATTEMPT, whether a directory is
+# named or not: the <n> above where one is, and this call's own count, 1 to 5, where none is. It
+# is a prefix assignment on the `timeout` command line, so under bash and dash alike it reaches
+# that command alone and is never set in the caller's shell.
+#
 # Inside the block, after the command, goes a failed last attempt's standard output (below), or a
 # successful attempt's where the caller sent standard output to standard error,
 # `retry_fetch … >&2`, which this function reads as `[ /dev/fd/1 -ef /dev/fd/2 ]`: both
@@ -141,8 +166,10 @@ fi
 #
 # AN ATTEMPT LOG, FOR A RIG THAT COUNTS THE ATTEMPTS. Where CI_RETRY_ATTEMPT_LOG names a file,
 # each attempt appends one line to it as it ends, `attempt <n> exit <status>`: its number and its
-# command's exit status, 0 for the attempt that succeeded. Nothing else this function prints says
-# which attempt succeeded, and the download-retry job's recover runs must know it: each sets the
+# command's exit status, 0 for the attempt that succeeded. That <n> is this call's own count, 1 to
+# 5 on each call, whatever CI_RETRY_ATTEMPT_DIR holds, where the number the command reads goes on
+# from an earlier call's (above). Nothing else this function prints says which attempt succeeded,
+# and the download-retry job's recover runs must know it: each sets the
 # variable for its site (through `start --attempt-log`, a verb and option of
 # .github/scripts/download-retry-proof.sh) and its report refuses a call that passed only on its
 # last attempt. .github/scripts/ci-tools.sh's ci_tools_curl writes the same lines for the
@@ -150,7 +177,7 @@ fi
 # leaves bash's own refusal on standard error and changes nothing else, so the call still
 # returns the command's status.
 #
-# THREE STATED LIMITS. First, a successful attempt's standard output that the caller neither
+# FOUR STATED LIMITS. First, a successful attempt's standard output that the caller neither
 # captures nor sends to standard error reaches the log outside any block, as the command printed
 # it, so a caller whose command prints on success sends it with `>&2`. No call of the tree is left
 # so: each one captures its value, sends it to a file, /dev/null or a pipe, ends in `>&2` (the
@@ -196,9 +223,19 @@ fi
 # 45074154101 of dispatch://INFRA-1545). So every workflow command a caller prints in the same
 # step as a call of this function, before it or after it, goes to standard error, where it stays
 # in order with the blocks, as this function's own lines do.
+# Fourth, with CI_RETRY_ATTEMPT_DIR named, an attempt ends when the last holder of the command's
+# standard error closes it, not when the command exits: the attempt's tee reads the fifo to its
+# end, and this function waits for that tee before it closes the block. So a command that leaves
+# a process holding its standard error, a daemon it started or a `sleep &`, keeps that attempt
+# open until that process ends. The bound still ends what is left in the command's process
+# group: GNU `timeout` puts itself and the command in a group of their own and signals the whole
+# group when the bound fires (check-go-work-sum.test.sh, beside the stand-in it kills by its PID,
+# reads the same), so a child the command started is signalled with it, unless it has left the
+# group. With no directory named, nothing waits for the descriptor, and the attempt ends when
+# the command does.
 #
 retry_fetch() {
-  local what bound attempts attempt status left noun refusal buffer withheld unit token
+  local what bound attempts attempt status left noun refusal buffer withheld unit token attempt_dir number fifo_dir fifo tee_pid entry
   # How much of the last attempt's output is printed. A failed download writes a body of any size
   # — a proxy's HTML page, a registry's JSON, apt's whole progress stream — and this goes into a
   # log a person reads, so the report is cut and says that it cut it. The command's own standard
@@ -234,6 +271,34 @@ retry_fetch() {
     return 2
   fi
 
+  # The directory a caller names for each attempt's standard error and exit status (the header's
+  # paragraph on the command's standard error). Its numbering lists its names and each attempt
+  # writes two files in it, so a value this shell cannot read, write and enter as a directory is
+  # refused here, before any attempt, as a buffer that cannot be made is refused below.
+  attempt_dir=${CI_RETRY_ATTEMPT_DIR:-}
+  fifo_dir=
+  if [ -n "$attempt_dir" ]; then
+    if [ ! -d "$attempt_dir" ] || [ ! -r "$attempt_dir" ] || [ ! -w "$attempt_dir" ] || [ ! -x "$attempt_dir" ]; then
+      echo "::error::retry_fetch: CI_RETRY_ATTEMPT_DIR names $attempt_dir, which is not a directory this step can write, so the command did not run" >&2
+      return 2
+    fi
+    # One fifo for the whole call, in a directory of its own that no other process names: each
+    # attempt's tee reads it until the last writer has closed it, and the next attempt opens it
+    # again. It is removed by name on every way out, as each buffer is, and for the reason the
+    # buffer's comment below gives, by no trap.
+    fifo_dir=$(mktemp -d "${TMPDIR:-/tmp}/ci-retry.XXXXXX") || fifo_dir=
+    if [ -z "$fifo_dir" ]; then
+      echo "::error::retry_fetch: no temporary directory for $what's standard error could be made in ${TMPDIR:-/tmp}, so the command did not run" >&2
+      return 2
+    fi
+    fifo=$fifo_dir/stderr
+    if ! mkfifo "$fifo"; then
+      rm -rf "$fifo_dir" || true
+      echo "::error::retry_fetch: no fifo for $what's standard error could be made in ${TMPDIR:-/tmp}, so the command did not run" >&2
+      return 2
+    fi
+  fi
+
   attempts=5
   attempt=1
   while :; do
@@ -252,6 +317,7 @@ retry_fetch() {
     # discarded after the job, so the buffer goes with it either way.
     buffer=$(mktemp "${TMPDIR:-/tmp}/ci-retry.XXXXXX") || buffer=
     if [ -z "$buffer" ]; then
+      if [ -n "$fifo_dir" ]; then rm -rf "$fifo_dir" || true; fi
       echo "::error::retry_fetch: no temporary file for $what's output could be made in ${TMPDIR:-/tmp}" >&2
       return 2
     fi
@@ -266,15 +332,54 @@ retry_fetch() {
     token=$(ci_log_token) || token=
     if [ -z "$token" ]; then
       rm -f "$buffer"
+      if [ -n "$fifo_dir" ]; then rm -rf "$fifo_dir" || true; fi
       echo "::error::retry_fetch: no stop-commands token for $what's attempt $attempt could be made, so the command did not run" >&2
       return 2
+    fi
+    # The attempt's number, which its command reads in CI_RETRY_ATTEMPT: with a directory, one
+    # more than the highest <n> among its names stderr.<n> and status.<n> now, so a second call in
+    # it goes on from the first and overwrites none of its files; without one, this call's own
+    # count. A pattern that matches nothing stays itself, `stderr.*`, and like every name whose
+    # suffix is not a number this function writes, digits with no leading zero, it is skipped,
+    # which also keeps a `08` out of the arithmetic, where it would read as octal.
+    number=$attempt
+    if [ -n "$attempt_dir" ]; then
+      number=0
+      for entry in "$attempt_dir"/stderr.* "$attempt_dir"/status.*; do
+        entry=${entry##*/}
+        entry=${entry#*.}
+        case $entry in
+          '' | 0* | *[!0-9]*) continue ;;
+        esac
+        if [ "$entry" -gt "$number" ]; then number=$entry; fi
+      done
+      number=$((number + 1))
     fi
     ci_log_block_open "$token"
     # `|| status=$?` rather than `if ! timeout ...`: under a caller's errexit a bare failing
     # command would end the step here, before this function could retry anything or close the
     # block.
     status=0
-    timeout "$bound" "$@" > "$buffer" || status=$?
+    if [ -z "$attempt_dir" ]; then
+      CI_RETRY_ATTEMPT="$number" timeout "$bound" "$@" > "$buffer" || status=$?
+    else
+      # The command's standard error goes through the fifo to one tee, which copies it into the
+      # attempt's file and on to this function's standard error as it comes. The tee starts
+      # first, in the background: its open of the fifo waits for the command's, and the
+      # command's for the tee's. The fifo is the command line's first redirection, so where the
+      # buffer cannot be opened after it, the fifo has still been opened and is closed again and
+      # the tee ends, where the other order would leave the tee waiting on an open that no writer
+      # makes. The wait comes before anything else this attempt writes, the stdout copy and the
+      # block's close included, so every byte of the command's standard error is inside its
+      # block and the file holds the command's text alone. `|| true` on the wait and on the
+      # status file: neither may end a caller that has errexit on, and the status this call
+      # returns is the command's own.
+      tee -- "$attempt_dir/stderr.$number" < "$fifo" >&2 &
+      tee_pid=$!
+      CI_RETRY_ATTEMPT="$number" timeout "$bound" "$@" 2> "$fifo" > "$buffer" || status=$?
+      wait "$tee_pid" || true
+      printf '%s\n' "$status" > "$attempt_dir/status.$number" || true
+    fi
     if [ -n "${CI_RETRY_ATTEMPT_LOG:-}" ]; then
       printf 'attempt %s exit %s\n' "$attempt" "$status" >> "$CI_RETRY_ATTEMPT_LOG" || true
     fi
@@ -294,6 +399,7 @@ retry_fetch() {
         cat "$buffer" || status=$?
       fi
       rm -f "$buffer"
+      if [ -n "$fifo_dir" ]; then rm -rf "$fifo_dir" || true; fi
       return "$status"
     fi
     # Counted, never guessed, and counted before the file goes. BusyBox's `wc` pads the number
@@ -346,6 +452,7 @@ retry_fetch() {
     fi
     rm -f "$buffer"
     if [ "$attempt" -ge "$attempts" ]; then
+      if [ -n "$fifo_dir" ]; then rm -rf "$fifo_dir" || true; fi
       echo "::error::$what failed to download after $attempts attempts (last exit $status)" >&2
       return "$status"
     fi

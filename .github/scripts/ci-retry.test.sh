@@ -567,4 +567,353 @@ run_retry "a tool" 5 --
 check "a call with nothing after -- is refused" "$(is "$status" 2)"
 check "and names the --" "$(contains "$out" '^::error::.*--')"
 
+# THE CASES BELOW NAME A DIRECTORY IN CI_RETRY_ATTEMPT_DIR, or name none and read what the call
+# gives the command (dispatch://INFRA-2037, R1): each attempt's standard error in stderr.<n> and
+# its exit status in status.<n> in that directory, and each attempt's number in CI_RETRY_ATTEMPT.
+# The waits between attempts are the cases above's to measure, so from here to the summary
+# retry_fetch runs with `sleep` a function that returns at once when retry_fetch calls it
+# (FUNCNAME names its caller), as check-private-names-test-lib.sh's with_ladder_sleep does, and
+# every other `sleep`, this harness's polls and the stand-ins', is slept for real. A shell the
+# first case starts reads the PATH stub above instead, since no function of this harness
+# reaches it.
+sleep() { [ "${FUNCNAME[1]:-}" = retry_fetch ] || command sleep "$@"; }
+
+# block_text <log> <token>: the lines of <log> inside the block that <token> opens, the empty
+# ones left out (the close's leading newline makes one after a last line that had its own).
+block_text() {
+  awk -v s="::stop-commands::$2" -v e="::$2::" '$0 == s {i = 1; next} $0 == e {i = 0} i && $0 != ""' "$1"
+}
+
+echo "case: with a directory named, three attempts answer three statuses and the fourth passes"
+# The three refusals are gh's shapes: `gh: Not Found (HTTP 404)` as gh 2.98.0 printed it for a
+# missing run, and the 5xx shape that dispatch-browser-run-reads.test.sh's stand-in holds from a
+# real run. One to an attempt, so a file that held two attempts' text, a marker or a line of the
+# helper's own differs from its attempt's line byte for byte. The fourth attempt writes a line
+# with no final newline, which its file must keep as it came. The stand-in counts its attempts
+# in a file of its own, so what it answers does not hang on the number the helper gives it, and
+# that file is the record of each number it read. Driven under each caller's own shell options,
+# as the hostile body above is.
+printf 'gh: Server Error (HTTP 502)\n' > "$work/three.want.1"
+printf 'gh: Not Found (HTTP 404)\n' > "$work/three.want.2"
+printf 'gh: Server Error (HTTP 503)\n' > "$work/three.want.3"
+printf 'gh: the fourth attempt answered' > "$work/three.want.4"
+cat > "$work/three-statuses" <<'THREE'
+#!/usr/bin/env bash
+# $1 is the prefix of the drive's files.
+printf '%s\n' "${CI_RETRY_ATTEMPT-unset}" >> "$1.numbers"
+case $(($(wc -l < "$1.numbers"))) in
+  1) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+  2) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  3) echo 'gh: Server Error (HTTP 503)' >&2; exit 1 ;;
+esac
+printf 'gh: the fourth attempt answered' >&2
+echo '{"answer":4}'
+THREE
+chmod +x "$work/three-statuses"
+for caller_shell in "bash --noprofile --norc -eo pipefail" "dash -eu"; do
+  caller_name=${caller_shell%% *}
+  if ! command -v "$caller_name" > /dev/null; then
+    echo "  $caller_name is not on PATH, so that half is not driven"
+    continue
+  fi
+  # dash sets no BASH_SOURCE, by which the helper finds ci-log-guard.sh, so a dash caller sources
+  # the library first.
+  if [ "$caller_name" = dash ]; then library='. "$1/ci-log-guard.sh"'; else library=:; fi
+  three="$work/three.$caller_name"
+  mkdir "$three.dir" "$three.tmp"
+  # The directory and the attempt log reach the caller in its environment, as a step's `env:`
+  # gives them, and its TMPDIR is a directory of its own, so whatever the call leaves there is
+  # seen. The caller's last line, which its `-e` lets it reach only where the call returned 0,
+  # reads CI_RETRY_ATTEMPT in the caller's own shell.
+  set +e
+  PATH="$work/stub:$PATH" TMPDIR="$three.tmp" CI_RETRY_ATTEMPT_DIR="$three.dir" CI_RETRY_ATTEMPT_LOG="$three.attempts" \
+    $caller_shell -c "$library"'
+      . "$1/ci-retry.sh"
+      retry_fetch "the three-status tool" 5 -- "$2" "$3"
+      printf "%s\n" "${CI_RETRY_ATTEMPT-unset}" > "$3.caller"
+    ' _ "$script_dir" "$work/three-statuses" "$three" > "$three.out" 2> "$three.err"
+  three_status=$?
+  set -e
+  three_tokens=$(sed -n 's/^::stop-commands::\([0-9a-f]\{32\}\)$/\1/p' "$three.err")
+  indent "$(cat "$three.err")"
+  check "$caller_name: it returns 0, the fourth attempt's status" "$(is "$three_status" 0)"
+  check "$caller_name: standard output carried the fourth attempt's answer alone" \
+    "$(is "$(cat "$three.out")" '{"answer":4}')"
+  check "$caller_name: the directory holds a standard error file and a status file for each of the four attempts and nothing else" \
+    "$(is "$(LC_ALL=C ls "$three.dir" | paste -sd ' ')" 'status.1 status.2 status.3 status.4 stderr.1 stderr.2 stderr.3 stderr.4')"
+  for n in 1 2 3 4; do
+    check "$caller_name: stderr.$n holds what attempt $n wrote on standard error alone, byte for byte" \
+      "$(cmp -s "$work/three.want.$n" "$three.dir/stderr.$n" && echo true || echo false)"
+  done
+  check "$caller_name: no stderr.<n> holds a stop-commands marker, a token or a line of the helper's own" \
+    "$(is "$(cat "$three.dir"/stderr.* 2> /dev/null | grep -c -e 'stop-commands' -e '[0-9a-f]\{32\}' -e 'the three-status tool' -e 'attempt [0-9]* of 5' -e 'failed to download' || true)" 0)"
+  check "$caller_name: status.1 to status.4 hold 1, 1, 1 and 0" \
+    "$(is "$(cat "$three.dir/status.1" "$three.dir/status.2" "$three.dir/status.3" "$three.dir/status.4" 2> /dev/null)" "$(printf '1\n1\n1\n0')")"
+  check "$caller_name: four blocks open, one to an attempt, each with a token of its own" \
+    "$(is "$(sort -u <<<"$three_tokens" | grep -c .)" 4)"
+  for n in 1 2 3 4; do
+    check "$caller_name: the step's standard error holds attempt $n's line inside attempt $n's block, and nothing else there" \
+      "$(is "$(block_text "$three.err" "$(sed -n "${n}p" <<<"$three_tokens")")" "$(cat "$work/three.want.$n")")"
+  done
+  check "$caller_name: split as the runner splits it, no line of the log is a command outside a block" \
+    "$(is "$(commands_outside_blocks "$three.err")" '')"
+  check "$caller_name: the helper's own line follows each of the three refused attempts" \
+    "$(is "$(grep -c '^the three-status tool: attempt [1-3] of 5 failed (exit 1); [2-4] attempts left$' "$three.err" || true)" 3)"
+  check "$caller_name: the command read CI_RETRY_ATTEMPT 1, 2, 3 and 4" \
+    "$(is "$(cat "$three.numbers" 2> /dev/null)" "$(printf '1\n2\n3\n4')")"
+  check "$caller_name: the attempt log holds attempt 1 exit 1 to attempt 4 exit 0" \
+    "$(is "$(cat "$three.attempts" 2> /dev/null)" "$(printf 'attempt 1 exit 1\nattempt 2 exit 1\nattempt 3 exit 1\nattempt 4 exit 0')")"
+  check "$caller_name: the caller's shell holds no CI_RETRY_ATTEMPT after the call" \
+    "$(is "$(cat "$three.caller" 2> /dev/null)" unset)"
+  check "$caller_name: and the call left nothing in its TMPDIR" "$(is "$(ls -A "$three.tmp")" '')"
+done
+
+echo "case: a second run in the same directory numbers its attempts after the first"
+# The directory the bash half of the case above left, holding that run's attempts 1 to 4, as a
+# run after gh-read.sh's gh_wait_reset has waited for a spent rate limit finds the first run's.
+# The second run's five attempts are refused, and its attempt log is the file the first run
+# wrote.
+again="$work/three.bash"
+cat > "$work/refused-again" <<'AGAIN'
+#!/usr/bin/env bash
+# $1 is the prefix of the drive's files.
+printf '%s\n' "${CI_RETRY_ATTEMPT-unset}" >> "$1.again-numbers"
+echo 'gh: Server Error (HTTP 502)' >&2
+exit 1
+AGAIN
+chmod +x "$work/refused-again"
+printf 'gh: Server Error (HTTP 502)\n' > "$work/again.want"
+again_before=$(cd "$again.dir" && sha256sum stderr.1 stderr.2 stderr.3 stderr.4 status.1 status.2 status.3 status.4 2> /dev/null) || true
+set +e
+CI_RETRY_ATTEMPT_DIR="$again.dir" CI_RETRY_ATTEMPT_LOG="$again.attempts" \
+  retry_fetch "the refused-again tool" 5 -- "$work/refused-again" "$again" > /dev/null 2> "$work/again.err"
+again_status=$?
+set -e
+again_after=$(cd "$again.dir" && sha256sum stderr.1 stderr.2 stderr.3 stderr.4 status.1 status.2 status.3 status.4 2> /dev/null) || true
+indent "$(cat "$work/again.err")"
+check "it returns 1, the last attempt's status" "$(is "$again_status" 1)"
+check "the directory holds the first run's files and a standard error file and a status file for each of attempts 5 to 9, and nothing else" \
+  "$(is "$(LC_ALL=C ls "$again.dir" | paste -sd ' ')" 'status.1 status.2 status.3 status.4 status.5 status.6 status.7 status.8 status.9 stderr.1 stderr.2 stderr.3 stderr.4 stderr.5 stderr.6 stderr.7 stderr.8 stderr.9')"
+for n in 5 6 7 8 9; do
+  check "stderr.$n holds what attempt $n wrote on standard error alone, byte for byte" \
+    "$(cmp -s "$work/again.want" "$again.dir/stderr.$n" && echo true || echo false)"
+done
+check "status.5 to status.9 hold 1 each" \
+  "$(is "$(cat "$again.dir/status.5" "$again.dir/status.6" "$again.dir/status.7" "$again.dir/status.8" "$again.dir/status.9" 2> /dev/null | paste -sd ' ')" '1 1 1 1 1')"
+check "the command read CI_RETRY_ATTEMPT 5, 6, 7, 8 and 9" \
+  "$(is "$(cat "$again.again-numbers" 2> /dev/null)" "$(printf '5\n6\n7\n8\n9')")"
+check "the first run's eight files were there before the second run" "$(is "$(grep -c . <<<"$again_before")" 8)"
+check "and the sha256 of each is unchanged after it" "$(is "$again_after" "$again_before")"
+check "the attempt log, after the first run's four lines, starts again at attempt 1" \
+  "$(is "$(cat "$again.attempts" 2> /dev/null)" "$(printf 'attempt 1 exit 1\nattempt 2 exit 1\nattempt 3 exit 1\nattempt 4 exit 0\nattempt 1 exit 1\nattempt 2 exit 1\nattempt 3 exit 1\nattempt 4 exit 1\nattempt 5 exit 1')")"
+check "and the helper's own lines count this call's attempts from 1" \
+  "$(contains "$(cat "$work/again.err")" '^the refused-again tool: attempt 1 of 5 failed (exit 1); 4 attempts left$')"
+
+echo "case: with no directory named, the command's standard error is the caller's"
+# No directory, no file, no fifo and no process: the command's descriptor 2 is the caller's own.
+# This harness reads the link of its own descriptor 2 off /proc while the call runs, and the
+# command reads the link of its own and asks whether it names the very file the caller sent its
+# standard error to, so a copy of any kind between the two, a pipe or a fifo, shows another link
+# and another file. TMPDIR is a directory of its own: during each attempt the command counts
+# what it holds, the buffer alone, and after the call it must hold nothing. The first attempt is
+# refused and the second passes, so the command reads two numbers.
+mkdir "$work/nodir.tmp"
+cat > "$work/nodir" <<'NODIR'
+#!/usr/bin/env bash
+# $1 is the file the caller sent its standard error to, $2 the prefix of the drive's files.
+if [ /dev/fd/2 -ef "$1" ]; then same=yes; else same=no; fi
+printf '%s %s %s %s\n' "${CI_RETRY_ATTEMPT-unset}" "$(readlink /proc/self/fd/2)" "$same" "$(ls -A "$TMPDIR" | wc -l | tr -d ' ')" >> "$2.record"
+[ "$(wc -l < "$2.record")" -ge 2 ]
+NODIR
+chmod +x "$work/nodir"
+set +e
+{
+  readlink "/proc/$$/fd/2" > "$work/nodir.caller"
+  TMPDIR="$work/nodir.tmp" retry_fetch "the tool with no directory" 5 -- "$work/nodir" "$work/nodir.err" "$work/nodir" > /dev/null
+  nodir_status=$?
+} 2> "$work/nodir.err"
+set -e
+nodir_caller=$(cat "$work/nodir.caller")
+nodir_record=$(cat "$work/nodir.record" 2> /dev/null) || true
+echo "  measured: the caller's descriptor 2 links to $nodir_caller; the command recorded its number, its link, whether it is that file and what TMPDIR held:"
+indent "$nodir_record"
+check "it returns 0, the second attempt's status" "$(is "$nodir_status" 0)"
+check "the caller's descriptor 2 is the file it sent its standard error to" \
+  "$([ "$nodir_caller" -ef "$work/nodir.err" ] && echo true || echo false)"
+check "the command read CI_RETRY_ATTEMPT 1 and then 2" \
+  "$(is "$(cut -d ' ' -f 1 <<<"$nodir_record" | paste -sd ' ')" '1 2')"
+check "on both attempts the command's descriptor 2 linked where the caller's did" \
+  "$(is "$(cut -d ' ' -f 2 <<<"$nodir_record" | paste -sd ' ')" "$nodir_caller $nodir_caller")"
+check "and named the very file the caller sent its standard error to" \
+  "$(is "$(cut -d ' ' -f 3 <<<"$nodir_record" | paste -sd ' ')" 'yes yes')"
+check "during each attempt TMPDIR held the buffer alone" \
+  "$(is "$(cut -d ' ' -f 4 <<<"$nodir_record" | paste -sd ' ')" '1 1')"
+check "and after the call it holds nothing" "$(is "$(ls -A "$work/nodir.tmp")" '')"
+
+echo "case: with a directory named, the command's standard error reaches the log while it runs"
+# The copy into the attempt's file must not hold the text back until the attempt ends: a reader
+# of a step's log watches a slow download as it goes. The stand-in writes a line, then waits up
+# to 20 s for a sentinel and passes only if it came. This harness polls the helper's standard
+# error, as the log would show it, for that line, and makes the sentinel when it appears. A copy
+# that held the line until the attempt ended would show it only after the stand-in had given up,
+# so the poll would not see it in time and the first attempt would fail.
+cat > "$work/streaming" <<'STREAMING'
+#!/usr/bin/env bash
+# $1 is the sentinel.
+echo 'gh: a line written before the wait' >&2
+for ((i = 0; i < 200; i++)); do
+  if [ -e "$1" ]; then exit 0; fi
+  sleep 0.1
+done
+exit 1
+STREAMING
+chmod +x "$work/streaming"
+mkdir "$work/stream.dir"
+CI_RETRY_ATTEMPT_DIR="$work/stream.dir" CI_RETRY_ATTEMPT_LOG="$work/stream.attempts" \
+  retry_fetch "the streaming tool" 60 -- "$work/streaming" "$work/stream.sentinel" > /dev/null 2> "$work/stream.err" &
+stream_pid=$!
+stream_seen=no
+for ((i = 0; i < 200; i++)); do
+  if grep -q -x -F 'gh: a line written before the wait' "$work/stream.err" 2> /dev/null; then
+    stream_seen=yes
+    break
+  fi
+  sleep 0.1
+done
+# Made whatever the poll saw, so a copy that held the line back ends its attempts here rather
+# than at the stand-in's 20 s on each of five.
+touch "$work/stream.sentinel"
+set +e
+wait "$stream_pid"
+stream_status=$?
+set -e
+indent "$(cat "$work/stream.err")"
+check "the harness read the line on the helper's standard error while the command waited for it" "$(is "$stream_seen" yes)"
+check "so the first attempt passed, and the call returned 0" \
+  "$(is "$stream_status|$(cat "$work/stream.attempts" 2> /dev/null)" '0|attempt 1 exit 0')"
+check "stderr.1 holds the line" "$(is "$(cat "$work/stream.dir/stderr.1" 2> /dev/null)" 'gh: a line written before the wait')"
+check "and status.1 holds 0" "$(is "$(cat "$work/stream.dir/status.1" 2> /dev/null)" 0)"
+check "and the line is inside the attempt's block" \
+  "$(is "$(block_text "$work/stream.err" "$(sed -n 's/^::stop-commands::\([0-9a-f]\{32\}\)$/\1/p' "$work/stream.err")")" 'gh: a line written before the wait')"
+
+echo "case: with a directory named, an attempt the bound ends records 124"
+# The status file holds what the attempt's `timeout` returned, the bound's own 124 on GNU
+# coreutils (the measurement at the top of this harness), and the line the command wrote before
+# the bound ended it stays in that attempt's file. The second attempt passes.
+cat > "$work/outlasting" <<'OUTLASTING'
+#!/usr/bin/env bash
+# $1 is the prefix of the drive's files. exec, so the bound's kill reaches the sleep itself.
+echo attempt >> "$1.starts"
+if [ "$(wc -l < "$1.starts")" -lt 2 ]; then
+  echo 'gh: a line written before the stall' >&2
+  exec sleep 60
+fi
+OUTLASTING
+chmod +x "$work/outlasting"
+mkdir "$work/outlasting.dir"
+set +e
+CI_RETRY_ATTEMPT_DIR="$work/outlasting.dir" retry_fetch "the outlasting tool" 2 -- "$work/outlasting" "$work/outlasting" > /dev/null 2> "$work/outlasting.err"
+outlasting_status=$?
+set -e
+indent "$(cat "$work/outlasting.err")"
+check "it returns 0, the second attempt's status" "$(is "$outlasting_status" 0)"
+check "status.1 holds $kill_status, what this machine's timeout exits when it kills, and status.2 holds 0" \
+  "$(is "$(cat "$work/outlasting.dir/status.1" "$work/outlasting.dir/status.2" 2> /dev/null | paste -sd ' ')" "$kill_status 0")"
+check "stderr.1 holds the line the command wrote before the bound ended it" \
+  "$(is "$(cat "$work/outlasting.dir/stderr.1" 2> /dev/null)" 'gh: a line written before the stall')"
+if [ "$kill_status" -eq 124 ]; then
+  check "and the helper's line names the 2 s bound" \
+    "$(contains "$(cat "$work/outlasting.err")" '^the outlasting tool: attempt 1 of 5 reached its 2s bound (exit 124); 4 attempts left$')"
+else
+  check "and the helper's line, since this timeout exits $kill_status, names no bound" \
+    "$(contains "$(cat "$work/outlasting.err")" "^the outlasting tool: attempt 1 of 5 failed (exit $kill_status); 4 attempts left\$")"
+fi
+
+echo "case: with a directory named, a command whose child holds its standard error is ended by the bound"
+# The tee ends when the last holder of the fifo closes it, and a child of the command holds it
+# for as long as it runs. GNU timeout signals its whole process group when the bound fires, the
+# child with the command (the helper's fourth stated limit), so the attempt still ends at its
+# 2 s bound and not at the child's 60 s. Measured from the call's start: the bound and a margin
+# of 5 s, since the wait before the second attempt is the `sleep` function's, which costs nothing.
+cat > "$work/holding" <<'HOLDING'
+#!/usr/bin/env bash
+# $1 is the prefix of the drive's files.
+echo attempt >> "$1.starts"
+if [ "$(wc -l < "$1.starts")" -lt 2 ]; then
+  sleep 60 &
+  sleep 60
+fi
+HOLDING
+chmod +x "$work/holding"
+mkdir "$work/holding.dir"
+holding_start=$(date +%s)
+set +e
+CI_RETRY_ATTEMPT_DIR="$work/holding.dir" retry_fetch "the holding tool" 2 -- "$work/holding" "$work/holding" > /dev/null 2> "$work/holding.err"
+holding_status=$?
+set -e
+holding_elapsed=$(($(date +%s) - holding_start))
+indent "$(cat "$work/holding.err")"
+echo "  measured: exit $holding_status after ${holding_elapsed}s"
+check "it returns 0, the second attempt's status" "$(is "$holding_status" 0)"
+check "status.1 holds $kill_status and status.2 holds 0" \
+  "$(is "$(cat "$work/holding.dir/status.1" "$work/holding.dir/status.2" 2> /dev/null | paste -sd ' ')" "$kill_status 0")"
+check "the call returned within 2 + 5 s, the bound and a margin, and not at the child's 60 s" \
+  "$([ "$holding_elapsed" -ge 2 ] && [ "$holding_elapsed" -le 7 ] && echo true || echo false)"
+
+echo "case: with a directory named, a command that exits and leaves a child holding its standard error ends its attempt when that child ends"
+# The helper's fourth stated limit, measured: the command exits 0 at once and leaves `sleep 3`
+# holding its standard error, the fifo, so the tee and the attempt end when the sleep does, at
+# least 3 s after the call's start and not at once. The bound is 30 s, which nothing reaches.
+cat > "$work/lingering" <<'LINGERING'
+#!/usr/bin/env bash
+sleep 3 &
+exit 0
+LINGERING
+chmod +x "$work/lingering"
+mkdir "$work/lingering.dir"
+lingering_start=$(date +%s)
+set +e
+CI_RETRY_ATTEMPT_DIR="$work/lingering.dir" retry_fetch "the lingering tool" 30 -- "$work/lingering" > /dev/null 2> "$work/lingering.err"
+lingering_status=$?
+set -e
+lingering_elapsed=$(($(date +%s) - lingering_start))
+echo "  measured: exit $lingering_status after ${lingering_elapsed}s"
+check "it returns 0, the command's status" "$(is "$lingering_status" 0)"
+check "and status.1 holds 0" "$(is "$(cat "$work/lingering.dir/status.1" 2> /dev/null)" 0)"
+check "the call returned after at least 3 s, when the child ended, and within 3 + 5 s" \
+  "$([ "$lingering_elapsed" -ge 3 ] && [ "$lingering_elapsed" -le 8 ] && echo true || echo false)"
+
+echo "case: CI_RETRY_ATTEMPT_DIR naming no writable directory is refused"
+# Refused before any attempt, as a buffer that cannot be made is: no block opens and the command
+# never runs. A root shell can write a mode-0555 directory, so where this harness runs as root
+# the read-only half is not driven, and says so.
+cat > "$work/never" <<NEVER
+#!/usr/bin/env bash
+touch "$work/never.ran"
+NEVER
+chmod +x "$work/never"
+# refused_attempt_dir <what the value is> <the value>
+refused_attempt_dir() {
+  rm -f "$work/never.ran"
+  set +e
+  CI_RETRY_ATTEMPT_DIR="$2" retry_fetch "the refused-directory tool" 5 -- "$work/never" > "$work/refused-dir.out" 2> "$work/refused-dir.err"
+  refused_dir_status=$?
+  set -e
+  indent "$(cat "$work/refused-dir.err")"
+  check "$1: it returns 2" "$(is "$refused_dir_status" 2)"
+  check "$1: its one line on standard error is the ::error:: that names the directory" \
+    "$(is "$(cat "$work/refused-dir.err")" "::error::retry_fetch: CI_RETRY_ATTEMPT_DIR names $2, which is not a directory this step can write, so the command did not run")"
+  check "$1: the command never ran" "$(is "$([ -e "$work/never.ran" ] && echo ran || echo 'not run')" 'not run')"
+  check "$1: and nothing reached standard output" "$(is "$(cat "$work/refused-dir.out")" '')"
+}
+refused_attempt_dir "a missing path" "$work/no-such-attempt-dir"
+if [ "$(id -u)" -eq 0 ]; then
+  echo "  this harness runs as root, which can write a mode-0555 directory, so the read-only half is not driven"
+else
+  mkdir "$work/read-only.dir"
+  chmod 555 "$work/read-only.dir"
+  refused_attempt_dir "a read-only directory" "$work/read-only.dir"
+  chmod 755 "$work/read-only.dir"
+fi
+
 summary "ci-retry.sh"
