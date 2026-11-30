@@ -66,6 +66,7 @@ each stage.
 | `faults/*.patch` | One planted fault for each rule, refusal and action that a witness needs, written by `gen/faults.ts`. |
 | `corpus/` | The corpus of real plans, with its own README. |
 | `plans/` | Generated plan families (`gen/families.ts`). |
+| `shards/` | One shard of a plan family, which `gen/families.ts shards <family> <count> <shard>` writes at run time: the plans i of the family with i mod count = shard in `plans_<shard>.qnt`, and the main modules `approved_<shard>.qnt` and `variant2_<shard>.qnt`, which the deeper run's TLC stage checks (see "Depths"). Not committed (`.gitignore`): a shard of `ci_shape_1232` of 16 is about 888 KB of Quint, 14 MB for all 16, so the deeper run's runner writes the shard it checks before its TLC run (dispatch://INFRA-6542/comment/5f011539-c026-4488-af3a-373acabd7163). |
 | `gen/` | The scripts that write every generated file, and their tests (`bun test`). |
 | `gen/report.ts` | Writes the per-text and per-plan results that `report.md` gives (`MODELS_JAVA=1`, in a build Job). |
 | `gen/deadends.ts` | The witness of the reductions R1 and R2: the states where no work can happen, counted with and without them (`MODELS_JAVA=1`, in a build Job). |
@@ -442,7 +443,13 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   (56,428 distinct states), 128 s for the variant (104,930) and 71 s for `variant2` (45,363), and each `violate` run
   39 s to 124 s, each within its 235 s. The whole `models.py run plan-workflow --depth deep` took 4,428 s at
   `07021c0f`, with one FAIL: TLC did not catch the planted fault `close-no-defect`, whose fixture `stopped-defect` ran
-  reduced, and that fixture runs every interleaving since.
+  reduced, and that fixture runs every interleaving since. Each deeper run checks one shard of `ci_shape_1232` too
+  (R4's CI bound, above), under the approved text and under `variant2`: shard n of 16, where n is the GitHub run
+  number mod 16. Its runner writes the shard with
+  `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 <n>`, and TLC checks the `hold` invariants
+  in one run on `shards/approved_<n>.qnt` and in one on `shards/variant2_<n>.qnt`. One shard took TLC 1,093 s to
+  1,253 s for the approved text (991,832 to 1,326,172 distinct states) and 2,306 s to 4,225 s for `variant2`
+  (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers (shards 0, 3 and 11).
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`).
   With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193

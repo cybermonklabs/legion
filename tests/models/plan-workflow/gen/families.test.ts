@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -18,15 +19,36 @@ import {
   parseArgs,
   patternAssignments,
   permuteBasePlan,
+  renderShard,
+  SHARD_HOLDS,
+  SHARDS_DIR,
   samplePlans,
   shapeEquals,
+  shardPlans,
   writeCommand,
   writeFamily,
+  writeShard,
 } from "./families";
-import { CORPUS_DIR, type Plan, planOf, type StepDef, shape, type TaskDef } from "./plans";
+import {
+  CORPUS_DIR,
+  type Plan,
+  planOf,
+  type StepDef,
+  shape,
+  type TaskDef,
+  writeFiles,
+} from "./plans";
 import { expectCommitted, scratchDirectories } from "./testing";
 
 const scratch = scratchDirectories("plan-families-");
+
+let ciShape1232: Plan[] | undefined;
+
+/** The plans of ci_shape_1232, enumerated once for every test that reads them (about 15 s in the pod). */
+function ciShape1232Plans(): Plan[] {
+  ciShape1232 ??= enumeratePlans(FAMILIES.ci_shape_1232).plans;
+  return ciShape1232;
+}
 
 test("full-bound counter reproduces the first model's numbers", () => {
   const flat = (tasks: number, steps: number, roles: string): FamilySpec => ({
@@ -334,7 +356,7 @@ test("ci_shape_1232 contains canonicalised INFRA-1232-normal and every plan matc
   const corpusPlan = planOf("INFRA-1232-normal", corpusText);
   const corpusKey = canonicalise(corpusPlan).key;
 
-  const { plans } = enumeratePlans(FAMILIES.ci_shape_1232);
+  const plans = ciShape1232Plans();
   expect(plans.length).toBe(16_377);
   const want = FAMILIES.ci_shape_1232.shape;
   expect(want).toBeDefined();
@@ -347,6 +369,65 @@ test("ci_shape_1232 contains canonicalised INFRA-1232-normal and every plan matc
   }
   expect(foundCorpus).toBe(true);
 });
+
+test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with two main modules, and refuses what names no shard", async () => {
+  const plans = ciShape1232Plans();
+  const sizes = Array.from({ length: 16 }, (_, k) => shardPlans(plans, 16, k).length);
+  expect(sizes).toEqual([...Array(9).fill(1_024), ...Array(7).fill(1_023)]);
+  expect(sizes.reduce((a, b) => a + b)).toBe(16_377);
+
+  // The files of `families.ts shards ci_shape_1232 16 3`, whose hash is that of
+  // `cat approved_3.qnt plans_3.qnt variant2_3.qnt | sha256sum` in the directory it writes.
+  const args = ["shards", "ci_shape_1232", "16", "3"];
+  expect(parseArgs(args)).toEqual({
+    command: "shards",
+    familyName: "ci_shape_1232",
+    spec: FAMILIES.ci_shape_1232,
+    count: 16,
+    shard: 3,
+    outDir: SHARDS_DIR,
+  });
+  expect(parseArgs([...args, "--out", "elsewhere"]).outDir).toBe("elsewhere");
+  const out = await scratch();
+  await writeFiles(
+    out,
+    renderShard("ci_shape_1232", FAMILIES.ci_shape_1232, 16, 3, plans, writeCommand(args))
+  );
+  const files = (await readdir(out)).sort();
+  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt", "variant2_3.qnt"]);
+  const hash = createHash("sha256");
+  for (const file of files) hash.update(await readFile(join(out, file)));
+  expect(hash.digest("hex")).toBe(
+    "fc8496dd3d2e27ce7feeee3092ef50f23005a4805928d845f3d52370ec628732"
+  );
+  // Each main module declares each non-temporal `hold` of the manifest's entry, which the deeper
+  // run's runner checks before it passes them to TLC.
+  const manifest = JSON.parse(await readFile(join(PLANS_DIR, "..", "..", "manifest.json"), "utf8"));
+  const entry = manifest.models.find((m: { id: string }) => m.id === "plan-workflow");
+  const holds = entry.properties
+    .filter((p: { kind: string; go_test?: string }) => p.kind === "hold" && p.go_test === undefined)
+    .map((p: { name: string }) => p.name);
+  expect(SHARD_HOLDS).toEqual(holds);
+
+  expect(() => parseArgs(["shards", "ci_shape", "16", "3"])).toThrow('unknown family "ci_shape"');
+  for (const count of ["0", "-1", "1.5", "x"]) {
+    expect(() => parseArgs(["shards", "ci_shape_1232", count, "0"])).toThrow(
+      `the count of shards must be an integer of at least 1, got "${count}"`
+    );
+  }
+  for (const shard of ["16", "-1", "1.5", "x"]) {
+    expect(() => parseArgs(["shards", "ci_shape_1232", "16", shard])).toThrow(
+      `the shard must be an integer in 0..15, got "${shard}"`
+    );
+  }
+  const refused = await scratch();
+  await expect(
+    writeShard("ci_shape_1232", FAMILIES.ci_shape_1232, 8, 0, refused, "test")
+  ).rejects.toThrow(
+    "refusing to write shard 0 of 8 of ci_shape_1232: 2,048 plans exceeds limit of 2,000"
+  );
+  expect(await readdir(refused)).toEqual([]);
+}, 60_000);
 
 test("sim12 generates plans with at least 12 tasks, 24 steps, and 3 levels of parts (depth 4)", () => {
   const plans = samplePlans(FAMILIES.sim12);
