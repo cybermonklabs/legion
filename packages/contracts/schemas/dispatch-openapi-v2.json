@@ -8954,7 +8954,7 @@
     },
     "/api/v2/going-requests/{id}/stream": {
       "get": {
-        "description": "One run's answer as server-sent events: each frame is `id:` its sequence, `event:` its name (decision, text, item, cut, changed, none, replace, block, roster, end, error) and `data:` the JSON that frame carries, flushed as it is written, and the stream ends on end or error. With a measured decision model the first frame is decision, what it chose before the answer was written. After the answer's text frames come block, the one typed block the words asked for, filled from the read its spec names, and roster, {age_ms, source: live or stored}, when the run read the roster. Where the server's check refuses an answer some of whose words had already streamed, and where the model begins its answer again after words an earlier model call of the run wrote, such as words written beside a read it called, the run writes replace, which voids every text, item, cut, changed and none frame before it, and the answer follows from its first word. Last-Event-ID resumes after that sequence, so a reader that drops rereads nothing. Any pod serves it, since the frames are rows and not the memory of the process that took the POST: a run past its ends_at that stored no ending is ended by the reader itself, with the error ANSWER_DID_NOT_ARRIVE, which is how a stream ends when the pod that took the POST is gone, and a run still answering when the server answering it shuts down is ended by that server with the error SERVER_RESTARTED, after the frames it stored. A run its author stops (POST /api/v1/going/requests/{id}/cancel) ends with the error ANSWER_STOPPED, and one a newer question of the same person replaces, or whose cancel names a newer question as its reason, with the error ANSWER_SUPERSEDED, each stored as the stop is made, so the stream ends at once, after the frames the run stored. Once a comment or an issue message whose text the run gave its model is deleted, every read of the stream gives none of the run's frames and only the error ANSWER_WITHDRAWN, under the id of the run's ending, and nothing to a reader that already holds that id. A run the record does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 GOING_REQUEST_NOT_FOUND, so an id tells a caller nothing it did not already know.",
+        "description": "One run's answer as server-sent events: each frame is `id:` its sequence, `event:` its name (text, item, cut, changed, none, end, error) and `data:` the JSON that frame carries, flushed as it is written, and the stream ends on end or error. The frames of an answer are written once it is final, when the run's ending is stored and just before that ending, and the code of an error frame can also be SERVER_RESTARTED, ANSWER_STOPPED or ANSWER_SUPERSEDED. Its position is the Last-Event-ID header: the stream answers the frames after that sequence, so a reader that drops rereads nothing. Any pod serves it, since the frames are rows: a run past its ends_at that stored no ending is ended by the reader itself, with the error ANSWER_DID_NOT_ARRIVE. Once a comment or an issue message whose text the run gave its model is deleted, every read of the stream gives none of the run's frames and only the error ANSWER_WITHDRAWN, under the id of the run's ending, and nothing to a reader that already holds that id. A run the record does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 GOING_REQUEST_NOT_FOUND, so an id tells a caller nothing it did not already know.",
         "operationId": "getApiV2GoingRequestsByIdStream",
         "parameters": [
           {
@@ -21994,7 +21994,7 @@
     },
     "/api/v2/settings/text-model": {
       "get": {
-        "description": "What the command bar can do on this deployment, each part apart: {answer: {configured, model, blocks}, decision: {configured, model, reachable}, session: {configured}, label: {configured}}. answer is the model that answers, named as configured, its blocks true once it accepted a structured reply, false once its service refused the structured output itself (a refusal for another cause, such as a content filter, is that run's alone), \"unknown\" before either; decision is the measured decision model, a name the committed record does not hold reading unset, and reachable whether its token file reads now; session and label are the two new-issue settings. It calls no model, and names no endpoint and no credential. Any caller Dispatch admits reads it, a pod's own agent token included.",
+        "description": "Whether this deployment has a text model configured: {model_configured} and nothing else, so no endpoint, deployment name or credential can appear in it. Any caller Dispatch admits reads it, a pod's own agent token included.",
         "operationId": "getApiV2SettingsTextModel",
         "parameters": [
           {
@@ -31885,61 +31885,15 @@
         ],
         "type": "object"
       },
-      "GoingAnswerCapability": {
-        "additionalProperties": false,
-        "properties": {
-          "blocks": {
-            "$ref": "#/components/schemas/GoingBlocks"
-          },
-          "configured": {
-            "type": "boolean"
-          },
-          "model": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "configured",
-          "model",
-          "blocks"
-        ],
-        "type": "object"
-      },
-      "GoingBlocks": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "enum": [
-              "unknown"
-            ],
-            "type": "string"
-          }
-        ],
-        "description": "true once the model accepted a structured reply, false once its service refused one, \"unknown\" while neither has happened or with no answering model"
-      },
       "GoingCapability": {
         "additionalProperties": false,
         "properties": {
-          "answer": {
-            "$ref": "#/components/schemas/GoingAnswerCapability"
-          },
-          "decision": {
-            "$ref": "#/components/schemas/GoingDecisionCapability"
-          },
-          "label": {
-            "$ref": "#/components/schemas/GoingSettingCapability"
-          },
-          "session": {
-            "$ref": "#/components/schemas/GoingSettingCapability"
+          "model_configured": {
+            "type": "boolean"
           }
         },
         "required": [
-          "answer",
-          "decision",
-          "session",
-          "label"
+          "model_configured"
         ],
         "type": "object"
       },
@@ -31958,26 +31912,6 @@
             "type": "string"
           }
         },
-        "type": "object"
-      },
-      "GoingDecisionCapability": {
-        "additionalProperties": false,
-        "properties": {
-          "configured": {
-            "type": "boolean"
-          },
-          "model": {
-            "type": "string"
-          },
-          "reachable": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "configured",
-          "model",
-          "reachable"
-        ],
         "type": "object"
       },
       "GoingRequest": {
@@ -32031,18 +31965,6 @@
         "required": [
           "method",
           "pattern"
-        ],
-        "type": "object"
-      },
-      "GoingSettingCapability": {
-        "additionalProperties": false,
-        "properties": {
-          "configured": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "configured"
         ],
         "type": "object"
       },

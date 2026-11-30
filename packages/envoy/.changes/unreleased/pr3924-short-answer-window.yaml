@@ -22,3 +22,8 @@ body: |-
   `{"reason": "superseded"}`, the second storing `ANSWER_SUPERSEDED` for a cancel the bar sends
   as a newer question is typed, where no body stores `ANSWER_STOPPED` as before, and any other
   reason is refused `400 INVALID_BODY`.
+  `GET /api/v2/going-requests/{id}/stream` writes the frames of an answer once it is final, when
+  the run's ending is stored and just before that ending, so a reader is written the answer the
+  check let through, whole, never an answer it refused, and only the events it wrote before
+  (`text`, `item`, `cut`, `changed`, `none`, `end`, `error`), where an `error` frame's code can
+  also be `SERVER_RESTARTED`, `ANSWER_STOPPED` or `ANSWER_SUPERSEDED`.

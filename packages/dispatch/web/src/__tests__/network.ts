@@ -49,6 +49,7 @@ export const UNCONFIGURED_CAPABILITY: GoingCapability = {
   answer: { blocks: "unknown", configured: false, model: "" },
   decision: { configured: false, model: "", reachable: false },
   label: { configured: false },
+  model_configured: false,
   session: { configured: false },
 };
 

@@ -1,5 +1,6 @@
 kind: Changed
 body: |-
-  `GET /api/v1/going/capability` and `GET /api/v2/settings/text-model` now answer each part of
-  the command bar apart, `{answer, decision, session, label}`, and no longer answer
-  `model_configured`: a client that read that field reads `answer.configured` instead.
+  `GET /api/v1/going/capability` now answers each part of the command bar apart,
+  `{answer, decision, session, label}`, and still answers `model_configured` beside them, which
+  says what `answer.configured` says.
+  `GET /api/v2/settings/text-model` answers `{model_configured}` and nothing else, unchanged.

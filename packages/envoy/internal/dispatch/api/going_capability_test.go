@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +20,7 @@ import (
 )
 
 // goingCapabilityUnset is the capability of a deployment that configured nothing the bar uses.
-const goingCapabilityUnset = `{"answer":{"configured":false,"model":"","blocks":"unknown"},` +
+const goingCapabilityUnset = `{"model_configured":false,"answer":{"configured":false,"model":"","blocks":"unknown"},` +
 	`"decision":{"configured":false,"model":"","reachable":false},` +
 	`"session":{"configured":false},"label":{"configured":false}}`
 
@@ -98,25 +100,25 @@ func TestGoingCapabilityReadsTheFourPartsApart(t *testing.T) {
 	}{
 		"the answering model alone": {
 			options: testServerOptions{answerer: &fakeAnswerer{}, answerModel: "chat-model"},
-			want: `{"answer":{"configured":true,"model":"chat-model","blocks":"unknown"},` +
+			want: `{"model_configured":true,"answer":{"configured":true,"model":"chat-model","blocks":"unknown"},` +
 				`"decision":{"configured":false,"model":"","reachable":false},` +
 				`"session":{"configured":false},"label":{"configured":false}}`,
 		},
 		"the decision model alone": {
 			options: testServerOptions{decider: decider},
-			want: `{"answer":{"configured":false,"model":"","blocks":"unknown"},` +
+			want: `{"model_configured":false,"answer":{"configured":false,"model":"","blocks":"unknown"},` +
 				`"decision":{"configured":true,"model":"jev-latest","reachable":true},` +
 				`"session":{"configured":false},"label":{"configured":false}}`,
 		},
 		"the session alone": {
 			options: testServerOptions{newIssueSession: "0199e2a0-1111-7000-8000-000000000001"},
-			want: `{"answer":{"configured":false,"model":"","blocks":"unknown"},` +
+			want: `{"model_configured":false,"answer":{"configured":false,"model":"","blocks":"unknown"},` +
 				`"decision":{"configured":false,"model":"","reachable":false},` +
 				`"session":{"configured":true},"label":{"configured":false}}`,
 		},
 		"the label alone": {
 			options: testServerOptions{newIssueLabel: "from-the-bar"},
-			want: `{"answer":{"configured":false,"model":"","blocks":"unknown"},` +
+			want: `{"model_configured":false,"answer":{"configured":false,"model":"","blocks":"unknown"},` +
 				`"decision":{"configured":false,"model":"","reachable":false},` +
 				`"session":{"configured":false},"label":{"configured":true}}`,
 		},
@@ -137,6 +139,68 @@ func TestGoingCapabilityReadsTheFourPartsApart(t *testing.T) {
 	}
 }
 
+// GET /api/v2/settings/text-model answers model_configured and no other member, true with an
+// answering model and false with none, however much else of the bar is configured, to any caller
+// Dispatch admits and to nobody else; GET /api/v1/going/capability answers the same
+// model_configured beside answer, equal to answer.configured.
+func TestTextModelSettingAnswersModelConfiguredAlone(t *testing.T) {
+	t.Parallel()
+	standIn := newSystemOneCalls(t)
+	decider, measured := NewDecider(standIn.model("jev-latest", staticToken))
+	if !measured {
+		t.Fatal("NewDecider refused jev-latest, which the record holds")
+	}
+	for name, tc := range map[string]struct {
+		options    testServerOptions
+		configured bool
+	}{
+		"nothing configured": {configured: false},
+		"the decision model, the session and the label with no answering model": {
+			options: testServerOptions{decider: decider, newIssueSession: "0199e2a0-1111-7000-8000-000000000001",
+				newIssueLabel: "from-the-bar"},
+			configured: false,
+		},
+		"every part configured": {
+			options: testServerOptions{answerer: &fakeAnswerer{}, answerModel: "chat-model", decider: decider,
+				newIssueSession: "0199e2a0-1111-7000-8000-000000000001", newIssueLabel: "from-the-bar"},
+			configured: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, _, _, _ := newRegisteredTestServer(t, tc.options)
+			want := strconv.FormatBool(tc.configured)
+
+			setting := dispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/text-model", nil, "alice")
+			if setting.Code != http.StatusOK {
+				t.Fatalf("GET /api/v2/settings/text-model: status=%d body=%s", setting.Code, setting.Body.String())
+			}
+			if members := decodeBody[map[string]json.RawMessage](t, setting); len(members) != 1 || string(members["model_configured"]) != want {
+				t.Fatalf("GET /api/v2/settings/text-model answers %s, want {\"model_configured\":%s} and no other member",
+					strings.TrimSpace(setting.Body.String()), want)
+			}
+			if unauthenticated := dispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/text-model", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
+				t.Fatalf("GET /api/v2/settings/text-model with no credential: status=%d body=%s, want 401",
+					unauthenticated.Code, unauthenticated.Body.String())
+			}
+
+			capability := readGoingCapability(t, handler)
+			var parts struct {
+				ModelConfigured json.RawMessage `json:"model_configured"`
+				Answer          *struct {
+					Configured bool `json:"configured"`
+				} `json:"answer"`
+			}
+			if err := json.Unmarshal([]byte(capability), &parts); err != nil {
+				t.Fatalf("decode the capability %s: %v", capability, err)
+			}
+			if string(parts.ModelConfigured) != want || parts.Answer == nil || parts.Answer.Configured != tc.configured {
+				t.Fatalf("GET /api/v1/going/capability answers %s, want model_configured %s beside answer.configured %s",
+					capability, want, want)
+			}
+		})
+	}
+}
+
 // A decision model the committed record does not hold is no decision model: NewDecider builds
 // none, the capability reads the decision unset, and a question asked is answered with no call to
 // the decision endpoint. One the record holds reads configured, named, with the record's own
@@ -149,7 +213,7 @@ func TestGoingCapabilityReadsAnUnmeasuredDecisionModelUnset(t *testing.T) {
 	}
 	answerer := &fakeAnswerer{frames: []going.Event{going.Text("An answer."), going.End(0, 0)}}
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, answerModel: "chat-model"})
-	want := `{"answer":{"configured":true,"model":"chat-model","blocks":"unknown"},` +
+	want := `{"model_configured":true,"answer":{"configured":true,"model":"chat-model","blocks":"unknown"},` +
 		`"decision":{"configured":false,"model":"","reachable":false},` +
 		`"session":{"configured":false},"label":{"configured":false}}`
 	if got := readGoingCapability(t, handler); got != want {
@@ -183,7 +247,7 @@ func TestGoingCapabilityReadsAnUnmeasuredDecisionModelUnset(t *testing.T) {
 		t.Fatalf("the decider carries %+v, want the record's own entry %+v", record, measured)
 	}
 	decided, _, _, _ := newRegisteredTestServer(t, testServerOptions{decider: decider})
-	reachable := `{"answer":{"configured":false,"model":"","blocks":"unknown"},` +
+	reachable := `{"model_configured":false,"answer":{"configured":false,"model":"","blocks":"unknown"},` +
 		`"decision":{"configured":true,"model":"jev-latest","reachable":true},` +
 		`"session":{"configured":false},"label":{"configured":false}}`
 	if got := readGoingCapability(t, decided); got != reachable {

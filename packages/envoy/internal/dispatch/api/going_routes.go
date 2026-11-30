@@ -117,16 +117,25 @@ const (
 	goingContextBlockMax = 200
 )
 
-// goingCapability is what the capability route answers, and all it answers: each of the four
-// things the command bar needs, apart, so the bar can tell a deployment that answers and cannot
-// decide from one that does neither. The models are
+// goingCapability is what GET /api/v1/going/capability answers, and all it answers: each of the
+// four things the command bar needs, apart, so the bar can tell a deployment that answers and
+// cannot decide from one that does neither, and model_configured beside them, which says what
+// answer.configured says for a client that reads that member alone. The models are
 // named, since a name is what an operator and the production check compare with the record; no
 // endpoint and no credential has a field here, so none can appear in the answer.
 type goingCapability struct {
-	Answer   goingAnswerCapability   `json:"answer"`
-	Decision goingDecisionCapability `json:"decision"`
-	Session  goingSettingCapability  `json:"session"`
-	Label    goingSettingCapability  `json:"label"`
+	ModelConfigured bool                    `json:"model_configured"`
+	Answer          goingAnswerCapability   `json:"answer"`
+	Decision        goingDecisionCapability `json:"decision"`
+	Session         goingSettingCapability  `json:"session"`
+	Label           goingSettingCapability  `json:"label"`
+}
+
+// textModelSetting is what GET /api/v2/settings/text-model answers, and all it answers: whether
+// an answering model is configured. No model name, endpoint, deployment name or credential has a
+// field here, so none can appear in the answer.
+type textModelSetting struct {
+	ModelConfigured bool `json:"model_configured"`
 }
 
 // goingAnswerCapability is the answering model: whether one is configured, the model it was
@@ -648,23 +657,61 @@ func (s *server) goingBodies(request goingRequest) func(context.Context, []going
 	}
 }
 
-// streamGoingAnswer writes one run's answer as server-sent events: GET
-// /api/v1/going/requests/{id}/stream and GET /api/v2/going-requests/{id}/stream. It serves the
-// record and not the process that took the POST, so the stream of a run this pod never ran is the
-// same stream, and a reader that drops resumes from the frame it holds (Last-Event-ID).
+// streamGoingAnswer writes one run's answer as server-sent events, each frame as the run stores
+// it: GET /api/v1/going/requests/{id}/stream (streamGoingFrames, with no hold).
+func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
+	s.streamGoingFrames(w, r, nil)
+}
+
+// streamGoingAnswerV2 writes one run's answer as GET /api/v2/going-requests/{id}/stream carries
+// it: the frames of the answer as it is final, and only the kinds /api/v2 names, held until the
+// run's ending is stored and then written with that ending (streamGoingFrames,
+// holdGoingV2Frame). So a reader is written the answer the check let through, whole, and never
+// an answer a replace frame voided.
+func (s *server) streamGoingAnswerV2(w http.ResponseWriter, r *http.Request) {
+	s.streamGoingFrames(w, r, holdGoingV2Frame)
+}
+
+// goingHold takes one frame that does not end the stream into the frames a stream holds back
+// until the run's ending, and answers what it then holds.
+type goingHold func(held []goingEvent, frame goingEvent) []goingEvent
+
+// holdGoingV2Frame is the hold of the /api/v2 stream: a replace frame voids every frame held
+// before it, a text, item, cut, changed or none frame is held, and a decision, block or roster
+// frame is never written.
+func holdGoingV2Frame(held []goingEvent, frame goingEvent) []goingEvent {
+	switch frame.Event.Name {
+	case contracts.GoingEventReplace:
+		return held[:0]
+	case contracts.GoingEventText, contracts.GoingEventItem, contracts.GoingEventCut, contracts.GoingEventChanged,
+		contracts.GoingEventNone:
+		return append(held, frame)
+	}
+	return held
+}
+
+// streamGoingFrames writes one run's stream. It serves the record and not the process that took
+// the POST, so the stream of a run this pod never ran is the same stream, and a reader that drops
+// resumes from the frame it holds (Last-Event-ID). With no hold each frame is written as it is
+// read; with one, every frame read before the run's ending is handed to it, and the frames it
+// holds are written once the ending is read, just before that ending.
 //
 // A run past its ends_at with no terminal frame stored is ended by this reader, with the
 // deadline's error, and the stream ends on whatever terminal frame that write answers
 // (endGoingRun settles which one). That is how a stream ends when the pod that took the POST is
 // gone: nothing else would ever store that run's ending until the sweep ran. A run given a post
 // that has since been deleted is written goingWithdrawal's frame and nothing else.
-func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
+func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold goingHold) {
 	request, ok := s.readCallersGoingRequest(w, r)
 	if !ok {
 		return
 	}
 	id := request.ID
+	// after is the last sequence the reader holds, and read the last this reader has read: the
+	// two differ only while a hold keeps frames back, which it writes with the ending.
 	after := goingResumeFrom(r)
+	read := after
+	var held []goingEvent
 
 	// Past this point the answer is a stream: its status and headers are written before the
 	// first frame is read, and a failure after them can only end the stream.
@@ -686,15 +733,16 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	ctx, done := context.WithDeadline(r.Context(), until)
 	defer done()
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readGoingStream(ctx, id, read)
 		if err != nil {
 			// pgx.ErrNoRows is the sweep having deleted the run under this reader
 			// (contracts.GoingRequestTTL); either way there is nothing left to read.
 			return
 		}
 		if state.Withdrawn {
-			// None of the frames this poll read is written: the withdrawal stands in the place of
-			// the run's ending, unless this reader already holds that ending (goingWithdrawal).
+			// None of the frames this poll read, and none held, is written: the withdrawal stands
+			// in the place of the run's ending, unless this reader already holds that ending
+			// (goingWithdrawal).
 			ending, err := s.goingWithdrawal(ctx, id, state)
 			if err != nil {
 				slog.Warn("dispatch going: end a withdrawn run", "request", id, "error", err)
@@ -706,6 +754,16 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, frame := range frames {
+			read = frame.Sequence
+			if hold != nil && !frame.Event.Terminal() {
+				held = hold(held, frame)
+				continue
+			}
+			for _, kept := range held {
+				if err := writeGoingFrame(w, kept); err != nil {
+					return
+				}
+			}
 			if err := writeGoingFrame(w, frame); err != nil {
 				return
 			}
@@ -722,9 +780,9 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			// The run has stored its one ending. This reader stops on having written that
 			// frame, never on the run merely holding one: a terminal frame committed between
 			// the read of the frames and the read of this state is not in hand yet, and one
-			// more poll answers it, with every frame before it. A reader already past that
+			// more poll answers it, with every frame before it. A reader that has read past that
 			// sequence is at the end of a stream that is over.
-			if after >= state.Terminal {
+			if read >= state.Terminal {
 				return
 			}
 		case state.PastDeadline:
@@ -917,8 +975,8 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 	return graphstore.NamesCredential(author) && author.SameCredential(caller)
 }
 
-// getGoingCapability answers what the command bar can do here, each part apart:
-// GET /api/v1/going/capability and GET /api/v2/settings/text-model. Any caller Dispatch admits
+// getGoingCapability answers GET /api/v1/going/capability: what the command bar can do here, each
+// part apart, and model_configured beside them. Any caller Dispatch admits
 // may read it, which is why the answer names the models and nothing of where they are served - no
 // endpoint and no credential. It calls no model: answer.blocks is what this process's runs have
 // learned so far, and decision.reachable one read of the decision model's token file.
@@ -929,6 +987,7 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	var capability goingCapability
 	if s.deps.Answerer != nil {
 		blocks, known := s.deps.Answerer.Blocks()
+		capability.ModelConfigured = true
 		capability.Answer = goingAnswerCapability{Configured: true, Model: s.deps.AnswerModel, Blocks: goingBlocks{blocks: blocks, known: known}}
 	}
 	if decider := s.deps.Decider; decider != nil {
@@ -938,4 +997,14 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	capability.Session.Configured = newIssue.Session != ""
 	capability.Label.Configured = newIssue.Label != ""
 	WriteJSON(w, http.StatusOK, capability)
+}
+
+// getTextModelSetting answers GET /api/v2/settings/text-model: whether an answering model is
+// configured, the fact answer.configured of GET /api/v1/going/capability says, and nothing else.
+// Any caller Dispatch admits may read it. It calls no model.
+func (s *server) getTextModelSetting(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.deps.Answerer != nil})
 }

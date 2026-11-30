@@ -313,7 +313,7 @@ const goingRunStateOf = `
 // between them is in one answer and not the other. For the run's ending that order settles
 // nothing: a terminal frame in the frames ends the stream on being written, and a terminal
 // sequence in the state ends it only once the reader has reached that sequence
-// (streamGoingAnswer), so neither order can close a stream that never carried its ending. For
+// (streamGoingFrames), so neither order can close a stream that never carried its ending. For
 // the withdrawal it does, which is why the state is queued second: the verdict is then never
 // older than the frames it is read beside, so a poll whose frames were read after a delete
 // committed is answered withdrawn, and the stream writes none of them (goingWithdrawal).
@@ -360,7 +360,7 @@ func (s *server) readGoingStream(ctx context.Context, requestID string, after in
 //
 // The frame takes the sequence of the run's one ending, the one stored or the one this call
 // stored, so a reader is written exactly one ending, in the ending's place: a reader that
-// already holds that sequence was written the run's ending, and streamGoingAnswer writes it
+// already holds that sequence was written the run's ending, and streamGoingFrames writes it
 // nothing more.
 func (s *server) goingWithdrawal(ctx context.Context, requestID string, state goingRunState) (goingEvent, error) {
 	withdrawal := going.Fault(contracts.GoingErrorAnswerWithdrawn)

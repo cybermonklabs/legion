@@ -24,6 +24,7 @@ export const CONFIGURED_CAPABILITY: GoingCapability = {
   answer: { blocks: true, configured: true, model: "e2e-chat" },
   decision: { configured: true, model: "e2e-decide", reachable: true },
   label: { configured: true },
+  model_configured: true,
   session: { configured: true },
 };
 
