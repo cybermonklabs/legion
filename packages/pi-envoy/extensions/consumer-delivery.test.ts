@@ -20,16 +20,19 @@
 // once. Work answered in process runs on real turns, so a wait for it holds the clock for its
 // count of turns (`hold`, `run`). Work that reads the session's envoy.json files from disk
 // (`readEnvoyConfig`) takes a time no count of turns measures, so a row waits for it with `wait`
-// or `waitOn`, which end at the row's deadline, read in real time. Three rows of
+// or `waitOn`, which end at the row's deadline, read in real time. These rows of
 // `consumer-delivery-cards.test.ts` wait so: the late-BTW row, whose read of the body first reads
 // those files; the row of a BTW whose side turn is still running, whose Dispatch reply reads
-// them; and the row of a card the host writes hours after its send, whose every model request
-// reads them (the `context` handler's read of people's answers). A row on the test's clock boots
-// first, on the real clock: the boot holds no frame, so it arms no interval. Most consumer rows
-// boot so; the refused-registration rows boot on the test's clock instead. What can hang in such
-// a row is the boot's wait for its first registration (`bootConsumer`, on the real clock) or a
-// `wait` or `waitOn` of those three rows, each of which ends at the row's deadline; every other
-// wait on the test's clock ends by its own count of turns (`onPassClock`).
+// them; the row of a card the host writes hours after its send, whose every model request reads
+// them (the `context` handler's read of people's answers); and the six rows of a body an event
+// carried only in part, whose read of the comment whole first reads them. Those six read no reply
+// list whole: they are on the test's clock for that read's own bound (`WHOLE_BODY_TIMEOUT_MS` in
+// `envoy.ts`), which ends there only once the clock moves. A row on the test's clock boots first,
+// on the real clock: the boot holds no frame, so it arms no interval. Most consumer rows boot so;
+// the refused-registration rows boot on the test's clock instead. What can hang in such a row is
+// the boot's wait for its first registration (`bootConsumer`, on the real clock) or a `wait` or
+// `waitOn` of those rows, each of which ends at the row's deadline; every other wait on the test's
+// clock ends by its own count of turns (`onPassClock`).
 import { describe, expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";

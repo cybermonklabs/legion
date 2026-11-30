@@ -9,9 +9,11 @@ import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
+import { SHUTDOWN_RELEASE_MS } from "../src/session-shutdown";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
+  onPassClock,
   rowProbe,
   sessionContext,
   settle,
@@ -685,6 +687,15 @@ function logLines(logging: () => boolean): { readonly lines: string[]; readonly 
 // which no tell gate holds (`releaseRoleClaims`, `HandBackLedger.handBackAll`), and every line of
 // the extension's own goes through the gate, which drops it then. So a stop whose hand-back the
 // listener refuses logs that line and no other.
+//
+// The stop writes one more line of its own when its DELETE is still on the wire at its deadline
+// (`SHUTDOWN_DEADLINE_MS`, a timer of this process): on the real clock, a host slow enough put that
+// line in the list the row reads. So the stop runs on the test's clock (`onPassClock`), where that
+// deadline ends only once the clock moves, which it never does here: the listener answers the
+// release and the DELETE, so no timer of the stop has to end. The row holds the clock until the
+// stop has ended (`waitOn`), with no bound of turns, so the time the host takes over the stop's
+// calls decides nothing. What can hang is the stop: that wait ends at the row's deadline, read in
+// real time, naming it.
 test(
   "a stop whose hand-back the listener refuses logs the stop's own line, and no other line",
   inRow(async () => {
@@ -701,7 +712,9 @@ test(
     );
     try {
       stopBegan = true;
-      await fixture.handlers.get("session_shutdown")?.({}, context);
+      await onPassClock((clock) =>
+        clock.waitOn("the stop", fixture.handlers.get("session_shutdown")?.({}, context))
+      );
 
       expect(log.lines).toEqual([
         "warn envoy: the stop did not hand back a role this process held",
@@ -713,7 +726,12 @@ test(
 );
 
 // The release that has not answered in its share of the stop is left, and the stop says so on the
-// host's logger, which no tell gate holds.
+// host's logger, which no tell gate holds. The stop runs on the test's clock, as the row above
+// says. Once the release is on the wire, the row moves the clock by the release's share
+// (`SHUTDOWN_RELEASE_MS`), which ends that share, and then holds the clock until the stop has
+// ended, short of the stop's deadline. Neither wait has a bound of turns (`wait`, `waitOn`): each
+// ends at the row's deadline, read in real time, naming the release on the wire or the stop,
+// whichever hangs.
 test(
   "a stop whose release does not answer in its share of the stop logs the stop's own line, and no other line",
   inRow(async () => {
@@ -732,7 +750,12 @@ test(
     );
     try {
       stopBegan = true;
-      await fixture.handlers.get("session_shutdown")?.({}, context);
+      await onPassClock(async (clock) => {
+        const stopping = fixture.handlers.get("session_shutdown")?.({}, context);
+        await clock.wait("the stop's release on the wire", () => heldReleases.length > 0);
+        await clock.advance(SHUTDOWN_RELEASE_MS);
+        await clock.waitOn("the stop", stopping);
+      });
 
       expect(log.lines).toEqual([
         "warn envoy: the listener did not answer the release of the role claims in time",
