@@ -68,7 +68,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the issue's last pull request.", bookmark, workspace, workspace)
 	}
 	if !commitID.MatchString(mergedHead) {
-		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move.", bookmark, workspace, mergedHead)
+		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the issue's last pull request.", bookmark, workspace, mergedHead)
 	}
 	before, err := run(jj, "log", "-r", "@", "--no-graph", "-T", startedAtTemplate, "--color=never", "-R", workspace)
 	if err != nil {
@@ -126,9 +126,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, though %s is tracked at %s: the local bookmark was deleted. The working copy did not move. Restore it with %s, then start again.",
 			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark)))
 	case !local.present:
-		// The bookmark is neither in the clone nor on origin after the fetch: there is no branch of
-		// that name to start at. The daemon creates an issue's branch on origin (record.IssueBranch),
-		// so the way out is that branch on origin, then a new start.
+		// The daemon creates an issue's branch on origin (record.IssueBranch).
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name: the fetch found no branch to start at. The working copy did not move. Create the branch on origin first, as the daemon's issue branch row does, then start again.", bookmark, workspace)
 	case !origin.present:
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not on origin: the fetch found no branch of that name, so origin does not hold %s, where the bookmark stands. "+

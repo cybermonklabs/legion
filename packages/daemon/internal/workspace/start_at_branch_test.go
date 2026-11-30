@@ -325,9 +325,9 @@ func TestStartAtBranchRefusesAnUntrackedOriginRow(t *testing.T) {
 // A role that deletes the issue's local bookmark with jj bookmark delete, while origin's row stays
 // tracked at its commit, is refused: the start says the local bookmark was deleted, names origin's
 // row as tracked at its commit, and gives the jj bookmark set way out to restore it. The working
-// copy does not move. This refusal splits from the bare refusal of a bookmark neither the clone nor
-// origin holds, which names no commit and no way out; with that bare refusal in its place the
-// assertions below fail.
+// copy does not move. This refusal splits from the refusal of a bookmark neither the clone nor
+// origin holds, which names no commit of origin's and gives another way out; with that refusal in
+// its place the assertions below fail.
 func TestStartAtBranchRefusesADeletedLocalBookmark(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
