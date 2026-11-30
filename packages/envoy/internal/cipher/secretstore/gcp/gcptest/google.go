@@ -91,8 +91,8 @@ func WriteServiceAccountFile(t *testing.T, path, email, tokenURI string) {
 	}
 }
 
-// MetadataServer is a fake Compute Engine metadata server, StartMetadataServer's or
-// StartPartialMetadataServer's: it counts the requests to each path.
+// MetadataServer is a fake Compute Engine metadata server, StartMetadataServer's,
+// ServeMetadata's or StartPartialMetadataServer's: it counts the requests to each path.
 type MetadataServer struct {
 	mu       sync.Mutex
 	requests map[string]int
@@ -140,6 +140,36 @@ func StartMetadataServer(t *testing.T, email string) *MetadataServer {
 	t.Cleanup(server.Close)
 	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
 	return m
+}
+
+// ServeMetadata serves the metadata server StartMetadataServer serves, with the same answers, and
+// answers its host, the value GCE_METADATA_HOST takes to name it, where StartMetadataServer sets
+// that variable: it sets no variable of the test process, so a test that gives the host to a child
+// process alone can run in parallel.
+func ServeMetadata(t *testing.T, email string) (*MetadataServer, string) {
+	t.Helper()
+	m := &MetadataServer{requests: map[string]int{}}
+	// The answers and their handler are StartMetadataServer's, written again rather than shared:
+	// its body stays as it is, so the reasons that name its t.Setenv by its line stay true, and the
+	// gcp package's tests keep the helper they ran on.
+	answers := map[string]string{
+		MetadataTokenPath:                        metadataAccessToken,
+		MetadataEmailPath:                        email,
+		metadataIdentityPath:                     "metadata-identity-token",
+		"/computeMetadata/v1/project/project-id": "acme-deployment",
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.count(r)
+		w.Header().Set("Metadata-Flavor", "Google")
+		answer, ok := answers[r.URL.Path]
+		if !ok || r.Header.Get("Metadata-Flavor") != "Google" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(server.Close)
+	return m, strings.TrimPrefix(server.URL, "http://")
 }
 
 // count notes one request to r's path.
