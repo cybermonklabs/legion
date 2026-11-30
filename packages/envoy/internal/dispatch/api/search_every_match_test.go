@@ -113,10 +113,12 @@ func TestTheOldestBestMatchLeadsEveryKindUnderEachFilter(t *testing.T) {
 	// its first five runs, past searchStatementBound on this fixture: the route ended it at 15.04 s
 	// and answered meaning_timeout, for each kind. R3 meets the same of the joined shape for one
 	// project and runs it under the generic plan (TestSearchAnswersMainsRowsOrderTotalAndReachable's
-	// generic, searchGenericPlanSetting). An answer does not depend on the plan, and this row reads
-	// what the statement answers, not how fast, so that one tier and filter run on a server of its
-	// own, whose pool, apart from every other, sets searchGenericPlanSetting's plan_cache_mode on
-	// each of its sessions.
+	// generic, searchGenericPlanSetting). Under the generic plan the same statement answered in
+	// 223 to 334 ms (dispatch://INFRA-5537/comment/c5f96299-c19a-4663-90fb-df6c02ee892d, where the
+	// slowness is reported to INFRA-6549, which rewrites that statement). An answer does not depend
+	// on the plan, and this row reads what the statement answers, not how fast, so that one tier and
+	// filter run on a server of its own, whose pool, apart from every other, sets
+	// searchGenericPlanSetting's plan_cache_mode on each of its sessions.
 	generic := storetest.Reopened(t, fixture.database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
 	})
