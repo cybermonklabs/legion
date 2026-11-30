@@ -5087,10 +5087,12 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
-Three grants have no static set, since no hub renders a user for them: the auth service alone
-answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe` and `jsread`. The
-first two are each listed once, as `operator/-/*=<account>` and `probe/-/*=<account>`, and
-`jsread` once for each account the deployment's Legion pods run under, as `jsread/-/*=<account>`.
+Four grants have no static set, since no hub renders a user for them: the auth service alone
+answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread` and
+`stepdown`. The first two are each listed once, as `operator/-/*=<account>` and
+`probe/-/*=<account>`, `jsread` once for each account the deployment's Legion pods run under, as
+`jsread/-/*=<account>`, and `stepdown` once for each account the operator's step-down command runs
+under, as `stepdown/-/*=<account>`.
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -5163,6 +5165,23 @@ the grant cannot be held to projects: a `jsread` entry takes no machine id and `
 broker refuses one with a machine id or with `-` at its start, naming the entry. No project may be
 private while `BROKER_NATS_SERVICES` lists a `jsread` entry. This repository's auth service holds
 no privacy rule for any kind; the rule is the deployment repository's (dispatch://INFRA-6425, R7).
+
+`natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
+lists of the static user `envoy-stepdown` the deployment repository renders today. It publishes
+`$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS` and
+`$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>`, the leader step-down of the notification
+stream and of any of its consumers, which moves a leadership off a server that nears its memory
+kill by a brief leader election (dispatch://INFRA-5508), and subscribes its own inbox prefix alone,
+`_INBOX_envoy_stepdown.>` (`natsgrant.StepDownInbox`), so the service connects with that prefix,
+never `_INBOX.>`; it has no deny list. It refuses `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` on
+purpose, so a client sends the step-down request alone, as the deployment's `hub-stepdown` command
+does, and natscli's `nats stream cluster step-down`, which reads the stream's info first, is
+refused. It reads no message and no other stream, and holds no create, update, delete or purge of
+a stream or consumer; as every grant that holds a JetStream API request, it can have the server
+publish a JetStream answer on a reply subject of its choosing (`released`, above). The
+notification stream serves every project, so the grant cannot be held to projects: a `stepdown`
+entry takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-`
+at its start, naming the entry.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

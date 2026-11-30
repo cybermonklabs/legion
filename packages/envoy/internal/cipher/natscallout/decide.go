@@ -172,8 +172,11 @@ func credentialKind(req Request) string {
 // guard refuses as every empty grant is (guard, natsgrant.OpenDirection). The JetStream reader's
 // is natsgrant.JSRead, which reads every stream's and consumer's names and infos and no message,
 // and is held to no project: config.ParseNATSServices takes a jsread entry only with *, so
-// scopeGrant passes it whole. The operator's is the hold row's phase's, which decideOperator
-// reads, and is none of this function's.
+// scopeGrant passes it whole. The leader step-down service's is natsgrant.StepDown, which asks
+// the leader of the notification stream or of one of its consumers to step down and reads
+// nothing, and is held to no project: config.ParseNATSServices takes a stepdown entry only with
+// *, so scopeGrant passes it whole. The operator's is the hold row's phase's, which
+// decideOperator reads, and is none of this function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -191,6 +194,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Measure()
 	case config.NATSJSRead:
 		return natsgrant.JSRead()
+	case config.NATSStepDown:
+		return natsgrant.StepDown()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}

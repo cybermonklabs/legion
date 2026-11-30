@@ -199,7 +199,52 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*=" + account)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
+}
+
+// The leader step-down service's entries are of their own kind, stepdown, each with no machine id
+// and the whole grant (natsgrant.StepDown). The operator's step-down command may run under more
+// than one account, so a deployment may list more than one stepdown entry, each its own account,
+// of either form, and each is named stepdown/<account>, as a server's connection listing reports
+// it.
+func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
+	const (
+		worker = "system:serviceaccount:example-ns:example-stepdown"
+		other  = "system:serviceaccount:example-other-ns:example-stepdown"
+		google = "example-stepdown@example-project.iam.gserviceaccount.com"
+	)
+	first, second, third := "stepdown/-/*="+worker, "stepdown/-/*="+other, "stepdown/-/*=google:"+google
+	services, err := ParseNATSServices(first + " " + second + " " + third)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSStepDown, Account: worker, AllProjects: true, Text: first},
+		{Kind: NATSStepDown, Account: other, AllProjects: true, Text: second},
+		{Kind: NATSStepDown, Account: google, Google: true, AllProjects: true, Text: third},
+	}, services)
+	for index, account := range []string{worker, other, google} {
+		require.Equal(t, "stepdown/"+account, services[index].Name())
+	}
+}
+
+// A stepdown entry is refused at the broker's start, naming the entry, when it names a machine id,
+// which the service's grant does not take, or holds the service to anything narrower than every
+// project: its exchange projects (-), which its grant cannot be held to, since it holds the leader
+// step-down of the notification stream, which serves every project, or a list of projects, which
+// only an edge listener's entry writes. An entry of an unknown kind is refused naming stepdown
+// among the kinds an entry may name.
+func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-stepdown"
+	for raw, why := range map[string]string{
+		"stepdown/host-a/*=" + account: "names a machine id, which a stepdown's grant does not take",
+		"stepdown/-/-=" + account:      "holds the leader step-down service to its exchange projects, which its grant cannot be held to",
+		"stepdown/-/ACME=" + account:   "must be <kind>/<machine id or ->/<* or ->=<account> entries",
+	} {
+		_, err := ParseNATSServices(raw)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+	_, err := ParseNATSServices("relay/-/*=" + account)
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
 }
 
 // An edge listener's entry that gives it every project (*) or its exchange's projects (-) is
