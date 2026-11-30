@@ -150,7 +150,7 @@ export function issueItemWords(reads: IssueItemReads): ReadonlyMap<string, strin
  * other node. The graph resolves a mention inside an item's words to that item's block
  * (`refs/item_block_nodes.go`), and hides the item's own mention whenever one of its blocks
  * holds the link, so this is how a comment that mentions the row reads as a comment and not as
- * a document (`features/refs/ReferencedBy.tsx`'s `blockItem`).
+ * a document (`features/refs/referenced-by-sources.ts`'s `blockItem`).
  */
 function blockItem(node: GraphEdge["node"]): NonNullable<GraphEdge["node"]["parent"]> | undefined {
   return node.kind === "block" &&

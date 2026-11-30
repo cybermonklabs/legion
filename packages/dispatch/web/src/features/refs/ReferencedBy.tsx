@@ -16,38 +16,19 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/classes";
-import { compiledBlockSchema } from "../doc/schema";
-import { blockFragment, isBlockItemKind } from "./block-reference";
+import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referenceTriggerProps } from "./RefPreview";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
+import { MANIFEST_EDGE_KINDS, NODE_LABELS, RENDERED_EDGE_KINDS } from "./referenced-by-kinds";
+import { blockItem, citesFromIssueConversation, edgesBySource } from "./referenced-by-sources";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { Timestamp } from "./Timestamp";
 import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
-
-const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
-  artifact: "Artifact",
-  ask: "Ask",
-  // A block of a document that cites a node shows as the document holding it, linked to the
-  // block; a part of an ask, or a block of a comment or message, shows as its item
-  // (`blockItem`).
-  block: "Artifact",
-  comment: "Comment",
-  component: "Component",
-  issue: "Issue",
-  message: "Message",
-  // The page of a role, or of a session that claimed none: it reads as whose page it is,
-  // because a reader opens the agent and not the page.
-  page: "Agent page",
-  person: "Person",
-  // A role is the agent Dispatch keeps across a restart, and a session is one run of one.
-  role: "Agent",
-  session: "Session",
-};
 
 const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   anchored_to: "Anchored item",
@@ -64,34 +45,6 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   replies_to: "Reply",
   serves: "served by",
 };
-
-/** Every structural edge kind the page renders: all the ones `GraphEdgeKind` names. */
-const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
-  affects: true,
-  anchored_to: true,
-  answers: true,
-  attached_to: true,
-  blocked_by: true,
-  child_of: true,
-  depends_on: true,
-  followed_by: true,
-  mentions: true,
-  owned_by: true,
-  part_of: true,
-  replies_to: true,
-};
-
-/** The other kinds the page renders: the edge kinds the `block[]` attributes of the manifest
- *  this page was built with make, each such attribute's name, as Go's `pmdoc.LinkKinds` reads
- *  them. A kind only a newer build's manifest declares is not among them, so the page leaves it
- *  out rather than draw it under another edge's label. */
-const MANIFEST_EDGE_KINDS = new Set(
-  compiledBlockSchema.types.flatMap((type) =>
-    Object.entries(type.attributes)
-      .filter(([, attribute]) => attribute.kind === "block[]")
-      .map(([name]) => name)
-  )
-);
 
 /** Whether a list of what references a node draws `edge`. During a release a newer Dispatch can
  *  answer with an edge kind, or a node kind at the other end, that this page does not know; every
@@ -121,10 +74,7 @@ export function listedEdges<E extends GraphEdge>(
   if (issueKey === undefined) {
     return drawn;
   }
-  return drawn?.filter(
-    (edge) =>
-      !isBlockItemKind((blockItem(edge.node) ?? edge.node).kind) || edge.node.issue_key !== issueKey
-  );
+  return drawn?.filter((edge) => !citesFromIssueConversation(edge, issueKey));
 }
 
 /** The colours of the list's heading, its lines, its rows, its excerpts and its links: the
@@ -152,17 +102,6 @@ const LIST_TOKENS = {
  *  this is the text shape that makes a clamp likely rather than a measurement. */
 const CLAMP_LINES = 3;
 const CLAMP_CHARACTERS = 240;
-
-/** The ask, comment or message a graph node is a block of: its parent, for a block node naming
- *  no document (`ask/<uuid>#b2`, `comment/<uuid>#b2`, `message/<uuid>#b1`); null for any
- *  other node, as the read itself carries null for a node with no parent. A part of an ask reads
- *  as its ask, as a block of a comment reads as its comment: one set of item kinds says which
- *  (`isBlockItemKind`). */
-function blockItem(node: GraphEdge["node"]): GraphEdge["node"]["parent"] {
-  return node.kind === "block" && node.document === undefined && isBlockItemKind(node.parent?.kind)
-    ? node.parent
-    : null;
-}
 
 function edgeLabel(edge: GraphEdge): string {
   return STRUCTURAL_LABELS[edge.kind] ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
@@ -218,19 +157,7 @@ interface SourceGroup {
  *  block); a document or item whose blocks are its rows links to itself, and each row to its own
  *  block. */
 function groupBySource(edges: readonly ReadEdge[]): SourceGroup[] {
-  const groups = new Map<string, { edges: ReadEdge[]; nodes: Set<string> }>();
-  for (const edge of edges) {
-    const key =
-      edge.node.document ??
-      blockItem(edge.node)?.ref ??
-      edge.node.ref ??
-      `${edge.node.kind}:${edge.node.id}`;
-    const group = groups.get(key) ?? { edges: [], nodes: new Set<string>() };
-    group.edges.push(edge);
-    group.nodes.add(`${edge.node.kind}:${edge.node.id}`);
-    groups.set(key, group);
-  }
-  return [...groups].map(([key, { edges: grouped, nodes }]) => {
+  return [...edgesBySource(edges)].map(([key, { edges: grouped, nodes }]) => {
     const [first] = grouped as [ReadEdge, ...ReadEdge[]];
     return {
       edges: grouped,
