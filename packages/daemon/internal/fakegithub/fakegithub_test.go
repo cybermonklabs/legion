@@ -219,13 +219,12 @@ func TestAPushWithAReadOnlyTokenIsRefused403(t *testing.T) {
 	}
 }
 
-// githubAPI points the daemon's REST client at s, as the process's default client
-// (githubrest reaches GitHub through http.DefaultClient), until the test ends.
+// githubAPI points the daemon's REST clients at s until the test ends: githubrest.SetTransport
+// sets the transport of both of them, the one that follows redirects and the one page reads use.
 func githubAPI(t *testing.T, s *fakegithub.Server) {
 	t.Helper()
-	held := http.DefaultClient.Transport
-	http.DefaultClient.Transport = s.Client().Transport
-	t.Cleanup(func() { http.DefaultClient.Transport = held })
+	githubrest.SetTransport(s.Client().Transport)
+	t.Cleanup(func() { githubrest.SetTransport(nil) })
 }
 
 // call sends one request to the server's API under token ("" for none) and decodes its JSON answer
@@ -425,7 +424,7 @@ func TestTheDaemonsOwnClientsReadEachRESTAndGraphQLAnswer(t *testing.T) {
 		merged := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 		s.AddPullRequest(t, repo.Slug(), fakegithub.PullRequest{Head: "legion/done", Base: "main", State: "closed", Merged: true, MergedAt: &merged})
 		found, ok, err := reader.OpenPullRequestOn(ctx, "acme", "legion/feature")
-		if err != nil || !ok || found.Number != open.Number || found.Head.SHA != main || !found.HeadIn("acme/widgets", ghrepo.Renames{}) {
+		if err != nil || !ok || found.Number != open.Number || found.Head.SHA != main || !found.HeadInBase() {
 			t.Fatalf("OpenPullRequestOn(legion/feature) = %+v, %v, %v; want #%d at %s", found, ok, err, open.Number, main)
 		}
 		if _, ok, err := reader.OpenPullRequestOn(ctx, "acme", "legion/done"); err != nil || ok {
