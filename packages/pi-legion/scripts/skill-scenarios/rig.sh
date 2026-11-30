@@ -860,10 +860,9 @@ pinned_omp_sha256() {
 # which omp_mise serves to the label's installers as the pin's install, and its sha256 must be that
 # of bin/omp in the archive PIN names whose own sha256 is DIGEST, the label's ARG OMP_SHA256
 # (pinned_omp_sha256). `omp --version` cannot hold it: .omp-pin names
-# github:<owner>/oh-my-pi@<release>-<build>, and every build of a release prints omp/<release>, so
-# a check of it passed the worker image's own /opt/omp/bin/omp, an older build of the pin's
-# release, as the pin. Where SKILL_SCENARIOS_OMP is unset, it is the one mise installed for PIN
-# (pinned_omp), which mise fetched by PIN's own release tag, and DIGEST goes unused.
+# github:<owner>/oh-my-pi@<release>-<build>, and every build of a release prints omp/<release>.
+# Where SKILL_SCENARIOS_OMP is unset, it is the one mise installed for PIN (pinned_omp), which mise
+# fetched by PIN's own release tag, and DIGEST goes unused.
 rig_omp() {
   local pin=$1 digest=$2 omp=${SKILL_SCENARIOS_OMP:-} got want
   if [ -z "$omp" ]; then
