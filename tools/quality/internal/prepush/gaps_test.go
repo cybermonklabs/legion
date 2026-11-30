@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,8 +107,9 @@ func TestCompositeChildrenFollowTheJobRules(t *testing.T) {
 			t.Errorf("%s after a failed preparation is %+v, want incomplete", name, r)
 		}
 	}
-	if res.Verdict != run.StepIncomplete {
-		t.Fatalf("verdict %s, want incomplete", res.Verdict)
+	// The preparation failed, as CI's step would: the run is failed, the checks after it unknown.
+	if r := result(t, res, "Install"); r.Status != run.StepFailed || res.Verdict != run.StepFailed {
+		t.Fatalf("the install is %+v and the verdict %s, want both failed", r, res.Verdict)
 	}
 }
 
@@ -262,5 +265,68 @@ func TestPreparationsOfDifferentJobEnvironmentsAreNotShared(t *testing.T) {
 		if r := result(t, res, name); r.Status != run.StepPassed {
 			t.Errorf("%s is %+v: its job took the other job's preparation", name, r)
 		}
+	}
+}
+
+// A run with a failed check and an incomplete one is failed: the failure is known whatever the
+// incomplete step would have found, and both are listed.
+func TestAFailureOutranksAnIncompleteStep(t *testing.T) {
+	job := routerWorkflow + `  lint:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Fails
+        run: exit 1
+      # prepush: check
+      - name: Has no tool
+        run: quality-no-such-program
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	if res.Verdict != run.StepFailed {
+		t.Fatalf("verdict %s, want failed: %v", res.Verdict, res.Reasons)
+	}
+	joined := strings.Join(res.Reasons, "\n")
+	if !strings.Contains(joined, "Fails failed") || !strings.Contains(joined, "Has no tool is incomplete") {
+		t.Fatalf("reasons %v name not both", res.Reasons)
+	}
+}
+
+// A run leaves its logs and result, and removes the bulk of what its steps wrote outside the tree.
+func TestARunRemovesItsScratch(t *testing.T) {
+	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Writes scratch\n        run: head -c 100000 /dev/zero > \"$RUNNER_TEMP/bulk\"\n")
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Logs == "" {
+		t.Fatal("the result names no logs")
+	}
+	var left []string
+	_ = filepath.WalkDir(res.Logs, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !strings.Contains(p, string(filepath.Separator)+"logs"+string(filepath.Separator)) {
+			left = append(left, p)
+		}
+		return nil
+	})
+	if len(left) != 0 {
+		t.Fatalf("the run left %v beside its logs", left)
+	}
+	if r := result(t, res, "Writes scratch"); r.Log == "" {
+		t.Fatal("the step's log is gone")
+	} else if _, err := os.Stat(r.Log); err != nil {
+		t.Fatalf("the step's log %s is gone: %v", r.Log, err)
+	}
+}
+
+// The reason a moved HEAD gives names the two heads and nothing more.
+func TestMovedHeadReasonPrintsNoNil(t *testing.T) {
+	if got := movedHead("aaa", "bbb", nil); strings.Contains(got, "<nil>") || !strings.Contains(got, "aaa") || !strings.Contains(got, "bbb") {
+		t.Fatalf("the reason is %q", got)
+	}
+	if got := movedHead("aaa", "", errors.New("unreadable")); !strings.Contains(got, "unreadable") {
+		t.Fatalf("the reason %q names no read error", got)
 	}
 }

@@ -495,3 +495,40 @@ func TestOpenTreeEndsTheGroupsARunLeft(t *testing.T) {
 		t.Fatalf("the groups file still holds %q, %v", raw, err)
 	}
 }
+
+// A caller that is a blobless partial clone, as a fresh agent checkout often is, is checked too:
+// the execution repository fetches the blobs the caller never fetched from the same origin.
+func TestCheckWorksOnAPartialClone(t *testing.T) {
+	hostileGlobal(t)
+	// big.txt changes on both sides, apart: the merge reads the merge base's blob of it, which a
+	// blobless clone that checked out the target and then the head never fetched.
+	base := "a\nb\nc\nd\ne\nf\ng\n"
+	seed := testgit.Init(t, map[string]string{"big.txt": base})
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	testgit.Git(t, root, "clone", "-q", "--bare", seed, origin)
+	testgit.Git(t, origin, "config", "uploadpack.allowFilter", "true")
+	testgit.Git(t, origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+	testgit.Git(t, seed, "switch", "-q", "-c", "feat")
+	head := testgit.Commit(t, seed, map[string]string{"big.txt": strings.Replace(base, "a\n", "A\n", 1)}, nil, "the change")
+	testgit.Git(t, seed, "push", "-q", origin, "feat")
+	testgit.Git(t, seed, "switch", "-q", "main")
+	tip := testgit.Commit(t, seed, map[string]string{"big.txt": strings.Replace(base, "g\n", "G\n", 1)}, nil, "the target moves")
+	testgit.Git(t, seed, "push", "-q", origin, "HEAD:refs/heads/main")
+	caller := filepath.Join(root, "caller")
+	testgit.Git(t, root, "clone", "-q", "--filter=blob:none", "file://"+origin, caller)
+	testgit.Git(t, caller, "fetch", "-q", "origin", head)
+	testgit.Git(t, caller, "checkout", "-q", "-B", "feat", head)
+	tree := openTree(t, caller)
+	checked, err := tree.Check(context.Background(), "main")
+	if err != nil {
+		t.Fatalf("Check of a partial clone: %v", err)
+	}
+	if checked.Target != tip {
+		t.Fatalf("target %s, want %s", checked.Target, tip)
+	}
+	got, err := os.ReadFile(filepath.Join(tree.Dir, "big.txt"))
+	if want := "A\nb\nc\nd\ne\nf\nG\n"; err != nil || string(got) != want {
+		t.Fatalf("the checked tree's big.txt is %q, %v; want %q", got, err, want)
+	}
+}

@@ -167,20 +167,28 @@ bun run dispatch:local                                       # Dispatch, seeded 
 
 `quality prepush` runs, before a push, the lint, type, repository-rule, text and document-layout
 checks that CI selects for the change HEAD makes. It fetches the target (`--target`, by default the
-open pull request's base, else `main`), builds the merge of HEAD into it in a tree of its own in
-`~/.local/state/legion/quality-prepush`, one for each checkout, and reads CI's workflows from that merge: it runs the `changes` job's
-filter generation and the pinned `dorny/paths-filter` to select the jobs, then each selected job's
-steps as CI writes them, with the Go, Bun and Node the steps name and the pinned images' actionlint,
+open pull request's base, else `main`), builds the merge of HEAD into it in a tree of its own, one
+for each checkout, under `${XDG_STATE_HOME:-~/.local/state}/legion/quality-prepush`, and reads
+CI's workflows from that merge: it runs the `changes` job's filter generation and the pinned
+`dorny/paths-filter` to select the jobs, then each selected job's steps as CI writes them, with the
+Go, Bun and Node the steps name, the worker image's yq and gh, and the pinned images' actionlint,
 ShellCheck and sqruff, run from the image's files without Docker. A slow lane CI holds back on the
 pull request runs its checks here too. Every step of a workflow a pull request reaches carries a
-`# prepush:` marker that says what it is to the command (`.github/ci-notes/ci.md#local-runs-before-a-push`);
-tests, builds and publication do not run. It needs Linux, Git, a Go of 1.21 or later to fetch the
-exact toolchain, and the network; `gh` signed in reads the pull request's number and labels and the
-repository's variables, and `agent-secrets` hands the private-name check its term list. On macOS or
-Windows, run it in the Linux checkout you push from over SSH. It exits 0 when every selected check
-passed, 1 when one failed or the run is incomplete (a tool it could not get, a context it could not
-read, a HEAD that moved while it ran), and 2 for a usage error; `--out` writes the result, which no
-run reads back. Tools it fetched are kept in `~/.cache/legion-quality/tools`.
+`# prepush:` marker that says what it is to the command (`.github/ci-notes/ci.md`, "Local runs
+before a push"): the checks' own self-tests and the tools module's tests are checks and run;
+product test suites, builds and publication do not. It needs Linux, Git, Bash with coreutils,
+python3 with PyYAML, jq, curl, tar, xz, zstd and unzip (their versions go into the result), a Go of
+1.21 or later to fetch the exact toolchain, and the network; `gh` signed in reads the pull
+request's number and labels and the repository's variables, and `agent-secrets` hands the
+private-name check its term list. On macOS or Windows, run it in the Linux checkout you push from
+over SSH. The built program exits 0 when every selected check passed, 1 when one failed or the run
+is incomplete (a tool it could not get, a context it could not read, a HEAD that moved while it
+ran), and 2 for a usage error; `go run` reports any of them but 0 as 1. `--out` writes the result,
+which no run reads back. Tools it fetched are kept in
+`${XDG_CACHE_HOME:-~/.cache}/legion-quality/tools`. A checkout's tree, with its own Go module
+cache and `node_modules`, takes about 27 GB; remove it with
+`chmod -R u+w ~/.local/state/legion/quality-prepush && rm -rf ~/.local/state/legion/quality-prepush`,
+since the module cache is read-only. Each run's step logs stay in `$TMPDIR/quality-prepush-*`.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role

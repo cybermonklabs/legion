@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -250,18 +251,23 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.SelectOnly,
 		RecordGroup: tree.RecordGroup,
 	})
+	cleanScratch(inv, stderr)
 	if err != nil {
 		return run.CIResult{}, err
 	}
 	res.Notes, res.Logs, res.HostTools = notes, inv, hostVersion
 	res.Steps = append(res.Steps, ciOnly(plan)...)
+	incomplete := func(reasons ...string) {
+		if res.Verdict != run.StepFailed {
+			res.Verdict = run.StepIncomplete
+		}
+		res.Reasons = append(res.Reasons, reasons...)
+	}
 	if len(unknown) > 0 {
-		res.Verdict = run.StepIncomplete
-		res.Reasons = append(res.Reasons, unknown...)
+		incomplete(unknown...)
 	}
 	if now, err := tree.CallerHead(ctx); err != nil || now != checked.Head {
-		res.Verdict = run.StepIncomplete
-		res.Reasons = append(res.Reasons, fmt.Sprintf("the caller's HEAD moved from %s to %s while the checks ran, so they judged a head that is not the one to push (%v)", checked.Head, now, err))
+		incomplete(movedHead(checked.Head, now, err))
 	}
 	if o.Out != "" {
 		if err := WriteJSON(o.Out, res); err != nil {
@@ -270,6 +276,61 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	}
 	summary(stdout, res)
 	return res, nil
+}
+
+// movedHead is why a run whose caller HEAD moved, or could not be read again, judged no head to
+// push.
+func movedHead(checked, now string, err error) string {
+	if err != nil {
+		return fmt.Sprintf("the caller's HEAD could not be read again after the checks of %s ran: %v", checked, err)
+	}
+	return fmt.Sprintf("the caller's HEAD moved from %s to %s while the checks ran, so they judged a head that is not the one to push", checked, now)
+}
+
+// cleanScratch removes what a run wrote beside its step logs (each job's runner temp, its
+// artifacts, its selection repository and shims), which can be gigabytes: a Go build cache of a
+// cross-compile alone is two. The logs stay, under jobs/*/logs.
+func cleanScratch(inv string, stderr io.Writer) {
+	entries, err := os.ReadDir(inv)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		p := filepath.Join(inv, e.Name())
+		if e.Name() != "jobs" {
+			removeTree(p, stderr)
+			continue
+		}
+		jobs, err := os.ReadDir(p)
+		if err != nil {
+			continue
+		}
+		for _, j := range jobs {
+			parts, err := os.ReadDir(filepath.Join(p, j.Name()))
+			if err != nil {
+				continue
+			}
+			for _, part := range parts {
+				if part.Name() != "logs" {
+					removeTree(filepath.Join(p, j.Name(), part.Name()), stderr)
+				}
+			}
+		}
+	}
+}
+
+// removeTree removes path whole, making each directory writable first: the Go module cache a
+// step fills is read-only.
+func removeTree(path string, stderr io.Writer) {
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o755)
+		}
+		return nil
+	})
+	if err := os.RemoveAll(path); err != nil {
+		fmt.Fprintf(stderr, "quality prepush: remove %s: %v\n", path, err)
+	}
 }
 
 func callerRoot(ctx context.Context, dir string) (string, error) {

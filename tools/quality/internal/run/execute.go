@@ -741,11 +741,13 @@ func (e *executor) verdict(ctx context.Context) {
 		reasons = append(reasons, "cancelled: "+context.Cause(ctx).Error())
 	}
 	e.res.Reasons = reasons
+	// A check that failed is a known failure whatever the incomplete ones would have found, so
+	// failed outranks incomplete; both are among the reasons.
 	switch {
-	case incomplete:
-		e.res.Verdict = StepIncomplete
 	case failed:
 		e.res.Verdict = StepFailed
+	case incomplete:
+		e.res.Verdict = StepIncomplete
 	default:
 		e.res.Verdict = StepPassed
 	}

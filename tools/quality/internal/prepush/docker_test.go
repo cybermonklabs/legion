@@ -19,8 +19,9 @@ import (
 )
 
 // The test binary is also the image runner: run with QUALITY_DOCKER_SHIM=1 it is `docker`.
-// Otherwise the package's tests get a state home of their own, so no run leaves an execution
-// tree in the real one; the fetched tools stay in the real user cache.
+// Otherwise the package's tests get a state home and a TMPDIR of their own, so no run leaves an
+// execution tree or an invocation directory behind; the fetched tools stay in the real user
+// cache.
 func TestMain(m *testing.M) {
 	if os.Getenv("QUALITY_DOCKER_SHIM") == "1" {
 		os.Exit(DockerMain(os.Args[1:], os.Stdout, os.Stderr))
@@ -30,9 +31,18 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	// The runs' invocation directories go to a TMPDIR of the package's own too.
+	tmp, err := os.MkdirTemp("", "prepush-tmp-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	os.Setenv("XDG_STATE_HOME", state)
+	os.Setenv("TMPDIR", tmp)
 	code := m.Run()
-	os.RemoveAll(state)
+	for _, dir := range []string{state, tmp} {
+		removeTree(dir, os.Stderr)
+	}
 	os.Exit(code)
 }
 
