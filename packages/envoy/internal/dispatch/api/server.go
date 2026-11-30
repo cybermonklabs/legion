@@ -1001,7 +1001,7 @@ func (b *backgroundWork) wait() {
 // semaphore hands out what comes free in the order it was asked for.
 type meaningSlots struct {
 	*semaphore.Weighted
-	internal *semaphore.Weighted
+	relatedWork *semaphore.Weighted
 }
 
 // meaningSearchSlots is the process's one meaningSlots, which every route and direct server
@@ -1009,8 +1009,8 @@ type meaningSlots struct {
 func (s *server) meaningSearchSlots() meaningSlots {
 	s.meaningSlotsOnce.Do(func() {
 		s.meaningSlots = meaningSlots{
-			Weighted: semaphore.NewWeighted(meaningSearchLimit),
-			internal: semaphore.NewWeighted(meaningSearchLimit - 1),
+			Weighted:    semaphore.NewWeighted(meaningSearchLimit),
+			relatedWork: semaphore.NewWeighted(meaningSearchLimit - 1),
 		}
 	})
 	return s.meaningSlots
@@ -1038,11 +1038,11 @@ func (h *internalMeaningSlot) take(ctx context.Context) error {
 	if h.held {
 		return nil
 	}
-	if err := h.slots.internal.Acquire(ctx, 1); err != nil {
+	if err := h.slots.relatedWork.Acquire(ctx, 1); err != nil {
 		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
 	}
 	if err := h.slots.Acquire(ctx, 1); err != nil {
-		h.slots.internal.Release(1)
+		h.slots.relatedWork.Release(1)
 		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
 	}
 	h.held = true
@@ -1056,7 +1056,7 @@ func (h *internalMeaningSlot) release() {
 	}
 	h.held = false
 	h.slots.Release(1)
-	h.slots.internal.Release(1)
+	h.slots.relatedWork.Release(1)
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream

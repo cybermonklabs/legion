@@ -444,7 +444,7 @@ func concurrentReads(t *testing.T, ctx context.Context) (stage, leg context.Cont
 // internalPlaces is the share of the meaning slots internal work may hold, meaningSearchLimit-1
 // places, which the server makes at first use.
 func internalPlaces(srv *server) *semaphore.Weighted {
-	return srv.meaningSearchSlots().internal
+	return srv.meaningSearchSlots().relatedWork
 }
 
 // requireMeaningSlotsFree fails the test unless every meaning slot and every internal place is
