@@ -9,6 +9,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import {
@@ -32,10 +33,10 @@ import {
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, LENS_WORDS } from "../page-words";
 import { abortOnReaderAct } from "../useNodeEditing";
+import { drawnWithNewRows, queueNewRowMove } from "./new-rows";
 import {
   type DeleteCount,
   type DeleteOutcome,
-  heldRead,
   type MoveOutcome,
   type NewEntry,
   useNodeWriteLine,
@@ -46,6 +47,7 @@ import {
   type Entry,
   type GreyReason,
   type MoveEntry,
+  type NewVerdict,
   type Placement,
   RETYPE_KINDS,
   type RetypeKind,
@@ -60,6 +62,9 @@ import {
   rowsUnit,
   verdictsFor,
 } from "./row-edits";
+
+/** The subscription of an editor that tells of no change (`RowEditor.subscribe`). */
+const NO_CHANGES = (): (() => void) => () => undefined;
 
 /**
  * The node menu of Graph's focused row (this part's R1 to R8): the WAI-ARIA menu button and
@@ -80,8 +85,9 @@ import {
  * (`OutlineEdits.editor`); with none given, each is grey where the node takes it, and says so
  * (`ANSWER_LINES.grey_no_editor`). A new row the reader made (R3) is named by the block id the
  * page chose for it while the read holds no node of it (`RowEditor.readIdOf`), and its verdicts
- * are read with it (`RowEditor.held`) and, until its node is placed, as `unplaced`, which greys its
- * moves, both new rows and Delete (`placementOf`), so no dry run goes for it.
+ * are read with it (`RowEditor.held`) and, until its placing is taken, as `unplaced`, which greys
+ * Delete alone (`placementOf`), so no dry run goes for it: its moves are kept with the row and go
+ * after its placing (`new-rows.ts`' `queueNewRowMove`), and its new rows wait for that placing.
  *
  * A press on its control opens it, and so does `m` while the row holds the focus
  * (`useTreeKeymap.ts`'s `tree-menu`), and the focus goes to its first entry. Up and Down move,
@@ -93,8 +99,10 @@ import {
  * and gives the focus back to the row before its act goes. A submenu is drawn inside the menu,
  * under its entry, so the menu and its submenus stay inside a 390 px page.
  *
- * The moves go through the node's queue (`node-writes.ts`), whose verdict is made again as each
- * one's turn comes; a taken move keeps its row in view and focused (`keepInView`). Delete asks
+ * The moves go through the node's queue (`node-writes.ts`), which draws each at its new place at
+ * the press and makes its verdict again as its turn comes - a new row's, before its placing went,
+ * through the new row's (`queueNewRowMove`) - and the moved row stays in view and focused
+ * (`keepInView`). Delete asks
  * the server what it takes as the menu opens on a node R2 admits, or, on a menu opened on a new
  * row before its node was placed, once the placing turns Delete to `ask` (`NodeWrites.count`,
  * once an opening), and nothing on any other; until it answers, Delete says it is counting and
@@ -179,30 +187,34 @@ function readIdOf(outline: OutlineEdits, node: TreeNode): string | undefined {
   return node.readId ?? outline.editor?.readIdOf?.(node.id);
 }
 
-/** Whether the menu holds R1's editing entries for `node`: where Graph's held read as the verdicts
- *  read it is of a converted issue and holds the node the menu names it by (`editingRead`,
- *  `readIdOf`). The focused row's control and every other row's place (`RowMenuPlace`) ask it
- *  alike, so a row, a new row among them, keeps its height as the focus comes and goes. */
+/** Whether the menu holds R1's editing entries for `node`: where Graph's read as the page draws it
+ *  and the verdicts read it is of a converted issue and holds the node the menu names it by
+ *  (`editingRead`, `readIdOf`). The focused row's control and every other row's place
+ *  (`RowMenuPlace`) ask it alike, so a row, a new row among them, keeps its height as the focus
+ *  comes and goes. */
 function holdsEditing(client: QueryClient, outline: OutlineEdits, node: TreeNode): boolean {
   const readId = readIdOf(outline, node);
   return readId !== undefined && editingRead(client, outline, readId) !== undefined;
 }
 
 /**
- * Keeps the row of a node an act moves in view and focused (R4, R8). Made as the act is pressed,
- * with whether the act moves the node (`moves`): once a move is taken - whose answer
- * `node-writes.ts` draws over the held read (`heldRead`), under the node's old parent or a new one
- * alike, so Move up and Move down, which keep the parent and its `placement_seq`, are taken moves
- * too - and the reader has not acted since, the outline unfolds every branch above the node's own
- * row under its parent, a folded new parent among them, and draws the rows up to it where its
- * place is past the rows its parent draws, and gives that row the focus once it is drawn
- * (`RowReveal.moved`): under the row of the parent, which can be read as another node that row
- * draws with it (`placement.ts`' `rowReadIds`). A taken delete moves no focus here: the outline's
- * drop rule moves it once a read draws the tree without the node. An act refused with a refusal
- * that reads the tree again (a 412, a gone node), and an act dropped unsent - a move queued behind
- * a refused one, whose own pick ended the earlier act's hold on the reader's acts - keeps the focus
- * on the node's row where that read draws it (`RowReveal.kept`), so a `412 PRECONDITION_FAILED`
- * whose read draws the node under the parent the server holds leaves the reader on its row.
+ * Keeps the row of a node an act moves in view and focused (R4, R8; this issue's R1 and R2). Made
+ * as soon as the act is pressed, with whether the act moves the node (`moves`): a move is drawn at
+ * its press (`node-writes.ts`' `drawnRead`; a new row's before its placing went, where the new rows
+ * draw it, `new-rows.ts`' `heldWithNewRows`), under the node's old parent or a new one alike, so
+ * the outline unfolds every branch above the node's own row under its parent, a folded new parent
+ * among them, draws the rows up to it where its place is past the rows its parent draws, and
+ * gives that row the focus once it is drawn (`RowReveal.moved`): under the row of the parent,
+ * which can be read as another node that row draws with it (`placement.ts`' `rowReadIds`). Once
+ * the move is taken, and the reader has not acted since, it does so again where the answer puts
+ * the node, which is the drawn place but where another writer moved the parent first. A delete
+ * moves no focus here: its rows leave the drawing at its confirm's press, which puts the focus on
+ * the nearest row (`row-edits.tsx`' `DeleteConfirm`). A move refused, which puts the row back at
+ * its held place, an act refused with a refusal that reads the tree again (a 412, a gone node),
+ * and an act dropped unsent - a move queued behind a refused one, whose own pick ended the earlier
+ * act's hold on the reader's acts - keeps the focus on the node's row where the outline then draws
+ * it (`RowReveal.kept`), so a `412 PRECONDITION_FAILED` whose read draws the node under the parent
+ * the server holds leaves the reader on its row.
  */
 function keepInView(
   client: QueryClient,
@@ -213,19 +225,25 @@ function keepInView(
 ): (outcome: MoveOutcome | DeleteOutcome) => void {
   const { key } = edit.outline.issue;
   const acts = abortOnReaderAct();
+  const reveal = () => {
+    const drawn = drawnWithNewRows(client, key);
+    const parent = drawn?.nodes?.find((each) => each.id === node)?.parent?.id;
+    if (drawn === undefined || parent === undefined) return;
+    edit.outline.reveal?.moved(id, rowReadIds(drawn, parent));
+  };
+  if (moves) reveal();
   return (outcome) => {
     const acted = acts.signal.aborted;
     acts.abort();
     if (acted) return;
-    if (outcome.status === "dropped" || (outcome.status === "refused" && outcome.line.reads)) {
+    if (
+      outcome.status === "dropped" ||
+      (outcome.status === "refused" && (moves || outcome.line.reads))
+    ) {
       edit.outline.reveal?.kept(node);
       return;
     }
-    if (!moves || outcome.status !== "taken") return;
-    const held = heldRead(client, key);
-    const parent = held?.nodes?.find((each) => each.id === node)?.parent?.id;
-    if (held === undefined || parent === undefined) return;
-    edit.outline.reveal?.moved(id, rowReadIds(held, parent));
+    if (moves && outcome.status === "taken") reveal();
   };
 }
 
@@ -260,7 +278,12 @@ export function RowMenu({
   const failedId = useId();
   const { key } = edit.outline.issue;
   const readId = readIdOf(edit.outline, node);
-  const unplaced = readId !== undefined && editor?.unplaced?.(readId) === true;
+  // Whether the node is a new row whose placing is not taken yet, read again as the new rows
+  // change: the row's card is not drawn again for a change of them (`RowEditor.subscribe`).
+  const unplaced = useSyncExternalStore(
+    editor?.subscribe ?? NO_CHANGES,
+    () => readId !== undefined && editor?.unplaced?.(readId) === true
+  );
   const lens = lensOf(act, node);
 
   /** Each entry's verdict for the node from Graph's held read as it stands now, or undefined
@@ -367,8 +390,11 @@ export function RowMenu({
   const pickMove = (entry: MoveEntry) => {
     if (readId === undefined) return;
     finish();
-    const kept = keepInView(client, edit, node.id, readId, { moves: true });
-    void writes.move(readId, entry, edit.row).then(kept);
+    const { closed, zoomRoot } = edit.outline.issue;
+    const press = { closed, entry, row: edit.row, zoomRoot };
+    const queued = unplaced ? queueNewRowMove(client, key, readId, press) : undefined;
+    const moved = queued ?? writes.move(readId, entry, edit.row);
+    void moved.then(keepInView(client, edit, node.id, readId, { moves: true }));
   };
 
   // A new row's place may stand on a page the page has not read (`read_next`): that page is read
@@ -376,11 +402,42 @@ export function RowMenu({
   // row, and leaves the next page's control for another press, as the outline's own reads of a
   // page do.
   const pickNew = (entry: NewEntry) => {
-    finish();
-    if (editor === undefined || readId === undefined) return;
-    void placeNewRow(client, key, editor, readId, entry, () => verdictsNow()?.[entry]).catch(
-      () => undefined
-    );
+    if (editor === undefined || readId === undefined) {
+      finish();
+      return;
+    }
+    const now = verdictsNow()?.[entry];
+    // A pick whose row this render draws, its place known now, closes the menu and gives the focus
+    // to no row: the new row's field takes it in the commit that draws the row. The row the menu
+    // was opened on, focused here, would hold the focus as that commit moves the outline's tab stop
+    // off it, and a tab stop changed on the focused element makes the browser recompute every
+    // style of the page in the middle of the commit. A place not known yet gives the focus back to
+    // the row first, as every other pick does.
+    const drawn = now?.kind === "new";
+    const opened = control.current?.closest<HTMLElement>("[data-node-row]");
+    if (drawn) closeMenu();
+    else finish();
+    // The place asked above is the one the row is made at, unless a page is read for it first,
+    // after which it is asked again.
+    let asked = false;
+    const verdictOf = (): NewVerdict | undefined => {
+      if (asked) return verdictsNow()?.[entry];
+      asked = true;
+      return now;
+    };
+    void placeNewRow(client, key, editor, readId, entry, verdictOf).catch(() => undefined);
+    // React's flush of the pick's render was queued before this microtask, so the new row's field
+    // holds the focus when it runs. A render that drew no new row - its place outside the zoom, or
+    // hidden by a folded branch until the next render - left the focus on the page's body as the
+    // menu went: it goes back to the row, where `finish` would have put it.
+    if (drawn) {
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if ((active === null || active === document.body) && opened?.isConnected === true) {
+          opened.focus();
+        }
+      });
+    }
   };
 
   const pickRetype = (kind: RetypeKind, option: RetypeOption) => {
@@ -756,8 +813,10 @@ function RetypeKinds({
  * the confirm opens again with the new count; a line that names a container is a press that takes
  * the reader to the container's row (`RowReveal.toRow`). Where no write left a line, a new row
  * draws its own (R3, `RowEditor.lineOf`): that it stands after the spec's blocks, or that its
- * block is saved and not yet placed. Out of the tab order unless `tabStops` holds, as the row's
- * other controls are.
+ * block is saved and not yet placed; and the row a new row was made from whose room never opened
+ * draws that line, which is a press that makes the row again with the words the reader typed in
+ * its field (R2, `RowEditor.rowAgain`). Out of the tab order unless `tabStops` holds, as the
+ * row's other controls are.
  */
 export function RowEditLine({
   edit,
@@ -772,19 +831,27 @@ export function RowEditLine({
   const client = useQueryClient();
   const readId = readIdOf(edit.outline, node);
   const written = useNodeWriteLine(edit.outline.issue.key, readId);
-  const own = editor?.lineOf?.(node);
+  // The editor's own line, read again at each change of what it answers: the row's card is not
+  // drawn again for a change of another row (`RowEditor.subscribe`).
+  const own = useSyncExternalStore(editor?.subscribe ?? NO_CHANGES, () => editor?.lineOf?.(node));
   const line = written ?? (own === undefined ? undefined : { text: own });
   if (line === undefined) return null;
   const { again, container } = line;
+  const madeAgain = written === undefined ? editor?.rowAgain?.(node) : undefined;
   let press: (() => void) | undefined;
   if (again !== undefined && readId !== undefined) {
     press = () => {
+      const made = again.act();
       const kept = keepInView(client, edit, node.id, readId, again);
-      void again.act().then((outcome) => {
-        if (outcome.status === "count_moved") edit.outline.confirmDelete(readId, outcome.count);
-        kept(outcome);
-      });
+      // A delete made again whose count the server has moved opens the confirm again with that
+      // count: the outline hears of it with the rows the refusal draws again (`node-writes.ts`'
+      // `tellCountMoved`), so one commit draws both.
+      void made.then(kept);
     };
+  } else if (madeAgain !== undefined) {
+    // The row the press makes again is the one kept as it is pressed: a row made from this one
+    // again, whose room did not open either, leaves the line as it was and draws it no more.
+    press = () => editor?.rowAgain?.(node)?.();
   } else if (container !== undefined) {
     press = () => edit.outline.reveal?.toRow(container);
   }

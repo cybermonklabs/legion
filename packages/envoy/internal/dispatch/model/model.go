@@ -4720,6 +4720,12 @@ type Event struct {
 	Notify     bool      `json:"notify"`
 	CreatedAt  time.Time `json:"created_at"`
 	Payload    any       `json:"payload"`
+	// WriteKey is the key a client named the write that appended the event by, the
+	// Dispatch-Write-Key request header (contracts.WriteKeyHeader), which PATCH and DELETE
+	// /api/v1/issues/{key}/nodes/{id} alone read: every event their request appends, the drain's
+	// included, carries it (store.WithWriteKey), so a page knows the events of its own writes. An
+	// event of any other write carries none, and the member is left out.
+	WriteKey string `json:"write_key,omitempty"`
 	// Trees is the ProseMirror tree of every stored text the payload carries, keyed by that
 	// text's path in the envelope ("payload.body", "payload.options.0.label"). It rides beside
 	// the payload rather than in it so each payload keeps the type its readers know, and it is

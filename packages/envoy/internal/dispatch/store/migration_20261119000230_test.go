@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -105,7 +106,10 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 		t.Fatalf("the resolved repositories at %d = %s, want %s", projectsDefaultRepoVersion-1, resolved, wantResolved)
 	}
 	const mappingRows = `select jsonb_agg(to_jsonb(r) order by r.repo)::text from repo_projects r`
-	const storedEvents = `select jsonb_agg(to_jsonb(e) order by e.id)::text from events e`
+	// The reads name the columns events has here: a column a later migration adds is not a difference.
+	eventColumns := readText(t, store, `select string_agg(quote_ident(column_name), ', ' order by ordinal_position)
+		from information_schema.columns where table_schema = current_schema() and table_name = 'events'`)
+	storedEvents := fmt.Sprintf(`select jsonb_agg(to_jsonb(e) order by e.id)::text from (select %s from events) e`, eventColumns)
 	mapping := readText(t, store, mappingRows)
 	events := readText(t, store, storedEvents)
 	projects := readText(t, store, `select jsonb_agg(to_jsonb(p) order by p.key)::text from projects p`)

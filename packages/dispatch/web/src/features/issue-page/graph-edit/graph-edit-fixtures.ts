@@ -1,10 +1,19 @@
-import { QueryClient } from "@tanstack/react-query";
+import { matchQuery, QueryClient } from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import { http } from "msw";
 import * as Y from "yjs";
 
+import { answerRequests } from "../../../__tests__/network";
+import { pageWrapper } from "../../../__tests__/query-provider";
+import { eventRefreshTargets } from "../../../api/event-refresh";
+import { dropOwnReads } from "../../../api/own-writes";
+import type { DispatchEvent } from "../../../api/types";
 import type { EditorHandle } from "../../doc/editor";
 import { KEY } from "../decisions-filter/decisions-fixtures";
-import type { TreeAnswer, TreeAnswerNode } from "../tree-read/tree-read";
+import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
 import recorded from "./__fixtures__/graph-edit.json";
+import { drawNewRow, type NewRowAsk, typeNewRow } from "./new-rows";
+import { type NodeWrites, useNodeWrites } from "./node-writes";
 
 /** The instant each recorded time is read as. */
 const RECORDED_AT = "2026-01-01T00:00:00Z";
@@ -127,5 +136,142 @@ export function fragmentOf(room: LiveRoom | undefined): string[] {
     block instanceof Y.XmlElement
       ? `${block.nodeName} ${String(block.getAttribute("blockId"))}: ${wordsIn(block)}`
       : "text"
+  );
+}
+
+/** The page's query client and router, over `client`, on Graph's route of `KEY`. */
+export function graphWrapper(client: QueryClient) {
+  return pageWrapper(client, `/issues/${KEY}/graph`);
+}
+
+/** `useNodeWrites` for `KEY` under `graphWrapper(client)`. */
+export function hookNodeWrites(client: QueryClient) {
+  return renderHook(() => useNodeWrites({ closed: false, key: KEY }), {
+    wrapper: graphWrapper(client),
+  });
+}
+
+/** `useNodeWrites` mounted over a signed-in client holding `held` as Graph's outline read. */
+export function mountNodeWrites(held: TreeAnswer) {
+  const client = signedIn();
+  client.setQueryData(outlineQuery(KEY, "graph").queryKey, held);
+  const view = hookNodeWrites(client);
+  return { client, view, writes: (): NodeWrites => view.result.current };
+}
+
+/** One answer of a write, as the route sent it, held until `gate` settles where it has one. */
+export interface Exchange {
+  readonly status: number;
+  readonly body: unknown;
+  readonly gate?: Promise<void>;
+}
+
+/** One `PATCH` as it reached the wire. */
+export interface Patch {
+  readonly id: string;
+  readonly ifMatch: string | null;
+  readonly body: unknown;
+}
+
+/** Answers each `PATCH` of a node of `KEY` with the next of `answers`, held until its `gate`
+ *  settles where it has one, and keeps each request as it came. */
+export function answerPatches(...answers: readonly Exchange[]): { readonly calls: Patch[] } {
+  const calls: Patch[] = [];
+  const waiting = [...answers];
+  answerRequests(
+    http.patch(`/api/v1/issues/${KEY}/nodes/:id`, async ({ params, request }) => {
+      calls.push({
+        body: await request.json(),
+        id: decodeURIComponent(String(params.id)),
+        ifMatch: request.headers.get("If-Match"),
+      });
+      const next = waiting.shift();
+      if (next === undefined) throw new Error("a PATCH came that the case answered nothing for");
+      await next.gate;
+      return Response.json(renamed(next.body), { status: next.status });
+    })
+  );
+  return { calls };
+}
+
+/** One `DELETE` as it reached the wire: the node, its `If-Match` and its `expected_count`. */
+export interface Delete {
+  readonly id: string;
+  readonly ifMatch: string | null;
+  readonly expected: string | null;
+}
+
+/** Answers each `DELETE` of a node of `KEY` with the next of `answers`, held until its `gate`
+ *  settles where it has one, and keeps each request as it came. */
+export function answerDeletes(...answers: readonly Exchange[]): { readonly calls: Delete[] } {
+  const calls: Delete[] = [];
+  const waiting = [...answers];
+  answerRequests(
+    http.delete(`/api/v1/issues/${KEY}/nodes/:id`, async ({ params, request }) => {
+      calls.push({
+        expected: new URL(request.url).searchParams.get("expected_count"),
+        id: decodeURIComponent(String(params.id)),
+        ifMatch: request.headers.get("If-Match"),
+      });
+      const next = waiting.shift();
+      if (next === undefined) throw new Error("a DELETE came that the case answered nothing for");
+      await next.gate;
+      return Response.json(renamed(next.body), { status: next.status });
+    })
+  );
+  return { calls };
+}
+
+/** The read ids of `read`'s nodes under `parent`, in the read's order. */
+export function childIdsIn(read: TreeAnswer | undefined, parent: string): string[] {
+  return (read?.nodes ?? []).flatMap((node) => (node.parent?.id === parent ? [node.id] : []));
+}
+
+/** The read ids `read` holds, in its order. */
+export function idsIn(read: TreeAnswer | undefined): string[] {
+  return (read?.nodes ?? []).map((node) => node.id);
+}
+
+/** Draws the new row `ask` and has its first character written in the room. */
+export function typeNewRowIn(client: QueryClient, ask: NewRowAsk): void {
+  act(() => {
+    drawNewRow(client, KEY, ask);
+    typeNewRow(client, KEY, ask.blockId, "A");
+  });
+}
+
+let versionEventId = 10;
+
+/** Whether an `artifact.version` of `artifact` written by alice with no `act` (and carrying
+ *  `writeKey` where given), heard now, asks for Graph's outline read of `KEY` held by `client`,
+ *  as the event feed asks for an event's reads (`dropOwnReads` over `eventRefreshTargets`). Throws
+ *  where `client` holds no Graph outline read. */
+export function versionReadsOutline(
+  client: QueryClient,
+  artifact: string,
+  writeKey?: string
+): boolean {
+  versionEventId += 1;
+  const event = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-01-01T00:00:00Z",
+    id: versionEventId,
+    issue_key: KEY,
+    notify: true,
+    payload: { artifact_id: artifact, name: "spec", version: versionEventId },
+    project: "CORE",
+    seq: versionEventId,
+    type: "artifact.version",
+    ...(writeKey === undefined ? {} : { write_key: writeKey }),
+  } as unknown as DispatchEvent;
+  const targets = eventRefreshTargets(event, "alice");
+  dropOwnReads(client, event, "alice", targets);
+  const { queryKey } = outlineQuery(KEY, "graph");
+  const outline = client.getQueryCache().find({ exact: true, queryKey });
+  if (outline === undefined) throw new Error("the page holds no outline read");
+  return targets.some(
+    (target) =>
+      matchQuery(target, outline) &&
+      (target.when === undefined || target.when(outline.state.data, outline, client))
   );
 }

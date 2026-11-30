@@ -95,18 +95,21 @@ function wordlessEnd(doc: ProseMirrorNode, paragraph: NodeType): number {
  * Writes a new row's block (R3): one paragraph of `words` at the end of the document of the
  * editor `view` - the issue's own fragment, the tree artifact's editor - with the block id
  * `blockId` the page chose for it, so the tree read returns the node by that id, and the
- * selection at the end of its words, so the reader's next letter follows the first. The
- * paragraphs without words that end the document (`wordlessEnd`) give it their place: kept
- * beside it, each would be stored, take a block id and be read as a block with no words, since
- * an empty paragraph is no block of the server's index only while it is the document's one
- * block. Every block before them stays, in order. One transaction, tagged with
- * `GRAPH_EDIT_META`. Answers whether it was dispatched: a schema with no paragraph writes nothing.
+ * selection at `caret` letters into its words, the end of them where none is given, so the
+ * reader's next letter follows the first, and the caret of a field the editor takes the words of
+ * stands where it stood in the field (`new-row-editing.ts`). The paragraphs without words that
+ * end the document (`wordlessEnd`) give it their place: kept beside it, each would be stored,
+ * take a block id and be read as a block with no words, since an empty paragraph is no block of
+ * the server's index only while it is the document's one block. Every block before them stays,
+ * in order. One transaction, tagged with `GRAPH_EDIT_META`. Answers whether it was dispatched: a
+ * schema with no paragraph writes nothing.
  */
 export function writeNewBlock(
   view: EditorView,
   state: typeof ProseMirrorState,
   blockId: string,
-  words: string
+  words: string,
+  caret = words.length
 ): boolean {
   const { doc, schema } = view.state;
   const paragraph = schema.nodes.paragraph;
@@ -114,8 +117,42 @@ export function writeNewBlock(
   const from = wordlessEnd(doc, paragraph);
   const block = paragraph.create({ [BLOCK_ID_PROPERTY]: blockId }, schema.text(words));
   const transaction = view.state.tr.replaceWith(from, doc.content.size, block);
-  transaction.setSelection(state.TextSelection.create(transaction.doc, from + 1 + words.length));
+  const at = Math.max(0, Math.min(caret, words.length));
+  transaction.setSelection(state.TextSelection.create(transaction.doc, from + 1 + at));
   view.dispatch(transaction.setMeta(GRAPH_EDIT_META, true));
+  return true;
+}
+
+/**
+ * Puts the caret at the end of the words of the block `blockId` of the document of the editor
+ * `view`, and answers whether it did: where a new row that Backspace took out of a field with no
+ * words leaves it, in the row before it (R3). It changes nothing of the document - one selection,
+ * which the editor takes as its own - and the editable takes the focus with it.
+ */
+export function caretAtBlockEnd(
+  view: EditorView,
+  state: typeof ProseMirrorState,
+  blockId: string
+): boolean {
+  const transaction = view.state.tr;
+  if (!selectBlockEnd(transaction, state, blockId)) return false;
+  view.dispatch(transaction);
+  view.focus();
+  return true;
+}
+
+/** Sets the selection of `transaction` at the end of the words of the block `blockId` of the
+ *  document it makes, and answers whether that document holds the block: where it does not, the
+ *  transaction is left as it was. */
+function selectBlockEnd(
+  transaction: ProseMirrorState.Transaction,
+  state: typeof ProseMirrorState,
+  blockId: string
+): boolean {
+  const block = blockIn(transaction.doc, blockId);
+  if (block === undefined) return false;
+  const end = transaction.doc.resolve(block.from + block.size - 1);
+  transaction.setSelection(state.Selection.near(end, -1));
   return true;
 }
 
@@ -145,11 +182,7 @@ export function writeRetype(
   const commands = create({
     blockSchema: schema,
     dispatch: (transaction) => {
-      const block = blockIn(transaction.doc, blockId);
-      if (block !== undefined) {
-        const end = transaction.doc.resolve(block.from + block.size - 1);
-        transaction.setSelection(state.Selection.near(end, -1));
-      }
+      selectBlockEnd(transaction, state, blockId);
       view.dispatch(transaction.setMeta(GRAPH_EDIT_META, true));
     },
     getState: () => view.state,

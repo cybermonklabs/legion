@@ -266,6 +266,12 @@ export interface ProofDocumentProps {
    *  tells its host, which shows the question's card instead. */
   onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
+  /** Whether a host drawing this on the page's own surface is told of a document that cannot be
+   *  opened too (`onUnavailable`), which a pane is always told of: the issue page's outline draws
+   *  this editor for the row a reader is editing, and a room that cannot open leaves that row
+   *  with no editor to wait for (`issue-page/useNodeEditing.ts`' `roomCannotOpen`). The repair
+   *  and the rebuild it offers on this surface stand as they are. */
+  reportsUnavailable?: boolean;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -323,6 +329,7 @@ export function ProofDocument({
   onToolbarChange,
   onUnavailable,
   onVersionChange,
+  reportsUnavailable = false,
   showDiff,
   surface = "page",
   user,
@@ -464,6 +471,25 @@ export function ProofDocument({
     }
     onUnavailableRef.current?.(admission.message);
   }, [admission, page]);
+  // The page's own surface says nothing upward unless its host asks (`reportsUnavailable`): the
+  // issue page's outline waits for this editor for the row a reader is editing, and a document
+  // that cannot be opened leaves that row waiting for nothing, so it is told as a pane is (above).
+  // The repair and the rebuild this surface offers stand as they are.
+  useEffect(() => {
+    if (!page || !reportsUnavailable || admission === undefined) {
+      return;
+    }
+    onUnavailableRef.current?.(admission.message);
+  }, [admission, page, reportsUnavailable]);
+  // A load that fails - the artifact read that names the fragment, the transport, the editor, a
+  // room that keeps refusing the socket - opens no editor either, so a host that asks is told of
+  // it too; a pane and the document's own page are not, and stand as they are.
+  useEffect(() => {
+    if (!reportsUnavailable || loadError === undefined) {
+      return;
+    }
+    onUnavailableRef.current?.(loadError);
+  }, [loadError, reportsUnavailable]);
   const repairError = page && admission?.kind === "repair" ? admission : undefined;
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
   // Content this build cannot read yet. The page says so and reads again; a reading column says

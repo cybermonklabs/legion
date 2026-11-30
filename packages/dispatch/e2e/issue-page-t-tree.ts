@@ -48,7 +48,7 @@ export type TreeView = Filter;
 export const TREE_PATH = /^\/api\/v1\/issues\/[^/]+\/tree$/;
 
 /** The path of issue `key`'s tree read. */
-function treePath(key: string): string {
+export function treePath(key: string): string {
   return `/api/v1/issues/${encodeURIComponent(key)}/tree`;
 }
 

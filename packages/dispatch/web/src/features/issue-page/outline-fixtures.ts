@@ -1,4 +1,4 @@
-import { spyOn } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { act } from "@testing-library/react";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -8,9 +8,33 @@ import { KEY } from "./decisions-filter/decisions-fixtures";
 /**
  * What the outline's unit tests share (`IssueTree.test.tsx`, `outline-reads.test.tsx`, and the
  * stage's tests): frames run by hand (`framesByHand`), the
- * comments the comments' read answers for the fixtures' issue (`issueDetails`), and a wait inside
- * `act`.
+ * comments the comments' read answers for the fixtures' issue (`issueDetails`), a wait inside
+ * `act`, what an element's own style names (`styleNames`), and that no element inside one holds
+ * a custom property but a guide's level (`expectOnlyGuidesInside`).
  */
+
+/** What `element`'s own style names, in the order it names them: a property it is drawn with,
+ *  and every custom property set on it, which every element inside it inherits. */
+export function styleNames(element: HTMLElement): string[] {
+  return Array.from({ length: element.style.length }, (_unused, at) => element.style.item(at));
+}
+
+/** Fails where an element inside `element`, the `what` of the message, holds a custom property
+ *  other than a guide's level (`--guide`), or where the guide that holds it draws elements inside
+ *  it: a custom property is inherited, so one set inside reaches every element below it. */
+export function expectOnlyGuidesInside(element: HTMLElement, what: string): void {
+  for (const inside of element.querySelectorAll<HTMLElement>("*")) {
+    const own = styleNames(inside).filter((name) => name.startsWith("--"));
+    if (own.length === 0) continue;
+    expect(
+      own,
+      `an element inside the ${what} holds a custom property other than a guide's level`
+    ).toEqual(["--guide"]);
+    expect(inside.childElementCount, "the guide holding that level draws elements inside it").toBe(
+      0
+    );
+  }
+}
 
 /** Lets `ms` pass inside `act`, after `first` where given, and React draw what changed by then. */
 export function waitInAct(ms: number, first?: () => void): Promise<void> {

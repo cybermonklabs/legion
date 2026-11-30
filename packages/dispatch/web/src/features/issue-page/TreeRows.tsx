@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
@@ -13,7 +13,7 @@ import { documentOfNode } from "./issue-artifacts";
 import { isStatement, type TreeNode } from "./issue-tree";
 import { LensActContext, useLensAct } from "./lenses/LensMenu";
 import { takesCaret, useRoomFacts } from "./model-rows/room-target";
-import { IndentGuides, NodeRow } from "./NodeRow";
+import { IndentGuides, NodeRow, type RowAuthor } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
@@ -85,7 +85,8 @@ export function TreeRows({
   /** Draws the next page of a node's children, which the row that pages them does. */
   onPage: (row: PageRow) => void;
   /** Folds or unfolds one row, by its key (`rowKeyOf`), which a press on its fold control does:
-   *  the fold is the row's, so another row of the same node stays as it was. */
+   *  the fold is the row's, so another row of the same node stays as it was. Each row is handed it
+   *  as it is (`NodeRow`'s `onToggle`), so one the tree makes once draws no row's card again. */
   onToggle: (row: string, expanded: boolean | undefined) => void;
   /** Each row that carries the conversation's current point, by its key (`current-point.ts`'s
    *  `pointMarks`, R12): a row it holds no key of is not marked. */
@@ -120,6 +121,24 @@ export function TreeRows({
   const agentText = useAgentText();
   // The reader, whose own words carry the ink rule and whose name is drawn in the ink.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
+  // Each node's author as its row draws it, made once for each node while the names and the
+  // reader stand: a row drawn again for another row's change is handed the author it was handed,
+  // so its card is not drawn again (`NodeRow.tsx`' `RowCard`).
+  const authorOf = useMemo(() => {
+    const made = new WeakMap<TreeNode, RowAuthor>();
+    return (node: TreeNode) => {
+      let author = made.get(node);
+      if (author === undefined) {
+        author = {
+          kind: authorKind(node.author),
+          name: agentText.author(node.author),
+          reader: isReader(node.author, reader),
+        };
+        made.set(node, author);
+      }
+      return author;
+    };
+  }, [agentText, reader]);
   // What each document's room last admitted the page to, read once for every row: a row of a
   // document its room admitted read-only takes no typing (`nodeEditable`).
   const admissions = useDocumentAdmissions();
@@ -178,11 +197,7 @@ export function TreeRows({
               {...(row.node.answer === undefined
                 ? {}
                 : { answerer: agentText.author(row.node.answer.by) })}
-              author={{
-                kind: authorKind(row.node.author),
-                name: agentText.author(row.node.author),
-                reader: isReader(row.node.author, reader),
-              }}
+              author={authorOf(row.node)}
               context={context.has(row.node.id)}
               // Only a statement's row is given the coverage read's state, so the read answering
               // draws again no row it gives nothing to.
@@ -209,7 +224,7 @@ export function TreeRows({
               level={row.level}
               node={row.node}
               onFocus={() => onFocus(key, row.node)}
-              onToggle={() => onToggle(key, row.expanded)}
+              onToggle={onToggle}
               ownAnswer={isReader(row.node.answer?.by, reader)}
               placesItself={unplaced !== key}
               {...(report?.row === key ? { report: report.line } : {})}
@@ -286,9 +301,12 @@ function PageControl({
   return (
     <div
       aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
+      className={`relative flex min-w-0 text-xs leading-7 ${pageQuietText}`}
       role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
+      // Its indent, as its own padding, as a row's is (`NodeRow`): its rows' depth, and the room
+      // a row's bullet and the gap after it take before its words, so its words stand where
+      // theirs do (`styles.css`'s `--row-indent` and `--row-words`).
+      style={{ paddingLeft: `calc(var(--row-indent) * ${depth} + var(--row-words))` }}
       tabIndex={-1}
       data-current-point={current}
       {...{ [PAGE_CONTROL_MARKS[kind]]: "" }}

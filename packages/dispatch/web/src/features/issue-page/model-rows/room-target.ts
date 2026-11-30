@@ -186,6 +186,16 @@ function heldTreeRead(queryClient: QueryClient, key: string): IssueTreeRead | un
   return undefined;
 }
 
+/** The tree artifact a row is being edited in, as `useEditedTree` answers it: the artifact read's
+ *  answer, where it holds one, and whether that read failed for good with no answer held - its
+ *  retries spent and none going - so no editor of it is ever drawn. */
+interface EditedTree {
+  readonly artifact: Artifact | undefined;
+  readonly failed: boolean;
+}
+
+const NO_TREE: EditedTree = { artifact: undefined, failed: false };
+
 /**
  * The tree artifact a row is being edited in (`editing`, the artifact id `useOutlineEditing`
  * holds), where it is the one the tree read of the issue `issueKey` names as `tree`: a node
@@ -194,11 +204,12 @@ function heldTreeRead(queryClient: QueryClient, key: string): IssueTreeRead | un
  * issue read lists is `editing`, and that read never lists the tree artifact, so this asks the
  * tree read alone. The first Enter on such a row reads it with the artifact read
  * (`GET /api/v1/artifacts/{id}`) under the key the document's own editor reads an artifact by
- * (`ProofDocument.tsx`), so it is read once. `undefined` while the row edits anything else, or
- * nothing. While it reads no tree it does not subscribe to that key (`subscribed`), so a refetch
- * of the edited document's own read under the same key does not draw the body again.
+ * (`ProofDocument.tsx`), so it is read once. No artifact and no failure while the row edits
+ * anything else, or nothing. While it reads no tree it does not subscribe to that key
+ * (`subscribed`), so a refetch of the edited document's own read under the same key does not
+ * draw the body again.
  */
-export function useEditedTree(issueKey: string, editing: string | undefined): Artifact | undefined {
+export function useEditedTree(issueKey: string, editing: string | undefined): EditedTree {
   const tree = useRoomFacts(issueKey)?.tree;
   const reads = editing !== undefined && editing === tree;
   const read = useQuery({
@@ -207,5 +218,7 @@ export function useEditedTree(issueKey: string, editing: string | undefined): Ar
     queryKey: ["artifact", editing],
     subscribed: reads,
   });
-  return reads ? read.data : undefined;
+  if (!reads) return NO_TREE;
+  const failed = read.data === undefined && read.isError && read.fetchStatus === "idle";
+  return { artifact: read.data, failed };
 }

@@ -543,6 +543,13 @@ const LiveSocketMaxSubscriptions = 64
 const IdempotencyKeyHeader = "Idempotency-Key"
 const IdempotencyReplayedHeader = "Idempotency-Replayed"
 
+// WriteKeyHeader is the request header a change write of Graph names its write by, a uuid: PATCH
+// and DELETE /api/v1/issues/{key}/nodes/{id} alone read it, and only to mark events, writing the
+// key on each event the request appends (model.Event.WriteKey); it changes no answer, no refusal
+// and no Idempotency-Key digest. Generated from WRITE_KEY_HEADER in packages/contracts so the
+// server and the page name it once.
+const WriteKeyHeader = "Dispatch-Write-Key"
+
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and
 // the keys every client mints cannot drift apart.

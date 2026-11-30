@@ -925,30 +925,38 @@ func TestTheEventsRouteIsGone(t *testing.T) {
 	}
 }
 
-// liveFixtureEventBody is the markdown liveFixtureEvent's comment stores, and the text its
+// liveFixtureEventQuestion is the markdown liveFixtureEvent's ask question stores, and the text its
 // frame's one tree is read from.
-const liveFixtureEventBody = "**Ship it** on Friday."
+const liveFixtureEventQuestion = "**Ship it** on Friday."
 
-// liveFixtureEvent is the event fixtures/live/event.json's frame carries: a comment written on an
-// issue, as the event log reads it back. Its payload stores markdown, so the frame carries the
-// tree of that body as every live event frame carries the trees of the texts it holds.
+// liveFixtureWriteKey is the write key liveFixtureEvent carries: the uuid the move that appended it
+// named in contracts.WriteKeyHeader.
+const liveFixtureWriteKey = "0193f0a2-7c4e-7b1d-8a2f-5e6d7c8b9a01"
+
+// liveFixtureEvent is the event fixtures/live/event.json's frame carries: the ask.edited a move of
+// a node appends where its drain moves the open approval request of a query it changed, as the
+// event log reads it back. The move named a write key, so the event carries it (write_key), as
+// every event of such a request does, and the frame holds every member an event can carry. Its
+// payload stores markdown in the ask's question, so the frame carries the tree of that question as
+// every live event frame carries the trees of the texts it holds.
 func liveFixtureEvent() model.Event {
 	return model.Event{
 		ID:        42,
 		IssueKey:  new("ACME-1"),
 		Project:   "ACME",
 		Seq:       7,
-		Type:      "comment.created",
+		Type:      "ask.edited",
 		Actor:     model.Actor{Kind: "user", ID: "octocat@example.com"},
 		Notify:    true,
 		CreatedAt: time.Date(2026, 10, 14, 9, 30, 0, 0, time.UTC),
-		Payload:   json.RawMessage(`{"id":"3f2b1c8e-5a44-4a1e-9c6f-0a1b2c3d4e5f","body":"` + liveFixtureEventBody + `"}`),
+		Payload:   json.RawMessage(`{"id":"3f2b1c8e-5a44-4a1e-9c6f-0a1b2c3d4e5f","question":"` + liveFixtureEventQuestion + `"}`),
+		WriteKey:  liveFixtureWriteKey,
 	}
 }
 
-// liveFixtureBlockID is the block id the fixture event's body reads with: the display read mints
-// one for the paragraph it makes, and a fixture a test compares byte for byte cannot hold a new
-// one each run (pmdoc.SetBlockIDGenerator, which exists for exactly this).
+// liveFixtureBlockID is the block id the fixture event's question reads with: the display read
+// mints one for the paragraph it makes, and a fixture a test compares byte for byte cannot hold a
+// new one each run (pmdoc.SetBlockIDGenerator, which exists for exactly this).
 const liveFixtureBlockID = "1f1d4c7a-0b4e-4f1f-9f2b-6d0f0c0a0b01"
 
 // liveFixtureEventFrame is the frame fixtures/live/event.json holds, built with that one id. The
@@ -978,16 +986,16 @@ func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 	if err := json.Unmarshal(frame.Event, &carried); err != nil {
 		t.Fatalf("decode the frame's event: %v", err)
 	}
-	tree, held := carried.Trees["payload.body"]
+	tree, held := carried.Trees["payload.question"]
 	if !held {
-		t.Fatalf("the frame carries trees %v, want one at payload.body", carried.Trees)
+		t.Fatalf("the frame carries trees %v, want one at payload.question", carried.Trees)
 	}
-	want := pmdoc.DisplayJSON(liveFixtureEventBody, pmdoc.DisplayLatest)
+	want := pmdoc.DisplayJSON(liveFixtureEventQuestion, pmdoc.DisplayLatest)
 	if !bytes.Equal(tree, want) {
-		t.Errorf("payload.body tree\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
+		t.Errorf("payload.question tree\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
 	}
 	if len(carried.Trees) != 1 {
-		t.Errorf("the frame carries %d trees, want only the body's", len(carried.Trees))
+		t.Errorf("the frame carries %d trees, want only the question's", len(carried.Trees))
 	}
 }
 

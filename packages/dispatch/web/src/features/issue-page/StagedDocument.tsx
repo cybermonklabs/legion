@@ -46,6 +46,7 @@ export function StagedDocument({
   issueKey,
   onEditorHandle,
   onToolbarChange,
+  onUnavailable,
   onVersionChange,
   showDiff,
 }: {
@@ -55,6 +56,9 @@ export function StagedDocument({
   /** Takes the document's live editor as it is made, and `undefined` as it is torn down. */
   onEditorHandle?: (handle: EditorHandle | undefined) => void;
   onToolbarChange: (toolbar: DocumentToolbar | undefined) => void;
+  /** Called with the server's reason where the document cannot be opened at all: the row that
+   *  asked for it waits for an editor that never comes (`IssuePresetPanels.tsx`). */
+  onUnavailable?: (reason: string) => void;
   onVersionChange: (version: number | null) => void;
   showDiff: boolean;
 }): ReactNode {
@@ -109,8 +113,10 @@ export function StagedDocument({
             key={artifact.id}
             onEditorHandle={takeEditor}
             onToolbarChange={onToolbarChange}
+            onUnavailable={onUnavailable}
             onVersionChange={onVersionChange}
             owner={{ key: issueKey, kind: "issue" }}
+            reportsUnavailable
             showDiff={showDiff}
             user={user.data}
             version={undefined}

@@ -27,13 +27,15 @@ import (
 // A batch is built for the context its transaction serves (NewWriteBatch) and carries the run of
 // the command bar that context names (Run), so a writer that queues on it reads the run off the
 // batch rather than off a context of its own: every statement of one write phase is made for one
-// run, or for none. The zero WriteBatch is made for no run.
+// run, or for none. It carries the write key that context names (WriteKey) the same way, which
+// every event appended on it records. The zero WriteBatch is made for no run and no write key.
 type WriteBatch struct {
 	batch pgx.Batch
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
-	builds []func() ([]any, error)
-	run    string
+	builds   []func() ([]any, error)
+	run      string
+	writeKey string
 }
 
 // runKey is the context key WithRun carries a run under.
@@ -56,13 +58,37 @@ func RunOf(ctx context.Context) string {
 }
 
 // NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
-// carries (RunOf), which the batch keeps for every statement queued on it (Run).
+// carries (RunOf), and its events record the write key ctx carries (WriteKeyOf), which the batch
+// keeps for every statement queued on it (Run, WriteKey).
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	return WriteBatch{run: RunOf(ctx), writeKey: WriteKeyOf(ctx)}
 }
 
 // Run is the run of the command bar the batch's writes are made for, the empty string for none.
 func (b *WriteBatch) Run() string { return b.run }
+
+// writeKeyKey is the context key WithWriteKey carries a write key under.
+type writeKeyKey struct{}
+
+// WithWriteKey is ctx carrying key, the key a client named one write by (the Dispatch-Write-Key
+// request header, contracts.WriteKeyHeader), as the lowercase text of a uuid: every event a batch
+// built for that context appends records it (NewWriteBatch, events.Broker.QueueAppendWithLogins),
+// so a client knows each event its own write caused. It changes nothing a write does or answers.
+// Its caller has read the key as a uuid (api's writeKeyContext); nothing here asks again. The empty
+// key is no key, so WithWriteKey(ctx, "") takes a key off ctx.
+func WithWriteKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, writeKeyKey{}, key)
+}
+
+// WriteKeyOf is the write key ctx carries (WithWriteKey), and the empty string where it carries
+// none.
+func WriteKeyOf(ctx context.Context) string {
+	key, _ := ctx.Value(writeKeyKey{}).(string)
+	return key
+}
+
+// WriteKey is the write key every event appended on the batch records, the empty string for none.
+func (b *WriteBatch) WriteKey() string { return b.writeKey }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
 // events id sequence's currval, which the event's insert set (events.Broker.QueueAppend). A

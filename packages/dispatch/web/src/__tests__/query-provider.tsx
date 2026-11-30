@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderOptions, type RenderResult, render, renderHook } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 /**
  * `render` with a query client around what it draws. Every Markdown surface reads what its text
@@ -32,4 +33,13 @@ export function renderOnQueue<T>(useWrite: () => T) {
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   return { client, hook: renderHook(useWrite, { wrapper }) };
+}
+
+/** The page's query client and router, over `client`, at `path`, as a hook's wrapper. */
+export function pageWrapper(client: QueryClient, path: string) {
+  return ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
+    </QueryClientProvider>
+  );
 }

@@ -46,7 +46,7 @@ import {
 } from "../page-words";
 import { titleReading } from "../statement-rules";
 import { storedReading } from "../stored-reading";
-import { type OnTextReads, onTextOf, onTextReads } from "../text-comments/on-text";
+import { ITEM_KINDS, type OnTextReads, onTextOf, onTextReads } from "../text-comments/on-text";
 import {
   addDocumentChips,
   answerOf,
@@ -451,7 +451,13 @@ function nodeIdsIn(reads: TreeIdReads): (node: TreeAnswerNode) => string {
  * before its children, with the nodes that hang from nothing in this issue's tree after the rest,
  * in the read's order among themselves - a node whose parent is in an issue above, which the
  * answer does not hold, and the context the read carries (`role: "context"`), which stands in no
- * issue's tree. Every node a step is offered then has its ancestors' drafts made before it.
+ * issue's tree. A node whose parent no page holds, where that parent is an item of the issue
+ * (`headUnread`) - a reply whose head comment stands on an older comment page, and a row an Outdent
+ * took from under such a reply to that head - hangs from the issue where the read stands it, with
+ * the nodes under it: the read stands the reply where the server's walk stands its head, among the
+ * issue's posts, and the row right after the reply's subtree (`node-writes.ts`' `movedIn`), and the
+ * tree draws each there, under the issue (`placeOf`), not after every other child of the issue.
+ * Every node a step is offered then has its ancestors' drafts made before it.
  */
 function walkOf(answer: TreeAnswer, key: string): TreeAnswerNode[] {
   const nodes = firstOfEachId(answer.nodes ?? []);
@@ -466,13 +472,26 @@ function walkOf(answer: TreeAnswer, key: string): TreeAnswerNode[] {
       node.role !== "context" &&
       (node.parent === null ||
         node.parent.id === key ||
-        (parent !== undefined && reachesIssue(parent)));
+        (parent === undefined ? headUnread(node, key) : reachesIssue(parent)));
     inTree.set(node, reached);
     return reached;
   };
   const all = answer.nodes ?? [];
   const rooted = all.filter(reachesIssue);
   return [...rooted, ...all.filter((node) => !reachesIssue(node))];
+}
+
+/** Whether `node`, whose parent the answer does not hold, stands under an item of issue `key` that
+ *  no page of the read holds: an ask, a comment or a message of that issue - a reply's head on an
+ *  older comment page, which `?comments_before=` reads (`mergeCommentPage`), or that head as the
+ *  parent of a row an Outdent took from under the reply. */
+function headUnread(node: TreeAnswerNode, key: string): boolean {
+  const { parent } = node;
+  return (
+    parent !== null &&
+    Object.hasOwn(ITEM_KINDS, parent.kind) &&
+    (parent.issue === undefined || parent.issue === key)
+  );
 }
 
 /** A requirement, with the counts and the gaps the coverage read holds for it, and a statement of

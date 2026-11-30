@@ -41,8 +41,8 @@ import { retypeKinds } from "./room-writes";
  *     the editor make (the default is `RETYPE_KINDS`; a child that is a view of its ancestor's
  *     spec gives the schema in which `requirement` may not be made, so no `statement`);
  *   - `input.unplaced: boolean`, whether the node is a new row the reader typed in that no
- *     `PATCH` has placed yet: its moves, New node below, New node under and Delete are grey with
- *     `grey_not_placed`;
+ *     `PATCH` has placed yet: its moves and both new rows are offered from where its row is drawn,
+ *     and Delete alone is grey with `grey_not_placed`;
  *   - `input.open: ReadonlySet<string>`, the nodes whose children may go on past the loaded
  *     pages, as the server's walk of its read stands them (`openOf` of that read); here the held
  *     read is the server's, so `openOf(held)`;
@@ -697,7 +697,7 @@ test("new node under stands first among the children of the issue's own fragment
   });
 });
 
-test("a new row's moves are grey until the node holds a rank and a placement_seq", () => {
+test("a new row's moves are taken before the node holds a rank and a placement_seq", () => {
   // The block the page wrote into the tree artifact is not in the read until the index runs
   // (`owed`), and the read after the index holds it with a rank and a placement_seq (`indexed`).
   expect(owed.nodes?.some((node) => node.id === "<owed-paragraph>")).toBe(false);
@@ -707,10 +707,11 @@ test("a new row's moves are grey until the node holds a rank and a placement_seq
   for (const held of [owed, indexed]) {
     const verdicts = place("<owed-requirement>", { unplaced: true }, held);
     for (const entry of ["new_below", "indent", "outdent", "move_up", "move_down"] as const) {
-      expect(verdicts[entry], entry).toEqual(grey("grey_not_placed"));
+      const verdict = verdicts[entry];
+      expect(verdict.kind === "grey" ? verdict.reason : "", entry).not.toBe("grey_not_placed");
     }
   }
-  // Placed, the same node's moves are no longer grey as unplaced.
+  // Placed, the same node's moves are not grey as unplaced either.
   const placed = place("<owed-paragraph>", {}, indexed);
   for (const entry of ["indent", "outdent", "move_up", "move_down"] as const) {
     const verdict = placed[entry];
@@ -718,17 +719,17 @@ test("a new row's moves are grey until the node holds a rank and a placement_seq
   }
 });
 
-// R3: until its node is placed, a new row takes no delete and no row under it: the page has no
-// node it may count for a delete or place a row under, so `placementOf` greys both with the
-// moves, and the menu sends no dry run for a Delete that is grey.
-test("a new row's Delete and New node under are grey until it is placed", () => {
+// R3 and this issue's R1: until its node is placed, a new row takes no delete: the page has no
+// node it may count for a delete, so `placementOf` greys it, and the menu sends no dry run for a
+// Delete that is grey. It takes a row under it, which waits for its placing.
+test("a new row's Delete is grey until it is placed, and New node under is taken", () => {
   for (const [name, held] of [
     ["the read that owes the index", owed],
     ["the read after the index", indexed],
   ] as const) {
     const verdicts = place("<owed-requirement>", { unplaced: true }, held);
     expect(verdicts.delete, `Delete on ${name}`).toEqual(grey("grey_not_placed"));
-    expect(verdicts.new_under, `New node under on ${name}`).toEqual(grey("grey_not_placed"));
+    expect(verdicts.new_under.kind, `New node under on ${name}`).toBe("new");
   }
   // Placed, the same node takes both again.
   const placed = place("<owed-requirement>", {}, indexed);
@@ -736,6 +737,31 @@ test("a new row's Delete and New node under are grey until it is placed", () => 
   expect(placed.new_under.kind).toBe("new");
   // A node R2 does not admit keeps its own reason.
   expect(place("<decision>", { unplaced: true }).delete).toEqual(grey("grey_kind"));
+});
+
+// This issue's R1: a new row whose placing the server has not taken takes Indent, the moves at
+// their edges and both new rows from where its row is drawn, and Delete alone stays grey, with the
+// reason it had before (`grey_not_placed`), until the placing is taken; then it asks the count.
+test("Delete stays grey on a new row until its placing is taken", () => {
+  for (const [name, held] of [
+    ["the read that owes the index", owed],
+    ["the read after the index", indexed],
+  ] as const) {
+    const verdicts = place("<owed-requirement>", { unplaced: true }, held);
+    expect(verdicts.delete, `Delete on ${name}`).toEqual(grey("grey_not_placed"));
+    for (const entry of ["new_below", "new_under", "indent"] as const) {
+      expect(verdicts[entry].kind, `${entry} on ${name}`).not.toBe("grey");
+    }
+    for (const entry of ENTRIES.filter((each) => each !== "delete")) {
+      const verdict = verdicts[entry];
+      expect(verdict.kind === "grey" ? verdict.reason : "", `${entry} on ${name}`).not.toBe(
+        "grey_not_placed"
+      );
+    }
+  }
+  expect(place("<owed-requirement>", {}, indexed).delete, "Delete once placed").toEqual({
+    kind: "ask",
+  });
 });
 
 test("the new node's PATCH waits until the node holds a rank", () => {

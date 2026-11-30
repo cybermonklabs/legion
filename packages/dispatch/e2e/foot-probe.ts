@@ -1046,9 +1046,9 @@ export async function readSidewaysBox({
 
 /**
  * Samples the foot every 100 ms for `ms` milliseconds: each layer property of the foot
- * (`names.layers`) on the document element, the document's height, the scroll, and every mark
- * (`names.mark`) with the room it holds. Answers the distinct states seen; a page at rest answers
- * one.
+ * (`names.layers`) on each element that carries one, which is each float that reads it, the
+ * document's height, the scroll, and every mark (`names.mark`) with the room it holds. Answers
+ * the distinct states seen; a page at rest answers one.
  */
 export async function sampleFootRest({
   ms,
@@ -1060,7 +1060,13 @@ export async function sampleFootRest({
   const seen = new Set<string>();
   const start = performance.now();
   while (performance.now() - start < ms) {
-    const css = getComputedStyle(document.documentElement);
+    const insets: string[] = [];
+    for (const element of document.querySelectorAll<HTMLElement>("[style]")) {
+      for (const property of names.layers) {
+        const inset = element.style.getPropertyValue(property);
+        if (inset !== "") insets.push(`${element.tagName}:${property}:${inset}`);
+      }
+    }
     const marks = [...document.querySelectorAll<HTMLElement>(`[${names.mark}]`)]
       .map(
         (element) =>
@@ -1070,12 +1076,9 @@ export async function sampleFootRest({
       )
       .join(",");
     seen.add(
-      [
-        ...names.layers.map((property) => css.getPropertyValue(property)),
-        document.documentElement.scrollHeight,
-        Math.round(scrollY),
-        marks,
-      ].join("|")
+      [insets.join(","), document.documentElement.scrollHeight, Math.round(scrollY), marks].join(
+        "|"
+      )
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

@@ -110,6 +110,7 @@ import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
+import { CHILD_PAGE } from "./tree-fold";
 import { commentNode, treeAnswer, treeNode } from "./tree-read/tree-fixtures";
 import {
   issueTreeQuery,
@@ -1682,23 +1683,25 @@ test("Escape leaves the caret for the placement it was taken from, not the node'
   setViewport(1440);
   const user = userEvent.setup();
   // A check of the Verification document draws a state, and a requirement of the spec is a
-  // statement (`isCheck`, `isStatement`): with neither, the outline folds the branch away.
-  const shared = {
+  // statement (`isCheck`, `isStatement`): with neither, the outline folds the branch away. Each
+  // placement names the other requirement it is drawn under, as `issue-tree.ts` builds it.
+  const shared = (other: string) => ({
+    alsoUnder: [{ answered: false, gone: false, ref: `dispatch://${KEY}/${other}` }],
     id: "spec#b-c1",
     state: "no-result",
     text: "One check, under two requirements.",
     type: "check",
-  };
+  });
   const root = node({
     children: [
       node({
-        children: [node(shared as never)],
+        children: [node(shared("spec#b-r2") as never)],
         id: "spec#b-r1",
         statement: true,
         type: "requirement",
       }),
       node({
-        children: [node(shared as never)],
+        children: [node(shared("spec#b-r1") as never)],
         id: "spec#b-r2",
         statement: true,
         type: "requirement",
@@ -1719,6 +1722,64 @@ test("Escape leaves the caret for the placement it was taken from, not the node'
   await user.keyboard("{Escape}");
   await waitFor(() => expect(view.edited.at(-1)).toBeUndefined());
   expect(document.activeElement).toBe(second);
+});
+
+// R15 and R23: a key's press on the row that pages a node's children leaves the focus on the
+// first row it drew, and that row is found by the key the drawing draws it under. A reply that
+// stands past its thread's first page and under another comment too is a row under each, told
+// apart by its place (`tree-fold.ts`' `shared`): a key read off its node alone names no row, and
+// the focus stays where it was.
+test("a key's press on the row that pages a node's children takes the focus to the row it drew of a node drawn at two places", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const reference = (id: string) => buildDispatchReference({ id, key: KEY, kind: "comment" });
+  // Each placement names the other parent it is drawn under, as `issue-tree.ts` builds it.
+  const reply = (alsoUnder: string) =>
+    node({
+      alsoUnder: [{ answered: false, gone: false, ref: reference(alsoUnder) }],
+      id: "reply-both",
+      text: "One reply, under two comments.",
+      type: "comment",
+    });
+  const firstPage = Array.from({ length: CHILD_PAGE }, (_, at) =>
+    node({ id: `reply-${at + 1}`, type: "comment" })
+  );
+  const root = node({
+    children: [
+      node({
+        children: [...firstPage, reply("other")],
+        id: "thread",
+        reference: reference("thread"),
+        type: "comment",
+      }),
+      node({
+        children: [reply("thread")],
+        id: "other",
+        reference: reference("other"),
+        type: "comment",
+      }),
+    ],
+    id: KEY,
+    type: "issue",
+  });
+  const view = renderTree(root);
+  try {
+    const [last] = rowsFor(view.container, `reply-${CHILD_PAGE}`);
+    if (last === undefined) throw new Error("the thread's first page draws no last reply");
+    expect(
+      rowsFor(view.container, "reply-both"),
+      "the reply past the thread's first page is drawn there"
+    ).toHaveLength(1);
+    await act(async () => last.focus());
+    await user.keyboard("j");
+    await waitFor(() => expect(rowsFor(view.container, "reply-both")).toHaveLength(2));
+    const [drawn] = rowsFor(view.container, "reply-both");
+    await waitFor(() =>
+      expect(document.activeElement, "the focus is not on the row the page drew").toBe(drawn)
+    );
+  } finally {
+    view.unmount();
+  }
 });
 
 /** An Escape that ends an input-method composition, as the browser sends it to `target`. */
@@ -7006,9 +7067,11 @@ test("a focus a redraw drops while the page opens goes back to the same node's n
       type: "issue",
     })
   );
+  // The row drawn again stands under the key it had: the drawing holds the question at one
+  // place, so its row is told apart by its node, which the move leaves as it is (`rowKeyOf`).
   const drawnAgain = rowsFor(container, "ask-theirs").map((row) => row.dataset.rowKey);
   expect(drawnAgain).toHaveLength(1);
-  expect(drawnAgain).not.toContain(theirsKey);
+  expect(drawnAgain).toContain(theirsKey);
   await waitFor(() =>
     expect(focusedRow(container), "the row drawn again lost the focus").toBe("ask-theirs")
   );
@@ -7080,7 +7143,7 @@ test("the question the page opened on takes back a focus a redraw drops, and kee
     tree.redraw(placedUnder(true));
     const drawnAgain = rowsFor(container, "ask-mine").map((row) => row.dataset.rowKey);
     expect(drawnAgain).toHaveLength(1);
-    expect(drawnAgain).not.toContain(questionKey);
+    expect(drawnAgain).toContain(questionKey);
     await waitFor(() =>
       expect(
         focusedRow(container),
@@ -7169,7 +7232,10 @@ test("the question the opening unfolded again after its answer keeps the focus t
       rowsFor(container, "ask-mine"),
       "the later read left the question folded away: the answer's unfolding ended the opening"
     ).toHaveLength(1);
-    expect(rowsFor(container, "ask-mine")[0], "the later read kept the question's row").not.toBe(
+    // React keeps a row its node tells apart, under no node that sits under two parents, through
+    // a read that draws it under another parent (`TreeRows.tsx`): the row is the one that stood
+    // there.
+    expect(rowsFor(container, "ask-mine")[0], "the later read drew the question's row anew").toBe(
       unfolded
     );
     expect(
@@ -7484,7 +7550,7 @@ test("a focus a script puts on a control before the question's landing frame sta
       })
     );
     expect(rowsFor(container, "ask-1"), "the read drew the question's row nowhere").toHaveLength(1);
-    expect(rowsFor(container, "ask-1")[0], "the read kept the question's row").not.toBe(asked);
+    expect(rowsFor(container, "ask-1")[0], "the read drew the question's row anew").toBe(asked);
     await frames.run();
     expect(
       document.activeElement,
@@ -7588,7 +7654,7 @@ test("a focus on the question's own row while its landing waits is still the ope
       })
     );
     expect(rowsFor(container, "ask-1"), "the read drew the question's row nowhere").toHaveLength(1);
-    expect(rowsFor(container, "ask-1")[0], "the read kept the question's row").not.toBe(asked);
+    expect(rowsFor(container, "ask-1")[0], "the read drew the question's row anew").toBe(asked);
     await frames.run();
     expect(
       focusedRow(container),
@@ -8099,11 +8165,15 @@ test("the reader folds a node by its control, Left or o, unfolds it by the contr
 });
 
 /** An issue whose one check serves seven statements, built under each as `issue-tree.ts` builds a
- *  check that serves several: seven rows of one node, each holding the check's four results and
- *  the note under each, eight nodes. */
+ *  check that serves several: seven rows of one node, each naming the six other statements it is
+ *  drawn under and holding the check's four results and the note under each, eight nodes. */
 function checkServingSeven(): TreeNode {
-  const check = (): TreeNode =>
+  const statements = Array.from({ length: 7 }, (_, at) => `spec#b-r${at + 1}`);
+  const check = (under: string): TreeNode =>
     node({
+      alsoUnder: statements
+        .filter((other) => other !== under)
+        .map((other) => ({ answered: false, gone: false, ref: `dispatch://${KEY}/${other}` })),
       children: Array.from({ length: 4 }, (_, at) =>
         node({
           children: [node({ id: `note-${at + 1}`, type: "callout" })],
@@ -8118,11 +8188,11 @@ function checkServingSeven(): TreeNode {
       type: "check",
     });
   return node({
-    children: Array.from({ length: 7 }, (_, at) =>
+    children: statements.map((id) =>
       node({
-        children: [check()],
+        children: [check(id)],
         held: 9,
-        id: `spec#b-r${at + 1}`,
+        id,
         statement: true,
         type: "requirement",
       })

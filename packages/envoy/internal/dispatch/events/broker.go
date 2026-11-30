@@ -160,6 +160,12 @@ func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended fu
 // transaction's earlier statements, and the user_threads triggers those fired, left - what the
 // writer would read after its write - with no read in Go between the write and the event. The
 // appended event carries them too. A nil logins is QueueAppend.
+//
+// Every event, whichever of the two queues it, records the write key of the batch it is queued on
+// (store.WriteBatch.WriteKey, which the batch takes from the context it is built for) in
+// events.write_key, and the appended event carries it (model.Event.WriteKey); a batch with no key
+// stores null there. So each event a node route's request appends, in its own transaction or in
+// its drain's, carries the key that request named.
 func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, logins *Logins, appended func(model.Event)) error {
 	if b == nil {
 		return fmt.Errorf("event broker required")
@@ -173,6 +179,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		}
 	}
 	e.Notify = b.Notify(e)
+	e.WriteKey = batch.WriteKey()
 	actor, err := json.Marshal(e.Actor)
 	if err != nil {
 		return fmt.Errorf("encode event actor: %w", err)
@@ -200,9 +207,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	// payload that carries the owner row names (ownerLastSeqPayload): it reads nextOwnerSeq, the
 	// expression the event's own seq reads, so the payload records the sequence the event took.
 	storedPayload, storedLogins := `$6`, `null::jsonb`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, e.WriteKey}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(8)
+		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
 		args = append(args, loginsArgs...)
@@ -212,8 +219,8 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, write_key)
+			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7, nullif($8, ''))
 			returning id, seq, created_at, `+storedLogins+` as thread_logins
 		), issue as (
 			update issues set last_seq = appended.seq, updated_at = greatest(issues.updated_at, appended.created_at)

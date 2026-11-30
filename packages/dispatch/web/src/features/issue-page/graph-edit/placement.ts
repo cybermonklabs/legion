@@ -29,7 +29,9 @@ import type { TreeAnswer, TreeAnswerNode } from "../tree-read/tree-read";
  * body names a sibling or a last child that may stand on a page the page has not loaded (its
  * parent is among `open`, `placeUnread` holds, or the sibling it names or passes is among
  * `unshown`), the answer is `{ kind: "read_next" }`: the caller reads the next page and asks
- * again.
+ * again. A caller that draws a move at its press asks for a body to draw there instead
+ * (`PlacementInput.provisional`): one made from the pages it holds, marked `provisional`, which
+ * is never sent.
  */
 
 /** The entries of the node menu this module answers: R1's, in R1's order, but Lens, R1's last,
@@ -80,10 +82,11 @@ export interface PlacementInput {
   readonly zoomRoot?: string;
   /** The kinds the editor's schema for the fragment lets the editor make (default: all four). */
   readonly kinds?: readonly RetypeKind[];
-  /** Whether the node is a new row the reader typed in that no `PATCH` has placed yet: its moves,
-   *  both new rows and Delete are grey with `grey_not_placed`, since no read holds its node where
-   *  the server places it, so there is no node to move, to count for a delete or to place a row
-   *  beside or under. */
+  /** Whether the node is a new row the reader made whose placing `PATCH` the server has not taken
+   *  yet (this issue's R1): its moves and both new rows are offered from where its row is drawn -
+   *  its node stands there in `held`, as one of its parent's ranked children for its own verdicts
+   *  (`markNewRow`), whatever its rank - and Delete alone is grey with `grey_not_placed`, since a
+   *  delete needs its confirm and the dry run's count of a node the server has placed. */
   readonly unplaced: boolean;
   /** The nodes whose children may go on past the loaded pages, as the server's walk of the read
    *  the cache holds stands them (`openOf` of that read). `held` can be another read made of it -
@@ -101,6 +104,13 @@ export interface PlacementInput {
    *  sibling above, or the one above that, is one, and Indent whose new parent, or its last child
    *  the body names, is one. */
   readonly unshown: ReadonlySet<string>;
+  /** Whether a move whose body names a sibling or a last child that may stand past the loaded
+   *  pages is drawn rather than read for (`node-writes.ts`' press): it is answered with a body made
+   *  as if the pages held every sibling - last under the parent where its children may go on, and
+   *  as the pages show it where a node of `unshown` or `placeUnread` would read first - marked
+   *  `provisional`, which the page draws at the press and never sends. Its act reads those pages
+   *  and makes its body again at its turn. */
+  readonly provisional?: boolean;
 }
 
 /** The body of the `PATCH` that moves a node, or places a new one. A node is named by its route
@@ -123,9 +133,10 @@ export interface Place extends MoveBody {
  *  for: the server answers a body's null `after` with the last ranked sibling of an earlier band,
  *  a body with no `after` with the last ranked sibling of the node's band or an earlier one, and
  *  a named `after` with that same sibling, and each can be a gone block that keeps its rank,
- *  which no tree read holds. */
+ *  which no tree read holds. `answer` is null for a move drawn before its answer, and for a write
+ *  that landed with no answer to give: the place is then the body's. */
 export interface TakenPlace {
-  readonly answer: Place;
+  readonly answer: Place | null;
   readonly body: MoveBody;
 }
 
@@ -158,10 +169,11 @@ interface ReadNext {
 }
 
 /** Indent, Outdent, Move up and Move down: grey, the `PATCH` that moves the node, or the next
- *  page first. */
+ *  page first. A move marked `provisional` names a place past the loaded pages, made only to be
+ *  drawn (`PlacementInput.provisional`). */
 export type MoveVerdict =
   | GreyVerdict
-  | { readonly kind: "move"; readonly body: MoveBody }
+  | { readonly kind: "move"; readonly body: MoveBody; readonly provisional?: true }
   | ReadNext;
 
 /** New row below and New row under: grey, where the new row stands, or the next page first. */
@@ -211,13 +223,15 @@ interface Walk {
   readonly open: ReadonlySet<string>;
 }
 
-/** What one verdict is made of: the answer, its index, the node asked about, and the nodes drawn
- *  at a place the server's read does not show (`PlacementInput.unshown`). */
+/** What one verdict is made of: the answer, its index, the node asked about, the nodes drawn at a
+ *  place the server's read does not show (`PlacementInput.unshown`), and whether a move past the
+ *  loaded pages is drawn rather than read for (`PlacementInput.provisional`). */
 interface Focus {
   readonly held: TreeAnswer;
   readonly walk: Walk;
   readonly node: TreeAnswerNode;
   readonly unshown: ReadonlySet<string>;
+  readonly provisional: boolean;
 }
 
 type Parent = NonNullable<TreeAnswerNode["parent"]>;
@@ -250,7 +264,7 @@ const CALLOUT = "callout";
 const ITEM_KINDS: Readonly<Record<string, true>> = { ask: true, comment: true, message: true };
 
 /** An item's own blocks, drawn in the item's row, never in one of its own. */
-const ITEM_BLOCK_KINDS: Readonly<Record<string, true>> = {
+export const ITEM_BLOCK_KINDS: Readonly<Record<string, true>> = {
   ask_block: true,
   comment_block: true,
   message_block: true,
@@ -276,6 +290,13 @@ function move(body: MoveBody): MoveVerdict {
   return { body, kind: "move" };
 }
 
+/** A move whose place may stand past the loaded pages: the next page first, or, where the move
+ *  is drawn rather than read for (`Focus.provisional`), `body`, made from the pages the page
+ *  holds, marked to be drawn and never sent. */
+function readOrDraw({ provisional }: Focus, body: MoveBody): MoveVerdict {
+  return provisional ? { body, kind: "move", provisional: true } : READ_NEXT;
+}
+
 /** Why R2 greys every editing entry of a node it does not admit (`refusal`). */
 type Refusal = Extract<GreyReason, "grey_closed" | "grey_kind" | "grey_own_issue">;
 
@@ -293,19 +314,20 @@ export const NOT_ADMITTED: Readonly<Partial<Record<GreyReason, true>>> = {
  *  pages that `input.open` gives. A node the held read lacks is a bug of the caller. */
 export function placementOf(input: PlacementInput): Placement {
   const { held, open } = input;
-  const walk = { ...walkOf(held), open };
-  const node = walk.byId.get(input.node);
+  const read = { ...walkOf(held), open };
+  const node = read.byId.get(input.node);
   if (node === undefined) throw new Error(`the held read holds no node ${input.node}`);
-  const focus: Focus = { held, node, unshown: input.unshown, walk };
+  const walk = input.unplaced ? withNewRowsRanked(read, node) : read;
+  const focus: Focus = {
+    held,
+    node,
+    provisional: input.provisional === true,
+    unshown: input.unshown,
+    walk,
+  };
   const edit = refusal(focus, input.closed, "edit");
   const under = refusal(focus, input.closed, "under");
-  const unplaced = input.unplaced ? grey("grey_not_placed") : undefined;
-  const moves = (entry: MoveEntry): MoveVerdict => {
-    if (edit !== undefined) return grey(edit);
-    if (unplaced !== undefined) return unplaced;
-    if (input.row !== undefined && input.row !== "own") return grey("grey_own_row");
-    if (!hasRank(node)) return grey("grey_no_rank");
-    if (input.placeUnread && entry !== "outdent") return READ_NEXT;
+  const verdictOf = (entry: MoveEntry): MoveVerdict => {
     switch (entry) {
       case "indent":
         return indent(focus);
@@ -317,16 +339,60 @@ export function placementOf(input: PlacementInput): Placement {
         return moveDown(focus);
     }
   };
+  const moves = (entry: MoveEntry): MoveVerdict => {
+    if (edit !== undefined) return grey(edit);
+    if (input.row !== undefined && input.row !== "own") return grey("grey_own_row");
+    // A new row not placed yet is moved from where its row is drawn, ranked or not.
+    if (!hasRank(node) && !input.unplaced) return grey("grey_no_rank");
+    if (!input.placeUnread || entry === "outdent") return verdictOf(entry);
+    // A taken move left the node right after a sibling past the loaded pages: a move that names
+    // a sibling reads the next page first, or, drawn rather than read for, is made as if the pages
+    // showed where the node stands.
+    if (!focus.provisional) return READ_NEXT;
+    const verdict = verdictOf(entry);
+    return verdict.kind === "move" ? readOrDraw(focus, verdict.body) : READ_NEXT;
+  };
   return {
-    new_below: edit !== undefined ? grey(edit) : (unplaced ?? newBelow(focus)),
-    new_under: under !== undefined ? grey(under) : (unplaced ?? newUnder(focus)),
+    new_below: edit !== undefined ? grey(edit) : newBelow(focus),
+    new_under: under !== undefined ? grey(under) : newUnder(focus),
     retype: edit !== undefined ? grey(edit) : retype(focus, input.kinds ?? RETYPE_KINDS),
     indent: moves("indent"),
     outdent: moves("outdent"),
     move_up: moves("move_up"),
     move_down: moves("move_down"),
-    delete: edit !== undefined ? grey(edit) : (unplaced ?? { kind: "ask" }),
+    delete:
+      edit !== undefined ? grey(edit) : input.unplaced ? grey("grey_not_placed") : { kind: "ask" },
   };
+}
+
+/** The nodes a read made of Graph's held read stands for new rows the server has not placed yet
+ *  (`markNewRow`): the node of each, at the place its row is drawn. */
+const newRowNodes = new WeakSet<TreeAnswerNode>();
+
+/** Marks `node`, a node of a read made of Graph's held read, as the node of a new row the server
+ *  has not placed yet, standing where its row is drawn: a new row's own verdicts read each such
+ *  node as one of its parent's ranked children, of the issue's own fragment
+ *  (`withNewRowsRanked`), and every other node's verdicts read it as a node with no rank, so no
+ *  move of a placed node names a block the server has not placed. Answers `node`. */
+export function markNewRow(node: TreeAnswerNode): TreeAnswerNode {
+  newRowNodes.add(node);
+  return node;
+}
+
+/** `walk` as the verdicts of `node`, a new row not placed yet, read it: each new row's node
+ *  (`markNewRow`), `node` among them, one of its parent's ranked children where its row is drawn,
+ *  in the walk's order. Made for each such verdict, never kept with the read's own walk. */
+function withNewRowsRanked(walk: Walk, node: TreeAnswerNode): Walk {
+  const ranked = new Map(walk.ranked);
+  const fresh = (child: TreeAnswerNode) => child === node || newRowNodes.has(child);
+  for (const [parent, children] of walk.children) {
+    if (!children.some(fresh)) continue;
+    ranked.set(
+      parent,
+      children.filter((child) => hasRank(child) || fresh(child))
+    );
+  }
+  return { ...walk, ranked };
 }
 
 /** What `placingOf` is asked: the new row's node and the place its entry made. */
@@ -455,8 +521,20 @@ function childrenIn(walk: Walk, parent: string): readonly TreeAnswerNode[] {
   return walk.children.get(parent) ?? NONE;
 }
 
-/** The band of `node` among its parent's children (the tree model's R7). */
+/** The band of `node` among its parent's children (the tree model's R7).
+ *  The first byte of a saved rank gives its band (`refs/block_nodes.go`). The tree read
+ *  can omit `document` even for ranked blocks outside the issue's own fragment. */
 export function bandOf(node: TreeAnswerNode): number {
+  switch (node.rank?.[0]) {
+    case "1":
+      return BAND.spec;
+    case "2":
+      return BAND.own;
+    case "3":
+      return BAND.verification;
+    case "4":
+      return BAND.plan;
+  }
   const slug = node.document?.slug;
   if (slug === undefined) return BAND.own;
   if (slug === VERIFICATION_SLUG) return BAND.verification;
@@ -469,10 +547,11 @@ export function bandOf(node: TreeAnswerNode): number {
  *  `refs/tree_walk.go`): the conversation first (`ANSWERED_FIRST_KINDS`), then the ranked
  *  children by band and rank, then the unranked rest - a child issue, a constraint, a result, a
  *  block with no rank yet. So a ranked child of band `start` or a later one stands there, and so
- *  does each child of the rest; a conversation node never does. */
+ *  does each child of the rest; a conversation node never does. A new row's node (`markNewRow`)
+ *  stands where its row is drawn, as a ranked child of the issue's own fragment. */
 function atOrPastBand(child: TreeAnswerNode, start: number): boolean {
   if (Object.hasOwn(ANSWERED_FIRST_KINDS, child.kind)) return false;
-  return !hasRank(child) || bandOf(child) >= start;
+  return (!hasRank(child) && !newRowNodes.has(child)) || bandOf(child) >= start;
 }
 
 /** The issue's memo among `children`, the children of the node of read id `parent` in the walk's
@@ -528,18 +607,25 @@ export type SiblingPlace = (
 
 /**
  * Where a taken move or placing (`TakenPlace`) puts `node` among the children of the node of read
- * id `parent` that `held` holds, the node itself aside, in the order `atOrPastBand` says. It is
- * right after the child the answer's `after` names, and first in the node's band where that
- * `after` is null. Where `held` holds no child that `after` names - a gone sibling, which no read
- * holds, or one past the loaded pages - it is the place the body asked for: first in the node's
- * band where the body's `after` is null, and else last in it, since the server answers a named
- * `after` with that same sibling. First in a band is right before the first child at or past that
- * band, last in it right before the first child at or past the next band.
+ * id `parent` that `held` holds, the node itself aside, in the order `atOrPastBand` says. Where
+ * the answer names the parent the body named, or there is no answer - a move drawn before its
+ * answer, a write that landed with none - it is the place the body asked for, where the page drew
+ * the move at its press (this issue's R2): the answer's `after` moves the node nowhere, since
+ * under that parent it stands for the body's own place, or for a gone sibling no read holds. That
+ * place is right after the child the body's `after` names, first in the node's band where that
+ * `after` is null, and last in it where the body names none or `held` holds no child it names.
+ * Under another parent - another writer changed the tree first - it is right after the child the
+ * answer's `after` names, first in the node's band where that `after` is null, and, where `held`
+ * holds no such child, first in the band where the body's `after` was null and else last in it.
+ * First in a band is right before the first child at or past that band, last in it right before
+ * the first child at or past the next band. A place the body asked for that the server's read
+ * does not show, which the answer's place is too and which that read shows, is shown: the place
+ * is one, and no page need be read for it.
  *
- * The child the answer's `after` names is looked up among the parent's children of `drawn`, a
- * read made of `held` with earlier taken moves written over it, where a shown move put a node
- * under another parent; `held` itself where none is given. Whether the parent's children may go
- * on, and each proof of a place before a child, are read on `held` alone.
+ * The child an `after` names is looked up among the parent's children of `drawn`, a read made of
+ * `held` with earlier taken moves written over it, where a shown move put a node under another
+ * parent; `held` itself where none is given. Whether the parent's children may go on, and each
+ * proof of a place before a child, are read on `held` alone.
  *
  * The issue's memo (`memoOf`) is never that child: the walk stands it first, before the issue's
  * conversation (`memoFirst`, `docs/query_record.go`). An `after` that names the memo is right
@@ -558,20 +644,57 @@ export function siblingPlace(
   drawn: TreeAnswer = held
 ): SiblingPlace {
   const walk = walkOf(held);
-  return placeAmong(held.issue, walk, parent, node, taken, unshown, walkOf(drawn));
+  const drawnWalk = walkOf(drawn);
+  const { answer, body } = taken;
+  const under = walk.byId.get(parent);
+  if (answer === null || under === undefined || !names(under, body.parent)) {
+    return placeAmong(held.issue, walk, parent, node, taken, unshown, drawnWalk);
+  }
+  const asked = placeAmong(
+    held.issue,
+    walk,
+    parent,
+    node,
+    { answer: null, body },
+    unshown,
+    drawnWalk
+  );
+  if (asked.shown) return asked;
+  const answered = placeAmong(held.issue, walk, parent, node, taken, unshown, drawnWalk);
+  return answered.shown && samePlace(walk, parent, node, asked, answered)
+    ? { ...asked, shown: true }
+    : asked;
+}
+
+/** Whether `left` and `right`, two places among the children of the node of read id `parent` that
+ *  `walk` holds, put `node` at one index of the walk: before one child, the next past an `after`
+ *  place's child with the node aside, with the memo standing as both say. */
+function samePlace(
+  walk: Walk,
+  parent: string,
+  node: TreeAnswerNode,
+  left: SiblingPlace,
+  right: SiblingPlace
+): boolean {
+  if (left.memo?.first !== right.memo?.first) return false;
+  const children = childrenIn(walk, parent).filter((child) => child.id !== node.id);
+  const before = (place: SiblingPlace) =>
+    place.kind === "before" ? place.child : children[children.indexOf(place.child) + 1];
+  return before(left) === before(right);
 }
 
 /** `siblingPlace` over `walk`, the index of a held read of the issue `issue`, and `drawnWalk`, the
- *  index the named child is looked up in, for a taken place, or, where `answer` is null, for the
- *  place the body asked for with no answer. A body's null `after` there is, for a node of the
+ *  index the named child is looked up in, for the place the answer names, or, where `answer` is
+ *  null, for the place the body asked for. A body's null `after` there is, for a node of the
  *  spec's band under the issue whose memo is of that band, right after the memo, as the server
- *  answers it (`placeAmongSiblings`, `api/node_move.go`). */
+ *  answers it (`placeAmongSiblings`, `api/node_move.go`); a body with no `after` is last in the
+ *  node's band. */
 function placeAmong(
   issue: string,
   walk: Walk,
   parent: string,
   node: TreeAnswerNode,
-  { answer, body }: TakenPlace | { readonly answer: null; readonly body: Place },
+  { answer, body }: TakenPlace,
   unshown: ReadonlySet<string>,
   drawnWalk: Walk
 ): SiblingPlace {
@@ -604,7 +727,10 @@ function placeAmong(
       answer === null && memo !== undefined && band === BAND.spec && bandOf(memo) === BAND.spec;
     return afterMemo ? pastMemo() : before(band);
   }
-  const named = childrenIn(drawnWalk, parent).find((child) => names(child, after));
+  const named =
+    after === undefined
+      ? undefined
+      : childrenIn(drawnWalk, parent).find((child) => names(child, after));
   if (named === undefined) return before(body.after === null ? band : band + 1);
   if (named.id === memo?.id) return pastMemo();
   // Only the named child and a closed parent show a place right after that child.
@@ -707,23 +833,34 @@ function refusal(
 }
 
 /** Indent: under the ranked sibling that stands above the node, after its last ranked child of
- *  the node's own document; the next page first where the server's read does not show the latest
- *  taken move of that sibling or that child (`Focus.unshown`). */
-function indent({ walk, node, unshown }: Focus): MoveVerdict {
+ *  the node's own document; the next page first where that sibling's children of the node's band
+ *  may go on past the loaded pages, or where the server's read does not show the latest taken
+ *  move of that sibling or that child (`Focus.unshown`). Drawn rather than read for, the first is
+ *  last under that sibling, after the children the pages hold. */
+function indent(focus: Focus): MoveVerdict {
+  const { walk, node, unshown } = focus;
   const parent = parentOf(node);
   const siblings = rankedChildren(walk, parent.id);
   const above = siblings[siblings.indexOf(node) - 1];
   if (above === undefined) return grey("grey_no_sibling_above");
-  if (incomplete(walk, above.id, bandOf(node))) return READ_NEXT;
+  if (incomplete(walk, above.id, bandOf(node))) {
+    return readOrDraw(focus, { parent: routeId(above) });
+  }
   const inside = rankedChildren(walk, above.id).filter((child) => sameDocument(child, node));
   const last = inside.at(-1);
-  if (unshown.has(above.id) || (last !== undefined && unshown.has(last.id))) return READ_NEXT;
-  return move({ after: last === undefined ? null : routeId(last), parent: routeId(above) });
+  const body = { after: last === undefined ? null : routeId(last), parent: routeId(above) };
+  if (unshown.has(above.id) || (last !== undefined && unshown.has(last.id))) {
+    return readOrDraw(focus, body);
+  }
+  return move(body);
 }
 
 /** Outdent: under the parent's parent, after the old parent where that is a block of the node's
  *  own document; grey where the parent's row is the row Graph is zoomed to, read as either node
- *  that row draws (`rowReadIds`). */
+ *  that row draws (`rowReadIds`), and where the parent is an item of the issue no page holds - the
+ *  head comment of a reply on an older comment page - since the tree draws the node directly under
+ *  the issue then (`tree-nodes.ts`' `walkOf`), and the page knows no parent of that head until the
+ *  reader reads the older comments. */
 function outdent({ held, walk, node }: Focus, zoomRoot: string | undefined): MoveVerdict {
   const parent = parentOf(node);
   if (parent.id === held.issue) return grey("grey_directly_under_issue");
@@ -731,7 +868,12 @@ function outdent({ held, walk, node }: Focus, zoomRoot: string | undefined): Mov
     return grey("grey_zoom_root");
   }
   const old = walk.byId.get(parent.id);
-  if (old === undefined) throw new Error(`the held read holds no parent ${parent.id}`);
+  if (old === undefined) {
+    if (Object.hasOwn(ITEM_KINDS, parent.kind) && (parent.issue ?? held.issue) === held.issue) {
+      return grey("grey_head_on_older_page");
+    }
+    throw new Error(`the held read holds no parent ${parent.id}`);
+  }
   const above = routeId(parentOf(old));
   if (old.kind === "block" && sameDocument(old, node)) {
     return move({ after: routeId(old), parent: above });
@@ -757,23 +899,28 @@ function moveUp(focus: Focus): MoveVerdict {
   if (at <= 0) return grey("grey_first");
   const before = siblings[at - 2];
   const passed = siblings[at - 1];
+  const body = { after: before === undefined ? null : routeId(before), parent: routeId(parent) };
   if (focus.unshown.has(passed.id) || (before !== undefined && focus.unshown.has(before.id))) {
-    return READ_NEXT;
+    return readOrDraw(focus, body);
   }
-  return move({ after: before === undefined ? null : routeId(before), parent: routeId(parent) });
+  return move(body);
 }
 
 /** Move down: after the sibling below the node; the next page first where that sibling is drawn
- *  at a place the server's read does not show (`Focus.unshown`). */
+ *  at a place the server's read does not show (`Focus.unshown`), or where the node is the last of
+ *  its band the pages hold and its parent's children may go on past them - drawn rather than read
+ *  for, last under the parent. */
 function moveDown(focus: Focus): MoveVerdict {
   const parent = parentOf(focus.node);
   const { at, siblings } = siblingsOf(focus, parent);
   const below = siblings[at + 1];
   if (below === undefined) {
-    return incomplete(focus.walk, parent.id, bandOf(focus.node)) ? READ_NEXT : grey("grey_last");
+    return incomplete(focus.walk, parent.id, bandOf(focus.node))
+      ? readOrDraw(focus, { parent: routeId(parent) })
+      : grey("grey_last");
   }
-  if (focus.unshown.has(below.id)) return READ_NEXT;
-  return move({ after: routeId(below), parent: routeId(parent) });
+  const body = { after: routeId(below), parent: routeId(parent) };
+  return focus.unshown.has(below.id) ? readOrDraw(focus, body) : move(body);
 }
 
 /** New node below (R3): right after the node where it is a block of the issue's own fragment;

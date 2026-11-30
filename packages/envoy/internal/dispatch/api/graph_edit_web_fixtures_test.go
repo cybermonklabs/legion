@@ -61,6 +61,7 @@ const (
 	graphEditSecondChildWords = "The second child's paragraph."
 	graphEditListWords        = "The first item of the list."
 	graphEditOwedWords        = "A paragraph the page writes into the tree artifact."
+	graphEditTypedProseWords  = "A new paragraph typed into the issue's own fragment."
 )
 
 // graphEditCaller is one caller of the fixture's requests: the name the fixture gives it, and the
@@ -263,7 +264,9 @@ func (h *graphEditSettling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //     absent until the index runs.
 //
 //   - moved: the PATCH answers of an indent, an outdent, a move up and a move down of the third
-//     statement, as the person.
+//     statement, as the person, and after_gone: the PATCH answer of placing <typed-prose> under
+//     <criterion> with after: null whose answer names <gone-after>, a ranked block deleted through
+//     an edit of the spec so it stays gone while keeping its rank.
 //
 //   - refused: each PATCH refusal the seed gives, keyed by its code, a second refusal of a code
 //     keyed by the code and a word.
@@ -271,6 +274,10 @@ func (h *graphEditSettling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //   - deleted: the DELETE's dry run of the third statement (dry_run), the delete taken with the
 //     count of its 409 DELETE_COUNT_MOVED (taken), the converted issue's tree read as the person
 //     right after it (tree_after), and each DELETE refusal (refused), keyed as refused is.
+//
+//   - prose: the answer of GET /api/v1/issues/<issue>/tree?kind=prose as the person after
+//     <typed-prose> is typed into the issue's own fragment, holding the new block's node with its
+//     rank and placement_seq, and owed_documents as the server answers.
 //
 //   - targets: one batched read of a live statement and the gone statement, check, prose,
 //     lens and plan task. Each value is the handler's answer, with address parts named.
@@ -296,7 +303,8 @@ func (h *graphEditSettling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //     mark id), <message>, <agent-reply>, <lens>, <finding>, <risk>, <constraint>,
 //     <prose-under-criterion>, <agent-prose>, <child-check>, <child-paragraph>, <list-paragraph>,
 //     <child-2-paragraph>, <done-criterion>, <done-statement>, <unconverted-criterion>,
-//     <unconverted-statement>, <owed-criterion>, <owed-requirement>, <owed-paragraph>.
+//     <unconverted-statement>, <owed-criterion>, <owed-requirement>, <owed-paragraph>,
+//     <typed-prose>, <gone-after>.
 //     Other minted block ids use their parent's name (or their document at the top) and their
 //     type, as in <tree/bullet_list/list_item-2/paragraph>. Same-type siblings are numbered by
 //     their text.
@@ -312,10 +320,14 @@ func TestGraphEditWebFixture(t *testing.T) {
 	seed := seedGraphEdit(t, names)
 	trees := seed.trees(t)
 	fixture := map[string]any{"tree": trees, "paged": seed.paged(t, trees["converted"].(*graphEditReads).person)}
-	fixture["moved"] = seed.moved(t)
+	moved := seed.moved(t)
+	fixture["moved"] = moved
 	fixture["refused"], fixture["deleted"] = seed.refusals(t)
 	fixture["targets"] = seed.targets(t)
 	names.blocks(seed.rig.database)
+	prose, afterGone := seed.proseAndAfterGone(t)
+	fixture["prose"] = prose
+	moved["after_gone"] = afterGone
 	fixture["owed"] = graphEditOwed(t, seed.rig.database, names)
 	got := names.encode(fixture)
 	if t.Failed() {
@@ -739,6 +751,48 @@ func (s *graphEditSeed) targets(t *testing.T) *graphEditExchange {
 		}
 	}
 	return exchange
+}
+
+// proseAndAfterGone records the two instant-change captures on the converted issue after targets
+// and names.blocks, so none of the earlier captures or unnamed block indices change:
+//
+//   - prose: GET /api/v1/issues/{key}/tree?kind=prose after alice writes a new block into the
+//     issue's own fragment (<typed-prose>), holding its rank, placement_seq and owed_documents.
+//   - after_gone: PATCH /api/v1/issues/{key}/nodes/<typed-prose> with parent <criterion> and
+//     after: null after a ranked statement (<gone-after>) under <criterion> was deleted through an
+//     edit of the spec, so it is gone yet keeps its rank and is answered as after.
+func (s *graphEditSeed) proseAndAfterGone(t *testing.T) (*graphEditExchange, *graphEditExchange) {
+	t.Helper()
+	succeeded(t, "alice writes a new block into the issue's own fragment",
+		editDocument(t, s.rig.handler, s.tree.id, insertAtEnd(graphEditTypedProseWords+"\n")))
+	typedProse := blockWithText(t, s.rig.database, graphEditTypedProseWords)
+	s.names.name(typedProse, "<typed-prose>")
+	prose := graphEditRead(t, s.rig.handler, graphEditPerson, s.key, "?kind=prose")
+	proseRead := decodeBody[model.IssueTreeRead](t, prose.response)
+	typedIdx := slices.IndexFunc(proseRead.Nodes, func(node model.IssueTreeNode) bool {
+		return node.ID == typedProse
+	})
+	if typedIdx < 0 {
+		t.Fatalf("?kind=prose of %s lacks the new block %s: %s", s.key, typedProse, prose.response.Body.String())
+	}
+	if node := proseRead.Nodes[typedIdx]; node.Rank == nil || *node.Rank == "" || node.PlacementSeq == nil || *node.PlacementSeq == 0 {
+		t.Fatalf("?kind=prose node %s holds rank=%v placement_seq=%v, want both set", typedProse, node.Rank, node.PlacementSeq)
+	}
+
+	const goneBlockID = "gone-after"
+	editSpec(t, s.rig.handler, s.key, []map[string]any{{"op": "insert", "after": "end",
+		"markdown": ":::requirement{#" + goneBlockID + " serves=\"" + lastHeldBlockRef(t, s.key, "spec", "k1") + "\"}\nA ranked statement deleted through an edit so it stays gone and keeps its rank.\n:::\n"}})
+	goneAfter := s.tree.address(goneBlockID)
+	s.names.name(goneAfter, "<gone-after>")
+	editSpec(t, s.rig.handler, s.key, []map[string]any{{"op": "delete", "block": goneBlockID}})
+	afterGone := s.move(t, graphEditPerson, "<typed-prose>", typedProse, s.tag(t, "<typed-prose>", typedProse),
+		map[string]any{"parent": s.criterion, "after": nil}).taken(t, "the move of "+typedProse+" after a gone block")
+	answer := decodeBody[nodeMoved](t, afterGone.response)
+	if answer.After == nil || *answer.After != goneAfter {
+		t.Fatalf("the move of %s under %s answered after=%v, want the gone ranked block %s", typedProse, s.criterion, answer.After, goneAfter)
+	}
+	s.names.seq(answer.PlacementSeq, "<typed-prose>")
+	return prose, afterGone
 }
 
 // contended adds the PATCH's and the DELETE's 409 PARENT_CONTENDED to refused and refusedDeletes,

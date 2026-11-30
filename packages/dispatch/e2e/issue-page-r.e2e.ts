@@ -18,7 +18,6 @@ import {
   approveDocuments,
   asArchitect,
   cancelDelete,
-  caretInARow,
   caretRow,
   caretRowReadId,
   childIds,
@@ -39,6 +38,7 @@ import {
   expectApprovalChangedSince,
   expectApprovalWordsChanged,
   expectApproved,
+  expectCaretInNewRow,
   expectGrey,
   expectMenusFit,
   expectOffered,
@@ -57,12 +57,14 @@ import {
   menuWords,
   moveNode,
   type NodeRequest,
+  newRowUnder,
   nextTag,
   nodeOf,
   nodeWhere,
   nodeWrites,
   nthWrite,
   openRowMenu,
+  PLACED_MS,
   parentReadIdOf,
   pickByKey,
   proseRowGate,
@@ -79,6 +81,7 @@ import {
   submenuWords,
   treeAfterReload,
   treeOf,
+  typeNewRow,
   watchNodeRequests,
   writtenByAlice,
 } from "./issue-page-r";
@@ -145,59 +148,6 @@ const TYPED = {
   underCriterion: "The new row under the criterion whose third statement is gone.",
   underProse: "The third new row, under the prose block.",
 } as const;
-
-/** Waits until the caret is in a new row: in a row's text, where the row holds no read id yet. */
-async function expectCaretInNewRow(page: Page, message: string): Promise<void> {
-  await expect
-    .poll(async () => ({ inRow: await caretInARow(page), readId: await caretRowReadId(page) }), {
-      message,
-    })
-    .toEqual({ inRow: true, readId: null });
-}
-
-/** How long a new block takes to be indexed and placed: the block index reads a room write on
- *  the tree artifact's version, and the page's `PATCH` follows the read that holds its rank. */
-const PLACED_MS = 90_000;
-
-/**
- * Types `words` in the new row that holds the caret, leaves the caret for the row with Escape,
- * and waits until the page's `PATCH` that places the new block, the write after the `from`
- * writes `sent` held as the row was made, has been taken. Answers the new node's read id, the
- * `{id}` that `PATCH` names.
- */
-async function typeNewRow(
-  page: Page,
-  sent: readonly NodeRequest[],
-  from: number,
-  words: string,
-  what: string
-): Promise<string> {
-  await page.keyboard.type(words);
-  await page.keyboard.press("Escape");
-  const placed = await nthWrite(
-    sent,
-    from + 1,
-    `the page sends no PATCH that places ${what}`,
-    PLACED_MS
-  );
-  expect((await placed.answer)?.status, `the PATCH that places ${what} is refused`).toBe(200);
-  return placed.id;
-}
-
-/** Makes a new row under the focused node from its menu, typed with `words` and placed, and
- *  answers its read id. */
-async function newRowUnder(
-  page: Page,
-  sent: readonly NodeRequest[],
-  words: string,
-  what: string
-): Promise<string> {
-  const from = nodeWrites(sent).length;
-  await openRowMenu(page, "press", what);
-  await menuEntry(page, EDIT_LABELS.edit_new_under).click();
-  await expectCaretInNewRow(page, `New row under on ${what} puts the caret in no new row`);
-  return typeNewRow(page, sent, from, words, `the new row under ${what}`);
-}
 
 /** The `parent` a move's body names, or undefined where it names none. */
 function parentOf(write: NodeRequest): unknown {
@@ -299,9 +249,9 @@ test("a new node below and under is a prose block the reader types @phone", asyn
       "the new row below the prose block"
     );
 
-    // New row under on the prose block, with the tree read held: until a read places it, the new
-    // row's moves and its New row below are grey and say that the block is not placed yet, and
-    // the page sends nothing for them.
+    // New row under on the prose block, with the tree read held: until a read places it, Delete
+    // is grey and says that the block is not placed yet, Outdent and both new rows are offered,
+    // and a pick of grey Delete sends nothing.
     await landOn(page, key, ids.prose, "the prose block");
     from = nodeWrites(sent).length;
     const held = Promise.withResolvers<void>();
@@ -324,15 +274,20 @@ test("a new node below and under is a prose block the reader types @phone", asyn
       await page.keyboard.type(TYPED.underProse.slice(0, 1));
       await page.keyboard.press("Escape");
       await openRowMenu(page, "m", "the new row under the prose block");
-      for (const word of [...MOVE_ENTRIES, EDIT_LABELS.edit_new_below]) {
-        await expectGrey(
-          page,
-          word,
-          EDIT_LINES.grey_not_placed,
-          `${word} is grey on a new row not placed yet, and says it is not placed yet`
-        );
+      await expectGrey(
+        page,
+        EDIT_LABELS.edit_delete,
+        EDIT_LINES.grey_not_placed,
+        `${EDIT_LABELS.edit_delete} is grey on a new row not placed yet, and says it is not placed yet`
+      );
+      for (const word of [
+        EDIT_LABELS.edit_outdent,
+        EDIT_LABELS.edit_new_below,
+        EDIT_LABELS.edit_new_under,
+      ]) {
+        await expectOffered(page, word, `${word} is offered on a new row not placed yet`);
       }
-      await pickByKey(page, EDIT_LABELS.edit_indent);
+      await pickByKey(page, EDIT_LABELS.edit_delete);
       await expect(
         rowMenu(page),
         "a pick of a grey entry picks nothing and keeps the menu"
@@ -344,7 +299,7 @@ test("a new node below and under is a prose block the reader types @phone", asyn
           "the writes a pick of a grey entry sends",
           async () => nodeWrites(sent).length
         ),
-        "a grey move of a new row sends a request"
+        "a grey entry of a new row sends a request"
       ).toBe(from);
       await closeRowMenu(page, "the new row under the prose block");
       await page.keyboard.press("Enter");
@@ -639,14 +594,14 @@ function drawnUnder(page: Page, parent: string): Promise<(string | null)[]> {
 // the server answers it with the last ranked child of an earlier band it holds under the criterion
 // (`placeAmongSiblings` in `api/node_move.go`): the gone statement. The criterion holds the prose
 // block, a block of the issue's own fragment, so the reader made the new row right after the
-// second statement, first among the issue's own blocks under the criterion. R7's re-read, the
-// read of the outline from its first page after the placing's answer, is held (`holdReread`):
-// with the answer taken and no re-read, the row is placed by that answer alone and still stands
-// where the reader made it, its Move up grey as the first, with its other moves, Delete and New
-// row under offered and no reload. Then the re-read is let go, and the row stands there still.
+// second statement, first among the issue's own blocks under the criterion. The page reads no
+// outline after a taken write: with the answer taken and no outline read after it, the row is
+// placed by that answer alone and still stands where the reader made it, its Move up grey as the
+// first, with its other moves, Delete and New row under offered and no reload. After a reload the
+// row stands there still.
 // SLOW(>=2s): an edit of the spec waited for until the tree read leaves the statement out, a
-// landing, a new row typed and placed through the block index's read of the room with R7's
-// re-read held, its menu read until it offers its acts, and the re-read let go and waited out.
+// landing, a new row typed and placed through the block index's read of the room, its menu read
+// until it offers its acts, and a reload.
 test("a new row under a parent whose ranked child is gone is placed @phone", async ({
   browser,
 }) => {
@@ -669,9 +624,7 @@ test("a new row under a parent whose ranked child is gone is placed @phone", asy
     const traffic = watchApiRequests(page);
 
     await landOn(page, key, ids.criterion, "the criterion");
-    // R7's re-read is held from the answer of the issue's first node `PATCH`: the placing's, whose
-    // node has no id the row knows before it goes.
-    const reread = await holdReread(page, key);
+    const reads = watchGraphReads(page, key);
     const from = nodeWrites(sent).length;
     const what = "the new row under the criterion";
     const made = await newRowUnder(page, sent, TYPED.underCriterion, "the criterion");
@@ -685,20 +638,15 @@ test("a new row under a parent whose ranked child is gone is placed @phone", asy
       `the answer to the PATCH that places ${what} names another after than the gone statement`
     ).toBe(statement3);
 
-    // R7's re-read is the first read of the outline from its first page after the answer.
-    await expect
-      .poll(() => reread.held() !== undefined, {
-        message: "no read of the tree from its first page follows the placing",
-        timeout: 60_000,
-      })
-      .toBe(true);
+    await expectLoadSettled(traffic);
+    expect(reads.afterAnswer() ?? [], "no read of the outline follows the placing").toEqual([]);
     // Delete is grey on a new row until its answer is written into the held read and the row has
     // left the new rows (`unplaced`), so once its menu counts Delete the outline draws the node
     // where that read holds it. Delete and New row under are offered wherever under the criterion
     // the answer put the row.
     await expect
       .poll(() => placedOffers(page, what, [EDIT_LABELS.edit_new_under]), {
-        message: "the answer places the new row before the re-read",
+        message: "the answer places the new row",
         timeout: 30_000,
       })
       .toEqual({ delete: "counted", offered: [true] });
@@ -709,7 +657,7 @@ test("a new row under a parent whose ranked child is gone is placed @phone", asy
     };
     await expect
       .poll(secondToProse, {
-        message: "the new row stays where the reader made it until the re-read",
+        message: "the new row stays where the reader made it",
       })
       .toEqual([statement2, made, ids.prose]);
     // Each try opens the menu again, which reads the row's verdicts anew.
@@ -735,12 +683,12 @@ test("a new row under a parent whose ranked child is gone is placed @phone", asy
       })
       .toEqual({ delete: "counted", offered: UNDER_CRITERION_OFFERS.map(() => true) });
 
-    // The re-read let go and answered, the row stands where the server keeps it: the same place.
-    await reread.held()?.continue();
+    // After a reload, the row stands where the server keeps it: the same place.
+    await page.reload();
     await expectLoadSettled(traffic);
     await expect
       .poll(secondToProse, {
-        message: "the new row stands where the reader made it after the re-read",
+        message: "the new row stands where the reader made it after the reload",
       })
       .toEqual([statement2, made, ids.prose]);
   });
@@ -783,7 +731,7 @@ async function stepPeriod(page: Page, traffic: ApiRequests, live: LiveFrames): P
 }
 
 // c-new-node-wait: a new row whose block the index owes, read once on its version event and then
-// once each 30 s of the page's clock for 2 minutes, its moves grey until then, and the line past
+// once each 30 s of the page's clock for 2 minutes, Delete grey until then, and the line past
 // the 2 minutes; after the reload it stands where the server keeps it, and no PATCH is sent.
 // SLOW(>=2s): a landing, a new row typed with every tree read answered as owed, six 30 s periods of
 // the page's clock each held until the live socket carries a frame, and a reload.
@@ -852,13 +800,19 @@ test("a new node the index owes is read again every 30 seconds for 2 minutes", a
       expect(treeReads(traffic.requests, key, null), "one read each 30 seconds").toBe(1 + period);
     }
     await openRowMenu(page, "m", "the new row");
-    for (const word of [...MOVE_ENTRIES, EDIT_LABELS.edit_delete, EDIT_LABELS.edit_new_under]) {
-      await expectGrey(
-        page,
-        word,
-        EDIT_LINES.grey_not_placed,
-        `${word} is grey on the new row the index owes, and says it is not placed yet`
-      );
+    await expectGrey(
+      page,
+      EDIT_LABELS.edit_delete,
+      EDIT_LINES.grey_not_placed,
+      `${EDIT_LABELS.edit_delete} is grey on the new row the index owes, and says it is not placed yet`
+    );
+    for (const word of [
+      EDIT_LABELS.edit_indent,
+      EDIT_LABELS.edit_outdent,
+      EDIT_LABELS.edit_move_up,
+      EDIT_LABELS.edit_new_under,
+    ]) {
+      await expectOffered(page, word, `${word} is offered on the new row the index owes`);
     }
     await closeRowMenu(page, "the new row");
     await stepPeriod(page, traffic, live);
@@ -1094,8 +1048,7 @@ test("a block indents, outdents and moves from the menu @phone", async ({ browse
     });
 
     // The prose block's indent changes no query and moves no text, so it brings no event: once
-    // the reads the statement moves' drain events caused have settled, one outline read follows
-    // it, the page's own.
+    // the reads the statement moves' drain events caused have settled, no tree read follows it.
     await seedEventsLanded(page);
     await expectLoadSettled(traffic);
     await settledValue("the tree reads the statement moves' drain events caused", async () =>
@@ -1118,8 +1071,8 @@ test("a block indents, outdents and moves from the menu @phone", async ({ browse
     await expectLoadSettled(traffic);
     expect(
       treeReads(traffic.requests, key, null),
-      "one outline read follows the prose block's move"
-    ).toBe(1);
+      "no tree read follows the prose block's move"
+    ).toBe(0);
 
     // After a reload the tree read holds each place as the row moved it.
     const answer = await treeAfterReload(page, key);
@@ -1277,8 +1230,8 @@ function graphReadPage(request: Request, key: string): GraphRead["page"] | undef
 }
 
 /** Whether `request` is a `PATCH` of node `id`'s own route of issue `key`, or of any node's of
- *  that issue where no `id` is given: its move, which the reads after its answer are counted and
- *  held from. */
+ *  that issue where no `id` is given: its move, which the reads after its answer are counted
+ *  from. */
 function isMoveOf(request: Request, key: string, id?: string): boolean {
   const nodes = `/api/v1/issues/${encodeURIComponent(key)}/nodes/`;
   const { pathname } = new URL(request.url());
@@ -1292,17 +1245,22 @@ function isMoveOf(request: Request, key: string, id?: string): boolean {
 /**
  * Keeps each read of issue `key`'s Graph outline the page sends from now on (`graphReadPage`), in
  * the order sent, each marked answered once its answer has loaded or failed. `afterAnswer`
- * answers the reads sent after the answer of the first `PATCH` of node `id` came, undefined until
- * it came: the count is taken in the browser's own order of events, as that answer arrives, so no
- * read the page sent before it is among them.
+ * answers the reads sent after the answer of the first `PATCH` of any node of `key` came,
+ * undefined until it came: the count is taken in the browser's own order of events, as that
+ * answer arrives, so no read the page sent before it is among them. `mark` sets a checkpoint at
+ * the reads sent so far, and `fromMark` answers the reads sent after that checkpoint.
  */
 function watchGraphReads(
   page: Page,
-  key: string,
-  id: string
-): { readonly afterAnswer: () => readonly GraphRead[] | undefined } {
+  key: string
+): {
+  readonly afterAnswer: () => readonly GraphRead[] | undefined;
+  readonly fromMark: () => readonly GraphRead[];
+  readonly mark: () => void;
+} {
   const reads = new Map<object, GraphRead>();
   let answeredAt: number | undefined;
+  let markedAt = 0;
   page.on("request", (request) => {
     const read = graphReadPage(request, key);
     if (read !== undefined) reads.set(request, { answered: false, page: read });
@@ -1314,62 +1272,32 @@ function watchGraphReads(
   page.on("requestfinished", answered);
   page.on("requestfailed", answered);
   page.on("response", (response) => {
-    if (answeredAt === undefined && isMoveOf(response.request(), key, id)) answeredAt = reads.size;
+    if (answeredAt === undefined && isMoveOf(response.request(), key)) answeredAt = reads.size;
   });
   return {
     afterAnswer: () =>
       answeredAt === undefined ? undefined : [...reads.values()].slice(answeredAt),
+    fromMark: () => [...reads.values()].slice(markedAt),
+    mark: () => {
+      markedAt = reads.size;
+    },
   };
-}
-
-/**
- * Holds R7's re-read of issue `key`'s Graph outline after the move of node `id`, or after the
- * first move of any node of the issue where no `id` is given: the first read of the outline from
- * its first page (`graphReadPage`) sent after the answer of such a `PATCH` came, which the flag
- * is set for in the browser's own order of events, as `watchGraphReads` counts. `held` answers
- * its route once the page has sent it, undefined until then, for the row to continue it.
- * Every other request of the tree route goes through. Install it before the move. The route stays
- * installed for the page's life on purpose, as `holdFirstRequest`'s does (`e2e/editor.ts` says
- * why).
- */
-async function holdReread(
-  page: Page,
-  key: string,
-  id?: string
-): Promise<{ readonly held: () => Route | undefined }> {
-  let answered = false;
-  let held: Route | undefined;
-  page.on("response", (response) => {
-    if (!answered && isMoveOf(response.request(), key, id)) answered = true;
-  });
-  await page.route(treeReadRoute(key), async (route) => {
-    if (answered && held === undefined && graphReadPage(route.request(), key) === "first") {
-      held = route;
-      return;
-    }
-    await route.continue();
-  });
-  return { held: () => held };
 }
 
 // c-move, fourth row: a move by key that puts the node past its parent's first 50 drawn children
 // ("N more rows") and on a page of the tree read the page has not loaded draws the rows up to it
 // and keeps the caret in its text. The row starts on a fresh load of the address of the comment on
 // the issue, the moved block's parent, so the read holds its first page alone: the page reads the
-// next pages up to the node's place before R7's re-read, which then reads as far, so the row and
-// the caret stay after it (R4, R12). The next typed letter lands in its block, and after a reload
+// next pages up to the node's place from the press, with no outline re-read after it, so the row
+// and the caret stay after it. The next typed letter lands in its block, and after a reload
 // the node stands where the answer put it. The address names the comment and not the block: the
 // node an address names stays drawn wherever it moves (`address-target.ts` resolves it again on
 // each tree, and `treeRows` draws a `named` node past its parent's drawn children), so a landing
-// on the block could not show the rows drawn up to the node after the move. R7's re-read is held
-// at its first page until the moved row has been read drawn with the caret (`holdReread`): let go,
-// it can land before the first poll reads the row, and a page that read no next page before it
-// then fails on the first message, not on the one that says the row left after the re-read.
+// on the block could not show the rows drawn up to the node after the move.
 // SLOW(>=2s): a seed grown past one page of the tree read - three paragraphs of the issue's own
 // fragment, `SHORT_COMMENTS` short comments and `LONG_COMMENTS` long ones on the issue, about
 // 3,000,000 bytes of the page's JSON before the issue's own blocks - a landing, a move by key
-// answered, the next page and R7's re-read held and then waited out, a letter typed and stored,
-// and a reload.
+// answered, the next pages waited out, a letter typed and stored, and a reload.
 test("a move that puts the node past the drawn rows draws the rows up to it and keeps the caret", async ({
   browser,
 }) => {
@@ -1429,7 +1357,7 @@ test("a move that puts the node past the drawn rows draws the rows up to it and 
     await seedEventsLanded(page);
     const sent = watchNodeRequests(page, key);
     const traffic = watchApiRequests(page);
-    const reads = watchGraphReads(page, key, moved.id);
+    const reads = watchGraphReads(page, key);
     await landOn(page, key, ids.issueComment, "the comment on the issue");
     // No read of Graph's tree is out as the PATCH goes: the page would give it up and owe it, one
     // more read after the move.
@@ -1440,7 +1368,7 @@ test("a move that puts the node past the drawn rows draws the rows up to it and 
       .poll(() => caretRowReadId(page), { message: "Enter puts no caret in the prose block" })
       .toBe(moved.id);
     await page.keyboard.press("End");
-    const reread = await holdReread(page, key, moved.id);
+    reads.mark();
     await page.keyboard.press("Shift+Tab");
     const outdent = await nthWrite(sent, 1, "Shift+Tab sends no PATCH");
     expect((await outdent.answer)?.status, "Shift+Tab's PATCH is refused").toBe(200);
@@ -1454,34 +1382,24 @@ test("a move that puts the node past the drawn rows draws the rows up to it and 
       )
       .toEqual({ caret: moved.id, drawn: true });
 
-    // R7's re-read is a read from the first page, held until here; once it is let go, a quiet
-    // page has read its last page, since each next page goes as the page before it lands.
-    await expect
-      .poll(() => reread.held() !== undefined, {
-        message: "no read of the tree from its first page follows the move",
-        timeout: 60_000,
-      })
-      .toBe(true);
-    await reread.held()?.continue();
     await expectLoadSettled(traffic);
-    const afterMove = reads.afterAnswer() ?? [];
+    const fromPress = reads.fromMark();
+    expect(
+      {
+        answered: fromPress.every((read) => read.answered),
+        pages: fromPress.map((read) => read.page).join(" "),
+      },
+      "from the press the page reads the next pages up to the node's place, and no read of the outline after it"
+    ).toEqual({ answered: true, pages: expect.stringMatching(/^next(?: next)*$/u) });
     await expect
       .poll(
         async () => ({
           caret: await caretRowReadId(page),
           drawn: (await readRow(page, moved.id).count()) > 0,
         }),
-        { message: "the moved row stays after the re-read" }
+        { message: "the moved row stays after the next pages" }
       )
       .toEqual({ caret: moved.id, drawn: true });
-    expect(
-      {
-        answered: afterMove.every((read) => read.answered),
-        pages: afterMove.map((read) => read.page).join(" "),
-      },
-      "after the move the page reads the next pages up to the node's place, then R7's re-read"
-    ).toEqual({ answered: true, pages: expect.stringMatching(/^(?:next )+first(?: next)+$/u) });
-
     const letter = " x";
     await page.keyboard.type(letter);
     await expect

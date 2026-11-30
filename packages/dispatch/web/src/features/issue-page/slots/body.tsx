@@ -29,7 +29,7 @@ import {
 } from "../address-target";
 import { useCurrentPoint } from "../current-point";
 import { useLastHeldAddress, useUnqualifiedLastHeld } from "../graph-edit/last-held-address";
-import { useTakenTree } from "../graph-edit/node-writes";
+import { useCutByPage, useTakenTree } from "../graph-edit/node-writes";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { type IssueAddress, issueAddress, presetPath } from "../issue-address";
@@ -91,6 +91,34 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // so, in the outline's place.
   const addressed = useAddressTarget(root, address);
   const zoomed = address.zoom === undefined ? undefined : pathTo(root, address.zoom);
+  // A node the page's own delete took out of the drawing - the deleted node or one of its subtree,
+  // the delete pressed or taken (`useCutByPage`) - is on no page: an address whose `?node=` names
+  // one reads no next page for it, and is the same address less its `?node=` from then on (below),
+  // so a read that drops the node later reads none for it either.
+  const cutNode = useCutByPage(
+    key,
+    address.target?.kind === "node" ? address.target.id : undefined
+  );
+  // The read id of the node Graph's address zooms to, as the tree last held it: the page's own
+  // delete names the node it took by its read id, and the tree the zoom is read against no longer
+  // holds that node once the delete has taken it out of the drawing. A zoom the address moves to
+  // another node is read from the tree again before it is asked about.
+  const zoomRead = useRef<{ readonly id: string; readonly read: string | undefined } | undefined>(
+    undefined
+  );
+  const zoomNode = zoomed?.at(-1);
+  if (address.zoom !== undefined && zoomNode !== undefined) {
+    zoomRead.current = { id: address.zoom, read: zoomNode.readId };
+  }
+  // The zoom's own node taken out of the drawing by the page's delete, the node itself or one of
+  // the subtree it took: no page holds it either, so the zoom reads no next page for it, and
+  // Graph's address of the issue, with no zoom, replaces the address.
+  const cutZoom = useCutByPage(
+    key,
+    address.zoom !== undefined && zoomRead.current?.id === address.zoom
+      ? zoomRead.current.read
+      : undefined
+  );
   // An address that names a node no page of the outline read yet holds - its own node, or the
   // node Graph's address zooms to - reads the read's next pages until one brings it, or none is
   // left (R15), and lands on it then as on a node the first page held: until the reading ends,
@@ -99,9 +127,10 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // outline's last row reads it again - the landing waits on it still, so the address keeps its
   // node and its zoom, while the outline takes its first focus as the reads settle.
   const unloaded =
+    !cutNode &&
     address.document === undefined &&
     ((address.target !== undefined && addressed.reveal === undefined) ||
-      (address.zoom !== undefined && zoomed === undefined));
+      (address.zoom !== undefined && zoomed === undefined && !cutZoom));
   const pages = useReadUntilHeld(issue, unloaded);
   const pagesHeld = !pages.reading && !pages.refused;
   const fallback = useAddressFallback({
@@ -142,8 +171,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // next page of it, is refused. Until then the body draws what it draws while its own reads are
   // out for an address, and the outline takes no first focus. It is the read Graph's slot reads,
   // under the same key, which going there reads from the cache; a page that holds it already
-  // sends nothing. It is read as Graph draws it, with each move the server took drawn over it
-  // (`useTakenTree`).
+  // sends nothing. It is read with each move the server took drawn over it, and no change pressed
+  // and not answered yet (`useTakenTree`).
   const unheldId =
     address.preset === "conversation" &&
     fallback?.kind === "absent" &&
@@ -199,7 +228,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // Graph editing, `useLastHeldAddress`), by one read of its own where the tree cites the block
   // nowhere, since the names read then names it not. The Spec view's own address is its slot's
   // (`view-spec.tsx`), and an address naming no document is `useUnqualifiedLastHeld`'s (below).
-  // Graph's read is read as Graph draws it (`useTakenTree`).
+  // Graph's read is read with each move the server took drawn over it, and no change pressed and
+  // not answered yet (`useTakenTree`).
   const outlineAnswer = useTakenTree(key, useTreeRead(issue).answer);
   // Whether the page's names read asks for a reference (`published.asked`), which it then names:
   // one function while that set stands, so the address's answer is worked out again only for a
@@ -234,6 +264,16 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   return (
     <NoTooltips>
       {opened === undefined ? null : <Navigate replace to={opened} />}
+      {/* Beside the outline, which stays drawn: the address less the `?node=` of a node the page's
+          own delete took out (`cutNode`), as Graph's address leaves a node no read holds, and
+          less the zoom where that node is the one it zooms to (`cutZoom`, `keptZoom` undefined
+          for a zoom the tree draws no row of). */}
+      {cutNode || cutZoom ? (
+        <Navigate
+          replace
+          to={viewPath(key, { keepsNode: false, preset: address.preset }, keptZoom, search, hash)}
+        />
+      ) : null}
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
       {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
           column. On a phone 4 px from the left edge and 10 px from the right, as the

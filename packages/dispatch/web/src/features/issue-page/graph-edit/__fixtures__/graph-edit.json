@@ -3055,6 +3055,24 @@
     }
   },
   "moved": {
+    "after_gone": {
+      "body": {
+        "after": "<gone-after>",
+        "parent": "<criterion>",
+        "placement_seq": "<seq:typed-prose@2>"
+      },
+      "request": {
+        "body": {
+          "after": null,
+          "parent": "<criterion>"
+        },
+        "if_match": "\"<seq:typed-prose>\"",
+        "login": "<person>",
+        "method": "PATCH",
+        "path": "/api/v1/issues/<issue>/nodes/<typed-prose>"
+      },
+      "status": 200
+    },
     "indent": {
       "body": {
         "after": null,
@@ -6845,6 +6863,1370 @@
         "status": 200
       }
     ]
+  },
+  "prose": {
+    "body": {
+      "comments_before": null,
+      "converted": true,
+      "cursor": null,
+      "document_nodes": [
+        {
+          "artifact_id": "<spec>",
+          "block_count": 14,
+          "slug": "spec"
+        },
+        {
+          "artifact_id": "<verification>",
+          "block_count": 2,
+          "slug": "verification-md"
+        },
+        {
+          "artifact_id": "<plan>",
+          "block_count": 0,
+          "slug": "plan-md"
+        },
+        {
+          "artifact_id": "<notes-u>",
+          "block_count": 0,
+          "slug": "notes-u-md"
+        }
+      ],
+      "documents": null,
+      "issue": "<issue>",
+      "nodes": [
+        {
+          "attributes": {
+            "project": "GEDIT",
+            "state": "live",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "converted": true,
+          "documents": null,
+          "id": "<issue>",
+          "kind": "issue",
+          "made_at": "<time>",
+          "parent": null,
+          "placement_seq": null,
+          "rank": null,
+          "role": "context",
+          "state": "live",
+          "supertag": "issue",
+          "text": "Graph editing's seed",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "Graph editing's seed",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "tree": "<tree>",
+          "view_of": null,
+          "visibility": "project"
+        },
+        {
+          "ask": {
+            "answer": "Indent, outdent, the two moves and the delete.",
+            "answered_at": "<time>",
+            "answered_by": "<person>",
+            "multiple": false,
+            "options": [],
+            "selected": [],
+            "urgency": "med"
+          },
+          "attributes": {
+            "answer": "Indent, outdent, the two moves and the delete.",
+            "answer_state": "answered",
+            "answered_at": "<time>",
+            "project": "GEDIT",
+            "selected": "[]",
+            "state": "live",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "decision": {
+            "asks": [
+              "<question>"
+            ],
+            "block_id": "q1",
+            "changed_at": "<time>",
+            "changed_version": 1,
+            "heading": "Which edits does the graph take?",
+            "kept": null,
+            "kind": "person",
+            "links": [],
+            "ref": "dispatch://<issue>/ask/<question>",
+            "replaced": false,
+            "text": "Which edits does the graph take?",
+            "text_sha256": "f677b01b4920882ae5fbc0ed97eecfd8b68e822903b10bb8530257feea36a2e4",
+            "text_tree": {
+              "content": [
+                {
+                  "content": [
+                    {
+                      "text": "Which edits does the graph take?",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "doc"
+            },
+            "uncertainty": null,
+            "uncertainty_reason": null,
+            "unsure": false,
+            "waiting_review": false
+          },
+          "id": "<question>",
+          "kind": "ask",
+          "made_at": "<time>",
+          "parent": {
+            "first_line": "Graph editing's seed",
+            "id": "<issue>",
+            "kind": "issue",
+            "supertag": "issue"
+          },
+          "placement_seq": "<seq:question>",
+          "rank": null,
+          "role": "context",
+          "state": "live",
+          "supertag": "ask",
+          "text": "Which edits does the graph take?",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "Which edits does the graph take?",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {},
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "b1",
+          "id": "ask/<question>#b1",
+          "kind": "ask_block",
+          "made_at": "<time>",
+          "parent": {
+            "first_line": "Which edits does the graph take?",
+            "id": "<question>",
+            "kind": "ask",
+            "supertag": "ask"
+          },
+          "placement_seq": null,
+          "rank": null,
+          "role": "context",
+          "state": "live",
+          "supertag": "ask_block",
+          "text": "Which edits does the graph take?",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "Which edits does the graph take?",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {},
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user"
+            }
+          ],
+          "block_id": "b2",
+          "id": "ask/<question>#b2",
+          "kind": "ask_block",
+          "made_at": "<time>",
+          "parent": {
+            "first_line": "Which edits does the graph take?",
+            "id": "<question>",
+            "kind": "ask",
+            "supertag": "ask"
+          },
+          "placement_seq": null,
+          "rank": null,
+          "role": "context",
+          "state": "live",
+          "supertag": "ask_block",
+          "text": "Indent, outdent, the two moves and the delete.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "Indent, outdent, the two moves and the delete.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "authored",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "1UU",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "k1",
+          "document": {
+            "artifact_id": "<spec>",
+            "position": 4,
+            "slug": "spec"
+          },
+          "id": "<criterion>",
+          "kind": "block",
+          "made_at": "<time>",
+          "parent": {
+            "first_line": "Which edits does the graph take?",
+            "id": "<question>",
+            "kind": "ask",
+            "supertag": "ask"
+          },
+          "placement_seq": "<seq:criterion>",
+          "rank": "<rank:1>",
+          "role": "context",
+          "state": "live",
+          "supertag": "criterion",
+          "text": ":::criterion{#k1 parent=\"dispatch://<issue>/ask/<question>\"}\nThe reader edits the graph by keyboard alone.\n:::",
+          "text_tree": {
+            "content": [
+              {
+                "attrs": {
+                  "blockId": "k1",
+                  "parent": [
+                    "dispatch://<issue>/ask/<question>"
+                  ]
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The reader edits the graph by keyboard alone.",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "criterion"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "stored",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2W",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<prose-under-criterion>",
+          "id": "<prose-under-criterion>",
+          "kind": "block",
+          "made_at": "<time>",
+          "parent": {
+            "first_line": "The reader edits the graph by keyboard alone.",
+            "id": "<criterion>",
+            "kind": "block",
+            "supertag": "criterion"
+          },
+          "placement_seq": "<seq:prose-under-criterion>",
+          "rank": "<rank:4>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "The prose block the seed places under the criterion.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The prose block the seed places under the criterion.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "27",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<tree/paragraph>",
+          "id": "<tree/paragraph>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "Graph editing's seed",
+            "id": "<issue>",
+            "kind": "issue",
+            "supertag": "issue"
+          },
+          "placement_seq": "<seq:tree/paragraph>",
+          "rank": "<rank:2>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "A paragraph of the issue's own words.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "A paragraph of the issue's own words.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2F",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<tree/heading>",
+          "id": "<tree/heading>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "Graph editing's seed",
+            "id": "<issue>",
+            "kind": "issue",
+            "supertag": "issue"
+          },
+          "placement_seq": "<seq:tree/heading>",
+          "rank": "<rank:3>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "## A heading of the issue's own",
+          "text_tree": {
+            "content": [
+              {
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "text": "A heading of the issue's own",
+                    "type": "text"
+                  }
+                ],
+                "type": "heading"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2U",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<tree/bullet_list>",
+          "id": "<tree/bullet_list>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "Graph editing's seed",
+            "id": "<issue>",
+            "kind": "issue",
+            "supertag": "issue"
+          },
+          "placement_seq": "<seq:tree/bullet_list>",
+          "rank": "<rank:4>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "- The first item of the list.\n- The second item of the list.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "The first item of the list.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  },
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "The second item of the list.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  }
+                ],
+                "type": "bullet_list"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2F",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<list-item>",
+          "id": "<issue>/tree#<list-item>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "The first item of the list.",
+            "id": "<tree/bullet_list>",
+            "kind": "block",
+            "supertag": "block"
+          },
+          "placement_seq": "<seq:issue>/tree#<list-item>",
+          "rank": "<rank:3>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "- The first item of the list.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "The first item of the list.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  }
+                ],
+                "type": "bullet_list"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2U",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<list-paragraph>",
+          "id": "<list-paragraph>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "The first item of the list.",
+            "id": "<issue>/tree#<list-item>",
+            "kind": "block",
+            "supertag": "block"
+          },
+          "placement_seq": "<seq:list-paragraph>",
+          "rank": "<rank:4>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "The first item of the list.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The first item of the list.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2U",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<tree/bullet_list/list_item>",
+          "id": "<tree/bullet_list/list_item>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "The first item of the list.",
+            "id": "<tree/bullet_list>",
+            "kind": "block",
+            "supertag": "block"
+          },
+          "placement_seq": "<seq:tree/bullet_list/list_item>",
+          "rank": "<rank:4>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "- The second item of the list.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "The second item of the list.",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "list_item"
+                  }
+                ],
+                "type": "bullet_list"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2U",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<tree/bullet_list/list_item/paragraph>",
+          "id": "<tree/bullet_list/list_item/paragraph>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "The second item of the list.",
+            "id": "<tree/bullet_list/list_item>",
+            "kind": "block",
+            "supertag": "block"
+          },
+          "placement_seq": "<seq:tree/bullet_list/list_item/paragraph>",
+          "rank": "<rank:4>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "The second item of the list.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "The second item of the list.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2UU",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<tree/table>",
+          "id": "<tree/table>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "Graph editing's seed",
+            "id": "<issue>",
+            "kind": "issue",
+            "supertag": "issue"
+          },
+          "placement_seq": "<seq:tree/table>",
+          "rank": "<rank:5>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "| Act | Key |\n| --- | --- |\n| Indent | Tab |",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "alignment": null
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Act",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "table_header"
+                      },
+                      {
+                        "attrs": {
+                          "alignment": null
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Key",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "table_header"
+                      }
+                    ],
+                    "type": "table_header_row"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "alignment": null
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Indent",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "table_cell"
+                      },
+                      {
+                        "attrs": {
+                          "alignment": null
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Tab",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "table_cell"
+                      }
+                    ],
+                    "type": "table_row"
+                  }
+                ],
+                "type": "table"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2V",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<tree/code_block>",
+          "id": "<tree/code_block>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "Graph editing's seed",
+            "id": "<issue>",
+            "kind": "issue",
+            "supertag": "issue"
+          },
+          "placement_seq": "<seq:tree/code_block>",
+          "rank": "<rank:6>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "```go\nfmt.Println(\"graph\")\n```",
+          "text_tree": {
+            "content": [
+              {
+                "attrs": {
+                  "language": "go"
+                },
+                "content": [
+                  {
+                    "text": "fmt.Println(\"graph\")",
+                    "type": "text"
+                  }
+                ],
+                "type": "code_block"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "placement": "text",
+            "project": "GEDIT",
+            "state": "live",
+            "text_rank": "2X",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "block_id": "<typed-prose>",
+          "id": "<typed-prose>",
+          "kind": "block",
+          "made_at": "<time>",
+          "no_conversation": true,
+          "parent": {
+            "first_line": "Graph editing's seed",
+            "id": "<issue>",
+            "kind": "issue",
+            "supertag": "issue"
+          },
+          "placement_seq": "<seq:typed-prose>",
+          "rank": "<rank:7>",
+          "role": "tree",
+          "state": "live",
+          "supertag": "block",
+          "text": "A new paragraph typed into the issue's own fragment.",
+          "text_tree": {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "A new paragraph typed into the issue's own fragment.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "doc"
+          },
+          "visibility": "project"
+        },
+        {
+          "attributes": {
+            "state": "live",
+            "visibility": "project"
+          },
+          "author": [
+            {
+              "id": "<person>",
+              "kind": "user",
+              "proven": true
+            }
+          ],
+          "id": "<person>",
+          "kind": "person",
+          "made_at": "<time>",
+          "parent": null,
+          "placement_seq": null,
+          "rank": null,
+          "role": "context",
+          "state": "live",
+          "supertag": "person",
+          "text": "",
+          "visibility": "project"
+        }
+      ],
+      "tree": "<tree>",
+      "tuples": [
+        {
+          "from": {
+            "id": "<question>",
+            "kind": "ask"
+          },
+          "kind": "answered_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<question>",
+            "kind": "ask"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<question>",
+            "kind": "ask"
+          },
+          "kind": "decided_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<criterion>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<criterion>",
+            "kind": "block"
+          },
+          "kind": "parent",
+          "to": {
+            "id": "<question>",
+            "kind": "ask"
+          }
+        },
+        {
+          "from": {
+            "id": "<criterion>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<question>",
+            "kind": "ask"
+          }
+        },
+        {
+          "from": {
+            "id": "<prose-under-criterion>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<prose-under-criterion>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<criterion>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/paragraph>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/paragraph>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<issue>",
+            "kind": "issue"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/heading>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/heading>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<issue>",
+            "kind": "issue"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/bullet_list>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/bullet_list>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<issue>",
+            "kind": "issue"
+          }
+        },
+        {
+          "from": {
+            "id": "<issue>/tree#<list-item>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<issue>/tree#<list-item>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<tree/bullet_list>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<issue>/tree#<list-item>",
+            "kind": "block"
+          },
+          "kind": "text_parent",
+          "to": {
+            "id": "<tree/bullet_list>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<list-paragraph>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<list-paragraph>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<issue>/tree#<list-item>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<list-paragraph>",
+            "kind": "block"
+          },
+          "kind": "text_parent",
+          "to": {
+            "id": "<issue>/tree#<list-item>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/bullet_list/list_item>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/bullet_list/list_item>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<tree/bullet_list>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/bullet_list/list_item>",
+            "kind": "block"
+          },
+          "kind": "text_parent",
+          "to": {
+            "id": "<tree/bullet_list>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/bullet_list/list_item/paragraph>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/bullet_list/list_item/paragraph>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<tree/bullet_list/list_item>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/bullet_list/list_item/paragraph>",
+            "kind": "block"
+          },
+          "kind": "text_parent",
+          "to": {
+            "id": "<tree/bullet_list/list_item>",
+            "kind": "block"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/table>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/table>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<issue>",
+            "kind": "issue"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/code_block>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<tree/code_block>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<issue>",
+            "kind": "issue"
+          }
+        },
+        {
+          "from": {
+            "id": "<typed-prose>",
+            "kind": "block"
+          },
+          "kind": "authored_by",
+          "to": {
+            "id": "<person>",
+            "kind": "person"
+          }
+        },
+        {
+          "from": {
+            "id": "<typed-prose>",
+            "kind": "block"
+          },
+          "kind": "part_of",
+          "to": {
+            "id": "<issue>",
+            "kind": "issue"
+          }
+        }
+      ],
+      "version": null,
+      "view": "",
+      "view_of": null
+    },
+    "request": {
+      "dispatch_trees": "1",
+      "if_match": null,
+      "login": "<person>",
+      "method": "GET",
+      "path": "/api/v1/issues/<issue>/tree?kind=prose"
+    },
+    "status": 200
   },
   "refused": {
     "ANSWERED_ASK_KEPT": {

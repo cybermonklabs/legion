@@ -45,6 +45,7 @@ export type DispatchWritingBox =
   | "priority-description"
   | "priority-title"
   | "issue-title"
+  | "graph-new-row-field"
   | "delivery-production-jobs"
   | "delivery-population-authors"
   | "delivery-excluded-repos";
@@ -680,6 +681,22 @@ const WRITING_BOXES: readonly Omit<DispatchWritingBoxRow, "hint">[] = [
     reach: "Issue title",
     reason: "A title is one line of text that holds no markup, so the box takes no picker.",
     write: "issue-title",
+  },
+  // The field a new row of Graph's outline draws at its pick (`graph-edit/row-edits.tsx`): a
+  // `textarea` in the row's words that takes the caret and the reader's typing while the editor
+  // of the tree document's room is still being made, and hands that editor its words and its
+  // caret the moment it is. What is written here is the tree document's own text, and the
+  // picker over it is that editor's (`document-body`).
+  {
+    box: "graph-new-row-field",
+    covered: false,
+    delivers: false,
+    files: ["packages/dispatch/web/src/features/issue-page/graph-edit/row-edits.tsx"],
+    issueRows: true,
+    reach: "New row",
+    reason:
+      "The field stands only until the room's editor is made and hands it the words and the caret: the picker is that editor's, over the same text.",
+    write: "document-text",
   },
   // Settings' delivery form. These three take no picker, and the spec's exclusion is why.
   {

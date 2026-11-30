@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  A move or a delete of a node (`PATCH` and `DELETE /api/v1/issues/{key}/nodes/{id}`) that sends a UUID in the
+  `Dispatch-Write-Key` header writes that key on each event its request appends, its drain's included, and
+  `/ws/live`, `GET /api/v1/issues/{key}/events` and `GET /api/v1/events/log` answer it as the event's `write_key`.
+  An event of any other request carries no `write_key`, and the header changes no answer, refusal or
+  `Idempotency-Key` digest. Migration `20261129085727_events_write_key` adds the nullable column `events.write_key`
+  and rewrites no row.
+time: 2026-11-29T08:57:27Z
+custom:
+  Issue: pr6211

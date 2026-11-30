@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { replaceEqualDeep, useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -21,9 +21,12 @@ import { focusOnDocument } from "../shell/roving";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
+import { useLateChildren } from "./graph-edit/late-children";
 import { useMoveKeyBridge, useMoveKeys } from "./graph-edit/move-keys";
+import { useMovedRowAnchor } from "./graph-edit/moved-row-anchor";
 import { useNewRowEditing } from "./graph-edit/new-row-editing";
-import { useNewRows, useNewRowWords, withNewRows } from "./graph-edit/new-rows";
+import { useChangesDrawn, useNewRows, useNewRowWords, withNewRows } from "./graph-edit/new-rows";
+import { OUTLINE_DIALOG_ATTRIBUTE } from "./graph-edit/row-edits";
 import { useRowReveal } from "./graph-edit/row-reveal";
 import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { pathToTarget } from "./issue-address";
@@ -33,7 +36,7 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
-import { threadMarks } from "./outline-thread-read";
+import { type ThreadMark, threadMarks } from "./outline-thread-read";
 import { conversationItem, useOutlineWriter } from "./outline-writer";
 import { editWords, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { authorText, KEY_REPORTS, pageChrome } from "./page-structure";
@@ -45,6 +48,7 @@ import { TreeRows } from "./TreeRows";
 import { focusIsLoose, nodeRowSelectorOf, rowSelectorOf } from "./tree-focus";
 import {
   type DrawnRow,
+  firstPagedChild,
   NOTHING_OPENED,
   type OpenedBranches,
   type PageRow,
@@ -57,7 +61,7 @@ import {
   withUnfolded,
   zoomBreadcrumb,
 } from "./tree-fold";
-import { decisionBehind, nextQuestion, nodesInOrder, rowKeyOf } from "./tree-keys";
+import { decisionBehind, nextQuestion, nodesInOrder, placeOfKey, rowKeyOf } from "./tree-keys";
 import type { NextTreePage, OlderComments } from "./tree-read/tree-read";
 import { abortOnReaderAct, type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { moveToRow, type TreeSearch, useTreeKeymap } from "./useTreeKeymap";
@@ -248,6 +252,14 @@ export function IssueTree({
   // row with every child before it at its own place, past its parent's page where a read moved
   // it there (`treeRows`' `placed`).
   const [stop, setStop] = useState<string | undefined>(undefined);
+  // The rows as this tree last drew them, and the place of the row the tab stop rests on, as it
+  // last stood among them (`placeOfKey`). The page holds a row by its key, which is the node's
+  // own id where no node on its path sits under two parents (`rowKeyOf`), while the reader's
+  // folds and the rows `treeRows` draws up to are kept by the row's place: these turn the one
+  // into the other, and the stop's place is remembered because a read that drops its row is the
+  // reason it is named at all.
+  const drawnRows = useRef<readonly DrawnRow[]>([]);
+  const stopPlace = useRef<string | undefined>(undefined);
   // Focus branch is the page's, held above the tree with the Contents list's requests
   // (`outline-request.tsx`), and it outlives a view drawn in the tree's place where the zoom does
   // not: the tree drawn again as the view is turned off is a new one, and the request that zoomed
@@ -288,13 +300,17 @@ export function IssueTree({
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const body = useRef<HTMLDivElement | null>(null);
   const crumbLine = useRef<HTMLParagraphElement | null>(null);
-  // In Graph, the new rows the reader made (Graph editing's R3), each drawn at its place until the
-  // one `PATCH` that places its node is taken (`graph-edit/new-rows.ts`): every row, key and focus
-  // of the tree below reads the tree with them.
+  // In Graph, the changes the reader pressed that the server has not answered yet (Graph
+  // editing's R1), and the new rows they made (R3), each drawn over the tree the page built from
+  // Graph's held read (`graph-edit/new-rows.ts`): the held read does not change at a press, so
+  // the press builds no tree, and every row, key and focus of the tree below reads the tree with
+  // the changes and the rows in it. A new row is drawn where its row stands whatever a pending
+  // placing of its node drew, so the two are drawn in that order.
   const lensAct = useLensAct();
   const graphKey = lensAct?.outline === "graph" ? lensAct.issueKey : undefined;
   const newRows = useNewRows(graphKey);
-  const root = useMemo(() => withNewRows(viewRoot, newRows), [newRows, viewRoot]);
+  const { drawn: changed, pending } = useChangesDrawn(graphKey, viewRoot);
+  const root = useMemo(() => withNewRows(changed, newRows), [changed, newRows]);
   // The failed reads' lines over the tree, and the one whose Retry the page opens on where no
   // question that waits on the reader is drawn (`opening`): the asks', which bring the questions
   // the issue's own read does not hold, where it is one of them, else the first whose read the
@@ -419,17 +435,29 @@ export function IssueTree({
     opened,
     releasedHere.size === 0 ? pathPlaces : pathPlaces.filter((place) => !releasedHere.has(place))
   );
-  // The fold is seeded with the path the breadcrumb holds, so a row is keyed by its path from
-  // the issue whether or not the reader has zoomed: the row they are editing, the tree's one
-  // tab stop, the rows they folded and the pages they drew are held by that key, and a zoom
-  // either way leaves them where they are (`rowKeyOf`). The node the address names and the node
-  // a key or a write is taking the reader to, each named by its id alone, and the row the tab
-  // stop rests on, named by its own key, are each drawn with every child before it, past its
-  // parent's page where it stands there (R15).
-  const rootedAbove = rootedPath.slice(0, -1).map((one) => one.id);
+  // The fold is seeded with the path the breadcrumb holds, and with whether a node of it sits
+  // under two parents, so a row is keyed by its path from the issue whether or not the reader
+  // has zoomed: the row they are editing, the tree's one tab stop, the rows they folded and the
+  // pages they drew are held by that key, and a zoom either way leaves them where they are
+  // (`rowKeyOf`). The node the address names and the node a key or a write is taking the reader
+  // to, each named by its id alone, and the row the tab stop rests on, named by its own key, are
+  // each drawn with every child before it, past its parent's page where it stands there (R15).
+  const rootedAbove = rootedPath.slice(0, -1);
   const named = [target?.id, wanted].filter((id): id is string => id !== undefined);
-  const placed = [stop, drawnTo].filter((place): place is string => place !== undefined);
-  const drawn = treeRows(rooted, shown, rootedAbove, named, placed);
+  const placed = [stopPlace.current, drawnTo].filter(
+    (place): place is string => place !== undefined
+  );
+  const { drawn, lateRow } = useLateChildren(root, pending, newRows, (late, reached) =>
+    treeRows(
+      rooted,
+      shown,
+      rootedAbove.map((one) => one.id),
+      named,
+      reached.length === 0 ? placed : [...placed, ...reached],
+      rootedAbove.some((one) => one.alsoUnder.length > 0),
+      late
+    )
+  );
   // The issue is no row: the header is the issue, so the nodes under it are the tree's top
   // level, with no filter on as under one. A zoom into a node keeps that node's own row, which
   // is the node the reader reads from there.
@@ -438,9 +466,21 @@ export function IssueTree({
     head?.kind === "node" && head.node.id === root.id
       ? drawn.slice(1).map((row) => ({ ...row, level: row.level - 1 }))
       : drawn;
+  drawnRows.current = rows;
+  // The stop's place while its row is drawn; where a read drops that row, the place it last had,
+  // which is what names it to the next drawing (`placed`).
+  const stopDrawn = stop === undefined ? undefined : placeOfKey(rows, stop);
+  if (stop === undefined) stopPlace.current = undefined;
+  else if (stopDrawn !== undefined) stopPlace.current = stopDrawn;
   const breadcrumb: readonly TreeNode[] = zoom === undefined ? [] : zoomBreadcrumb(root, zoom);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
-  const threads = useMemo(() => threadMarks(root), [root]);
+  // A mark that stands as it stood is the object its row was handed, so a change of the tree draws
+  // no other row's card again for its thread (`NodeRow.tsx`' `RowCard`).
+  const heldThreads = useRef<ReadonlyMap<string, ThreadMark>>(NO_THREADS);
+  const threads = useMemo(() => {
+    heldThreads.current = keptMarks(heldThreads.current, threadMarks(root));
+    return heldThreads.current;
+  }, [root]);
   // The rows that carry the conversation's current point (R12). `rows` is a new list at every
   // render, so there is nothing to memoise this on.
   const points = pointMarks(rows, point);
@@ -472,21 +512,46 @@ export function IssueTree({
   const openingRow = useRef<string | undefined>(undefined);
   const zoomLanding = useRef(false);
 
+  // The row the outline holds the focus on, as the hold was last made, which `holdFocus` reads
+  // rather than `focused`: a render may make the hold for a row the focus is about to be moved to
+  // - the new row a key just drew (`graph-edit/new-row-editing.ts`), the row a confirmed delete
+  // hands the focus to (`graph-edit/row-reveal.ts`) - and the hold stands from that render, so the
+  // move itself finds the row held and draws no row again (this issue's R1). `leave` lets go of
+  // it, as it lets go of everything else the focus on a row draws, so a row the focus comes back
+  // to from outside the tree is held anew.
+  const holdsRow = useRef<string | undefined>(undefined);
+  // The facts the panel draws of the node the focus is on, made once for each node handed over:
+  // the same facts handed over again are the ones the page holds already, which draws nothing
+  // (`focused-node.tsx` holds them in state, and state set to the value it holds renders nothing).
+  const handedOver = useRef<{ readonly facts: FocusedNode; readonly node: TreeNode } | undefined>(
+    undefined
+  );
+
+  // What a row takes as the focus comes to it, but for the facts the panel draws (`takeFocus`):
+  // the outline's own state alone, held once for a row (`holdsRow`).
+  const holdFocus = useCallback((row: string) => {
+    if (holdsRow.current === row) return;
+    holdsRow.current = row;
+    setFocused(row);
+    setStop(row);
+    setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
+    // A move to a row is the reader going on from what a key reported.
+    setReport(undefined);
+  }, []);
   const takeFocus = useCallback(
     (row: string, node: TreeNode) => {
-      setFocused(row);
-      setStop(row);
-      setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
-      // A move to a row is the reader going on from what a key reported.
-      setReport(undefined);
-      setFocusedNode(focusedNodeOf(node));
+      holdFocus(row);
+      const held = handedOver.current;
+      const facts = held?.node === node ? held.facts : focusedNodeOf(node);
+      handedOver.current = { facts, node };
+      setFocusedNode(facts);
       if (holdOnFocus.current === node.id) {
         holdOnFocus.current = undefined;
         const element = body.current?.querySelector<HTMLElement>(rowSelectorOf(row));
         if (element !== null && element !== undefined) holdInPlaceOf(element, onScreenHold);
       }
     },
-    [setFocusedNode]
+    [holdFocus, setFocusedNode]
   );
   // The focus a press gives a row is taken once the press is over, and only while that row
   // still holds the focus; a key's move takes it at once (`usePressFocus`).
@@ -502,6 +567,7 @@ export function IssueTree({
   // ends with the focus out of the tree, and through a press outside the tree, so nothing moves
   // under it).
   const leave = useCallback(() => {
+    holdsRow.current = undefined;
     setFocused(undefined);
     setUnplaced(undefined);
     setReport(undefined);
@@ -509,13 +575,17 @@ export function IssueTree({
   const releaseFocus = useReleaseFocus({ editing: editing !== undefined, onLeave: leave });
   // What the twisty, the arrow keys and `o` do to one row, by its key: the reader's fold, which
   // lasts for the load and leaves every other row of the node as it was (`tree-fold.ts`'s
-  // `withFold`).
+  // `withFold`). A fold is kept by the row's place, which tells the rows of a node drawn under
+  // two parents apart; the key is the node's own id where no node on its path sits under two
+  // parents, so the key the row is folded by is read as the place that row is drawn at
+  // (`placeOfKey`).
   const unfold = useCallback((row: string, open: boolean) => {
-    setOpened((held) => withFold(held, row, open));
+    const place = placeOfKey(drawnRows.current, row) ?? row;
+    setOpened((held) => withFold(held, place, open));
     // A fold of a row the address's path holds open lets that row, and the path below it, go of
     // the hold for this following, so the fold is drawn.
     const { landing, places } = pathHold.current;
-    const at = open ? -1 : places.indexOf(row);
+    const at = open ? -1 : places.indexOf(place);
     if (at !== -1) {
       setReleased((held) => ({
         landing,
@@ -523,6 +593,12 @@ export function IssueTree({
       }));
     }
   }, []);
+  // The press of every row's fold control (`NodeRow`'s `onToggle`), one function while the tree is
+  // drawn, so no row's card is drawn again for it: an open row folds, and a folded one opens.
+  const toggleRow = useCallback(
+    (row: string, expanded: boolean | undefined) => unfold(row, expanded !== true),
+    [unfold]
+  );
   // What `z` does: every row the reader folded is unfolded (`withEveryFoldUndone`), and the
   // focused row is placed once the tree is drawn again (`unfoldedAll`).
   const unfoldAll = useCallback(() => {
@@ -600,7 +676,15 @@ export function IssueTree({
   );
   // Graph's node menu takes the reader to a row through these: the row a taken move put under a
   // new parent, and the row a refusal's line names (`graph-edit/row-reveal.ts`).
-  const rowReveal = useRowReveal({ body, drawTo: setDrawnTo, reach, root, unfoldPath });
+  const rowReveal = useRowReveal({
+    body,
+    drawTo: setDrawnTo,
+    holdFocus,
+    reach,
+    root,
+    rows,
+    unfoldPath,
+  });
   // In Graph, the room editor the node menu and the editor's keys are given, which makes a new
   // row and starts its editing in the render that draws it, and retypes a prose block in the
   // editing it opens on the block's row (`graph-edit/new-row-editing.ts`).
@@ -611,6 +695,7 @@ export function IssueTree({
     drawTo: setDrawnTo,
     edit,
     editing,
+    holdFocus,
     issue: graphKey,
     newRows,
     reader,
@@ -624,6 +709,7 @@ export function IssueTree({
   // a block R2 admits, and the editing kept on a node they drew under another row's key, its
   // folded new parent unfolded, in this render.
   useMoveKeys({
+    body,
     bridge: moveKeys,
     closed: shown.closed,
     drawTo: setDrawnTo,
@@ -636,6 +722,8 @@ export function IssueTree({
     unfoldPath,
     zoomRoot,
   });
+  // Hold a written row in place while the children before it are drawn or read.
+  useMovedRowAnchor(graphKey, body, lateRow);
 
   useEffect(() => {
     if (wanted === undefined) return;
@@ -713,10 +801,13 @@ export function IssueTree({
   useEffect(() => () => olderActs.current?.abort(), []);
   const drawPage = (page: PageRow, focus: boolean): void => {
     setOpened((held) => withNextPage(held, page));
-    const next = page.of.children[page.of.children.length - page.left];
+    const next = firstPagedChild(page);
     if (!focus || next === undefined) return;
     const trail = [...page.trail, page.of.id];
-    setDrawnFrom({ key: rowKeyOf({ kind: "node", level: page.level, node: next, trail }) });
+    // The row is keyed as the drawing keys it (`TreeRow.shared`): shared under a shared row, and
+    // where its own node sits under another parent too.
+    const shared = page.shared === true || next.alsoUnder.length > 0;
+    setDrawnFrom({ key: rowKeyOf({ kind: "node", level: page.level, node: next, shared, trail }) });
   };
   // The rows drawn now, so the first row a read draws after them takes the focus.
   const focusFirstRead = (): void => {
@@ -1458,7 +1549,7 @@ export function IssueTree({
             onFocus={(row, node) => press.focus({ node, row })}
             {...(olderAbove === undefined ? {} : { onOlder: () => readOlder(false) })}
             onPage={(page) => drawPage(page, false)}
-            onToggle={(row, expanded) => unfold(row, expanded !== true)}
+            onToggle={toggleRow}
             points={points}
             {...(report === undefined
               ? {}
@@ -1498,6 +1589,22 @@ export const LANDING_WAIT_MS = 10_000;
 
 /** No place has been let go from the address path's hold (`released`). */
 const NO_FOLDS: ReadonlySet<string> = new Set();
+
+/** No thread is marked: the marks the tree holds before its first drawing (`threads`). */
+const NO_THREADS: ReadonlyMap<string, ThreadMark> = new Map();
+
+/** `marks` (`threadMarks`), each one that `held` holds the same of - the same newest write of the
+ *  same thread, on the same row - as `held` holds it, so its row is handed the mark it had: a
+ *  mark is plain values, which `replaceEqualDeep` gives back the held object for where they are
+ *  the same. */
+function keptMarks(
+  held: ReadonlyMap<string, ThreadMark>,
+  marks: ReadonlyMap<string, ThreadMark>
+): ReadonlyMap<string, ThreadMark> {
+  const kept = new Map<string, ThreadMark>();
+  for (const [node, mark] of marks) kept.set(node, replaceEqualDeep(held.get(node), mark));
+  return kept;
+}
 
 /**
  * The events of the reader's keys and presses, which the tree counts to tell whether the reader
@@ -1761,6 +1868,11 @@ export function useReleaseFocus({
   const letGo = useCallback(
     (tree: HTMLElement, to: EventTarget | null) => {
       if (to instanceof Node && tree.contains(to)) return;
+      // The outline's own delete confirm, which stands over the page in a portal of the tree
+      // (`graph-edit/row-edits.tsx`): the focus going into it is the reader still on the row the
+      // confirm is about, which it gives the focus back to as it closes, so the tree keeps that
+      // row and draws none of them again for it (R1 of this issue).
+      if (to instanceof Element && to.closest(`[${OUTLINE_DIALOG_ATTRIBUTE}]`) !== null) return;
       if (press.current?.pressing !== true) {
         left.current = null;
         onLeave();

@@ -225,6 +225,28 @@ export function moveToRow(target: HTMLElement, options?: FocusOptions): void {
   target.focus(options);
 }
 
+/**
+ * The move the page makes to `target` when it takes the reader to a row after a change of their
+ * own - a move of Graph's node menu or of its editor keys, drawn at the press, and the row a
+ * refusal draws back (`graph-edit/row-reveal.ts`, `graph-edit/move-keys.ts`): the focus goes to
+ * the row in the commit that draws the change, where neither it nor a control inside it - the
+ * row's own editor, with the caret the reader left in it - holds the focus already; and the row
+ * is brought on screen in the next animation frame rather than in that commit, where it still
+ * holds the focus.
+ *
+ * The frame is for the one read `bringOnScreen` makes of the band the page publishes and of the
+ * row's box: made in the commit, it lays the whole page out there and then, inside the reader's
+ * press - 85 ms of a 256 ms press of Indent on a large issue - and made in the frame it meets
+ * the layout the browser makes for that frame anyway. Nothing here changes what the page holds,
+ * so the row is drawn no second time either way.
+ */
+export function takeToRow(target: HTMLElement): void {
+  if (!target.contains(document.activeElement)) target.focus();
+  requestAnimationFrame(() => {
+    if (target.isConnected && target.contains(document.activeElement)) bringOnScreen(target);
+  });
+}
+
 export function useTreeKeymap(tree: TreeKeyboard): void {
   // The key being pressed, noted as it sets out for its target: the keymap asks a binding's
   // `when` with no key in hand, and a key the browser scrolls by, pressed on a block that keeps

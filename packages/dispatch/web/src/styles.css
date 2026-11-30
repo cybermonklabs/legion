@@ -44,6 +44,27 @@
   height: var(--foot-clearance);
 }
 
+/* The outline's indent: the width of one level of it, and how far past a row's left edge its
+   words start - the bullet's column and the gap after it. A row of the outline and the control
+   that draws more of it read these for their own padding, which they set on their own element
+   (`features/issue-page/NodeRow.tsx`, `TreeRows.tsx`): a depth held in a custom property on the
+   row is inherited, so changing it recalculates the style of every element inside the row, and
+   a move changes the depth of every row of the subtree it moves. The query is the one a
+   `max-[761px]:` class carries, which Tailwind writes as `(width < 761px)`, so 760 px is drawn
+   as a phone and 761 px is not (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`). The guides a row draws down
+   its levels hold the same two widths in their own classes (`NodeRow.tsx`'s `IndentGuides`). */
+:root {
+  --row-indent: 23px;
+  --row-words: 26px;
+}
+
+@media (width < 761px) {
+  :root {
+    --row-indent: 17px;
+    --row-words: 22px;
+  }
+}
+
 /* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, which is
    exactly Tailwind v4's default `dark:` variant (a `@media (prefers-color-scheme: dark)` query,
    built into `@import "tailwindcss"` with no `@custom-variant` override here). Components import
@@ -559,21 +580,26 @@ html:has([data-issue-page]) {
    height its own classes give it. There each button also takes back the display its own classes
    give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's chip is hidden at
    760 px and below until the box holds the caret (`pageComposer.chip`). A menu or a dialog the
-   box opens, and the reference picker's list, keep the floor, as every box's do. */
-html:has([data-issue-page]) [data-issue-composer]
+   box opens, and the reference picker's list, keep the floor, as every box's do. The box is drawn
+   inside the new page's outermost element (`slots/foot.tsx` under `IssueOutlinePage.tsx`'s
+   `[data-issue-page]`), so the rules take that element as an ancestor and no `html:has()` scope:
+   under one, each element a commit of the outline added or removed recalculated the style of the
+   whole page: about 9,000 elements on the change-time file's seed, twice in a new row's press. */
+[data-issue-page]
+  [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
   min-height: 24px;
 }
 
 @media (max-width: 1279px) {
-  html:has([data-issue-page])
+  [data-issue-page]
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+  [data-issue-page] [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }

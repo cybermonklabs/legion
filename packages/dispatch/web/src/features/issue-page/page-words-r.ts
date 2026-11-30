@@ -58,6 +58,9 @@ export default {
        *  item, The first item of the list (code CONTAINER_WOULD_EMPTY)". */
       container_list_item: "list item",
       container_callout: "callout",
+      /** The name of the field a new row takes the reader's typing in while the issue's room is
+       *  still opening (R3). */
+      new_row_field: "New row",
     },
     ANSWER_LINES: {
       /** Why an entry is grey, one line for each reason. The key is what `placement.ts` answers
@@ -72,6 +75,8 @@ export default {
       grey_no_rank: "This row has no place in the order yet.",
       grey_no_sibling_above: "No row above it to go under.",
       grey_directly_under_issue: "It is already directly under the issue.",
+      grey_head_on_older_page:
+        "Its comment is on an older page of comments; read the older comments first.",
       grey_zoom_root: "It is already directly under the row this view is zoomed to.",
       grey_first: "It is already the first.",
       grey_last: "It is already the last.",
@@ -90,6 +95,10 @@ export default {
        *  was made from (R3), and of a block saved in the room that no read placed within 2
        *  minutes. */
       spec_band: "This row stands after the spec's blocks.",
+      /** The line of the row a new row was made from, where the issue's room did not open before
+       *  the new row's words were written (R2, R3): a press on it makes the row again with the
+       *  words the reader typed. */
+      room_not_opened: "The editor did not open, so the new row was not written.",
       saved_not_placed: "The block is saved and not yet placed.",
       /** What the row says of the moves a refusal dropped (R4): the count goes before it, "1
        *  move was not sent", "2 moves were not sent". */

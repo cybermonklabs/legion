@@ -66,6 +66,7 @@ import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
 import * as nodeRowChip from "./node-row-chip";
+import { expectOnlyGuidesInside, styleNames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import {
@@ -84,6 +85,7 @@ import {
   wordsIn,
 } from "./page-words";
 import { publishedChips, publishedNames } from "./projection-fixture";
+import * as rowText from "./RowText";
 import { RowText } from "./RowText";
 import { ProvidersSlot } from "./slots/providers";
 import { blockNodeId, treeContext } from "./tree-drafts";
@@ -169,10 +171,12 @@ function Named({
 /** One row, drawn as the outline draws every row, with what it holds on its face;
  *  `author` is who made it, as the tree names them (`AgentText.author`); `answerer` the person
  *  whose answer an ask carries; `expanded` and `folded` its fold, for a node that holds any;
- *  `focused` whether it holds the tree's focus. It is drawn inside `NoTooltips`, as the page's
- *  slots draw every row, so an author is named as the page names one, and under the names
- *  store, with `published` published to it where it is given, as the page publishes its batched
- *  read. `publish` publishes another value, as a later answer of the batched read does. */
+ *  `focused` whether it holds the tree's focus; `level` how deep it sits, the tree's first row
+ *  at 1. It is drawn inside `NoTooltips`, as the page's slots draw every row, so an author is
+ *  named as the page names one, and under the names store, with `published` published to it
+ *  where it is given, as the page publishes its batched read. `publish` publishes another value,
+ *  as a later answer of the batched read does, and `atLevel` draws the row again at another
+ *  level, as a move draws every row of the subtree it moved at its new depth. */
 function renderRow(
   drawn: TreeNode,
   {
@@ -182,6 +186,7 @@ function renderRow(
     expanded,
     focused = false,
     folded,
+    level = 1,
     parties,
     published,
   }: {
@@ -191,13 +196,14 @@ function renderRow(
     expanded?: boolean;
     focused?: boolean;
     folded?: number;
+    level?: number;
     parties?: Parties;
     published?: PublishedReferences;
   } = {}
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (parties !== undefined) knowParties(queryClient, parties);
-  const row = (node: TreeNode, names: PublishedReferences | undefined) => (
+  const row = (node: TreeNode, names: PublishedReferences | undefined, at = level) => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <ReferenceNamesProvider>
@@ -212,7 +218,7 @@ function renderRow(
                 {...(folded === undefined ? {} : { folded })}
                 focused={focused}
                 isClosed={false}
-                level={1}
+                level={at}
                 node={node}
                 onFocus={() => {}}
                 onToggle={() => {}}
@@ -228,6 +234,9 @@ function renderRow(
   );
   const view = render(row(drawn, published));
   return Object.assign(view, {
+    atLevel: (at: number) => {
+      view.rerender(row(drawn, published, at));
+    },
     publish: (next: PublishedReferences) => {
       view.rerender(row(drawn, next));
     },
@@ -3309,5 +3318,94 @@ test("a press on Keep open or Let close leaves the focus where it is", async () 
     } finally {
       view.unmount();
     }
+  }
+});
+
+// The frame a move draws: an Indent changes the depth of every row of the subtree it moves, and
+// the browser recalculates the style of everything each change reaches. A custom property is
+// inherited, so a depth held in one on the row reached every element inside that row, which is a
+// row's whole face for each of the moved rows. A row's indent is its own padding instead, which
+// nothing inside it inherits; the guides it draws down its levels hold their own level, and
+// each of them draws nothing inside itself.
+test("a row's depth is its own padding, and no element inside the row reads it", () => {
+  const view = renderRow(node({ id: "comment-1", type: "comment" }), { level: 3 });
+  try {
+    const row = view.container.querySelector<HTMLElement>("[data-node-row]");
+    if (row === null) throw new Error("the row draws no [data-node-row]");
+    expect(styleNames(row), "the row sets something every element inside it inherits").toEqual([
+      "padding-left",
+    ]);
+    expect(row.style.paddingLeft).toBe("calc(var(--row-indent) * 2)");
+    // The same row at another depth, as a move draws every row it moved: its padding is its new
+    // depth's, and it still sets nothing that reaches the elements inside it.
+    view.atLevel(5);
+    expect(styleNames(row), "the row at its new depth sets something inside it").toEqual([
+      "padding-left",
+    ]);
+    expect(row.style.paddingLeft).toBe("calc(var(--row-indent) * 4)");
+    expectOnlyGuidesInside(row, "row");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The rest of what a move draws: an Indent changes the level of every row of the subtree it
+// moves - ~102 rows for a statement of a large issue - and nothing else about them. A level
+// reaches the row's own element, its `aria-level` and its indent, so each moved row draws that
+// element again and draws its face - its words' markdown, its margin, its acts - no second time.
+test("a row whose level alone changes draws its content no second time", () => {
+  const drawn = node({ id: "comment-1", text: "The words this row draws.", type: "comment" });
+  // The prop objects the row is handed, made once: a move leaves every one of them as it was.
+  const author = NOBODY_RECORDED;
+  const onFocus = () => {};
+  const onToggle = () => {};
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The words of the row's face, counted as they are drawn: the face draws them from the node,
+  // so a face drawn again draws them again.
+  const words = spyOn(rowText, "RowText");
+  const row = (level: number) => (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <ReferenceNamesProvider>
+          <NoTooltips>
+            <NodeRow
+              author={author}
+              context={false}
+              focused={false}
+              isClosed={false}
+              level={level}
+              node={drawn}
+              onFocus={onFocus}
+              onToggle={onToggle}
+              ownAnswer={false}
+              rowKey="row"
+              tabStop={false}
+            />
+          </NoTooltips>
+        </ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(row(3));
+  try {
+    const element = view.container.querySelector<HTMLElement>("[data-node-row]");
+    if (element === null) throw new Error("the row draws no [data-node-row]");
+    const drewWords = words.mock.calls.length;
+    expect(drewWords, "the row drew no words to count").toBeGreaterThan(0);
+    expect(element.getAttribute("aria-level")).toBe("3");
+    expect(element.style.paddingLeft).toBe("calc(var(--row-indent) * 2)");
+    // The same row one level deeper, as a move draws every row of the subtree it moved.
+    view.rerender(row(5));
+    expect(element.getAttribute("aria-level"), "the row kept its old level").toBe("5");
+    expect(element.style.paddingLeft, "the row kept its old indent").toBe(
+      "calc(var(--row-indent) * 4)"
+    );
+    expect(
+      words.mock.calls.length - drewWords,
+      "the row drew its words again for a level it does not read"
+    ).toBe(0);
+  } finally {
+    words.mockRestore();
+    view.unmount();
   }
 });

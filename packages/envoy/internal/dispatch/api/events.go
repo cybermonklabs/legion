@@ -30,7 +30,11 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+// eventSelect is the select list the API's reads of the event log scan, column by column, into a
+// model.Event: readEventRows and loadCommentCreatedEvent, which scan the same columns in the same
+// order. The last, the event's write key, reads the empty string for an event no keyed write
+// appended (model.Event.WriteKey), which the event's JSON then leaves out.
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(e.write_key, '')
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
@@ -386,6 +390,7 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 			&event.Notify,
 			&event.CreatedAt,
 			&payload,
+			&event.WriteKey,
 		); err != nil {
 			return nil, err
 		}

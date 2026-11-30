@@ -3074,6 +3074,14 @@ The previous release neither reads nor writes them, so the two roll side by side
 An event that release records keeps the values this release wrote last, or null, and every event written since - by either release - moves its owner's `last_seq` past them, so a copy this release sends waits until this release records the event again: while the previous release holds the publisher hold, copies on an owner with an unpublished earlier event wait longer, and pass none of its events.
 This release also writes both again for every unpublished event a batch reads not due, when either changed.
 
+Migration `20261129085727_events_write_key` adds `events.write_key`, nullable `text` with no default: the key a client named the write that appended the event by, in the `Dispatch-Write-Key` request header (`contracts.WriteKeyHeader`), as the lowercase text of a uuid.
+Only `PATCH` and `DELETE /api/v1/issues/{key}/nodes/{id}` read the header, and only a single value that is a uuid (`writeKeyContext`, `goingRunNamed`): the route puts it on the context of its transaction, of its drain and of its publish (`store.WithWriteKey`), every batch built for that context keeps it (`store.WriteBatch.WriteKey`), and every event appended on such a batch records it (`events.Broker.QueueAppendWithLogins`), so each document version the write writes and each query version and approval move its drain writes carries it.
+Every other event holds null, an event written before the migration included; no backfill writes the column, since no stored event names the key of its write.
+Each read of the log answers it as the event's `write_key`, left out where it is null (`eventSelect`): `/ws/live`, `GET /api/v1/issues/{key}/events` and `GET /api/v1/events/log`.
+The header changes no answer, no refusal and no `Idempotency-Key` digest.
+The column is a catalog change that rewrites no row, and the `ALTER` holds `events` `ACCESS EXCLUSIVE` for that alone; its census answers `0`.
+The previous release neither reads nor writes it, so the two roll side by side: an event that release appends holds null, so a node write it serves marks none of its events.
+
 Migration `20261120021308_search_text_versions` creates two new tables, which the keyword fill writes (Background loops, above) and a search at a past time reads (Search, below).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask.
 Its key is `(kind, id, event_seq)`, and a new version is a new row.

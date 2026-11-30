@@ -381,3 +381,86 @@ test("the document's scroller keeps its room while taking it would clamp a box t
     view.unmount();
   }
 });
+
+/** A foot element of `layer`, whose box the case gives by `testid` (`boxes`): a page element
+ *  fixed at the screen's foot, as the docked composer is, or a float with no floor, as the
+ *  update banner (the banner layer) and the chord indicator (the top layer) are. */
+function FootElement({ layer, testid }: { layer: "banner" | "page" | "top"; testid: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFootInset(ref, true, layer);
+  return <div data-testid={testid} ref={ref} style={{ position: "fixed" }} />;
+}
+
+/** The document root's own inline style, which the foot never writes: a custom property there
+ *  inherits, so each write recalculates the style of every element of the document. */
+function rootStyle(): string {
+  return document.documentElement.getAttribute("style") ?? "";
+}
+
+/** The inset the float `testid` reads on its own `bottom`: `property` on its own element. */
+function insetOf(testid: string, property: string): string {
+  return screen.getByTestId(testid).style.getPropertyValue(property);
+}
+
+// The property each layer publishes for the floats above it, as the hook writes them
+// (`FOOT_LAYERS`), spelled here: a rename in the hook leaves the case reading nothing and
+// failing, never passing on a name no element carries.
+const PAGE_INSET = "--foot-page-inset";
+const BANNER_INSET = "--foot-banner-inset";
+const STATUS_INSET = "--foot-status-inset";
+
+// Each layer's inset goes on the floats that read it and on no other element. The page layer's
+// obstacle stands 58px tall at the screen's foot, under the banner float, 40px tall, the status
+// float, 48px, and the top float, 32px, each on a floor of 0 and 1rem clear of what is below it.
+// So the banner float rides above the obstacle, at 58px, and stands at 74-114px; the status float
+// rides above the banner float, at 114px, and stands at 130-178px; and the top float rides at
+// 178px. With the status float gone the top float rides above the banner float, at 114px.
+test("a float of the foot that appears or goes writes no property of the document's root, and each layer keeps its inset", () => {
+  boxes = {
+    banner: { bottom: window.innerHeight - REM, top: window.innerHeight - REM - 40 },
+    chord: { bottom: window.innerHeight - REM, top: window.innerHeight - REM - 32 },
+    composer: { bottom: window.innerHeight, top: window.innerHeight - 58 },
+  };
+  const foot = (corner: boolean, chord: boolean) => (
+    <>
+      <FootElement layer="page" testid="composer" />
+      <FootElement layer="banner" testid="banner" />
+      <Float active={corner} />
+      {chord ? <FootElement layer="top" testid="chord" /> : null}
+    </>
+  );
+  const view = render(foot(true, false));
+  const corner = screen.getByTestId("float");
+  try {
+    expect(rootStyle()).toBe("");
+    expect(insetOf("banner", PAGE_INSET)).toBe("58px");
+    expect(insetOf("float", BANNER_INSET)).toBe("114px");
+
+    // A float appears: the hook measures it in a layout effect and gives it its inset there,
+    // before the frame is painted, and writes nothing on the root.
+    view.rerender(foot(true, true));
+    expect(rootStyle()).toBe("");
+    expect(insetOf("chord", STATUS_INSET)).toBe("178px");
+    expect(insetOf("banner", PAGE_INSET)).toBe("58px");
+    expect(insetOf("float", BANNER_INSET)).toBe("114px");
+
+    // A float goes while its element stays in the page: it keeps no inset that it would read in
+    // a frame before the hook measures it again, and the float above it takes the next one down.
+    view.rerender(foot(false, true));
+    expect(rootStyle()).toBe("");
+    expect(insetOf("float", BANNER_INSET)).toBe("");
+    expect(insetOf("chord", STATUS_INSET)).toBe("114px");
+    expect(insetOf("banner", PAGE_INSET)).toBe("58px");
+
+    // And each float reads its own inset again as the one below it comes back.
+    view.rerender(foot(true, true));
+    expect(rootStyle()).toBe("");
+    expect(insetOf("float", BANNER_INSET)).toBe("114px");
+    expect(insetOf("chord", STATUS_INSET)).toBe("178px");
+  } finally {
+    view.unmount();
+  }
+  // The floats go with the page, and each leaves the element that read its inset clean.
+  expect(rootStyle()).toBe("");
+  expect(corner.style.getPropertyValue(BANNER_INSET)).toBe("");
+});

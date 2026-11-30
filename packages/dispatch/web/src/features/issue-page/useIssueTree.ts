@@ -270,13 +270,17 @@ function builtTree(reads: IssueTreeReads): TreeNode {
  * in Graph, as the view of the address the router is at chooses it (`tree-read/tree-read.ts`'
  * `outlineOf`), the pages of it read so far - the first on load, each next on the reader's press
  * or an address (R15) - which place, order and word every node; no document's blocks are read.
- * Graph's read is drawn with each move and placing the server took since it began written over
- * it (`graph-edit/node-writes.ts`' `useTakenTree`), the cache keeping the server's answer.
- * `IssueTreeReads.tree` is that read's whole answer as loaded (R7), so `presetView` and
- * `filterSignals` read the one tree the page draws. `blocksOf` is `useTreeRead`'s, built from the
- * read as the cache holds it, so in Graph it holds no taken move until the read after it (R7)
- * answers. Beside the tree stand the reads that tell what the answer does not: the coverage,
- * decisions, results, comments, messages and the reader's login. Details' pins and the new page's
+ * Graph's read is the held read: the server's answer with each move and placing the server took
+ * since it began written over it (`graph-edit/node-writes.ts`' `useTakenTree`), the cache keeping
+ * that answer. It does not change at a press, so a press builds no tree: each change pressed and
+ * not answered yet is drawn over the tree this builds, where the outline draws its rows
+ * (`IssueTree.tsx`, `graph-edit/new-rows.ts`' `useChangesDrawn`), and the answer that settles a
+ * change writes it into the held read, which builds the tree once. `IssueTreeReads.tree` is that
+ * read's whole answer as loaded (R7), so `presetView` and `filterSignals` read the one tree the
+ * page draws. `blocksOf` is `useTreeRead`'s, built from the read as the cache holds it, so in
+ * Graph it holds no move until a read of the outline after it answers. Beside the tree stand the
+ * reads that tell what the answer does not: the coverage, decisions, results, comments, messages
+ * and the reader's login. Details' pins and the new page's
  * margin share the outline's asks read with each ask's thread (`issueAskThreadsQuery`). The
  * comments also say which decision a person asked to change (`decision-review.ts`); the login
  * says which open questions wait on the reader (`IssueTreeReads.viewer`).

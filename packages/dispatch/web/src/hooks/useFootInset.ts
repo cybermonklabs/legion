@@ -24,7 +24,7 @@ import { type RefObject, useLayoutEffect } from "react";
  * not depend on the property, so the hook holds them as it measures the float. A float with no box
  * counts nothing.
  *
- * Each layer's property, on the document element, is chosen for the floats of the layer above it
+ * Each layer's property, on each float of the layer above it, is chosen for those floats
  * (`publish`): the lowest value at which each of those floats sits in a free band. A free band
  * keeps 1rem away from every page element and every float of a lower layer. So a float sits on
  * its floor under every obstacle it clears, or 1rem above an obstacle. Where no band is free, the
@@ -341,7 +341,7 @@ type Mark =
 const pageBands = new Map<Element, PageBand>();
 
 /** The floats of each layer above `page` that have a box. */
-const layerFloats = new Map<FootLayer, Map<Element, Float>>();
+const layerFloats = new Map<FootLayer, Map<HTMLElement, Float>>();
 
 /** Every float that has a box, at the properties `publish` last chose. */
 let placedFloats: readonly PlacedFloat[] = [];
@@ -391,11 +391,16 @@ let mutations: MutationObserver | undefined;
 /** Whether the hook listens for what moves content under the floats (`listenWhileNeeded`). */
 let listening = false;
 
-function floatsOf(layer: FootLayer): Map<Element, Float> {
-  const floats = layerFloats.get(layer) ?? new Map<Element, Float>();
+function floatsOf(layer: FootLayer): Map<HTMLElement, Float> {
+  const floats = layerFloats.get(layer) ?? new Map<HTMLElement, Float>();
   layerFloats.set(layer, floats);
   return floats;
 }
+
+/** The layer property each float was given at the last `publish`, which is where every inset
+ *  lives: a float that has left its layer loses it there, so no element keeps an inset the hook
+ *  no longer stands behind. */
+let insetWrites = new Map<HTMLElement, string>();
 
 /** What 1rem is, in pixels: the root font size. */
 function remPixels(): number {
@@ -836,28 +841,39 @@ function followFloats(placed: readonly PlacedFloat[]): void {
  * over them while a float has a box, or runs one at once as the last float goes, which takes the
  * room the reader is out of (`followFloats`).
  *
+ * It writes each layer's property on each float of the layer above, the only elements that read
+ * it, and never on the document's root: a custom property inherits, so a write on the root
+ * recalculates the style of every element of the document at each float's coming or going. A
+ * float that has left its layer while its element is still in the page loses the property it was
+ * given (`insetWrites`), so it stands on its floor until the hook measures it again.
+ *
  * It measures nothing. A published property moves the floats that read it, but the hook places a
  * float's band from that property, not from where the float is. No page element reads a layer's
  * property, so a published one moves none. End room in a scroller can move a page element the
  * scroller holds that is not fixed: that is why a scroller has a ceiling (`FOOT_LAYERS`).
  */
 function publish(): void {
-  const style = document.documentElement.style;
   const gap = remPixels();
   const screen = window.innerHeight;
   const obstacles: Band[] = [...pageBands.values()];
   const placed: PlacedFloat[] = [];
+  const written = new Map<HTMLElement, string>();
   for (const [index, { property }] of FOOT_LAYERS.entries()) {
     if (property === null) break;
     const floats = floatsOf(FOOT_LAYERS[index + 1].name);
     const inset = freeInset([...floats.values()], obstacles, gap, screen);
-    writePixels(style, property, inset);
     for (const [element, float] of floats) {
+      writePixels(element.style, property, inset);
+      written.set(element, property);
       const band = floatBand(float, inset, gap);
       obstacles.push(band);
       placed.push({ band, element, left: float.left, right: float.right });
     }
   }
+  for (const [element, property] of insetWrites) {
+    if (written.get(element) !== property) element.style.removeProperty(property);
+  }
+  insetWrites = written;
   followFloats(placed);
 }
 

@@ -1980,8 +1980,9 @@ test("Enter on a reading edits it in its document's room, and on an answered que
     {},
     { editing: page }
   );
-  /** The key each row carries, which the editing finds it by: its node under the view. */
-  const keyOf = (id: string) => `${KEY}>${id}`;
+  /** The key each row carries, which the editing finds it by: its node, where the view draws
+   *  that node at one place (`tree-keys.ts`' `rowKeyOf`). */
+  const keyOf = (id: string) => id;
   /** The key of the row each editor stands in, as the page's stages hold them. */
   const stood = () =>
     [...view.container.querySelectorAll("[data-editor-stand]")].map((stand) =>

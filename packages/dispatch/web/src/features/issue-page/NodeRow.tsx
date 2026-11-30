@@ -1,7 +1,9 @@
 import {
   type CSSProperties,
+  memo,
   type ReactNode,
   type RefObject,
+  useCallback,
   useId,
   useLayoutEffect,
   useMemo,
@@ -49,8 +51,9 @@ import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { lastHeldPath } from "./graph-edit/last-held";
+import { rowNamesRedrawn } from "./graph-edit/moved-row-anchor";
 import { RowEditLine, RowMenu, RowMenuPlace } from "./graph-edit/RowMenu";
-import type { RowEdit } from "./graph-edit/row-edits";
+import { NewRowField, type RowEdit } from "./graph-edit/row-edits";
 import { ChildIssueFacts } from "./IssueChildren";
 import { bringOnScreen } from "./identity-block";
 import { presetNodePath } from "./issue-address";
@@ -86,6 +89,16 @@ import { isThreadContext, tagFilter } from "./presets";
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { titleReading } from "./statement-rules";
 import { indentOf } from "./tree-fold";
+
+/** Who made a row's node, as the row draws it: the name the page draws an author with
+ *  (`AgentText.author`), never an id (R9, R22), the kind of author, which picks its shape, and
+ *  whether it is the reader, whose name is drawn in the ink and whose words carry the ink rule
+ *  (R34). */
+export interface RowAuthor {
+  readonly kind: AuthorKind;
+  readonly name: string;
+  readonly reader: boolean;
+}
 
 /**
  * One row of the issue's outline, with everything its node shows on its face (R1, R6, R9, R11,
@@ -153,10 +166,8 @@ export function NodeRow({
   /** The name of the person whose answer this ask carries (`AgentText.author`), where it
    *  carries one. */
   answerer?: string;
-  /** Who made the node: the name the page draws an author with (`AgentText.author`), never an
-   *  id (R9, R22), the kind of author, which picks its shape, and whether it is the reader, whose
-   *  name is drawn in the ink and whose words carry the ink rule (R34). */
-  author: { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean };
+  /** Who made the node (`RowAuthor`). */
+  author: RowAuthor;
   /** Whether the view draws this row only as the ancestor of a match: the row is faint and
    *  marked, and the arrow keys reach it as they reach any other row (R2). */
   context: boolean;
@@ -207,7 +218,11 @@ export function NodeRow({
   level: number;
   node: TreeNode;
   onFocus: () => void;
-  onToggle: () => void;
+  /** Folds or unfolds the row, by its key (`rowKey`) and whether it is drawn open (`expanded`),
+   *  which a press on its fold control does. The row hands its card a press of its own that holds
+   *  while the three stand, so a tree that hands every row the same one draws no row's card again
+   *  for another row's change (`RowCard`). */
+  onToggle: (row: string, expanded: boolean | undefined) => void;
   /** Whether the answer this ask carries is the reader's own, which carries the ink rule. */
   ownAnswer: boolean;
   /** Whether the row brings itself on screen while it has the focus (`useRowOnScreen`), which
@@ -234,11 +249,134 @@ export function NodeRow({
   threadRead?: ThreadMark;
 }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
+  const press = useRowOnScreen(row, focused, BELOW_WHAT_STAYS, placesItself);
+  // The row's own id: the row element holds the name that points at the parts of its face
+  // (`rowNameIds`), and the face, which is drawn from the same string, names them.
+  const base = useId();
+  const depth = indentOf(level);
+  const toggle = useCallback(() => onToggle(rowKey, expanded), [expanded, onToggle, rowKey]);
+  return (
+    <div
+      // The conversation's current point (R12), named by the screen reader's own words for the
+      // current location. It is no control: it takes no focus and answers no press.
+      aria-current={current === "here" ? CURRENT_POINT : undefined}
+      aria-expanded={expanded}
+      aria-labelledby={rowNameIds(base).labelledBy}
+      aria-level={level}
+      className="relative min-w-0 outline-none"
+      data-current-point={current}
+      data-editable={editable ? "" : undefined}
+      data-folded-count={folded}
+      data-node-context={context ? "" : undefined}
+      data-node-id={node.id}
+      data-node-read-id={node.readId}
+      data-node-row=""
+      data-node-state={node.state}
+      data-node-type={node.type}
+      data-row-key={rowKey}
+      onFocus={onFocus}
+      onPointerDown={press}
+      ref={row}
+      role="treeitem"
+      // The row's indent, as its own padding: its depth's levels of the outline's indent
+      // (`styles.css`'s `--row-indent`). The depth is held in no custom property, because a
+      // custom property is inherited: a change of one on the row recalculates the style of every
+      // element inside the row, and a move changes the depth of every row of the subtree it
+      // moves. Padding reaches the row's own element and nothing inside it.
+      style={{ paddingLeft: `calc(var(--row-indent) * ${depth})` }}
+      tabIndex={tabStop ? 0 : -1}
+    >
+      <IndentGuides depth={depth} />
+      <RowCard
+        answerer={answerer}
+        author={author}
+        base={base}
+        context={context}
+        countsHeld={countsHeld}
+        current={current}
+        document={document}
+        edit={edit}
+        editing={editing}
+        expanded={expanded}
+        focused={focused}
+        foldable={foldable}
+        folded={folded}
+        foldedMore={foldedMore}
+        isClosed={isClosed}
+        node={node}
+        onToggle={toggle}
+        ownAnswer={ownAnswer}
+        report={report}
+        tabStops={tabStops}
+        threadRead={threadRead}
+      />
+    </div>
+  );
+}
+
+/**
+ * A row's face: everything inside the row's own element - its bullet, its margin, its words with
+ * what the node holds beside them, and its acts (`NODE_ROW_LAYOUT`).
+ *
+ * It takes no level and no depth, and it is memoized, so a level alone draws none of it again. A
+ * move changes the level of every row of the subtree it moves, and a level reaches the row's own
+ * element - its `aria-level`, its indent and its guides - and nothing of its face: on a preview
+ * of a copy of a large issue, one Indent drew the whole face of each of ~102 rows, 75 ms of the
+ * key press. Its props are the row's own, which `NodeRow` documents, and the row hands it values
+ * it holds rather than any it makes anew, so a redraw of the row at another level compares equal.
+ */
+const RowCard = memo(function RowCard({
+  answerer,
+  author,
+  base,
+  context,
+  countsHeld,
+  current,
+  document,
+  edit,
+  editing,
+  expanded,
+  focused,
+  foldable,
+  folded,
+  foldedMore,
+  isClosed,
+  node,
+  onToggle,
+  ownAnswer,
+  report,
+  tabStops,
+  threadRead,
+}: {
+  answerer?: string;
+  author: RowAuthor;
+  /** The row's own id (`useId`), which the ids of the parts of its face are made from
+   *  (`rowNameIds`), so the row's name outside points at the elements it names here. */
+  base: string;
+  context: boolean;
+  countsHeld: boolean;
+  current?: PointMark;
+  document?: Artifact;
+  edit?: RowEdit;
+  editing?: string;
+  expanded?: boolean;
+  focused: boolean;
+  foldable: boolean;
+  folded?: number;
+  foldedMore: boolean;
+  isClosed: boolean;
+  node: TreeNode;
+  onToggle: () => void;
+  ownAnswer: boolean;
+  report?: string;
+  tabStops: boolean;
+  threadRead?: ThreadMark;
+}): ReactNode {
   const stage = useDocumentStage(editing);
   // Where the reader writes: a row's Reply and an open question's Answer set it (R16).
   const writer = useOutlineWriter();
   // A comment or a message its author deleted keeps its row, and draws the deleted line where
-  // its words stood (INFRA-1523, R3).
+  // its words stood (the deleted posts' R3).
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   // The reader's own words: a turn a person wrote who is the reader (R34). An ask, a block or a
   // decision is not a turn, so its words are never the reader's here, whoever asked it.
@@ -246,11 +384,7 @@ export function NodeRow({
   const tone = context ? "context" : toneOf(node, author.kind);
   // A node the reader folded draws one line and its count, whatever the focus (R11).
   const oneLine = expanded === false;
-  const ids = rowNameIds(useId());
-
-  const press = useRowOnScreen(row, focused, BELOW_WHAT_STAYS, placesItself);
-
-  const depth = indentOf(level);
+  const ids = rowNameIds(base);
   // A lens with no verdict draws `LENS_WORDS.no_verdict` in its words' place.
   const noVerdict = node.type === "lens" && node.text === "";
   const edges = node.alsoUnder.length > 0 || node.chips.length > 0 || node.gaps.length > 0;
@@ -270,194 +404,172 @@ export function NodeRow({
   const tagView = tagFilter(node);
   const tagTo = tagView === undefined ? undefined : presetNodePath(tagView, node);
   return (
-    <div
-      // The conversation's current point (R12), named by the screen reader's own words for the
-      // current location. It is no control: it takes no focus and answers no press.
-      aria-current={current === "here" ? CURRENT_POINT : undefined}
-      aria-expanded={expanded}
-      aria-labelledby={ids.labelledBy}
-      aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
-      data-current-point={current}
-      data-editable={editable ? "" : undefined}
-      data-folded-count={folded}
-      data-node-context={context ? "" : undefined}
-      data-node-id={node.id}
-      data-node-read-id={node.readId}
-      data-node-row=""
-      data-node-state={node.state}
-      data-node-type={node.type}
-      data-row-key={rowKey}
-      onFocus={onFocus}
-      onPointerDown={press}
-      ref={row}
-      role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
-      tabIndex={tabStop ? 0 : -1}
-    >
-      <IndentGuides depth={depth} />
-      <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
-        <Bullet
-          collapsed={oneLine}
-          current={current}
-          expanded={expanded}
-          foldable={foldable}
-          onToggle={onToggle}
-          tabStops={tabStops}
-          tone={tone}
-        />
-        {/* The margin stands before the words in the DOM, so that on a phone it floats at the
-            right of their first line and the words take the row's whole width under it
-            (`NODE_ROW_LAYOUT`); from 761 px up the grid places each part in its column. The
-            row's name reads its words before the margin (`rowNameIds`). */}
-        <RowMargin
-          author={author}
-          context={context}
-          id={ids.margin}
-          node={node}
-          tabStops={tabStops}
-          {...(tagTo === undefined ? {} : { tagTo })}
-          tone={tone}
-        />
-        <div
-          className={`${NODE_ROW_LAYOUT.content} ${own ? pageOwnWordsRule : ""}`}
-          data-node-content=""
-          data-node-own={own ? "" : undefined}
-          id={ids.content}
-        >
-          {oneLine ? (
-            <p
-              className={`text-[15px] leading-6 break-words ${context ? pageQuietText : pageWordsText}`}
-            >
-              {noVerdict ? (
-                <span data-node-first-line="" {...pageChrome}>
-                  {LENS_WORDS.no_verdict}
-                </span>
-              ) : (
-                <>
-                  {deleted === null ? (
-                    <FirstLine node={node} />
-                  ) : (
-                    <span data-node-first-line="" {...authorText}>
-                      <DeletedLine deleted={deleted} />
-                    </span>
-                  )}
-                </>
-              )}
-              {folded === undefined ? null : (
-                <span className={`ml-1.5 text-xs ${pageQuietText}`}>
-                  <span className="whitespace-nowrap" data-node-count="" {...pageChrome}>
-                    <span {...authorText}>
-                      {folded.toLocaleString()}
-                      {foldedMore ? "+" : ""}
-                    </span>{" "}
-                    {folded === 1 && !foldedMore
-                      ? CONTROL_LABELS.folded_row
-                      : CONTROL_LABELS.folded_rows}
-                  </span>
-                </span>
-              )}
-            </p>
-          ) : (
-            <div
-              className={`relative text-[15px] leading-6 ${
-                context ? pageQuietText : own ? pageInkText : pageWordsText
-              }`}
-              data-node-words=""
-            >
-              {editing !== undefined ? (
-                // The editor lays its own content out, so on a phone it starts under the
-                // margin's float, at the words' whole width (`NODE_ROW_LAYOUT.content`).
-                <div className="clear-right flex min-w-0 flex-col" ref={stage} {...authorText} />
-              ) : deleted !== null ? (
-                <p className="break-words" {...authorText}>
-                  <DeletedLine deleted={deleted} />
-                </p>
-              ) : node.child === undefined ? (
-                noVerdict ? (
-                  <p className="break-words" {...pageChrome}>
-                    {LENS_WORDS.no_verdict}
-                  </p>
+    <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
+      <Bullet
+        collapsed={oneLine}
+        current={current}
+        expanded={expanded}
+        foldable={foldable}
+        onToggle={onToggle}
+        tabStops={tabStops}
+        tone={tone}
+      />
+      {/* The margin stands before the words in the DOM, so that on a phone it floats at the
+          right of their first line and the words take the row's whole width under it
+          (`NODE_ROW_LAYOUT`); from 761 px up the grid places each part in its column. The
+          row's name reads its words before the margin (`rowNameIds`). */}
+      <RowMargin
+        author={author}
+        context={context}
+        id={ids.margin}
+        node={node}
+        tabStops={tabStops}
+        {...(tagTo === undefined ? {} : { tagTo })}
+        tone={tone}
+      />
+      <div
+        className={`${NODE_ROW_LAYOUT.content} ${own ? pageOwnWordsRule : ""}`}
+        data-node-content=""
+        data-node-own={own ? "" : undefined}
+        id={ids.content}
+      >
+        {oneLine ? (
+          <p
+            className={`text-[15px] leading-6 break-words ${context ? pageQuietText : pageWordsText}`}
+          >
+            {noVerdict ? (
+              <span data-node-first-line="" {...pageChrome}>
+                {LENS_WORDS.no_verdict}
+              </span>
+            ) : (
+              <>
+                {deleted === null ? (
+                  <FirstLine node={node} />
                 ) : (
-                  <RowText
-                    focused={focused}
-                    markdown={node.text}
-                    source={node.source}
-                    tabStops={tabStops}
-                    tree={node.tree}
-                  />
-                )
-              ) : (
-                // A child issue's row is one line, as the prototype's `.kr` draws it: its title,
-                // then how it stands, what blocks it and who holds it, small and grey (ruling 5).
-                <p className="break-words">
-                  {/* A title holds no markup: the reading list's `node-row-child-title`. */}
-                  <span {...authorText}>{node.text}</span>
-                  <ChildIssueFacts child={node.child} tabStops={tabStops} />
+                  <span data-node-first-line="" {...authorText}>
+                    <DeletedLine deleted={deleted} />
+                  </span>
+                )}
+              </>
+            )}
+            {folded === undefined ? null : (
+              <span className={`ml-1.5 text-xs ${pageQuietText}`}>
+                <span className="whitespace-nowrap" data-node-count="" {...pageChrome}>
+                  <span {...authorText}>
+                    {folded.toLocaleString()}
+                    {foldedMore ? "+" : ""}
+                  </span>{" "}
+                  {folded === 1 && !foldedMore
+                    ? CONTROL_LABELS.folded_row
+                    : CONTROL_LABELS.folded_rows}
+                </span>
+              </span>
+            )}
+          </p>
+        ) : (
+          <div
+            className={`relative text-[15px] leading-6 ${
+              context ? pageQuietText : own ? pageInkText : pageWordsText
+            }`}
+            data-node-words=""
+          >
+            {/* The field a new row of Graph takes the reader's typing in until the room's
+                editor is made, in the row's words where that editor will draw its block
+                (`graph-edit/row-edits.tsx`, R3). */}
+            {edit === undefined ? null : <NewRowField edit={edit} node={node} />}
+            {editing !== undefined ? (
+              // The editor lays its own content out, so on a phone it starts under the
+              // margin's float, at the words' whole width (`NODE_ROW_LAYOUT.content`).
+              <div className="clear-right flex min-w-0 flex-col" ref={stage} {...authorText} />
+            ) : deleted !== null ? (
+              <p className="break-words" {...authorText}>
+                <DeletedLine deleted={deleted} />
+              </p>
+            ) : node.child === undefined ? (
+              noVerdict ? (
+                <p className="break-words" {...pageChrome}>
+                  {LENS_WORDS.no_verdict}
                 </p>
-              )}
-              {trailInWords ? trail : null}
-            </div>
-          )}
-          {oneLine || trailInWords || trail === null ? null : (
-            <p className="flex min-w-0 flex-wrap items-baseline">{trail}</p>
-          )}
-          {node.options === undefined || oneLine ? null : (
-            <NodeOptions body node={node} tabStops={tabStops} writer={writer} />
-          )}
-          {node.answer === undefined || oneLine ? null : (
-            <AskAnswer
-              answerer={answerer ?? ""}
-              focused={focused}
-              node={node}
-              own={ownAnswer}
-              tabStops={tabStops}
-            />
-          )}
-          {/* Under a filter, the node's parent where the filter draws it as no row: one line,
-              its kind's word and its first line (R2, R1's first-line rule). */}
-          {node.parentLine === undefined ? null : (
-            <NodeParentLine line={node.parentLine} tabStops={tabStops} />
-          )}
-          {oneLine ? null : <LensLines node={node} tabStops={tabStops} />}
-          {oneLine ? null : (
-            <NodeFace
-              author={author}
-              countsHeld={countsHeld}
-              document={document}
-              isClosed={isClosed}
-              node={node}
-              tabStops={tabStops}
-            />
-          )}
-          {oneLine ? null : <LensChain node={node} tabStops={tabStops} />}
-          <RowActs
-            edit={edit}
+              ) : (
+                <RowText
+                  focused={focused}
+                  markdown={node.text}
+                  onRedrawn={rowNamesRedrawn}
+                  source={node.source}
+                  tabStops={tabStops}
+                  tree={node.tree}
+                />
+              )
+            ) : (
+              // A child issue's row is one line, as the prototype's `.kr` draws it: its title,
+              // then how it stands, what blocks it and who holds it, small and grey (ruling 5).
+              <p className="break-words">
+                {/* A title holds no markup: the reading list's `node-row-child-title`. */}
+                <span {...authorText}>{node.text}</span>
+                <ChildIssueFacts child={node.child} tabStops={tabStops} />
+              </p>
+            )}
+            {trailInWords ? trail : null}
+          </div>
+        )}
+        {oneLine || trailInWords || trail === null ? null : (
+          <p className="flex min-w-0 flex-wrap items-baseline">{trail}</p>
+        )}
+        {node.options === undefined || oneLine ? null : (
+          <NodeOptions body node={node} tabStops={tabStops} writer={writer} />
+        )}
+        {node.answer === undefined || oneLine ? null : (
+          <AskAnswer
+            answerer={answerer ?? ""}
             focused={focused}
             node={node}
-            ownAnswer={ownAnswer}
-            ownComment={own && node.type === "comment"}
-            replies={!(context && isThreadContext(node))}
+            own={ownAnswer}
             tabStops={tabStops}
-            writer={writer}
           />
-          {edit === undefined ? null : <RowEditLine edit={edit} node={node} tabStops={tabStops} />}
-          {report === undefined ? null : (
-            <p
-              className={`text-xs leading-5 ${pageMutedText}`}
-              data-row-report=""
-              role="status"
-              {...pageChrome}
-            >
-              {report}
-            </p>
-          )}
-        </div>
-        {threadRead === undefined || oneLine ? null : <ThreadReadMark mark={threadRead} />}
+        )}
+        {/* Under a filter, the node's parent where the filter draws it as no row: one line,
+            its kind's word and its first line (R2, R1's first-line rule). */}
+        {node.parentLine === undefined ? null : (
+          <NodeParentLine line={node.parentLine} tabStops={tabStops} />
+        )}
+        {oneLine ? null : <LensLines node={node} tabStops={tabStops} />}
+        {oneLine ? null : (
+          <NodeFace
+            author={author}
+            countsHeld={countsHeld}
+            document={document}
+            isClosed={isClosed}
+            node={node}
+            tabStops={tabStops}
+          />
+        )}
+        {oneLine ? null : <LensChain node={node} tabStops={tabStops} />}
+        <RowActs
+          edit={edit}
+          focused={focused}
+          node={node}
+          ownAnswer={ownAnswer}
+          ownComment={own && node.type === "comment"}
+          replies={!(context && isThreadContext(node))}
+          tabStops={tabStops}
+          writer={writer}
+        />
+        {edit === undefined ? null : <RowEditLine edit={edit} node={node} tabStops={tabStops} />}
+        {report === undefined ? null : (
+          <p
+            className={`text-xs leading-5 ${pageMutedText}`}
+            data-row-report=""
+            role="status"
+            {...pageChrome}
+          >
+            {report}
+          </p>
+        )}
       </div>
+      {threadRead === undefined || oneLine ? null : <ThreadReadMark mark={threadRead} />}
     </div>
   );
-}
+});
 
 /** One faint guide per indented level, `depth` of them, each at the middle of that level's
  *  bullet (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
@@ -830,7 +942,7 @@ export function RowMargin({
   tagTo,
   tone,
 }: {
-  author: { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean };
+  author: RowAuthor;
   context: boolean;
   id: string;
   node: TreeNode;
@@ -1340,6 +1452,7 @@ export function AskAnswer({
           <RowText
             focused={focused}
             markdown={answer.text}
+            onRedrawn={rowNamesRedrawn}
             source={node.source}
             tabStops={tabStops}
             tree={answer.textTree}

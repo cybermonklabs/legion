@@ -1,0 +1,33 @@
+-- 20261129085727_events_write_key.up.sql
+--
+-- The key a client named the write that appended an event by.
+--
+--   write_key   the Dispatch-Write-Key request header (contracts.WriteKeyHeader) of the request
+--               that appended the event, in the lowercase text Postgres writes a uuid as. Only
+--               PATCH and DELETE /api/v1/issues/{key}/nodes/{id} read the header, and only a
+--               value that is a uuid: the route carries it on the context of its transaction, of
+--               its drain and of its publish (store.WithWriteKey), every batch built for that
+--               context keeps it (store.WriteBatch.WriteKey), and every event appended on such a
+--               batch records it (events.Broker.QueueAppendWithLogins), so each document version
+--               the write writes and each query version and approval move its drain writes
+--               carries it. Every other event holds null. Each read of the log answers it as the
+--               event's write_key, left out where it is null (api's eventSelect): /ws/live,
+--               GET /api/v1/issues/{key}/events and GET /api/v1/events/log. A page counts an
+--               event that carries the key of one of its own writes, under its own reader, as its
+--               own, and reads nothing again for it.
+--
+-- An event written before this migration holds null, as an event of any other write does. No
+-- backfill writes the column: no stored event names the key of the write that appended it.
+--
+-- Adding a nullable column with no default is a catalog change that rewrites no row. It takes
+-- ACCESS EXCLUSIVE on events, which every write appends to and the outbox reads, and holds it only
+-- for the catalog write. It must first wait for every transaction that holds the table: the runner
+-- bounds that wait at pgmigrate.LockTimeout (five seconds) and tries again up to
+-- pgmigrate.LockTimeoutAttempts times, after which the migration fails the boot, and every append
+-- queued behind the ALTER waits as long as it does.
+--
+-- The release before this one neither reads nor writes the column, so the two roll side by side
+-- (cmd/dispatch/README.md, "Database migrations"): an event a process of that release appends
+-- holds null, so a node write that process serves marks none of its events. Rolling back past this
+-- migration is an image rollback alone; the column left behind is read by nothing.
+alter table events add column write_key text;

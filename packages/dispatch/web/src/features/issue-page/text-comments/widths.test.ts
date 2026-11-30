@@ -36,8 +36,8 @@ interface WindowStep {
 const WINDOW_STEPS: readonly WindowStep[] = [
   {
     file: "NodeRow.tsx",
-    lines: 8,
-    rule: "a phone row: its indent is 17 px a level, its guides, bullet and fold control sit closer, and it is no grid: the bullet floats left, the words stand 22 px from the row's left, and the margin floats right at the row's top, two fifths of the row at most (part W, after B0)",
+    lines: 7,
+    rule: "a phone row: its guides, bullet and fold control sit closer, and it is no grid: the bullet floats left, the words stand 22 px from the row's left, and the margin floats right at the row's top, two fifths of the row at most (part W, after B0). Its indent is no class of its own: a row sets its padding from the outline's indent, 23 px a level and 17 px on a phone, which `styles.css` holds as `--row-indent` so that a depth change recalculates the row's element alone",
     token: "max-[761px]",
   },
   {
@@ -57,12 +57,6 @@ const WINDOW_STEPS: readonly WindowStep[] = [
     lines: 2,
     rule: "below 1280 px of window a row's kind link and a child's key sit their 6 px of touch padding over the line, so the row's line keeps its height (part T, after B0)",
     token: "max-[1279px]",
-  },
-  {
-    file: "TreeRows.tsx",
-    lines: 1,
-    rule: "the line of a row that holds more rows indents 17 px a level and 22 px on a phone",
-    token: "max-[761px]",
   },
   {
     file: "slots/body.tsx",

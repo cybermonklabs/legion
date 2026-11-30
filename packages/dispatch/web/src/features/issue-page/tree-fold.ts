@@ -16,8 +16,8 @@ import type { TreeNode } from "./issue-tree";
  *   after them one row that says how many are left and draws the next `CHILD_PAGE` under that
  *   row alone (`PageRow`), so no list the outline draws grows without bound (R15). A page is no
  *   fold: every row it draws is whole. A child that something names - the focus, an address, a
- *   write - is drawn with every child before it (`treeRows`' `named` and `placed`), so a new row
- *   past the first page lands in view.
+ *   write - is drawn with every child before it, except on the first drawing of a move or new
+ *   row past a page (`treeRows`' `latePlaces`).
  *
  * Every level is drawn. Past `INDENT_LEVELS` levels a row's indent stops growing (`indentOf`), so
  * a node's words keep their width at 390 px.
@@ -46,7 +46,8 @@ const PLACE_SEPARATOR = ">";
 
 /** Where a row stands: the path from the issue down to its node, `trail` and then the node's
  *  own id. It tells the rows of one node drawn under two parents apart, and every row below
- *  each of them, and it is the key the page knows each row by (`rowKeyOf`). */
+ *  each of them: it is the key of a shared row (`TreeRow.shared`, `rowKeyOf`), and what the
+ *  reader's folds and the pages of children they drew are kept by (`OpenedBranches`). */
 export function placeOf(trail: readonly string[], id: string): string {
   return [...trail, id].join(PLACE_SEPARATOR);
 }
@@ -76,8 +77,18 @@ export interface TreeRow {
   /** How many nodes the row holds while the reader has it folded: every node under it that the
    *  page holds. Undefined for a row that is not folded. */
   readonly folded?: number;
+  /** Drawn after its parent's page control while the children before it wait for a frame. */
+  readonly late?: true;
   readonly level: number;
   readonly node: TreeNode;
+  /** Whether the row is told apart by its place (`rowKeyOf`): where its node, or a node on the
+   *  path from the issue down to it, sits under more than one parent (`TreeNode.alsoUnder`). Such
+   *  a node is drawn under each parent, and so is every node below it. The flag is read off that
+   *  path alone, never off what one drawing holds, so a row keeps its key whether or not its
+   *  node's other placement is folded, paged or zoomed away, and a row built outside a drawing
+   *  (`tree-keys.ts`' `rowOfPath`) reads the key the drawing draws it under. Absent, and so
+   *  false, for every other row, which its node alone tells apart. */
+  readonly shared?: boolean;
   /** The ids of the nodes this row sits under, the outermost first and its own parent last;
    *  empty for the root. One node is drawn under two parents (R23), so this is what tells its
    *  rows apart, down to the rows below them (`rowKeyOf`). */
@@ -89,10 +100,15 @@ export interface TreeRow {
 export interface PageRow {
   /** How many of the node's children no row draws yet. */
   readonly left: number;
+  /** Indices of children already drawn after this control, if any. */
+  readonly late?: readonly number[];
   /** The level its node's children stand at. */
   readonly level: number;
   /** The node whose children it pages. */
   readonly of: TreeNode;
+  /** Whether the row of the node whose children it pages is told apart by its place, as that
+   *  `TreeRow`'s `shared`: each child it draws is too. */
+  readonly shared?: boolean;
   /** The ids of the nodes that node sits under, as its own `TreeRow`'s trail. */
   readonly trail: readonly string[];
 }
@@ -115,43 +131,95 @@ export const NOTHING_OPENED: OpenedBranches = { closed: new Set(), pages: new Ma
  * it left above the tree (`IssueTree.tsx`). It seeds the trails, so every row is keyed by its
  * path from the issue however much of the tree is drawn, and the folds, the pages, the editing
  * and the tree's one tab stop a key holds survive a zoom in both directions (`placeOf`).
+ * `aboveShared` says whether a node of that path sits under more than one parent, which makes
+ * every row drawn shared (`TreeRow.shared`), as it is drawn without the zoom.
  *
  * `named` are the nodes an address or a write names by their id alone: each is drawn with every
  * child before it, down the path to it from `root` that `pathTo` finds, past its parent's page
  * where it stands there. `placed` are the rows the page names by their place - the row the tab
  * stop rests on - each drawn so at that place alone.
+ * `latePlaces` are Graph writes to draw before the children they follow. A named destination at
+ * that exact place counts as placed, but a separately named descendant still draws its path.
  */
 export function treeRows(
   root: TreeNode,
   opened: OpenedBranches = NOTHING_OPENED,
   above: readonly string[] = [],
   named: readonly string[] = [],
-  placed: readonly string[] = []
+  placed: readonly string[] = [],
+  aboveShared = false,
+  latePlaces?: ReadonlySet<string>
 ): DrawnRow[] {
   const start = placeOf(above, root.id);
-  const reached = reachedChildren(root, start, named, placed);
+  const { reached, lateChildren } = reachedChildren(root, start, named, placed, latePlaces);
   const rows: DrawnRow[] = [];
-  const walk = (node: TreeNode, level: number, trail: readonly string[], place: string): void => {
+  // A row is shared where its node, or a node above it from the issue down, sits under more than
+  // one parent (R23): such a node is a row under each, and so is every node below it. Those rows
+  // are told apart by their place and nothing else, and every other row by its node, which a move
+  // leaves as it is (`rowKeyOf`). The walk hands the flag down, so it reads the path alone.
+  const walk = (
+    node: TreeNode,
+    level: number,
+    trail: readonly string[],
+    place: string,
+    shared: boolean,
+    late?: true
+  ): void => {
     const holds = node.children.length > 0;
     const unfolded = level === 1 || !opened.closed.has(place);
+    const flag = shared ? { shared: true } : {};
     rows.push({
       ...(holds ? { expanded: unfolded } : {}),
       ...(holds && !unfolded ? { folded: node.held } : {}),
+      ...(late ? { late } : {}),
       kind: "node",
       level,
       node,
+      ...flag,
       trail,
     });
     if (!holds || !unfolded) return;
     const drawn = Math.max(opened.pages.get(place) ?? CHILD_PAGE, reached.get(place) ?? 0);
     const below = [...trail, node.id];
-    for (const child of node.children.slice(0, drawn)) {
-      walk(child, level + 1, below, childPlace(place, child.id));
+    for (let index = 0; index < drawn && index < node.children.length; index += 1) {
+      const child = node.children[index];
+      if (child === undefined) continue;
+      walk(
+        child,
+        level + 1,
+        below,
+        childPlace(place, child.id),
+        shared || child.alsoUnder.length > 0
+      );
     }
-    const left = node.children.length - drawn;
-    if (left > 0) rows.push({ kind: "page", left, level: level + 1, of: node, trail });
+    const lateIndices = lateChildren?.get(place)?.filter((index) => index >= drawn);
+    const left = node.children.length - drawn - (lateIndices?.length ?? 0);
+    if (left > 0) {
+      rows.push({
+        kind: "page",
+        left,
+        level: level + 1,
+        of: node,
+        ...flag,
+        ...(lateIndices?.length ? { late: lateIndices } : {}),
+        trail,
+      });
+    }
+    if (lateIndices === undefined) return;
+    for (const index of lateIndices) {
+      const child = node.children[index];
+      if (child === undefined) continue;
+      walk(
+        child,
+        level + 1,
+        below,
+        childPlace(place, child.id),
+        shared || child.alsoUnder.length > 0,
+        left > 0 ? true : undefined
+      );
+    }
   };
-  walk(root, 1, above, start);
+  walk(root, 1, above, start, aboveShared || root.alsoUnder.length > 0);
   return rows;
 }
 
@@ -164,11 +232,14 @@ function reachedChildren(
   root: TreeNode,
   start: string,
   named: readonly string[],
-  placed: readonly string[]
-): ReadonlyMap<string, number> {
+  placed: readonly string[],
+  late?: ReadonlySet<string>
+): { reached: ReadonlyMap<string, number>; lateChildren?: Map<string, number[]> } {
   const reached = new Map<string, number>();
   const ids = new Set(named);
   const places = new Set(placed);
+  const lateChildren = late?.size ? new Map<string, number[]>() : undefined;
+  if (lateChildren !== undefined) for (const place of late ?? []) places.add(place);
   // A child is walked into while an id is still looked for anywhere, or where a place still
   // looked for is the child's own or one below it.
   const leadsOn = (place: string): boolean => {
@@ -178,29 +249,53 @@ function reachedChildren(
     return false;
   };
   // Preorder finds the same first placement of each named id as pathTo.
-  const walk = (node: TreeNode, place: string): boolean => {
-    const byId = ids.delete(node.id);
-    let found = places.delete(place) || byId;
+  const walk = (node: TreeNode, place: string): "named" | "placed" | undefined => {
+    const byId = ids.delete(node.id) && late?.has(place) !== true;
+    const byPlace = places.delete(place);
+    let found: "named" | "placed" | undefined = byId ? "named" : byPlace ? "placed" : undefined;
     for (let at = 0; at < node.children.length && (ids.size > 0 || places.size > 0); at += 1) {
       const child = node.children[at];
       if (child === undefined) continue;
       const below = childPlace(place, child.id);
-      if (leadsOn(below) && walk(child, below)) {
+      const reaches = leadsOn(below) ? walk(child, below) : undefined;
+      if (reaches === undefined) continue;
+      if (reaches === "placed" && late?.has(below) === true && lateChildren !== undefined) {
+        const indices = lateChildren.get(place);
+        if (indices === undefined) lateChildren.set(place, [at]);
+        else indices.push(at);
+      } else {
         reached.set(place, Math.max(reached.get(place) ?? 0, at + 1));
-        found = true;
       }
+      if (found !== "named") found = reaches;
     }
     return found;
   };
   if (ids.size > 0 || places.size > 0) walk(root, start);
-  return reached;
+  return { reached, ...(lateChildren === undefined ? {} : { lateChildren }) };
+}
+
+/** The length of the contiguous prefix of children drawn before this control. */
+export function pagePrefix(page: PageRow): number {
+  return page.of.children.length - page.left - (page.late?.length ?? 0);
+}
+
+/** The first child a press on this control draws. */
+export function firstPagedChild(page: PageRow): TreeNode | undefined {
+  let index = pagePrefix(page);
+  while (page.late?.includes(index) === true) index += 1;
+  return page.of.children[index];
 }
 
 /** `opened` with `page`'s row drawing the next `CHILD_PAGE` of its node's children: what a press
  *  on the row that pages them does, under that row alone. */
 export function withNextPage(opened: OpenedBranches, page: PageRow): OpenedBranches {
   const pages = new Map(opened.pages);
-  pages.set(placeOf(page.trail, page.of.id), page.of.children.length - page.left + CHILD_PAGE);
+  let end = pagePrefix(page) + CHILD_PAGE;
+  for (const index of page.late ?? []) {
+    if (index >= end) break;
+    end += 1;
+  }
+  pages.set(placeOf(page.trail, page.of.id), end);
   return { closed: opened.closed, pages };
 }
 

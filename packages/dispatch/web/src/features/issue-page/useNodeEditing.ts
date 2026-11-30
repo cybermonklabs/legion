@@ -24,6 +24,7 @@ import {
   holdEditorAtBlock,
   holdEditsToBlock,
   loadEditsHold,
+  NEW_ROW_FIELD_ATTRIBUTE,
   putKeptCaret,
   selectInEditor,
   selectionIntoBlock,
@@ -82,19 +83,38 @@ export interface NodeEditing {
  * (`graph-edit/new-row-editing.ts`, R3): `fresh`, whether `row` is a new row, whose block the
  * document may not hold yet - its caret goes in the editor with none drawn, the box shut, and once
  * the block is drawn where the reader's typing left it - and `write`, which writes that block with
- * the reader's first character `words` in the editor `view`, and answers whether it did. And
- * Graph's (R5): `caretIn`, told as the caret goes into the block `blockId` of the edited row
- * `row`, the editor's hold on, with the editor's `view`, which a retype the node menu asked for
- * writes in. Outside Graph nothing sets `take`, `fresh`, `write` or `caretIn`.
+ * the reader's first character `words` in the editor `view`, and answers whether it did. A new row
+ * drawn with a field of its own (R3) hands that field over to the editor made of the room:
+ * `handOver` is asked once the editor's hold is on, and says what the field did with it;
+ * `fieldKey` answers whether the field takes a key the editing would take, which is Escape; and
+ * `unheld` is told where the editor the row waits for cannot be held - the page handed none over,
+ * or what the hold is built of did not load - so the row leaves with its line (R2). `look`, the
+ * editing's own, looks at the row again, as the hold going on does, for a field that has waited
+ * for an input method's composition to end. And Graph's (R5): `caretIn`, told as the caret goes
+ * into the block `blockId` of the edited row `row`, the editor's hold on, with the editor's
+ * `view`, which a retype the node menu asked for writes in. Outside Graph nothing sets `take`,
+ * `fresh`, `write`, `handOver`, `fieldKey`, `unheld` or `caretIn`.
  */
 export interface MoveKeyBridge {
-  take?: (row: string, move: MoveEntry | EndKey) => boolean;
+  take?: (row: string, move: MoveEntry | EndKey, words?: string) => boolean;
   follow?: (from: string, to: string) => void;
   restore?: () => void;
+  look?: () => void;
   fresh?: (row: string) => boolean;
   write?: (row: string, words: string, view: EditorView) => boolean;
+  handOver?: (row: string, blockId: string, view: EditorView) => NewRowHandOver | undefined;
+  fieldKey?: (row: string, event: KeyboardEvent) => boolean;
+  unheld?: (row: string) => void;
   caretIn?: (row: string, blockId: string, view: EditorView) => void;
 }
+
+/** What a new row's field did with the editor made of the room (`MoveKeyBridge.handOver`):
+ *  `waits` while an input method's composition is open in the field, which ends there before the
+ *  editor takes its words; `taken` once the editor holds the field's words with the caret where
+ *  the field had it, or where the field held none and the editor takes the caret as it does for
+ *  any new row; and `ended` where Escape left the row with its words, whose block the editor
+ *  wrote as it was made, and the editing is over with the focus on the row. */
+export type NewRowHandOver = "ended" | "taken" | "waits";
 
 /** A reader's own acts, any of which ends the page's own placing of the focus - the tree's
  *  (`IssueTree.tsx`), and the caret's in the row being edited below: a key, a press, a wheel and
@@ -116,6 +136,34 @@ export function abortOnReaderAct(then?: () => void): AbortController {
     );
   }
   return acts;
+}
+
+/** The documents the page says cannot be opened (`doc/ProofDocument.tsx`' `onUnavailable`,
+ *  through `IssuePresetPanels.tsx`): a room whose read was refused, whose socket failed, or whose
+ *  admission was blocked, for which no editor is ever made. A row waiting for one of them waits
+ *  for nothing, so its editing ends as it does where the hold cannot go on: the row says its
+ *  editor could not open, and Graph's new row leaves with its line (R2, R3). */
+const blockedRooms = new Set<string>();
+const blockedRoomListeners = new Set<() => void>();
+
+/** The page says the document `artifactId` cannot be opened: each row waiting for it is looked at
+ *  again (`place`). */
+export function roomCannotOpen(artifactId: string): void {
+  if (blockedRooms.has(artifactId)) return;
+  blockedRooms.add(artifactId);
+  for (const listener of [...blockedRoomListeners]) listener();
+}
+
+/** Whether the page has said the document `artifactId` cannot be opened, and has not been asked
+ *  for it again since (`useNodeEditing`'s editing effect). */
+function roomBlocked(artifactId: string): boolean {
+  return blockedRooms.has(artifactId);
+}
+
+/** Has `listener` hear each document the page says cannot be opened, until `signal` aborts. */
+function watchBlockedRooms(listener: () => void, signal: AbortSignal): void {
+  blockedRoomListeners.add(listener);
+  signal.addEventListener("abort", () => blockedRoomListeners.delete(listener));
 }
 
 /**
@@ -348,6 +396,9 @@ export function useNodeEditing({
       if (hold.current !== "on" || row === null || row === undefined) return;
       putKeptCaret(row, editing?.blockId, editorView.current);
     };
+    // A new row's field that waited for an input method's composition to end (`handOver`) asks
+    // for the row to be looked at again, as the editor's hold going on does.
+    moveKeys.look = () => holdChanged.current?.();
   }
 
   const edit = useCallback(
@@ -460,6 +511,9 @@ export function useNodeEditing({
 
   useEffect(() => {
     if (editingArtifact !== undefined) {
+      // Each editing waits for an editor of its own: a document the page could not open for an
+      // earlier one says nothing about this one, which asks the page for it again.
+      blockedRooms.delete(editingArtifact);
       // What the hold is built of loads as the row asks for its editor, so the hold goes on in
       // the task the page hands that editor over in, before a key or a press can reach the
       // editor. A load that fails leaves the hold off whichever editor comes, so the row is
@@ -671,6 +725,17 @@ export function useNodeEditing({
     // goes on - some microtasks before it is handed over, where a look at the row can fall.
     let unhanded = false;
     let handing: number | undefined;
+    // Reads, a task from now, whether the row drawn then still draws what the editor it waits
+    // for is seen by (`draws`), with no editor handed over (`unhanded`); the wait starts again
+    // where it does not.
+    const awaitHanding = (draws: (row: HTMLElement) => boolean): void => {
+      handing = window.setTimeout(() => {
+        const now = box.querySelector<HTMLElement>(rowSelector);
+        unhanded = hold.current === "awaited" && now !== null && draws(now);
+        if (unhanded) changed();
+        else handing = undefined;
+      }, 0);
+    };
     // Ends the editing with no caret placed - the reader moved on from the row first, or the
     // editor's hold on its edits cannot go on - and answers whether it did: a press ends it once
     // it has ended (`press`), so nothing moves under it. `rowsFocus` is whether the focus is the
@@ -682,6 +747,10 @@ export function useNodeEditing({
         setEditing(undefined);
         return true;
       }
+      // Graph's new row waits for the editor of the issue's room: one it cannot hold is a room
+      // that did not open, and the pick is refused - the row leaves with its line, and a press on
+      // that line makes it again with the words the reader typed (R2, R3).
+      bridge.current?.unheld?.(rowKey);
       // The row says its editor could not open where the focus is the row's or inside the tree:
       // a focus the reader's press put in the editor's box goes back to the row first, as
       // Escape's does, since that box goes, and the row takes it again on the next frame where
@@ -740,15 +809,21 @@ export function useNodeEditing({
         box.addEventListener("focusin", lookSoon, lookOptions);
       }
       if (hold.current === "awaited" && handing === undefined && drawsBlock(row, blockId)) {
-        handing = window.setTimeout(() => {
-          // An editor made for a connection the room then refused draws the block and goes
-          // unhanded, and the editor for the next connection comes after a sync: where the
-          // block is no longer drawn, the wait starts again with the next editor that draws it.
-          const now = box.querySelector<HTMLElement>(rowSelector);
-          unhanded = hold.current === "awaited" && now !== null && drawsBlock(now, blockId);
-          if (unhanded) changed();
-          else handing = undefined;
-        }, 0);
+        // An editor made for a connection the room then refused draws the block and goes
+        // unhanded, and the editor for the next connection comes after a sync: where the
+        // block is no longer drawn, the wait starts again with the next editor that draws it.
+        awaitHanding((now) => drawsBlock(now, blockId));
+      }
+      // A new row of Graph draws no block for the editor to draw yet (R3), so the editor it
+      // waits for is the one the page draws in the row: a page that draws it and hands none over
+      // - the room refused its socket - leaves the row with no hold, as above.
+      if (
+        hold.current === "awaited" &&
+        handing === undefined &&
+        bridge.current?.fresh?.(rowKey) === true &&
+        editableIn(row) !== null
+      ) {
+        awaitHanding((now) => editableIn(now) !== null);
       }
       // The hold cannot go on where what it is built of did not load, or where the page has
       // handed the row no editor to hold.
@@ -775,12 +850,37 @@ export function useNodeEditing({
         // over is seen as it draws the node's block (above).
         return hold.current === "on";
       }
+      // The page says this document cannot be opened (`roomCannotOpen`): its room did not open,
+      // so no editor is coming, and the editing ends as it does where the hold cannot go on -
+      // unless the reader moved on from the row first, which ends it as their own act (below).
+      if (!offRow && roomBlocked(editing.artifactId)) return endUnplaced(row, rowsFocus, false);
       if (offRow || unheld) return endUnplaced(row, rowsFocus, offRow);
       // A new row of Graph editing (`MoveKeyBridge.fresh`, R3) whose block the editor does
       // not draw yet takes the caret with none - the box shut, the editable focused once the hold
       // is on - and is looked at again as the reader's first character draws the block; then the
       // caret stays where their typing left it, in the block, rather than at its start.
+      //
+      // A row drawn with a field of its own (`handOver`) hands that field's words and the caret's
+      // offset in them to the editor as the hold goes on, in this look: the editor then draws the
+      // block, and the caret is the editor's below. While an input method's composition is open
+      // in the field, the field keeps it and the box stays shut, and the row is looked at again
+      // as the composition ends (`look`). A row the reader escaped with words in it has its block
+      // written as the editor is made, and its editing is over, the focus on the row.
       const fresh = bridge.current?.fresh?.(rowKey) === true;
+      const made = editorView.current;
+      const field =
+        fresh && hold.current === "on" && made !== undefined
+          ? bridge.current?.handOver?.(rowKey, blockId, made)
+          : undefined;
+      if (field === "ended") {
+        over = true;
+        stopEditing();
+        return true;
+      }
+      if (field === "waits") {
+        caretForNewBlock(row, false);
+        return false;
+      }
       if (fresh && !drawsBlock(row, blockId)) {
         caretForNewBlock(row, hold.current === "on");
         return false;
@@ -826,6 +926,9 @@ export function useNodeEditing({
     holdChanged.current = () => {
       if (settled === undefined || !acts.signal.aborted) changed();
     };
+    // A document the page says cannot be opened is looked at here too (`roomCannotOpen`): the
+    // watch ends with the look, as the caret placed ends it.
+    watchBlockedRooms(changed, looking.signal);
     const watch = new MutationObserver(changed);
     const frame = requestAnimationFrame(() => {
       if (place()) return;
@@ -1120,6 +1223,9 @@ export function useNodeEditing({
       // editing: it acts on nothing, as every key that ends a composition does
       // (`inputMethodKey`).
       if (event.key !== "Escape" || inputMethodKey(event) || event.defaultPrevented) return;
+      // Graph's new row answers Escape in its own field (R3): with words in it the row stays
+      // drawn and keeps them, and with none it goes, so the editing is not the tree's to end here.
+      if (bridge.current?.fieldKey?.(editingRow, event) === true) return;
       // An Escape pressed anywhere else in the tree is the keymap's, as it is while no row is
       // edited: on another row it leaves the outline, on a link or a control `f` stopped on it
       // gives that control's row back (`useTreeKeymap`'s `tree-leave`), and in a Change field,
@@ -1160,10 +1266,25 @@ function inEditorBox(row: HTMLElement, node: Node | null): boolean {
   return row.querySelector(`[${EDITOR_BOX_ATTRIBUTE}]`)?.contains(node) === true;
 }
 
+/** The editable of the editor the page has drawn in `row`, where it has drawn one: what a new
+ *  row of Graph waits for, since the editor draws no block of it until its words are written
+ *  (`place`). */
+export function editableIn(row: HTMLElement): HTMLElement | null {
+  return row.querySelector<HTMLElement>(`[${EDITOR_BOX_ATTRIBUTE}] [contenteditable="true"]`);
+}
+
+/** Whether `node` is the field a new row of Graph draws while the room's editor is still being
+ *  made (`NEW_ROW_FIELD_ATTRIBUTE`, `graph-edit/row-edits.tsx`): the reader types the row's first
+ *  words there, so the caret in it is the row's, and a press in it is the row's own. */
+function inNewRowField(row: HTMLElement, node: Node | null): boolean {
+  return row.querySelector(`[${NEW_ROW_FIELD_ATTRIBUTE}]`)?.contains(node) === true;
+}
+
 /** Whether a press that went down on `on` ends the editing of `row`'s node: it went down in the
  *  tree (`box`), outside the row's editor box, or with the row no longer drawn. The press rule
  *  reads it (`useNodeEditing`'s `mousedown` listener), and so does a caret put off (`place`). */
 function pressEndsEditing(box: HTMLElement, row: HTMLElement | null, on: Node | null): boolean {
+  if (row !== null && inNewRowField(row, on)) return false;
   return box.contains(on) && (row === null || !inEditorBox(row, on));
 }
 
@@ -1175,6 +1296,7 @@ function pressEndsEditing(box: HTMLElement, row: HTMLElement | null, on: Node | 
 function holdsRowsFocus(row: HTMLElement): boolean {
   const active = document.activeElement;
   if (active === row) return true;
+  if (inNewRowField(row, active)) return true;
   return inEditorBox(row, active);
 }
 

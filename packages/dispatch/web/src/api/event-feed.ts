@@ -10,7 +10,9 @@ import {
 
 import { markCorrectedPost } from "./corrected-post";
 import { askThreadsIssue, eventRefreshTargets } from "./event-refresh";
+import { tellFeedEvent } from "./feed-listeners";
 import { liveSocketFor } from "./live-socket";
+import { dropOwnReads } from "./own-writes";
 import { inboxQuery } from "./queries";
 import { hearLiveEvent } from "./query-client";
 import { type RefreshTarget, refreshQueries, trackQueryFetches } from "./query-refresh";
@@ -274,6 +276,7 @@ export function useEventFeed({
         const event = raw as DispatchEvent;
         try {
           prependEventToLog(queryClient, event);
+          tellFeedEvent(queryClient, event);
           const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
           // A write's own event ends its hold on its queries' reads, so the refresh this event asks
           // for, and every read after it, is asked past the hold (`hearLiveEvent`).
@@ -282,6 +285,9 @@ export function useEventFeed({
           // read of the post whose refetch fails keeps the answer this marks.
           markCorrectedPost(queryClient, event);
           const targets = eventRefreshTargets(event, viewer);
+          // An event of the page's own write - a change write of Graph's, or a version the reader
+          // wrote through the room the page holds open - leaves out the reads it makes needless.
+          dropOwnReads(queryClient, event, viewer, targets);
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
           queueRefresh(targets);
         } catch (error) {
