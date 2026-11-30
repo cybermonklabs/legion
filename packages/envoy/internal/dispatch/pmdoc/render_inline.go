@@ -172,7 +172,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	from := r.b.Len()
 	var escaped map[openerKey]bool
 	for {
-		r.openers = r.openers[:0]
+		r.openers, r.spaceBesideEmphasis = r.openers[:0], false
 		r.escapedOpeners = escaped
 		fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 		r.escapedOpeners = nil
@@ -843,6 +843,8 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.writeText(value[segmentStart:byteOffset])
 			r.writeSyntax(textEscape(char, context.tildeBackslash))
 			segmentStart = byteOffset + width
+			r.spaceBesideEmphasis = r.spaceBesideEmphasis || (char == ' ' || char == '\t') &&
+				(byteOffset == 0 && context.opener == '*' || byteOffset+width == len(value) && context.closer == '*')
 		} else if char == '<' || char == '`' {
 			r.openers = append(r.openers, textOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
 		}

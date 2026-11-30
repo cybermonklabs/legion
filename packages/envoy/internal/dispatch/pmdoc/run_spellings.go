@@ -43,6 +43,14 @@ import (
 // as its address (isBareEmailLink), its `@` escaped where the ats spellings escape them, so the
 // address and the text beside it are one text again.
 //
+// Before any of these, a run whose first writing writes a space or a tab right inside a bold or
+// italic delimiter run as a character reference (spaceBesideEmphasis), as it does where the
+// emphasis runs across text whose link mark changes and so closes and opens again at the link's
+// edge (`[**a&#32;**](u)**b**`), is written with each such emphasis opened outside the link
+// (marksEmphasisOutside: `**[a ](u)b**`). That writing is kept where it reads back under all three
+// readers below and writes no such reference (INFRA-4345 R6); a run whose first writing writes
+// none is not written so, and keeps its bytes.
+//
 // It reads a run back under three readers: inlineMarkdown, which reads as every document is
 // read now (editorRules), and the two readers Dispatch read stored markdown under before,
 // storedMarkdown (storedRules: a `*` or `_` run may open or close beside a `*` or `_` but not a
@@ -74,11 +82,15 @@ import (
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
+	spaced := r.spaceBesideEmphasis
 	needs := runNeedsOf(nodes, context, fused)
-	if r.err != nil || needs == (runNeeds{}) {
+	if r.err != nil || needs == (runNeeds{}) && !spaced {
 		return
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
+	if spaced && r.keepsEmphasisOutsideLinks(nodes, prefix, context, from, labels, signature) || needs == (runNeeds{}) {
+		return
+	}
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
 	firstReads := r.readsBackUnder(from, prefix, labels, signature)
@@ -131,6 +143,24 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	r.b.WriteString(written)
 }
 
+// keepsEmphasisOutsideLinks writes nodes again in place of their first writing, written since
+// from, with each bold or italic mark that runs past a link opened outside it
+// (marksEmphasisOutside), and reports whether it keeps that writing: one that fuses no delimiter
+// run, writes no space or tab right inside a bold or italic delimiter run as a character reference
+// (spaceBesideEmphasis) and reads back under every reader (readsBackUnder). Where it keeps none,
+// the first writing is written back.
+func (r *renderer) keepsEmphasisOutsideLinks(nodes []*Node, prefix string, context inlineContext, from int, labels, signature []string) bool {
+	first := string(r.b.Bytes()[from:])
+	r.b.Truncate(from)
+	if !r.writeInlineRun(nodes, prefix, context, runSpelling{order: marksEmphasisOutside}) && !r.spaceBesideEmphasis &&
+		r.readsBackUnder(from, prefix, labels, signature) == readBackReaderCount {
+		return true
+	}
+	r.b.Truncate(from)
+	r.b.WriteString(first)
+	return false
+}
+
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
 // reason to read the run back and a family of spellings to write it again in (runSpellings): the
 // first delimiter escape its text could need (delimitersInText), the first it could need with a
@@ -142,7 +172,9 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 // delimiter run has punctuation just inside it (delimiterBesidePunctuation) and a letter just
 // outside it the flanking spellings can write as a reference (letterBesideDelimiter), and whether
 // it holds an email link it can write as its address (writesBareEmail). A run that needs none of
-// these is not read back.
+// these is not read back, but for its writing with its emphasis outside a link where its first
+// writing writes a space beside a bold or italic delimiter run as a reference
+// (keepsEmphasisOutsideLinks).
 type runNeeds struct {
 	held, lastHeld                                      delimiterEscapes
 	bareURL, colons, dots, ats, fused, flanking, emails bool
@@ -204,6 +236,8 @@ const (
 	marksByReach
 	// marksReopened: reopening.
 	marksReopened
+	// marksEmphasisOutside: emphasisOutsideLinks.
+	marksEmphasisOutside
 )
 
 // runSpellings is every spelling inlineWithEscapes writes a run in after its first writing, in the
@@ -333,10 +367,12 @@ func lastResorts(needs runNeeds, spellings []runSpelling) []runSpelling {
 // marksKeptOpen keeps the marks written open before a text open around it, then opens the marks
 // the next text still carries (keepingOpen). marksByReach also keeps them open, then opens
 // outermost the mark the texts after it carry furthest (byReach). marksReopened closes the marks a
-// text shares with the one before and opens them again inside its new ones (reopening). following
-// is ordered with next as the marks written open before it, so next is ordered first, and each
-// order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
-// reads its result that way.
+// text shares with the one before and opens them again inside its new ones (reopening).
+// marksEmphasisOutside leaves them in their written order, a code span's mark innermost, but for a
+// bold or italic mark that runs past a link the text carries, which it opens outside the link
+// (emphasisOutsideLinks). following is ordered with next as the marks written open before it, so
+// next is ordered first, and each other order moves a code span's mark innermost itself
+// (codeInnermost), since the ordering after it reads its result that way.
 func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
@@ -360,6 +396,11 @@ func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwB
 	case marksReopened:
 		next = reopening(active, next)
 		following = reopening(next, following)
+	case marksEmphasisOutside:
+		next = emphasisOutsideLinks(active, next, nodes, index, escapePipes, wwwBare, spelling)
+		if index+1 < len(nodes) {
+			following = emphasisOutsideLinks(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
+		}
 	}
 	return next, following
 }
@@ -449,6 +490,71 @@ func reopening(active, marks []Mark) []Mark {
 		}
 	}
 	return codeInnermost(ordered)
+}
+
+// emphasisOutsideLinks orders marks, the marks nodes[index] is written under in spelling, as they
+// are written, which opens a link outermost, but for each bold or italic mark that runs past the
+// link: one that the texts beside it carry in a row, before or after it, out to a text the link
+// does not reach. Such a mark is opened outside the link, ahead of it in their written order, so
+// that the link closes and opens inside the emphasis where its text changes, rather than the
+// emphasis closing and opening again beside the link's edge (`**[a ](u)b**`, not
+// `[**a&#32;**](u)**b**`). Every text the link and the mark both reach decides alike, so the texts
+// keep the mark open across the link's edge. A code span's mark stays innermost, where its written
+// order puts it.
+//
+// Where active, the marks written open before the text, holds both the mark and the link, the text
+// before carried both and reached the same texts, so the mark is written where active holds it.
+// Only a text that opens one of the two reads the texts after it, out to where either stops, so
+// each such row of texts is read once.
+func emphasisOutsideLinks(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
+	link := slices.IndexFunc(marks, func(mark Mark) bool { return mark.Type == "link" })
+	if link < 0 {
+		return marks
+	}
+	// openAt is where active holds mark, or -1.
+	openAt := func(mark Mark) int {
+		return slices.IndexFunc(active, func(open Mark) bool { return sameMark(open, mark) })
+	}
+	linkOpen := openAt(marks[link])
+	// pastLink reports whether mark, carried by the texts from nodes[index] toward step in a row,
+	// reaches one the link does not. The texts are read while both reach them.
+	pastLink := func(mark Mark, step int) bool {
+		for at := index + step; at >= 0 && at < len(nodes); at += step {
+			beside := spelledMarks(nodes[at], escapePipes, wwwBare, spelling)
+			if !containsSameMark(beside, mark) {
+				return false
+			}
+			if !containsSameMark(beside, marks[link]) {
+				return true
+			}
+		}
+		return false
+	}
+	var outside []Mark
+	for _, mark := range marks[link+1:] {
+		if markDelimiter(mark) != '*' {
+			continue
+		}
+		if open := openAt(mark); open >= 0 && linkOpen >= 0 {
+			if open < linkOpen {
+				outside = append(outside, mark)
+			}
+			continue
+		}
+		if pastLink(mark, -1) || pastLink(mark, 1) {
+			outside = append(outside, mark)
+		}
+	}
+	if len(outside) == 0 {
+		return marks
+	}
+	ordered := append(append(make([]Mark, 0, len(marks)), marks[:link]...), outside...)
+	for _, mark := range marks[link:] {
+		if !containsSameMark(outside, mark) {
+			ordered = append(ordered, mark)
+		}
+	}
+	return ordered
 }
 
 // codeInnermost is marks with a code span's mark, if any, moved innermost: a code span holds no

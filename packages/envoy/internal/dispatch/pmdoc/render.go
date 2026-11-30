@@ -31,7 +31,9 @@ import (
 // writes a text `<` that opens no tag and no autolink, and a backtick that no other backtick
 // closes, with no backslash before it, and a typed block's attribute with its `<`, `>` and `&` as
 // themselves wherever neither reader would read another character there (INFRA-4345 R11, R12,
-// R17).
+// R17), and a bold or italic span that runs across text whose link mark changes with the emphasis
+// outside the link, where written inside it a space beside its delimiter run is a character
+// reference (R6).
 const RendererVersion = 5
 
 type renderer struct {
@@ -48,6 +50,10 @@ type renderer struct {
 	// (textOpener), and escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers        []textOpener
 	escapedOpeners map[openerKey]bool
+	// spaceBesideEmphasis reports whether the inline run being written wrote a space or a tab right
+	// inside a bold or italic mark's delimiter run as a character reference (writeInlineText), so
+	// that the run opens or closes there (inlineWithEscapes).
+	spaceBesideEmphasis bool
 	// footnoteLineAt is where the last footnote definition's first line begins in the markdown,
 	// and footnoteLabel is its label as written, so that the line is read after a reference to it.
 	footnoteLineAt int
