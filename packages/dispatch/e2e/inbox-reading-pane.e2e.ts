@@ -812,11 +812,14 @@ test("an approval whose Verification changed since its request is approved from 
     const page = await alice.newPage();
     const sent = watchAnswers(page, seed.askId);
     const head = await pairedHead(page, seed.askId);
+    // Approve first: the head that read the spec alone drew none for this request.
+    const approve = head.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approve).toBeVisible();
     await expect(requestDocuments(head)).toHaveText([
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    await approve.click();
     await expect
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
       .toBe("answered");

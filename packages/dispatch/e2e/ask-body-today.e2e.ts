@@ -302,15 +302,18 @@ async function expectRow(
   // above the ask will not move before a later read.
   const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, author, time]);
   const [kindBox, authorBox, timeBox] = boxes;
+  // The line's foot first: beside the words, as the base drew it, it stands below their top.
+  for (const box of boxes) {
+    expect(
+      box.y + box.height,
+      "a part of the first line stands beside or under the words"
+    ).toBeLessThanOrEqual(first.top + 1);
+  }
   expect(
     Math.abs(kindBox.x - wordsBox.x),
     "the first line does not start at the words' left edge"
   ).toBeLessThanOrEqual(1);
   for (const [index, box] of boxes.entries()) {
-    expect(
-      box.y + box.height,
-      "a part of the first line stands beside or under the words"
-    ).toBeLessThanOrEqual(first.top + 1);
     const previous = boxes[index - 1];
     if (previous === undefined) continue;
     const sameLine = box.y < previous.y + previous.height && previous.y < box.y + box.height;
@@ -444,12 +447,16 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
 const LONG_QUESTION =
   "Which of the three orders should the next batch take, now that the list changes several times an hour and a reader on a phone sees the newest items first?";
 
-/** carol's open ask on the seeded issue, written with a personal token she minted, so its author
- *  is a person acting through a token. It waits on the issue's assignee, the reader. */
+/** carol's open ask on the seeded issue, written with a personal token she minted through her
+ *  agent's session, so its author is a person acting through a session. It waits on the issue's
+ *  assignee, the reader. */
 async function askAsCarol(key: string): Promise<string> {
   const token = await mintAgentToken("rollout helper", "carol");
   const response = await fetch(new URL(`/api/v1/issues/${key}/asks`, baseUrl), {
-    body: JSON.stringify({ question: LONG_QUESTION }),
+    body: JSON.stringify({
+      actor: { id: "e2e-carol-helper", kind: "session" },
+      question: LONG_QUESTION,
+    }),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     method: "POST",
   });

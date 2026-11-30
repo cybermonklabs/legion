@@ -4,8 +4,9 @@
  * classes give it, as at 1280 px; with touch on every control keeps the floor, a menu or a dialog
  * of the new page's view row included; and from 1280 px nothing changes.
  *
- * Each row reads a seeded issue opened at `?issue_page=new` and today's Inbox. The controls it
- * reads, with the size their own classes give them:
+ * Each row reads a seeded issue's Conversation opened at `?issue_page=new`, the one view that
+ * draws the outline and its Contents list, and today's Inbox. The controls it reads, with the
+ * size their own classes give them:
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
  *   `py-px` and a 1 px border, 24 px tall at every width;
@@ -22,6 +23,7 @@
 
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createProject } from "./api";
 import { inboxRow } from "./inbox-pane";
@@ -79,11 +81,17 @@ async function box(control: Locator, what: string): Promise<{ height: number; wi
   return { height: read.height, width: read.width };
 }
 
+/** The seeded issue's Conversation on the new page: the issue's own address opens Dashboard,
+ *  which draws no outline and no Contents list (`contents-frame.tsx`). */
+function conversationPath(key: string): string {
+  return `${presetPath(key, "conversation")}?issue_page=new`;
+}
+
 /** The new page of the seeded issue at `width`, with the Contents list's Focus branch toggle:
  *  the pane's from 1024 px, the Outline sheet's below it. */
 async function focusToggle(page: Page, key: string, width: number): Promise<Locator> {
   await page.setViewportSize(viewportAt(width));
-  await gotoIssue(page, `/issues/${key}?issue_page=new`);
+  await gotoIssue(page, conversationPath(key));
   if (width >= 1024) return focusBranchControl(contentsPane(page));
   await outlineControl(page).click();
   return focusBranchControl(outlineSheet(page));
